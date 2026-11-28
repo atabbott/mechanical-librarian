@@ -3705,18 +3705,23 @@ def test_history_shows_unreadable_advice_with_no_copy(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "matching_check", [True, False], ids=("matching_check", "ordinary")
+    "variant",
+    ["matching_check", "fresh_request", "ordinary"],
+    ids=("matching_check", "fresh_request", "ordinary"),
 )
 def test_description_advice_chosen_with_a_book_matching_check_reaches_the_work(
-    tmp_path: Path, matching_check: bool
+    tmp_path: Path, variant: str
 ) -> None:
     """Advice chosen with a Book matching change is carried to the next scan.
 
     A matching check only reuses earlier advice and makes no model request,
     so it leaves the request waiting; the library's next scan serves it, and
-    the library stays unfinished until then (#2062).
+    the library stays unfinished until then (#2062). With ``fresh_request``
+    the preferences changed, so no earlier advice answers the request and
+    the carried scan makes the model request.
     """
     from dataclasses import replace
+    from functools import partial
     from types import SimpleNamespace
     from unittest.mock import patch
 
@@ -3807,6 +3812,24 @@ def test_description_advice_chosen_with_a_book_matching_check_reaches_the_work(
             request_matching_check(connection, "title_and_creator", updated_at=now)
             connection.execute("COMMIT")
 
+            matching_check = variant != "ordinary"
+            if variant == "fresh_request":
+                stages = supervisor._pipeline._before_projection.__self__
+                described = stages._prepare_description
+                review = described.keywords["review"]
+                stages._prepare_description = partial(
+                    described.func,
+                    *described.args,
+                    **{
+                        **described.keywords,
+                        "review": replace(
+                            review,
+                            description_remove_marketing=(
+                                not review.description_remove_marketing
+                            ),
+                        ),
+                    },
+                )
             checks = [matching_check]
             original = ReviewPipelineStages._matching_check
 
@@ -3823,7 +3846,7 @@ def test_description_advice_chosen_with_a_book_matching_check_reaches_the_work(
             ):
                 settle("description work after the matching check did not settle")
             assert checks == []
-            assert len(calls) == 1
+            assert len(calls) == (2 if variant == "fresh_request" else 1)
             assert (
                 connection.execute(
                     "SELECT p.review_case_id FROM description_preparation_pending p "
@@ -3843,12 +3866,23 @@ def test_description_advice_chosen_with_a_book_matching_check_reaches_the_work(
             assert connection.execute(
                 "SELECT count(*) FROM description_preparation_pending"
             ).fetchone() == (0,)
-            assert (
-                repository.description_advice_store().read(
-                    deterministic.review_case_id
-                )["current"]
-                is True
-            )
+            store = repository.description_advice_store()
+            settings = store.current_settings()
+            if variant == "fresh_request":
+                # Read under the preferences the pipeline now prepares with.
+                store.bind_settings(
+                    settings.model_copy(
+                        update={"remove_marketing": not settings.remove_marketing}
+                    )
+                )
+            advice = store.read(deterministic.review_case_id)
+            store.bind_settings(settings)
+            assert advice is not None and advice["current"] is True
+            # The fresh request's advice comes from the carried scan's attempt.
+            assert connection.execute(
+                "SELECT count(*) FROM description_advice_attempts "
+                "WHERE state='succeeded'"
+            ).fetchone() == ((2,) if variant == "fresh_request" else (1,))
             # Only the carried request asks for the extra scan.
             assert connection.execute(scan_sql).fetchone() == (
                 "completed",

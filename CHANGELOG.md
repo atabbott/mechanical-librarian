@@ -206,7 +206,8 @@ brackets are GitHub issues.
   matching change, now reaches every work. Before, a work that Book matching's
   check projected again, or whose scan ended with failures, kept its request
   waiting with no scan to serve it, and a request for a case since replaced, or
-  for a work with no description to advise on, was never cleared (#2062).
+  for a work with no description to advise on, was never cleared. Scan now
+  pressed during a run's third rediscovery waits for the next poll (#2062).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 

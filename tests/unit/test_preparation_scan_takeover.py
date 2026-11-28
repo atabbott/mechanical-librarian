@@ -1125,3 +1125,85 @@ def test_scans_asked_for_during_a_run_rediscover_the_library_at_most_three_times
     assert _library_state(library) == "completed"
     library.reopen()
     library.repository.close()
+
+
+@pytest.mark.parametrize(
+    "absent_on", ("third_discovery", "none"), ids=("third_discovery", "none")
+)
+def test_a_book_missing_only_at_the_runs_last_rediscovery_is_not_retired(
+    tmp_path: Path, absent_on: str
+) -> None:
+    """An absence needs a confirming discovery before it retires (ADR-0031).
+
+    A run that has rediscovered its library three times cannot confirm an
+    absence its last discovery staged, so it retires nothing; the next run,
+    as the poll starts it, confirms and retires the book (#2062).
+    """
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    repository = library.repository
+    connection = repository._connection
+    repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    only_item_2 = (_ebook("item-2", "2" * 64),)
+
+    def run_discovery(at: int, entries: tuple[CatalogueEntry, ...]) -> None:
+        discovery = _claim(library, at)
+        assert (discovery.stage, discovery.scan_id) == ("discovery", SCAN_B)
+        repository.complete_review_discovery(
+            discovery, len(entries), "c" * 64, entries, at + 1
+        )
+
+    def finish_item_2(at: int) -> None:
+        action = _claim(library, at)
+        assert (action.item_id, action.stage) == ("item-2", "extraction")
+        repository.fail_review_pipeline_action(action, "item_no_media", False, at + 1)
+
+    def item_1_case() -> str | None:
+        return connection.execute(
+            "SELECT review_case_id FROM current_review_case_lineages "
+            "WHERE item_id='item-1'"
+        ).fetchone()[0]
+
+    at = 31
+    for discoveries in (1, 2, 3):
+        missing = absent_on == "third_discovery" and discoveries == 3
+        run_discovery(at, only_item_2 if missing else _entries(library.report))
+        if discoveries < 3:
+            # Another scan is asked for while B runs, as Scan now does.
+            repository.request_review_scan(
+                "primary", "ebooks", "lib-1", PRODUCER, at + 2
+            )
+        finish_item_2(at + 3)
+        assert repository.claim_review_pipeline_action(at + 5) is None
+        at += 6
+    assert connection.execute(
+        "SELECT state,refresh_count,rescan_requested "
+        "FROM review_preparation_scans WHERE scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == ("completed", 3, 0)
+    assert item_1_case() == library.case_id
+    assert connection.execute(
+        "SELECT COUNT(*) FROM review_preparation_absences"
+    ).fetchone() == (0,)
+    library.reopen()
+    repository = library.repository
+    connection = repository._connection
+    if absent_on == "none":
+        repository.close()
+        return
+
+    # The poll's next run finds the book gone twice and retires it.
+    repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, at)
+    at += 1
+    run_discovery(at, only_item_2)
+    finish_item_2(at + 2)
+    assert repository.claim_review_pipeline_action(at + 4) is None
+    assert _scan_states(library)[SCAN_B] == "queued"
+    assert item_1_case() == library.case_id
+    at += 5
+    run_discovery(at, only_item_2)
+    finish_item_2(at + 2)
+    assert repository.claim_review_pipeline_action(at + 4) is None
+    assert _scan_states(library)[SCAN_B] == "completed"
+    assert item_1_case() is None
+    library.reopen()
+    library.repository.close()
