@@ -168,8 +168,8 @@ _DECISION_KINDS = {
     "cover": "cover",
     **dict.fromkeys(LIST_DESTINATIONS, "list"),
 }
-# The persisted consent's closed shape. Its constants are compared with `==`,
-# as the longhand did, because from_data also takes undecoded values.
+# The persisted consent's closed shape. Its constants are compared by equality
+# rather than exact type, because from_data also takes undecoded values.
 _CONSENT_DOCUMENT = closed_document(
     "connection",
     "consent_id",
