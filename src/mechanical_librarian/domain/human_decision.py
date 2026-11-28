@@ -33,7 +33,19 @@ from mechanical_librarian.domain.review_case import (
     proposal_media_kind,
     review_proposals,
 )
-from mechanical_librarian.domain.validation import owner_text_value
+from mechanical_librarian.domain.validation import (
+    FieldCheck,
+    boolean,
+    closed_document,
+    list_of,
+    literal,
+    matching,
+    non_negative_integer,
+    one_of,
+    optional,
+    owner_text_value,
+    text,
+)
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 COVER_SELECTION_AUTHORITY_SCHEMA: Final = "cover-selection-authority-v3"
@@ -225,23 +237,9 @@ def keeps_unread_cover(consideration: Mapping[str, object]) -> bool:
 
 def validate_cover_confirmation(value: object) -> dict[str, object]:
     """Read the closed explicit owner confirmation without coercion."""
-    if (
-        type(value) is not dict
-        or set(value) != {"expected_selection_id", "confirm_unverified_match"}
-        or type(value["confirm_unverified_match"]) is not bool
-        or (
-            value["expected_selection_id"] is not None
-            and (
-                type(value["expected_selection_id"]) is not str
-                or re.fullmatch(
-                    r"cover_selection_[0-9a-f]{64}", value["expected_selection_id"]
-                )
-                is None
-            )
-        )
-    ):
+    if not _COVER_CONFIRMATION(value):
         raise HumanDecisionError("invalid_choice")
-    return value
+    return cast("dict[str, object]", value)
 
 
 def admitted_applications(media_kind: str) -> frozenset[str]:
@@ -515,24 +513,24 @@ def _validate_owner_command(
     if destination in OWNER_REQUIRED_DESTINATIONS and empty_owner_value(selected_value):
         raise HumanDecisionError("owner_value_required")
     value = selected_value.get("value") if type(selected_value) is dict else None
+    # Read as a list only once a `list_of` check has passed.
+    items = cast("list[str]", value)
     if type(selected_value) is dict and selected_value.get("kind") == (
         EMPTY_DECISION_KIND
     ):
         valid = destination in CLEARABLE_DESTINATIONS
     elif destination == OWNER_SUBSET_DESTINATION:
         valid = (
-            type(value) is list
-            and 1 <= len(value) <= OWNER_SUBSET_MAXIMUM
-            and all(type(item) is str for item in value)
-            and len(set(value)) == len(value)
+            list_of(text, OWNER_SUBSET_MAXIMUM)(value)
+            and bool(value)
+            and len(set(items)) == len(items)
         )
     elif destination in OWNER_NAMES_DESTINATIONS:
         valid = (
-            type(value) is list
-            and 1 <= len(value) <= OWNER_NAMES_MAXIMUM
-            and all(owner_text(item) for item in value)
+            list_of(owner_text, OWNER_NAMES_MAXIMUM)(value)
+            and bool(value)
             # Names that differ only by case or composition are one (#1523).
-            and len({_name_key(item) for item in value}) == len(value)
+            and len({_name_key(item) for item in items}) == len(items)
         )
     else:
         valid = owner_text(value)
@@ -1021,10 +1019,7 @@ class HumanDecision:
 
     @staticmethod
     def idempotency_digest_for(idempotency_key: str) -> str:
-        if (
-            type(idempotency_key) is not str
-            or _IDEMPOTENCY_KEY.fullmatch(idempotency_key) is None
-        ):
+        if not matching(_IDEMPOTENCY_KEY)(idempotency_key):
             raise HumanDecisionError("invalid")
         return _sha256(idempotency_key)
 
@@ -1081,8 +1076,7 @@ class HumanDecision:
         if (
             actor != "owner"
             or outcome not in _OUTCOMES
-            or type(occurred_at) is not int
-            or occurred_at < 0
+            or not non_negative_integer(occurred_at)
             or _IDEMPOTENCY_KEY.fullmatch(idempotency_key) is None
             or target_fingerprint != case.target_fingerprint
         ):
@@ -1164,10 +1158,8 @@ class HumanDecision:
             or original.cause is not None
             or original.outcome not in CARRIED_OUTCOMES
             or original.destination in _UNBOUND_OFFER_DESTINATIONS
-            or type(episode) is not int
-            or episode < 0
-            or type(occurred_at) is not int
-            or occurred_at < 0
+            or not non_negative_integer(episode)
+            or not non_negative_integer(occurred_at)
         ):
             raise HumanDecisionError("invalid")
         destination = original.destination
@@ -1237,8 +1229,7 @@ class HumanDecision:
             or superseded.cause is not None
             or superseded.destination in _UNBOUND_OFFER_DESTINATIONS
             or level not in _WORK_IDENTITY_LEVELS
-            or type(occurred_at) is not int
-            or occurred_at < 0
+            or not non_negative_integer(occurred_at)
         ):
             raise HumanDecisionError("invalid")
         proposal = next(
@@ -1511,93 +1502,33 @@ class HumanDecision:
     def from_json(cls, serialized: str) -> Self:
         try:
             raw = json.loads(serialized)
-            if (
-                type(raw) is not dict
-                or set(raw) != _DOCUMENT_KEYS
-                or raw["schema_version"] != HUMAN_DECISION_SCHEMA
-            ):
+            if not _DOCUMENT(raw):
                 raise ValueError
-            value = cls(
-                raw["decision_id"],
-                raw["review_case_id"],
-                raw["proposal_id"],
-                raw["target_fingerprint"],
-                raw["destination"],
-                raw["actor"],
-                raw["outcome"],
-                raw["selected_value"],
-                raw["idempotency_digest"],
-                raw["request_digest"],
-                raw["occurred_at"],
-                raw["application"],
-                raw["offered_alternatives_digest"],
-                raw["cause"],
-                raw["follows"],
-                raw["episode"],
-                raw["carried_from"],
-            )
+            value = cls(**{name: raw[name] for name in cls.__slots__})
+            selected_value = value.selected_value
             if (
-                re.fullmatch(r"human_decision_[0-9a-f]{64}", value.decision_id) is None
-                or type(value.occurred_at) is not int
-                or value.occurred_at < 0
-                or type(value.episode) is not int
-                or value.episode < 0
-                or any(
-                    type(item) is not str or _DIGEST.fullmatch(item) is None
-                    for item in (
-                        value.idempotency_digest,
-                        value.request_digest,
-                        value.target_fingerprint,
-                        value.offered_alternatives_digest,
-                    )
-                )
-                or value.request_digest != value._expected_request_digest()
+                value.request_digest != value._expected_request_digest()
                 or value.decision_id
                 != _decision_id(value.request_digest, value.occurred_at)
-                or re.fullmatch(r"review_case_[0-9a-f]{64}", value.review_case_id)
-                is None
-                or re.fullmatch(r"review_proposal_[0-9a-f]{64}", value.proposal_id)
-                is None
-                or type(value.destination) is not str
-                or not 1 <= len(value.destination) <= 64
-                or value.actor != "owner"
-                or value.outcome not in _OUTCOMES
-                or value.application not in APPLICATIONS
-                or (value.outcome in VALUE_OUTCOMES)
-                != (type(value.selected_value) is dict)
+                or not all(check(raw[name]) for name, check in _DOCUMENT_REST.items())
+                or (value.outcome in VALUE_OUTCOMES) != (type(selected_value) is dict)
                 or (
-                    type(value.selected_value) is dict
-                    and value.selected_value.get("kind") == EMPTY_DECISION_KIND
+                    type(selected_value) is dict
+                    and selected_value.get("kind") == EMPTY_DECISION_KIND
                     and (
                         value.outcome != "owner_entered"
-                        or value.selected_value != EMPTY_VALUE
+                        or selected_value != EMPTY_VALUE
                     )
                 )
                 or (
                     value.cause is not None
-                    and (
-                        value.cause not in DECISION_CAUSES
-                        or value.outcome != "withdraw"
-                        or value.selected_value is not None
-                    )
-                )
-                or (
-                    value.follows is not None
-                    and (
-                        type(value.follows) is not str
-                        or _FOLLOWED.fullmatch(value.follows) is None
-                    )
+                    and (value.outcome != "withdraw" or selected_value is not None)
                 )
                 or (value.application == "settled" and value.carried_from is None)
                 or (
                     value.carried_from is not None
                     and (
-                        type(value.carried_from) is not str
-                        or re.fullmatch(
-                            r"human_decision_[0-9a-f]{64}", value.carried_from
-                        )
-                        is None
-                        or value.carried_from == value.decision_id
+                        value.carried_from == value.decision_id
                         or value.cause is not None
                         or value.outcome not in CARRIED_OUTCOMES
                     )
@@ -1609,32 +1540,41 @@ class HumanDecision:
             raise HumanDecisionError("invalid") from error
 
 
-_DOCUMENT_KEYS = frozenset(
-    {
-        "actor",
-        "application",
-        "carried_from",
-        "cause",
-        "decision_id",
-        "destination",
-        "episode",
-        "follows",
-        "idempotency_digest",
-        "occurred_at",
-        "offered_alternatives_digest",
-        "outcome",
-        "proposal_id",
-        "request_digest",
-        "review_case_id",
-        "schema_version",
-        "selected_value",
-        "target_fingerprint",
-    }
-)
-
-
 # A followed write's decision: an owner's, or an automatic or advised one.
 _FOLLOWED = re.compile(r"(?:human|automatic)_decision_[0-9a-f]{64}")
+_DECISION_ID = matching(re.compile(r"human_decision_[0-9a-f]{64}"))
+_DIGEST_TEXT = matching(_DIGEST)
+# The decision document's fields checked after its request digest and id, so
+# a document the digest cannot encode fails the same way whatever else is wrong.
+_DOCUMENT_REST: dict[str, FieldCheck] = {
+    "review_case_id": matching(re.compile(r"review_case_[0-9a-f]{64}")),
+    "proposal_id": matching(re.compile(r"review_proposal_[0-9a-f]{64}")),
+    "destination": lambda value: text(value) and 1 <= len(cast(str, value)) <= 64,
+    "actor": literal("owner"),
+    "outcome": one_of(*_OUTCOMES),
+    "application": one_of(*APPLICATIONS),
+    "cause": optional(one_of(*DECISION_CAUSES)),
+    "follows": optional(matching(_FOLLOWED)),
+    "carried_from": optional(_DECISION_ID),
+}
+_DOCUMENT = closed_document(
+    "selected_value",
+    *_DOCUMENT_REST,
+    schema_version=literal(HUMAN_DECISION_SCHEMA),
+    decision_id=_DECISION_ID,
+    occurred_at=non_negative_integer,
+    episode=non_negative_integer,
+    idempotency_digest=_DIGEST_TEXT,
+    request_digest=_DIGEST_TEXT,
+    target_fingerprint=_DIGEST_TEXT,
+    offered_alternatives_digest=_DIGEST_TEXT,
+)
+_COVER_CONFIRMATION = closed_document(
+    confirm_unverified_match=boolean,
+    expected_selection_id=optional(
+        matching(re.compile(r"cover_selection_[0-9a-f]{64}"))
+    ),
+)
 
 
 def _decision_id(request_digest: str, occurred_at: int) -> str:
@@ -1664,7 +1604,7 @@ def _require_pinnable_value(case: ReviewCase, outcome: str, destination: str) ->
 def _require_offer(destination: str, bound: str, current: str) -> None:
     """Refuse a choice formed in an offer the field no longer shows (#1355)."""
     if destination in _UNBOUND_OFFER_DESTINATIONS:
-        if type(bound) is not str or _DIGEST.fullmatch(bound) is None:
+        if not _DIGEST_TEXT(bound):
             raise HumanDecisionError("invalid")
         return
     if bound != current:
