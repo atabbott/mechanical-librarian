@@ -616,7 +616,8 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
 
         With `reuse_only` an earlier attempt or candidate is bound as usual,
         but no attempt is created, no retry is taken and a pending request is
-        left in place (#1355).
+        left in place (#1355). The library's next scan is then asked for, so
+        its ordinary projection serves that request (#2062).
         """
         transaction = self._transaction("description_attempt")
         try:
@@ -628,6 +629,16 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 return None
             if reuse_only:
                 retry = False
+                if self._connection.execute(
+                    "SELECT 1 FROM description_preparation_pending WHERE review_case_id=?",
+                    (binding.review_case_id,),
+                ).fetchone():
+                    request_description_preparation(
+                        self._connection,
+                        now,
+                        review_case_id=binding.review_case_id,
+                        preserve_pending=True,
+                    )
             else:
                 retry = retry or self.pending_retry(binding.review_case_id)
                 self.consume_pending(binding.review_case_id)
@@ -876,6 +887,18 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             transaction.begin()
             if not self._task_configured():
                 self.consume_pending(review_case_id)
+            transaction.commit()
+        except BaseException:
+            transaction.rollback()
+            raise
+
+    @local_operation
+    def discard_pending(self, review_case_id: str) -> None:
+        """Remove the request of a case that has nothing to advise (#2062)."""
+        transaction = self._transaction("cancel_description_preparation")
+        try:
+            transaction.begin()
+            self.consume_pending(review_case_id)
             transaction.commit()
         except BaseException:
             transaction.rollback()
