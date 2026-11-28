@@ -1080,3 +1080,34 @@ def test_a_pin_never_reopens_a_description_choice(tmp_path, monkeypatch, beneath
     )
     assert description["pin_control"] == {"pin": "change_waiting", "unpin": False}
     repository.close()
+
+
+def test_a_report_with_nothing_to_advise_removes_its_pending_request(tmp_path):
+    """A report with no provider description for its work can never be
+    advised, so its pending request goes instead of waiting for good (#2062)."""
+    from mechanical_librarian.application.description_advice import (
+        DescriptionAdviceService,
+    )
+    from tests.support.description_advice import _prepared
+    from tests.unit.test_level_proposal_sets import _refused, _report, _synopsis
+
+    captured = []
+    repository, store, binding, _, _ = _prepared(
+        tmp_path,
+        pipeline_probe=lambda _repository, report, _decision, access, calls: (
+            captured.append((report, access, calls))
+        ),
+    )
+    report, access, calls = captured[0]
+    store.request_retry(binding.review_case_id, 20)
+    service = DescriptionAdviceService(
+        store, access, store.current_settings, lambda: 21
+    )
+    # Its only description is a refused answer's, so nothing can be advised.
+    unadvisable = _report(_refused(_synopsis()))
+    assert service.prepare(unadvisable, binding, lambda: True) is None
+    assert repository._connection.execute(
+        "SELECT count(*) FROM description_preparation_pending"
+    ).fetchone() == (0,)
+    assert len(calls) == 1
+    repository.close()

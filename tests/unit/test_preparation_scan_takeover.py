@@ -958,3 +958,170 @@ def test_a_description_request_during_the_first_preparation_starts_the_library_s
     library.reopen()
     assert _library_state(library) == "queued"
     library.repository.close()
+
+
+# --- #2062: description work outlives a scan that ends with failures --------
+
+
+def _pending(library: _Library) -> list[str]:
+    return [
+        case
+        for (case,) in library.repository._connection.execute(
+            "SELECT review_case_id FROM description_preparation_pending ORDER BY 1"
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "request_kind",
+    ("description", "scan", "exhausted"),
+    ids=("description", "scan", "exhausted"),
+)
+def test_description_work_asked_for_during_a_scan_that_ends_with_failures_gets_another_scan(
+    tmp_path: Path, request_kind: str
+) -> None:
+    """A description request made while B runs survives B's failure (#2062).
+
+    Before, B settled ``completed_with_failures`` and dropped the request,
+    and the poll never scans a library whose scan ended with failures, so
+    item-1 kept its request waiting behind a finished work. Another scan
+    request (``scan``) still settles as before, and so does a run that has
+    already rediscovered its library three times (``exhausted``).
+    """
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    library.repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    _discover_b(library, 31)
+    if request_kind == "scan":
+        library.repository.request_review_scan(
+            "primary", "ebooks", "lib-1", PRODUCER, 33
+        )
+    else:
+        _choose_description(library, 33)
+    connection = library.repository._connection
+    assert connection.execute(
+        "SELECT rescan_requested FROM review_preparation_scans WHERE scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == (1,)
+    if request_kind == "exhausted":
+        connection.execute(
+            "UPDATE review_preparation_scans SET refresh_count=3 WHERE scan_id=?",
+            (SCAN_B,),
+        )
+        connection.commit()
+    _fail_item_2_again(library, 34)
+    assert library.repository.claim_review_pipeline_action(40) is None
+
+    if request_kind != "description":
+        assert _scan_states(library)[SCAN_B] == "completed_with_failures"
+        assert _library_state(library) == "completed_with_failures"
+        library.reopen()
+        library.repository.close()
+        return
+    # Activity shows the library still preparing while the request waits.
+    assert _scan_states(library)[SCAN_B] == "queued"
+    assert _library_state(library) == "queued"
+    assert connection.execute(
+        "SELECT COUNT(*) FROM review_preparation_absences WHERE scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == (0,)
+    assert _pending(library) == [library.case_id]
+    library.reopen()
+    discovery = _claim(library, 41)
+    assert (discovery.stage, discovery.scan_id) == ("discovery", SCAN_B)
+    library.repository.complete_review_discovery(
+        discovery, 3, "b" * 64, _entries(library.report), 42
+    )
+    assert _works(library)["item-1"] == (SCAN_B, "projection", "queued")
+    library.reopen()
+    library.repository.close()
+
+
+@pytest.mark.parametrize(
+    "successor_request", (False, True), ids=("replaced", "successor_requested")
+)
+def test_a_description_request_for_a_replaced_case_goes_when_the_scan_settles(
+    tmp_path: Path, successor_request: bool
+) -> None:
+    """A request naming a case a policy change replaced is removed (#2062).
+
+    No reader looks a request up by a replaced case, so before it stayed
+    for good. A request for the current successor stays.
+    """
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    library.repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    _discover_b(library, 31)
+    _choose_description(library, 33)
+    _activate_policy(library, 34)
+    action = _claim(library, 40)
+    assert (action.item_id, action.stage) == ("item-1", "proposal")
+    current = library.repository.current_resolved_metadata_policy("ebooks")
+    assert current is not None
+    successor = evaluate_report(
+        library.report, current.resolved_id, dict(current.destinations)
+    )
+    library.repository.publish_proposal(successor)
+    library.repository.advance_review_pipeline_action(
+        action, successor.proposal_set_id, 41
+    )
+    action = _claim(library, 42)
+    admitted = json.loads(library.repository.admit_review_case(successor))
+    successor_case = admitted["review_case_id"]
+    assert successor_case != library.case_id
+    library.repository.advance_review_pipeline_action(action, successor_case, 43)
+    if successor_request:
+        connection = library.repository._connection
+        connection.execute("BEGIN IMMEDIATE")
+        request_description_preparation(connection, 44, review_case_id=successor_case)
+        connection.execute("COMMIT")
+    assert library.case_id in _pending(library)
+    action = _claim(library, 45)
+    assert (action.item_id, action.stage) == ("item-1", "projection")
+    library.repository.advance_review_pipeline_action(action, None, 46)
+    _fail_item_2_again(library, 47)
+    assert library.repository.claim_review_pipeline_action(50) is None
+    assert _pending(library) == ([successor_case] if successor_request else [])
+    library.reopen()
+    library.repository.close()
+
+
+def test_scans_asked_for_during_a_run_rediscover_the_library_at_most_three_times(
+    tmp_path: Path,
+) -> None:
+    """A run rediscovers its library at most three times (#2062).
+
+    Before, each scan asked for while B ran queued B again, so a fourth
+    rediscovery broke the ``refresh_count`` bound and B's discovery failed.
+    Now B completes once it has rediscovered three times; the poll scans a
+    completed library again.
+    """
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    library.repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    connection = library.repository._connection
+    scan_sql = (
+        "SELECT state,refresh_count,rescan_requested "
+        "FROM review_preparation_scans WHERE scan_id=?"
+    )
+    at = 31
+    for discoveries in (1, 2, 3):
+        _discover_b(library, at)
+        assert connection.execute(scan_sql, (SCAN_B,)).fetchone() == (
+            "processing",
+            discoveries,
+            0,
+        )
+        # Another scan is asked for while B runs, as Scan now does.
+        library.repository.request_review_scan(
+            "primary", "ebooks", "lib-1", PRODUCER, at + 2
+        )
+        action = _claim(library, at + 3)
+        assert (action.item_id, action.stage) == ("item-2", "extraction")
+        # A book with no file does not stop the library (#2013).
+        library.repository.fail_review_pipeline_action(
+            action, "item_no_media", False, at + 4
+        )
+        assert library.repository.claim_review_pipeline_action(at + 5) is None
+        at += 6
+    assert connection.execute(scan_sql, (SCAN_B,)).fetchone() == ("completed", 3, 0)
+    assert _library_state(library) == "completed"
+    library.reopen()
+    library.repository.close()

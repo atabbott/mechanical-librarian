@@ -175,7 +175,9 @@ decision, plan, write or deletion.
   attention; adding the file in Audiobookshelf and the next scan recover it. A library whose
   discovery fails keeps its reason, shown in Background activity. Requesting
   description advice, or resuming preparation while advice waits, starts a scan
-  that also retries that library's failed items. Fix the cause and use Retry;
+  that also retries that library's failed items. Advice requested while a scan
+  runs, or left waiting by a Book matching check, gets one more scan once that
+  scan ends, even one that ended with failures. Fix the cause and use Retry;
   never edit SQLite.
 - **Pause** stops new admissions without cancelling committed work.
 

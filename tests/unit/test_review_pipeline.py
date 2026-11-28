@@ -13116,6 +13116,7 @@ def test_supervisor_wait_for_drain_retains_borrowed_dependencies(timeout: bool) 
 
 def test_work_only_advice_stage_never_calls_secondary_preparation(tmp_path):
     from contextlib import closing
+    from types import SimpleNamespace
 
     from tests.support.audiobook_synopsis import synopsis_report
 
@@ -13123,6 +13124,7 @@ def test_work_only_advice_stage_never_calls_secondary_preparation(tmp_path):
     with closing(open_repository(tmp_path / "work.sqlite")) as repository:
         repository.publish(report, lambda: True)
         stages = _proposal_stages(lambda *_: pytest.fail("proposal dispatch"))
+        case = "review_case_" + "a" * 64
         action = PipelineAction(
             "action-1",
             "scan-1",
@@ -13139,7 +13141,9 @@ def test_work_only_advice_stage_never_calls_secondary_preparation(tmp_path):
             0,
             report_id=report.report_id,
             source_fingerprint="c" * 64,
+            review_case_id=case,
         )
+        discarded: list[str] = []
         with (
             patch.object(
                 stages, "prepare_cover", side_effect=AssertionError("cover dispatch")
@@ -13149,13 +13153,83 @@ def test_work_only_advice_stage_never_calls_secondary_preparation(tmp_path):
                 "_prepare_description",
                 side_effect=AssertionError("description dispatch"),
             ),
+            patch.object(
+                repository,
+                "description_advice_store",
+                return_value=SimpleNamespace(discard_pending=discarded.append),
+            ),
         ):
             stages.prepare_advice(repository, action)
+        # Nothing could serve its description request, so it goes (#2062).
+        assert discarded == [case]
+
+
+def test_staged_description_of_an_unadmitted_recording_removes_its_request() -> None:
+    """A recording without an admitted identity is never advised, so its
+    description request goes instead of waiting for good (#2062)."""
+    from types import SimpleNamespace
+
+    from mechanical_librarian.application.configuration import (
+        ReviewWebConfiguration,
+    )
+    from mechanical_librarian.application.description_advice import (
+        prepare_staged_description,
+    )
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessOperations,
+    )
+    from tests.support.audiobook_synopsis import synopsis_report
+
+    report = synopsis_report()
+    case = "review_case_" + "a" * 64
+    discarded: list[str] = []
+    repository = cast(
+        "ReviewPipelineRepository",
+        SimpleNamespace(
+            get=lambda _report_id: report.to_json(),
+            description_advice_store=lambda: SimpleNamespace(
+                discard_pending=discarded.append
+            ),
+        ),
+    )
+    action = PipelineAction(
+        "action-1",
+        "scan-1",
+        "projection",
+        1,
+        "primary",
+        "audio",
+        "library-id",
+        _PRODUCER,
+        1,
+        "a" * 64,
+        "item-1",
+        "b" * 64,
+        0,
+        report_id=report.report_id,
+        source_fingerprint="c" * 64,
+        review_case_id=case,
+    )
+    prepare_staged_description(
+        repository,
+        action,
+        reviewer_access=cast(
+            ReviewerAccessOperations,
+            SimpleNamespace(
+                current_description_rewrite_identity=lambda: pytest.fail(
+                    "description identity read"
+                )
+            ),
+        ),
+        review=cast(ReviewWebConfiguration, object()),
+    )
+    assert discarded == [case]
 
 
 def test_work_route_advice_prepares_its_cover_and_never_a_description(tmp_path):
     """A work route that offers a cover prepares it; description stays shut (#1642)."""
     from contextlib import closing
+    from types import SimpleNamespace
 
     from mechanical_librarian.domain.proposal_set import work_route_cover_offered
     from tests.support.hardcover_work_route import (
@@ -13184,8 +13258,10 @@ def test_work_route_advice_prepares_its_cover_and_never_a_description(tmp_path):
             0,
             report_id=report.report_id,
             source_fingerprint="c" * 64,
+            review_case_id="review_case_" + "a" * 64,
         )
         covers: list[PipelineAction] = []
+        discarded: list[str] = []
         with (
             patch.object(
                 stages,
@@ -13197,9 +13273,15 @@ def test_work_route_advice_prepares_its_cover_and_never_a_description(tmp_path):
                 "_prepare_description",
                 side_effect=AssertionError("description dispatch"),
             ),
+            patch.object(
+                repository,
+                "description_advice_store",
+                return_value=SimpleNamespace(discard_pending=discarded.append),
+            ),
         ):
             stages.prepare_advice(repository, action)
         assert covers == [action]
+        assert discarded == [action.review_case_id]
 
 
 @pytest.mark.parametrize(
@@ -13288,11 +13370,15 @@ def test_a_kept_case_prepares_no_cover_or_description(kept: bool) -> None:
         asked.append(value)
         return kept
 
+    discarded: list[str] = []
     repository = cast(
         "ReviewPipelineRepository",
         SimpleNamespace(
             current_cover_consideration_level=lambda _case: None,
             review_case_kept=review_case_kept,
+            description_advice_store=lambda: SimpleNamespace(
+                discard_pending=discarded.append
+            ),
         ),
     )
     action = PipelineAction(
@@ -13326,6 +13412,8 @@ def test_a_kept_case_prepares_no_cover_or_description(kept: bool) -> None:
         stages.prepare_advice(repository, action)
     assert asked == [case]
     assert order == ([] if kept else ["cover", "description"])
+    # A kept case's description request has nothing to serve it (#2062).
+    assert discarded == ([case] if kept else [])
 
 
 def test_admission_is_given_the_scan_time() -> None:
