@@ -210,7 +210,7 @@ brackets are GitHub issues.
   pressed during a run's third rediscovery waits for the next poll (#2062).
 - Choosing the description adviser, or a description it finishes, no longer
   fails with "review preparation producer changed during active work" when an
-  earlier scan of the library ran under an older build (#2080).
+  earlier scan of the library ran under different settings (#2080).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 

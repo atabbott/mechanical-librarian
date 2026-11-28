@@ -1214,8 +1214,8 @@ def test_a_description_request_asks_only_the_librarys_latest_scan(
 ) -> None:
     """An older scan row under another producer is not asked again (#2080).
 
-    After an upgrade the first-boot scan A keeps the producer it ran under
-    while B runs under the current one. Choosing the adviser asked a scan for
+    After a settings change the first-boot scan A keeps the producer it ran
+    under while B runs under the current one. Choosing the adviser asked a scan for
     every scan row of the library, so the request under A's producer met B
     running under another and raised "producer changed during active work".
     """
