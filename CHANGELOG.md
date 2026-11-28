@@ -208,6 +208,9 @@ brackets are GitHub issues.
   waiting with no scan to serve it, and a request for a case since replaced, or
   for a work with no description to advise on, was never cleared. Scan now
   pressed during a run's third rediscovery waits for the next poll (#2062).
+- Choosing the description adviser, or a description it finishes, no longer
+  fails with "review preparation producer changed during active work" when an
+  earlier scan of the library ran under different settings (#2080).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 

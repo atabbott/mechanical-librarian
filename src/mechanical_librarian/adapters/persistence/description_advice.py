@@ -1036,13 +1036,23 @@ def request_description_preparation(
         SQLiteReviewScanRepository,
     )
 
+    # Only each library's latest scan row is asked again: an older row keeps
+    # the producer it ran under, and asking under it while the latest runs
+    # under another raises (#2080).
+    latest = (
+        "s.scan_id=(SELECT latest.scan_id FROM review_preparation_scans latest "
+        "WHERE latest.connection_name={0}.connection_name "
+        "AND latest.library_name={0}.library_name "
+        "ORDER BY latest.requested_at DESC,latest.scan_id DESC LIMIT 1)"
+    )
+    case_scan = latest.format("c")
+    work_scan = latest.format("w")
     rows = connection.execute(
         "SELECT c.review_case_id,c.connection_name,c.library_name,s.library_id,s.producer_fingerprint "
-        "FROM current_review_case_lineages c LEFT JOIN review_preparation_scans s "
-        "ON s.connection_name=c.connection_name AND s.library_name=c.library_name "
+        f"FROM current_review_case_lineages c LEFT JOIN review_preparation_scans s ON {case_scan} "
         "WHERE c.review_case_id IS NOT NULL AND (? IS NULL OR c.review_case_id=?) "
         "UNION SELECT w.review_case_id,w.connection_name,w.library_name,s.library_id,s.producer_fingerprint "
-        "FROM review_preparation_work w JOIN review_preparation_scans s ON s.scan_id=w.scan_id "
+        f"FROM review_preparation_work w JOIN review_preparation_scans s ON {work_scan} "
         "JOIN current_description_advice p ON p.review_case_id=w.review_case_id "
         "AND json_extract(p.binding_document,'$.report_id')=w.report_id "
         "AND json_extract(p.binding_document,'$.proposal_set_id')=w.proposal_set_id "

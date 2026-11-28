@@ -1207,3 +1207,33 @@ def test_a_book_missing_only_at_the_runs_last_rediscovery_is_not_retired(
     assert item_1_case() is None
     library.reopen()
     library.repository.close()
+
+
+def test_a_description_request_asks_only_the_librarys_latest_scan(
+    tmp_path: Path,
+) -> None:
+    """An older scan row under another producer is not asked again (#2080).
+
+    After a settings change the first-boot scan A keeps the producer it ran
+    under while B runs under the current one. Choosing the adviser asked a scan for
+    every scan row of the library, so the request under A's producer met B
+    running under another and raised "producer changed during active work".
+    """
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    connection = library.repository._connection
+    connection.execute(
+        "UPDATE review_preparation_scans SET producer_fingerprint=? WHERE scan_id=?",
+        ("e" * 64, SCAN_A),
+    )
+    connection.commit()
+    library.repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    _discover_b(library, 31)
+    _choose_description(library, 33)
+    assert _pending(library) == [library.case_id]
+    assert connection.execute(
+        "SELECT state,producer_fingerprint,rescan_requested "
+        "FROM review_preparation_scans WHERE scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == ("processing", PRODUCER, 1)
+    library.reopen()
+    library.repository.close()
