@@ -1860,7 +1860,8 @@ describe('Policy route', () => {
   })
 
   // One compared field as the preview answers it: both sides, the settings,
-  // and the library field the row is about.
+  // and the library field the row is about. A side carries the server's
+  // sentence for its reason (#1819).
   const compared = (
     destination: string,
     field: string,
@@ -1876,6 +1877,7 @@ describe('Policy route', () => {
       qualified_value: null,
       outcome,
       reason: reason ?? null,
+      refusal: reason === 'automatic_unqualified' ? NOT_OFFERED : null,
     })
     return {
       active: side(active),

@@ -6299,6 +6299,9 @@ describe('policy decoding (#1692)', () => {
     reason: null,
     target_state: 'available',
   }
+  // A comparison side also carries the server's refusal sentence (#1819); a
+  // sampled work's field does not.
+  const side = { ...impact, refusal: null }
   const sampled = (comparison: Record<string, unknown> = {}, cases = 1) =>
     policyPreview({
       libraries: [
@@ -6318,8 +6321,8 @@ describe('policy decoding (#1692)', () => {
               media_kind: 'ebook',
               fields: [
                 {
-                  active: { ...impact, desired_value: 'Old tag', qualified_value: 'Old tag' },
-                  draft: impact,
+                  active: { ...side, desired_value: 'Old tag', qualified_value: 'Old tag' },
+                  draft: side,
                   active_destination: 'ask',
                   draft_destination: 'automatic',
                   destination: 'subtitle',
@@ -6410,7 +6413,7 @@ describe('policy decoding (#1692)', () => {
     ['P-X1: a comparison per sampled work', sampled({}, 2), 'invalid_policy_preview_comparisons'],
     [
       'P-X2: both sides of a comparison name one field',
-      sampled({ active: { ...impact, field: 'genres' } }),
+      sampled({ active: { ...side, field: 'genres' } }),
       'invalid_policy_preview_field',
     ],
   ])('refuses a preview that fails %s as a 502', async (_check, answer, code) => {
@@ -6420,6 +6423,16 @@ describe('policy decoding (#1692)', () => {
     expect(refusal).toBeInstanceOf(ApiError)
     expect(refusal).not.toBeInstanceOf(AmbiguousMutationError)
     expect(refusal).toMatchObject({ status: 502, code })
+  })
+
+  it('refuses a comparison side without its refusal sentence as a 502 (#1819)', async () => {
+    const refusal = await answering(sampled({ draft: impact }))
+      .client.previewPolicy(draft)
+      .catch((error: unknown) => error)
+    expect(refusal).toBeInstanceOf(ResponseDecodeError)
+    expect(refusal).toMatchObject(
+      refused('required@/libraries/0/comparisons/0/fields/0/draft/refusal'),
+    )
   })
 
   it('accepts an activation of the requested policy', async () => {
