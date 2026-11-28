@@ -974,8 +974,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             else:
                 state = "completed_with_failures" if stale else "completed"
                 # A scan request still set here is past the run's three
-                # rediscoveries, so absences it staged were never confirmed
-                # by another discovery and retire nothing (ADR-0031).
+                # rediscoveries, and its confirmation discovery will not run,
+                # so the run's staged absences retire nothing; the next run
+                # confirms them again (ADR-0031).
                 if stale or rescan_requested:
                     self._connection.execute(
                         "DELETE FROM review_preparation_absences WHERE scan_id=?",
