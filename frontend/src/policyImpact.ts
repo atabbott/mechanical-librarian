@@ -4,7 +4,7 @@
 // checks made, by the HTTP client (#1692).
 import type { PolicyPreviewView } from './api/http'
 import type { GroupedRow } from './components/RowGroups'
-import { automaticRefusalReasons, coverNoteLabel, languageName } from './labels'
+import { coverNoteLabel, languageName } from './labels'
 import { readableCategory } from './policyFields'
 
 // A language value reads by its name, `English (en)` (#1286).
@@ -51,6 +51,7 @@ interface PolicyPreviewField {
   readonly field: string
   readonly outcome: string
   readonly reason: string | null
+  readonly refusal: string | null
 }
 
 /** What one policy does to a field: the cell's words, and what happens. */
@@ -71,23 +72,24 @@ const hasMetadataValue = (value: unknown) => value !== null && value !== undefin
 // A reason after "remains …" starts its own sentence (#1760).
 const reasonSentence = (reason: string) => `${reason.charAt(0).toUpperCase()}${reason.slice(1)}.`
 const humanReason = (reason: string | null) => {
-  if (reason === 'ambiguous_evidence') return 'the sources do not agree on one value'
-  if (reason === 'policy_off') return 'tag handling is off'
   if (reason === 'explicit_unsupported')
     return 'Not supported leaves the explicit-content flag unchanged'
-  if (reason === 'source_value_absent') return 'no source supplied an ISBN'
-  if (reason === 'source_unavailable') return 'the sources could not be read'
-  if (reason === 'source_value_malformed_or_incomplete')
-    return 'the sources give an unreadable or incomplete ISBN'
-  if (reason === 'source_values_conflict') return 'the sources give different ISBNs'
-  if (reason === 'source_value_insufficient_association')
-    return 'the sources do not tie this ISBN closely enough to this recording'
   if (reason === 'verified_manifestation_isbn') return 'it is verified for this edition'
-  if (reason === 'target_work_contradicted')
-    return 'the sources suggest this value belongs to a different work'
   if (reason === 'target_preserved' || reason === 'unchanged') return 'the current value is kept'
   return 'no supported value found'
 }
+// After "No change" these reasons read as the server's sentence for them
+// (#1819); every other reason keeps this projection's words.
+const refusedInServerWords = new Set([
+  'ambiguous_evidence',
+  'policy_off',
+  'source_value_absent',
+  'source_unavailable',
+  'source_value_malformed_or_incomplete',
+  'source_values_conflict',
+  'source_value_insufficient_association',
+  'target_work_contradicted',
+])
 
 // The group and the cell already say nothing changes; the note says why.
 const ignored = 'Set to Ignore.'
@@ -98,7 +100,9 @@ const coverUnpreviewed: Readonly<Record<string, string>> = {
 }
 
 // The server keeps its closed outcome and reason codes for audit detail. This
-// projection deliberately turns them into owner-facing impact language.
+// projection deliberately turns them into owner-facing impact language. Why a
+// value is not chosen for you is the server's sentence, read from the table the
+// review case reads (#1819); the fallback below is this preview's own wording.
 // Under Ask me nothing is written; the value is what the review would propose.
 export const policyCell = (
   field: PolicyPreviewField,
@@ -125,8 +129,7 @@ export const policyCell = (
             : undefined,
     }
   const refusal =
-    automaticRefusalReasons[field.reason ?? ''] ??
-    'No value would be chosen for you, and no more specific reason is known.'
+    field.refusal ?? 'No value would be chosen for you, and no more specific reason is known.'
   const language = field.field === 'language_rendering'
   // The sentence that says the field is left to the owner sits under the value
   // it leaves, and stands alone only where no value is proposed, as a
@@ -173,7 +176,9 @@ export const policyCell = (
         ? undefined
         : field.reason === 'policy_ignored'
           ? ignored
-          : reasonSentence(humanReason(field.reason)),
+          : refusedInServerWords.has(field.reason ?? '')
+            ? refusal
+            : reasonSentence(humanReason(field.reason)),
   }
 }
 

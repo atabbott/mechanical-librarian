@@ -3291,9 +3291,15 @@ class _RichCasePreviewResponse(_ClosedModel):
     work_label: str = Field(max_length=512)
 
 
+class _PolicyFieldSideResponse(_RichFieldPreviewResponse):
+    # The review case's sentence for `reason`, so the preview words a refusal
+    # the same way (#1819); null when the reason has none.
+    refusal: str | None
+
+
 class _PolicyFieldComparisonResponse(_ClosedModel):
-    active: _RichFieldPreviewResponse
-    draft: _RichFieldPreviewResponse
+    active: _PolicyFieldSideResponse
+    draft: _PolicyFieldSideResponse
     active_destination: Literal["ask", "automatic", "ignore", "unsupported"]
     draft_destination: Literal["ask", "automatic", "ignore", "unsupported"]
     changed: bool

@@ -12,6 +12,7 @@ const field = (
   field: 'subtitle',
   outcome: 'projected',
   reason: null,
+  refusal: null,
   ...values,
 })
 
@@ -96,24 +97,29 @@ describe('policy impact projections', () => {
           outcome: 'suggested',
           desired_value: ['Ilsa Brandt'],
           reason: 'automatic_unqualified',
+          refusal: sentence,
         }),
         'automatic',
       ),
     ).toEqual({ effect: 'ask', value: 'Ilsa Brandt', note: sentence })
     // With no value proposed, the sentence stands alone.
     expect(
-      policyCell(field({ outcome: 'abstain', reason: 'automatic_unqualified' }), 'automatic'),
+      policyCell(
+        field({ outcome: 'abstain', reason: 'automatic_unqualified', refusal: sentence }),
+        'automatic',
+      ),
     ).toEqual({ effect: 'ask', value: sentence })
   })
 
   it('leaves a conflict to the owner in its own sentence, with no value (#1524)', () => {
+    const sentence = 'The sources disagree about the work or title. Choose the title yourself.'
     const conflict = field({
       field: 'title_layout',
       outcome: 'suggested',
       current_value: 'Example Title',
       reason: 'isbn_title_material_conflict',
+      refusal: sentence,
     })
-    const sentence = 'The sources disagree about the work or title. Choose the title yourself.'
     expect(policyCell(conflict, 'automatic')).toEqual({ effect: 'ask', value: sentence })
     expect(policyCell(conflict, 'ask')).toEqual({ effect: 'ask', value: sentence })
   })
@@ -257,7 +263,12 @@ describe('policy impact projections', () => {
     ).toEqual(none('Set to Ignore.'))
     expect(
       policyCell(
-        field({ field: 'explicit', outcome: 'abstain', reason: 'explicit_unsupported' }),
+        field({
+          field: 'explicit',
+          outcome: 'abstain',
+          reason: 'explicit_unsupported',
+          refusal: 'Explicit content is never marked for you with this setting.',
+        }),
         'unsupported',
       ),
     ).toEqual(none('Explicit content is never marked for you with this setting.'))
@@ -281,13 +292,19 @@ describe('policy impact projections', () => {
           field: 'title_layout',
           outcome: 'abstain',
           reason: 'ambiguous_evidence',
+          refusal: 'The sources do not agree on one value.',
         }),
         'automatic',
       ),
     ).toEqual({ effect: 'ask', value: 'The sources do not agree on one value.' })
     expect(
       policyCell(
-        field({ field: 'genres', outcome: 'abstain', reason: 'target_work_contradicted' }),
+        field({
+          field: 'genres',
+          outcome: 'abstain',
+          reason: 'target_work_contradicted',
+          refusal: 'The sources suggest this value belongs to a different work.',
+        }),
         'automatic',
       ),
     ).toEqual(none('The sources suggest this value belongs to a different work.'))
@@ -309,6 +326,7 @@ describe('policy impact projections', () => {
           field: 'explicit',
           outcome: 'abstain',
           reason: 'explicit_unsupported',
+          refusal: 'Explicit content is never marked for you with this setting.',
         }),
         'unsupported',
       ),
@@ -434,7 +452,10 @@ it.each([
   ],
 ])('keeps the specific ISBN refusal visible: %s', (reason, explanation) => {
   expect(
-    policyCell(field({ field: 'isbn_form', outcome: 'abstain', reason }), 'automatic'),
+    policyCell(
+      field({ field: 'isbn_form', outcome: 'abstain', reason, refusal: explanation }),
+      'automatic',
+    ),
   ).toEqual({ effect: 'none', value: 'No change', note: explanation })
 })
 
@@ -447,14 +468,14 @@ describe('ebook synopsis refusals', () => {
     ],
     [
       'target_work_applicability_unproved',
-      'do not show that this value describes this work',
+      'The sources do not show that this value describes this work.',
       'none',
     ],
     // Sources that disagree leave the field to the owner: the sentence alone.
-    ['ambiguous_evidence', 'do not agree on one value', 'ask'],
+    ['ambiguous_evidence', 'The sources do not agree on one value.', 'ask'],
   ])('explains %s without claiming no retained source', (reason, text, effect) => {
     const cell = policyCell(
-      field({ field: 'description_fill', outcome: 'abstain', reason }),
+      field({ field: 'description_fill', outcome: 'abstain', reason, refusal: text }),
       'automatic',
     )
     const said = cell.note ?? cell.value
@@ -473,6 +494,79 @@ it.each([
   ],
 ])('preserves specific empty-value refusal before equality: %s', (reason, detail) => {
   expect(
-    policyCell(field({ field: 'isbn_form', outcome: 'abstain', reason }), 'automatic'),
+    policyCell(
+      field({ field: 'isbn_form', outcome: 'abstain', reason, refusal: detail }),
+      'automatic',
+    ),
   ).toEqual({ effect: 'none', value: 'No change', note: detail })
+})
+
+// The refusal sentence is the server's (#1819): a reworded one passes through
+// unchanged wherever the cell says why, and a missing one reads as this
+// preview's own fallback.
+describe("the server's refusal sentence", () => {
+  const reworded = 'A reworded refusal from the server.'
+  const fallback = 'No value would be chosen for you, and no more specific reason is known.'
+  it.each([
+    [
+      'a value left to you under the sentence',
+      { outcome: 'suggested', desired_value: ['Ilsa Brandt'], reason: 'automatic_unqualified' },
+      (said: string) => ({ effect: 'ask', value: 'Ilsa Brandt', note: said }),
+    ],
+    [
+      'a not-offered field with no value',
+      { outcome: 'abstain', reason: 'automatic_unqualified' },
+      (said: string) => ({ effect: 'ask', value: said }),
+    ],
+    [
+      'a conflict with no value',
+      { outcome: 'suggested', current_value: 'Old', reason: 'isbn_title_material_conflict' },
+      (said: string) => ({ effect: 'ask', value: said }),
+    ],
+    [
+      'disagreeing sources',
+      { outcome: 'abstain', reason: 'ambiguous_evidence' },
+      (said: string) => ({ effect: 'ask', value: said }),
+    ],
+    [
+      'an abstention',
+      { outcome: 'abstain', reason: 'no_candidate' },
+      (said: string) => ({ effect: 'none', value: 'No change', note: said }),
+    ],
+    [
+      'an unchanged field the server explains',
+      { outcome: 'no_op', reason: 'policy_off' },
+      (said: string) => ({ effect: 'none', value: 'No change', note: said }),
+    ],
+  ] as const)('reads it for %s', (_, values, expected) => {
+    expect(policyCell(field({ ...values, refusal: reworded }), 'automatic')).toEqual(
+      expected(reworded),
+    )
+    expect(policyCell(field({ ...values, refusal: null }), 'automatic')).toEqual(expected(fallback))
+  })
+
+  it.each([
+    'ambiguous_evidence',
+    'policy_off',
+    'source_value_absent',
+    'source_unavailable',
+    'source_value_malformed_or_incomplete',
+    'source_values_conflict',
+    'source_value_insufficient_association',
+    'target_work_contradicted',
+  ])('reads it after "No change" for %s', (reason) => {
+    expect(policyCell(field({ outcome: 'no_op', reason, refusal: reworded }), 'automatic')).toEqual(
+      { effect: 'none', value: 'No change', note: reworded },
+    )
+  })
+
+  it.each([
+    ['explicit_unsupported', 'Not supported leaves the explicit-content flag unchanged.'],
+    ['no_candidate', 'No supported value found.'],
+    ['target_preserved', undefined],
+  ])('keeps the preview\'s words after "No change" for %s', (reason, note) => {
+    expect(policyCell(field({ outcome: 'no_op', reason, refusal: reworded }), 'automatic')).toEqual(
+      { effect: 'none', value: 'No change', note },
+    )
+  })
 })

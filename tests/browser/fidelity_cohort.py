@@ -6,6 +6,7 @@ import functools
 import struct
 import time
 import zlib
+from collections.abc import Mapping
 from copy import deepcopy
 from typing import cast
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
@@ -35,6 +36,7 @@ from mechanical_librarian.application.review_web import (
     REVIEW_LIBRARY_SCHEMA,
 )
 from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
 from mechanical_librarian.domain.human_decision import HUMAN_DECISION_EVENT_SCHEMA
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.owner_settings import (
@@ -2486,6 +2488,12 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
     return with_formatted_copies(_rich_payload(target, review_case_id=review_case_id))
 
 
+def _refusal(side: Mapping[str, object]) -> str | None:
+    """The preview's sentence for a side's reason, as the server sends it."""
+    reason = side["reason"]
+    return None if reason is None else AUTOMATIC_REFUSAL_TEXT.get(str(reason))
+
+
 def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
     parsed = urlsplit(target)
     path = parsed.path
@@ -2843,12 +2851,15 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                 "media_kind": "ebook",
                 "fields": [
                     {
+                        # A comparison side carries the review case's
+                        # sentence for its reason; a case field does not (#1819).
                         "active": {
                             **field,
                             "desired_value": field["current_value"],
                             "qualified_value": field["current_value"],
+                            "refusal": _refusal(field),
                         },
-                        "draft": field,
+                        "draft": {**field, "refusal": _refusal(field)},
                         "active_destination": "ask",
                         "draft_destination": "automatic",
                         "changed": field["current_value"] != field["desired_value"],
@@ -2863,8 +2874,8 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                     # Publisher and cover are previewed from the outcome
                     # compile and the stored cover comparison (#1524).
                     {
-                        "active": {**after, **before},
-                        "draft": after,
+                        "active": {**after, **before, "refusal": None},
+                        "draft": {**after, "refusal": None},
                         "active_destination": "ask",
                         "draft_destination": "automatic",
                         "changed": True,

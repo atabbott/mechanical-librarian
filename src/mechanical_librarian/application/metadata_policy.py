@@ -18,6 +18,7 @@ from mechanical_librarian.domain.automatic_decision import (
     F19A_QUALIFIED_POLICY_OPTIONS,
     AutomaticSafetyState,
 )
+from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
 from mechanical_librarian.domain.cover_qualification_policy import (
     COVER_ELECTION_QUALIFICATION_MANIFEST_SHA256,
     cover_aware_qualified_policy_options,
@@ -278,13 +279,26 @@ class PolicyFieldComparison:
 
     def to_data(self) -> dict[str, object]:
         return {
-            "active": self.active.to_data(),
-            "draft": self.draft.to_data(),
+            "active": _side_data(self.active),
+            "draft": _side_data(self.draft),
             "active_destination": self.active_destination,
             "draft_destination": self.draft_destination,
             "changed": self.changed,
             "destination": self.destination,
         }
+
+
+def _side_data(side: RichFieldPreview) -> dict[str, object]:
+    """One side of a comparison, with the review case's sentence for its reason.
+
+    The preview reads the same table as the review case, so a refusal is worded
+    once (#1819); a reason with no sentence there leaves the wording to the
+    browser.
+    """
+    reason = side.reason
+    return side.to_data() | {
+        "refusal": None if reason is None else AUTOMATIC_REFUSAL_TEXT.get(reason)
+    }
 
 
 @dataclass(frozen=True, slots=True)
