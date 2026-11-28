@@ -3702,3 +3702,199 @@ def test_history_shows_unreadable_advice_with_no_copy(tmp_path: Path) -> None:
     )
     assert (item["formatted"], item["visible_text"]) == (None, None)
     repository.close()
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["matching_check", "fresh_request", "ordinary"],
+    ids=("matching_check", "fresh_request", "ordinary"),
+)
+def test_description_advice_chosen_with_a_book_matching_check_reaches_the_work(
+    tmp_path: Path, variant: str
+) -> None:
+    """Advice chosen with a Book matching change is carried to the next scan.
+
+    A matching check only reuses earlier advice and makes no model request,
+    so it leaves the request waiting; the library's next scan serves it, and
+    the library stays unfinished until then (#2062). With ``fresh_request``
+    the preferences changed, so no earlier advice answers the request and
+    the carried scan makes the model request.
+    """
+    from dataclasses import replace
+    from functools import partial
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from mechanical_librarian.adapters.persistence.description_advice import (
+        request_description_preparation,
+    )
+    from mechanical_librarian.adapters.persistence.review_preparation import (
+        request_matching_check,
+    )
+    from mechanical_librarian.application import description_advice
+    from mechanical_librarian.application.review_pipeline_stages import (
+        ReviewPipelineStages,
+    )
+    from mechanical_librarian.bootstrap import composition
+    from mechanical_librarian.domain.proposal_set import ProposalSet
+    from tests.support.description_advice import _contained_profile
+    from tests.unit.test_shadow_outcome_persistence import (
+        _pipeline_configuration,
+        _run_qualified_cover_pipeline,
+    )
+
+    profile = _contained_profile(tmp_path)
+    scan_sql = (
+        "SELECT state,refresh_count FROM review_preparation_scans "
+        "WHERE connection_name='primary' AND library_name='ebooks' "
+        "ORDER BY requested_at DESC,scan_id DESC LIMIT 1"
+    )
+
+    def pipeline_probe(repository, report, deterministic, access, calls):
+        configuration = _pipeline_configuration()
+        assert configuration.review is not None
+        configuration = replace(
+            configuration,
+            review=replace(
+                configuration.review,
+                description_automatic_application=True,
+                cover_reviewer_profile_file=str(profile),
+            ),
+        )
+        recovery = composition.SQLiteProviderRecoveryStore.open(
+            tmp_path / "provider-recovery.sqlite"
+        )
+        supervisor = composition.create_review_pipeline(
+            configuration,
+            tmp_path / "reports.sqlite",
+            tmp_path / "catalogue.sqlite",
+            tmp_path / "artifacts",
+            access,
+            database_authority=repository.authority,
+            provider_recovery=recovery,
+        )
+        proposal = ProposalSet.from_json(
+            repository._connection.execute(
+                "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
+                (deterministic.proposal_set_id,),
+            ).fetchone()[0]
+        )
+        pipeline = _run_qualified_cover_pipeline(
+            repository,
+            tmp_path,
+            report,
+            proposal,
+            supervisor,
+            repository_factory=supervisor._pipeline._repository_factory,
+        )
+        connection = repository._connection
+
+        def settle(message: str) -> None:
+            # A pass that settles a scan claims nothing; one queued again by
+            # that settle is claimed by the next pass.
+            for _ in range(64):
+                if (
+                    not pipeline.run_next(1)
+                    and connection.execute(scan_sql).fetchone()[0] != "queued"
+                ):
+                    return
+            pytest.fail(message)
+
+        try:
+            settle("description pipeline did not settle")
+            assert len(calls) == 1
+            now = 20
+            pipeline._clock = lambda: now
+            supervisor._clock = lambda: now
+            connection.execute("BEGIN IMMEDIATE")
+            # Choosing the adviser, then the Book matching save (#2062).
+            request_description_preparation(connection, now)
+            request_matching_check(connection, "title_and_creator", updated_at=now)
+            connection.execute("COMMIT")
+
+            matching_check = variant != "ordinary"
+            if variant == "fresh_request":
+                stages = supervisor._pipeline._before_projection.__self__
+                described = stages._prepare_description
+                review = described.keywords["review"]
+                stages._prepare_description = partial(
+                    described.func,
+                    *described.args,
+                    **{
+                        **described.keywords,
+                        "review": replace(
+                            review,
+                            description_remove_marketing=(
+                                not review.description_remove_marketing
+                            ),
+                        ),
+                    },
+                )
+            checks = [matching_check]
+            original = ReviewPipelineStages._matching_check
+
+            def one_check(stages, bound, action):
+                return checks.pop() if checks else original(stages, bound, action)
+
+            # The description stages stamp their requests with the wall
+            # clock; here it reads the pipeline's synthetic clock.
+            with (
+                patch.object(ReviewPipelineStages, "_matching_check", one_check),
+                patch.object(
+                    description_advice, "time", SimpleNamespace(time=lambda: now)
+                ),
+            ):
+                settle("description work after the matching check did not settle")
+            assert checks == []
+            assert len(calls) == (2 if variant == "fresh_request" else 1)
+            assert (
+                connection.execute(
+                    "SELECT p.review_case_id FROM description_preparation_pending p "
+                    "JOIN review_preparation_work w ON w.review_case_id=p.review_case_id "
+                    "WHERE w.stage='complete' AND w.state='complete'"
+                ).fetchall()
+                == []
+            )
+            assert (
+                connection.execute(
+                    "SELECT review_case_id FROM description_preparation_pending "
+                    "WHERE review_case_id NOT IN (SELECT review_case_id "
+                    "FROM current_review_case_lineages WHERE review_case_id IS NOT NULL)"
+                ).fetchall()
+                == []
+            )
+            assert connection.execute(
+                "SELECT count(*) FROM description_preparation_pending"
+            ).fetchone() == (0,)
+            store = repository.description_advice_store()
+            settings = store.current_settings()
+            if variant == "fresh_request":
+                # Read under the preferences the pipeline now prepares with.
+                store.bind_settings(
+                    settings.model_copy(
+                        update={"remove_marketing": not settings.remove_marketing}
+                    )
+                )
+            advice = store.read(deterministic.review_case_id)
+            store.bind_settings(settings)
+            assert advice is not None and advice["current"] is True
+            # The fresh request's advice comes from the carried scan's attempt.
+            assert connection.execute(
+                "SELECT count(*) FROM description_advice_attempts "
+                "WHERE state='succeeded'"
+            ).fetchone() == ((2,) if variant == "fresh_request" else (1,))
+            # Only the carried request asks for the extra scan.
+            assert connection.execute(scan_sql).fetchone() == (
+                "completed",
+                2 if matching_check else 1,
+            )
+        finally:
+            supervisor.stop()
+            recovery.close()
+
+    repository, *_ = _prepared(
+        tmp_path,
+        pipeline_probe=pipeline_probe,
+        contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
+    )
+    repository.close()
