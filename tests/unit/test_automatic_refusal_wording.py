@@ -137,7 +137,9 @@ def _preview_refusal(reason: str) -> object:
     return active["refusal"]
 
 
-@pytest.mark.parametrize("code", sorted(AUTOMATIC_REFUSAL_TEXT))
+@pytest.mark.parametrize(
+    "code", sorted(AUTOMATIC_REFUSAL_TEXT), ids=sorted(AUTOMATIC_REFUSAL_TEXT)
+)
 def test_the_preview_and_the_review_case_word_a_refusal_alike(code: str) -> None:
     """Both screens say the table's sentence for a refusal (#1765).
 
