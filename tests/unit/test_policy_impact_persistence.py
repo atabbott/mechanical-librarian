@@ -233,6 +233,10 @@ def test_tags_edit_compares_both_media_on_the_same_captured_inputs(
     assert tags.active.reason == "policy_off"
     assert tags.draft.desired_value == ("Exploration",)
     assert tags.changed
+    # Each side says why in the review case's sentence, or nothing (#1819).
+    sides = json.loads(json.dumps(tags.to_data()))
+    assert sides["active"]["refusal"] == "Tag handling is off."
+    assert sides["draft"]["refusal"] is None
     unchanged = preview_policy(active, libraries, {}, reader)
     assert not any(
         field.changed
