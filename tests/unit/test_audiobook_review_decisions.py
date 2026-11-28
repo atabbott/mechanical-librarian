@@ -2591,14 +2591,23 @@ def test_a_narrator_replacement_disjoint_from_the_files_own_cast_is_asked(
             ("A Writer",),
             ("automatic", "candidate", "canonical:audiobook_authors_add"),
         ),
+        # Two sources that each name the current authors in another order
+        # both state the current order: one preservation, not a choice
+        # between equal values (#2074).
         (
             ("A Writer", "B Writer", "C Writer"),
             ("C Writer", "A Writer", "B Writer"),
             ("B Writer", "A Writer", "C Writer"),
-            ("automatic", "conflict", "canonical:audiobook_authors_replace"),
+            ("automatic", "keep_current", "canonical:audiobook_authors_preserve"),
+        ),
+        (
+            ("B Writer", "A Writer", "C Writer"),
+            ("C Writer", "A Writer", "B Writer"),
+            ("B Writer", "A Writer", "C Writer"),
+            ("automatic", "keep_current", "canonical:audiobook_authors_preserve"),
         ),
     ),
-    ids=("reorder", "author_added", "competing_orders"),
+    ids=("reorder", "author_added", "two_reorders", "in_order_and_reorder"),
 )
 def test_a_recordings_author_reorder_is_a_preservation_not_a_write(
     source, second, target, routing

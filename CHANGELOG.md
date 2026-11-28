@@ -57,6 +57,10 @@ brackets are GitHub issues.
   value: Recommended, Your choice, Automatic's choice or Pinned, and its source
   and recommendation lines, as well as the action the card's name already gave
   (#2069).
+- **Derived regeneration required.** When one source names an audiobook's
+  authors in their stored order and another names the same people in another
+  order, or two sources each reorder them, Authors is kept instead of asking
+  you to choose between two identical values (#2074).
 - A field Automatic decided says "You can change it here." only where the field
   offers a choice or a value of your own, as your own decisions already do
   (#2034).
