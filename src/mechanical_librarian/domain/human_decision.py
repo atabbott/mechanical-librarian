@@ -1544,8 +1544,9 @@ class HumanDecision:
 _FOLLOWED = re.compile(r"(?:human|automatic)_decision_[0-9a-f]{64}")
 _DECISION_ID = matching(re.compile(r"human_decision_[0-9a-f]{64}"))
 _DIGEST_TEXT = matching(_DIGEST)
-# The decision document's fields checked after its request digest and id, so
-# a document the digest cannot encode fails the same way whatever else is wrong.
+# The decision document's fields the longhand checked after its request digest
+# and id. They stay in that order: folding them into `_DOCUMENT` rejects the same
+# documents but changes which error a rejection chains.
 _DOCUMENT_REST: dict[str, FieldCheck] = {
     "review_case_id": matching(re.compile(r"review_case_[0-9a-f]{64}")),
     "proposal_id": matching(re.compile(r"review_proposal_[0-9a-f]{64}")),
