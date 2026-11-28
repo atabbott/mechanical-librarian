@@ -1165,9 +1165,7 @@ def test_a_recordings_author_reorder_preserves_its_target(
     assert outcome is None or result.alternatives[0].value.value == target
 
 
-def test_two_sources_naming_a_recordings_authors_in_different_orders_keep_it() -> (
-    None
-):
+def test_two_sources_naming_a_recordings_authors_in_different_orders_keep_it() -> None:
     """A reordered source is the same people as an in-order one (#2074).
 
     Both state the target's order, so they are one preserving alternative
@@ -1185,9 +1183,9 @@ def test_two_sources_naming_a_recordings_authors_in_different_orders_keep_it() -
     assert report.audio is not None
     result = _result(evaluate_report(report), TargetDestination.AUTHORS)
     assert result.outcome is ProposalOutcome.KEEP
-    assert [
-        (value.assessment, value.value.value) for value in result.alternatives
-    ] == [(ProposalAssessment.PRESERVES_TARGET, ("A Writer", "B Writer"))]
+    assert [(value.assessment, value.value.value) for value in result.alternatives] == [
+        (ProposalAssessment.PRESERVES_TARGET, ("A Writer", "B Writer"))
+    ]
     # Each source credits both authors, and the alternative cites all four.
     assert len(result.alternatives[0].evidence_references) == 4
 
