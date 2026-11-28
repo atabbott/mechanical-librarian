@@ -6,7 +6,8 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Self, TypedDict, cast, overload
+from enum import Enum
+from typing import Any, Self, TypedDict, cast, overload
 
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
@@ -50,6 +51,17 @@ from mechanical_librarian.domain.reviewer_decision_summary import (
     validate_candidate_decision_summary,
     validate_proposal_decision_summary,
 )
+from mechanical_librarian.domain.validation import (
+    FieldCheck,
+    closed_document,
+    exact_type,
+    list_of,
+    literal,
+    matching,
+    non_negative_integer,
+    one_of,
+    text,
+)
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 PACKET_SCHEMA = "shadow-review-packet-v10"
@@ -78,6 +90,100 @@ _PROVIDER_DATE_EVIDENCE = frozenset(
 )
 _PROVIDER_DATE_EVIDENCE_VALUES = frozenset(
     kind.value for kind in _PROVIDER_DATE_EVIDENCE
+)
+_DESTINATIONS = frozenset(value.value for value in TargetDestination)
+
+
+def _bounded_scalar(value: object) -> bool:
+    return (
+        type(value) is str
+        and 1 <= len(value) <= MAX_SCALAR_CHARACTERS
+        and value.strip() == value
+        and not any(ord(character) < 0x20 for character in value)
+    )
+
+
+# Closed document shapes. Each field check runs in the order the longhand it
+# replaced used, so the first failing check, and anything it raises, is kept.
+_none = literal(None)
+_texts = list_of(text)
+_PACKET = closed_document(
+    "bibliographic_relationship_schema_version",
+    "review_case_id",
+    "schema_version",
+    proposals=exact_type(list),
+    citations=exact_type(list),
+    correlations=exact_type(list),
+    bibliographic_combinations=exact_type(list),
+)
+_PROPOSAL = closed_document(
+    "candidates",
+    "current",
+    "decision_summary",
+    "outcome",
+    "reasons",
+    proposal_id=matching(_PROPOSAL_ID),
+    # A frozenset membership test, as the longhand's set: an unhashable
+    # destination still raises TypeError rather than failing quietly.
+    destination=_DESTINATIONS.__contains__,
+)
+_COMBINATION = closed_document(
+    combination_id=matching(_COMBINATION_ID),
+    selections=exact_type(list),
+    source_representations=list_of(matching(_REPRESENTATION_ID)),
+)
+_CITATION = closed_document(citation_id=text, fact=exact_type(dict))
+_CORRELATION = closed_document(
+    correlation_id=text, candidate_ids=_texts, proposal_ids=_texts
+)
+_CITATION_SOURCE: dict[str, FieldCheck] = {
+    "provider": matching(_PROVIDER_NAME),
+    "candidate": text,
+    "work_identity": text,
+}
+_CLAIM_CITATION = closed_document("access", "fact", "linkage", **_CITATION_SOURCE)
+_EVIDENCE_CITATION = closed_document(
+    "access", "evidence", "linkage", **_CITATION_SOURCE
+)
+_LINKAGE = closed_document(
+    identifier_facts=lambda value: (
+        type(value) is list and len(value) <= MAX_LINKAGE_IDENTIFIER_FACTS
+    ),
+    identifier_references=list_of(matching(_PROVIDER_REFERENCE)),
+    format_facts=lambda value: (
+        type(value) is list and len(value) <= MAX_LINKAGE_FORMAT_FACTS
+    ),
+)
+_IDENTIFIER_FACT = closed_document(
+    kind=one_of("asin", "isbn"),
+    applicability=one_of("ebook", "print", "unknown", "ambiguous", "not_applicable"),
+    scope=literal("edition"),
+    raw_order=non_negative_integer,
+    reference=matching(_PROVIDER_REFERENCE),
+    value=_bounded_scalar,
+)
+# A ProviderEvidence document, as a provider format fact projects it.
+_FORMAT_FACT_FIELDS: dict[str, FieldCheck] = {
+    "chapters": _none,
+    "kind": literal("physical_format"),
+    "role": _none,
+    "scope": one_of("work", "edition"),
+    "source_ordinal": non_negative_integer,
+    # Equality, as the longhand used: an empty list subclass still passes.
+    "links": lambda value: value == [],
+    "date_confidence": _none,
+    "date_event": _none,
+    "date_normalized": _none,
+    "date_precision": _none,
+    "taxonomy_type": _none,
+    "value": _bounded_scalar,
+}
+_FORMAT_FACT = closed_document(**_FORMAT_FACT_FIELDS)
+# The shadow reviewer reads ebook proposals. An audiobook's chapter structure
+# is not citable evidence for one, and a packet that carries it is not a
+# packet this reviewer produced.
+_PROVIDER_EVIDENCE = closed_document(
+    *(_FORMAT_FACT_FIELDS.keys() - {"chapters"}), chapters=_none
 )
 
 
@@ -118,27 +224,20 @@ def _validate_bibliographic_combinations(
 ) -> None:
     by_destination = {proposal["destination"]: proposal for proposal in proposals}
     expected_destinations = ["title", "subtitle", "series"]
+    selection_shape = closed_document(
+        "alternative_id",
+        "kind",
+        "target_field_fingerprint",
+        destination=by_destination.__contains__,
+    )
     combination_ids: list[str] = []
     member_keys: set[str] = set()
-    for combination in combinations:
+    # Each combination is unvalidated until its shape check below passes.
+    for combination in cast("tuple[dict[str, Any], ...]", combinations):
         if (
-            type(combination) is not dict
-            or set(combination)
-            != {
-                "combination_id",
-                "selections",
-                "source_representations",
-            }
-            or type(combination["combination_id"]) is not str
-            or _COMBINATION_ID.fullmatch(combination["combination_id"]) is None
-            or type(combination["selections"]) is not list
-            or type(combination["source_representations"]) is not list
-            or any(
-                type(value) is not str or _REPRESENTATION_ID.fullmatch(value) is None
-                for value in combination["source_representations"]
-            )
-            # The short-circuiting any(...) guard above proved the list holds
-            # only str, so this comparison orders strings against strings.
+            not _COMBINATION(combination)
+            # The shape check above proved the list holds only str, so this
+            # comparison orders strings against strings.
             or combination["source_representations"]
             != sorted(set(combination["source_representations"]))
             or not combination["source_representations"]
@@ -151,17 +250,7 @@ def _validate_bibliographic_combinations(
         ] != expected_destinations:
             raise ShadowReviewValueError("shadow-review packet is invalid")
         for selection in selections:
-            if (
-                type(selection) is not dict
-                or set(selection)
-                != {
-                    "alternative_id",
-                    "destination",
-                    "kind",
-                    "target_field_fingerprint",
-                }
-                or selection["destination"] not in by_destination
-            ):
+            if not selection_shape(selection):
                 raise ShadowReviewValueError("shadow-review packet is invalid")
             proposal = by_destination[selection["destination"]]
             candidate_ids = {
@@ -238,24 +327,10 @@ class ShadowReviewPacket:
         provider_date_references: set[str] = set()
         candidate_compatibility: dict[str, list[str]] = {}
         for proposal in self.proposals:
-            if type(proposal) is not dict or set(proposal) != {
-                "candidates",
-                "current",
-                "decision_summary",
-                "destination",
-                "outcome",
-                "proposal_id",
-                "reasons",
-            }:
+            if not _PROPOSAL(proposal):
                 raise ShadowReviewValueError("shadow-review packet is invalid")
-            proposal_id = proposal.get("proposal_id")
-            destination = proposal.get("destination")
-            if (
-                type(proposal_id) is not str
-                or _PROPOSAL_ID.fullmatch(proposal_id) is None
-                or destination not in {value.value for value in TargetDestination}
-            ):
-                raise ShadowReviewValueError("shadow-review packet is invalid")
+            proposal_id = cast("str", proposal["proposal_id"])
+            destination = proposal["destination"]
             try:
                 validate_proposal_decision_summary(proposal["decision_summary"])
             except DecisionSummaryValueError as error:
@@ -307,11 +382,7 @@ class ShadowReviewPacket:
                         }
                         and not _candidate_date_matches_precision(candidate)
                     )
-                    or type(candidate["evidence_references"]) is not list
-                    or any(
-                        type(reference) is not str
-                        for reference in candidate["evidence_references"]
-                    )
+                    or not _texts(candidate["evidence_references"])
                 ):
                     raise ShadowReviewValueError("shadow-review packet is invalid")
                 candidate_ids.append(candidate.get("candidate_id"))
@@ -380,14 +451,9 @@ class ShadowReviewPacket:
             ):
                 raise ShadowReviewValueError("shadow-review packet is invalid")
         for citation in self.citations:
-            if (
-                type(citation) is not dict
-                or set(citation) != {"citation_id", "fact"}
-                or type(citation.get("citation_id")) is not str
-                or type(citation.get("fact")) is not dict
-            ):
+            if not _CITATION(citation):
                 raise ShadowReviewValueError("shadow-review packet is invalid")
-            # The guard above already rejected any citation whose
+            # The shape check above already rejected any citation whose
             # "citation_id" is not a str or whose "fact" is not a dict.
             citation_id = cast("str", citation["citation_id"])
             fact = cast("dict[str, object]", citation["fact"])
@@ -415,19 +481,11 @@ class ShadowReviewPacket:
                 "shadow-review decision-summary evidence binding is invalid"
             )
         correlation_ids: list[str] = []
-        for correlation in self.correlations:
+        for correlation in cast("tuple[dict[str, Any], ...]", self.correlations):
             if (
-                type(correlation) is not dict
-                or set(correlation)
-                != {"candidate_ids", "correlation_id", "proposal_ids"}
-                or type(correlation["correlation_id"]) is not str
-                or type(correlation["candidate_ids"]) is not list
-                or type(correlation["proposal_ids"]) is not list
-                or any(type(value) is not str for value in correlation["candidate_ids"])
-                or any(type(value) is not str for value in correlation["proposal_ids"])
-                # The short-circuiting any(...) guards above proved both
-                # identity lists hold only str, so these comparisons order
-                # strings against strings.
+                not _CORRELATION(correlation)
+                # The shape check above proved both identity lists hold only
+                # str, so these comparisons order strings against strings.
                 or correlation["candidate_ids"]
                 != sorted(set(correlation["candidate_ids"]))
                 or correlation["proposal_ids"]
@@ -660,31 +718,16 @@ class ShadowReviewPacket:
         source_validated: bool,
     ) -> Self:
         raw = _canonical_object(serialized, MAX_PACKET_BYTES)
-        if set(raw) != {
-            "bibliographic_combinations",
-            "bibliographic_relationship_schema_version",
-            "citations",
-            "correlations",
-            "proposals",
-            "review_case_id",
-            "schema_version",
-        }:
-            raise ShadowReviewValueError("shadow-review packet is invalid")
-        if (
-            type(raw["proposals"]) is not list
-            or type(raw["citations"]) is not list
-            or type(raw["correlations"]) is not list
-            or type(raw["bibliographic_combinations"]) is not list
-        ):
+        if not _PACKET(raw):
             raise ShadowReviewValueError("shadow-review packet is invalid")
         try:
             value = cls(
-                raw["review_case_id"],  # type: ignore[arg-type]
+                raw["review_case_id"],
                 tuple(raw["proposals"]),
                 tuple(raw["citations"]),
                 tuple(raw["correlations"]),
-                raw["schema_version"],  # type: ignore[arg-type]
-                raw["bibliographic_relationship_schema_version"],  # type: ignore[arg-type]
+                raw["schema_version"],
+                raw["bibliographic_relationship_schema_version"],
                 tuple(raw["bibliographic_combinations"]),
             )
         except (TypeError, ValueError) as error:
@@ -954,35 +997,11 @@ def _validate_provider_citation(
     *,
     require_date: bool,
 ) -> None:
-    claim_keys = {
-        "access",
-        "candidate",
-        "fact",
-        "linkage",
-        "provider",
-        "work_identity",
-    }
-    evidence_keys = {
-        "access",
-        "candidate",
-        "evidence",
-        "linkage",
-        "provider",
-        "work_identity",
-    }
-    value_keys = set(value)
-    if value_keys != claim_keys and value_keys != evidence_keys:
+    if not (_CLAIM_CITATION(value) or _EVIDENCE_CITATION(value)):
         raise ShadowReviewValueError("shadow-review provider citation is invalid")
-    provider = value["provider"]
-    candidate = value["candidate"]
-    work_identity = value["work_identity"]
-    if (
-        type(provider) is not str
-        or _PROVIDER_NAME.fullmatch(provider) is None
-        or type(candidate) is not str
-        or type(work_identity) is not str
-    ):
-        raise ShadowReviewValueError("shadow-review provider citation is invalid")
+    provider = cast("str", value["provider"])
+    candidate = cast("str", value["candidate"])
+    work_identity = cast("str", value["work_identity"])
     try:
         validate_projection_text(candidate, "provider candidate identity", 128)
         validate_projection_text(work_identity, "provider work identity", 128)
@@ -1020,22 +1039,10 @@ def _validate_provider_citation(
                 applicability=fact["applicability"],
                 role=fact["role"],
                 raw_order=fact["raw_order"],
-                date_event=(
-                    None
-                    if fact["date_event"] is None
-                    else DateEvent(fact["date_event"])
-                ),
-                date_precision=(
-                    None
-                    if fact["date_precision"] is None
-                    else DatePrecision(fact["date_precision"])
-                ),
+                date_event=_maybe(DateEvent, fact["date_event"]),
+                date_precision=_maybe(DatePrecision, fact["date_precision"]),
                 date_lexical=fact["date_lexical"],
-                date_confidence=(
-                    None
-                    if fact["date_confidence"] is None
-                    else DateLinkConfidence(fact["date_confidence"])
-                ),
+                date_confidence=_maybe(DateLinkConfidence, fact["date_confidence"]),
                 links=_comparison_links(fact["links"]),
             )
         except (ReportValueError, TypeError, ValueError) as error:
@@ -1050,52 +1057,19 @@ def _validate_provider_citation(
         ):
             raise ShadowReviewValueError("shadow-review provider citation is invalid")
         return
-    evidence_data = value["evidence"]
-    if (
-        type(evidence_data) is not dict
-        or set(evidence_data)
-        != {
-            "chapters",
-            "date_confidence",
-            "date_event",
-            "date_normalized",
-            "date_precision",
-            "kind",
-            "links",
-            "role",
-            "scope",
-            "source_ordinal",
-            "taxonomy_type",
-            "value",
-        }
-        # The shadow reviewer reads ebook proposals. An audiobook's chapter
-        # structure is not citable evidence for one, and a packet that carries
-        # it is not a packet this reviewer produced.
-        or evidence_data["chapters"] is not None
-    ):
+    if not _PROVIDER_EVIDENCE(value["evidence"]):
         raise ShadowReviewValueError("shadow-review provider citation is invalid")
+    evidence_data = cast("dict[str, Any]", value["evidence"])
     try:
         evidence = ProviderEvidence(
             ProviderEvidenceKind(evidence_data["kind"]),
             evidence_data["value"],
             ClaimScope(evidence_data["scope"]),
             evidence_data["role"],
-            (
-                None
-                if evidence_data["date_event"] is None
-                else DateEvent(evidence_data["date_event"])
-            ),
-            (
-                None
-                if evidence_data["date_precision"] is None
-                else DatePrecision(evidence_data["date_precision"])
-            ),
+            _maybe(DateEvent, evidence_data["date_event"]),
+            _maybe(DatePrecision, evidence_data["date_precision"]),
             evidence_data["date_normalized"],
-            (
-                None
-                if evidence_data["date_confidence"] is None
-                else DateLinkConfidence(evidence_data["date_confidence"])
-            ),
+            _maybe(DateLinkConfidence, evidence_data["date_confidence"]),
             evidence_data["source_ordinal"],
             _comparison_links(evidence_data["links"]),
             evidence_data["taxonomy_type"],
@@ -1153,16 +1127,8 @@ def _comparison_links(value: object) -> tuple[ComparisonLink, ...]:
                     item["local_reference"],
                     Comparison(item["outcome"]),
                     ComparisonMethod(item["method"]),
-                    (
-                        None
-                        if item["publication_date_relation"] is None
-                        else PublicationDateRelation(item["publication_date_relation"])
-                    ),
-                    (
-                        None
-                        if item["shared_date_precision"] is None
-                        else DatePrecision(item["shared_date_precision"])
-                    ),
+                    _maybe(PublicationDateRelation, item["publication_date_relation"]),
+                    _maybe(DatePrecision, item["shared_date_precision"]),
                 )
             )
         except (ReportValueError, TypeError, ValueError) as error:
@@ -1195,56 +1161,17 @@ def _validate_provider_linkage(
     provider: str,
     candidate: str,
 ) -> None:
-    if type(value) is not dict or set(value) != {
-        "format_facts",
-        "identifier_facts",
-        "identifier_references",
-    }:
+    if not _LINKAGE(value):
         raise ShadowReviewValueError("shadow-review provider linkage is invalid")
-    identifiers = value["identifier_facts"]
-    references = value["identifier_references"]
-    formats = value["format_facts"]
-    if (
-        type(identifiers) is not list
-        or len(identifiers) > MAX_LINKAGE_IDENTIFIER_FACTS
-        or type(references) is not list
-        or any(
-            type(reference) is not str
-            or _PROVIDER_REFERENCE.fullmatch(reference) is None
-            for reference in references
-        )
-        or type(formats) is not list
-        or len(formats) > MAX_LINKAGE_FORMAT_FACTS
-        or formats != sorted(formats, key=canonical_json)
-    ):
+    linkage = cast("dict[str, list[Any]]", value)
+    identifiers = linkage["identifier_facts"]
+    references = linkage["identifier_references"]
+    formats = linkage["format_facts"]
+    if formats != sorted(formats, key=canonical_json):
         raise ShadowReviewValueError("shadow-review provider linkage is invalid")
     expected_references: list[str] = []
     for fact in identifiers:
-        if (
-            type(fact) is not dict
-            or set(fact)
-            != {
-                "applicability",
-                "kind",
-                "raw_order",
-                "reference",
-                "scope",
-                "value",
-            }
-            or type(fact["kind"]) is not str
-            or fact["kind"] not in {"asin", "isbn"}
-            or type(fact["applicability"]) is not str
-            or fact["applicability"]
-            not in {"ebook", "print", "unknown", "ambiguous", "not_applicable"}
-            or type(fact["scope"]) is not str
-            or fact["scope"] != "edition"
-            or type(fact["raw_order"]) is not int
-            or fact["raw_order"] < 0
-            or type(fact["reference"]) is not str
-            or _PROVIDER_REFERENCE.fullmatch(fact["reference"]) is None
-            or type(fact["value"]) is not str
-            or not _bounded_scalar(fact["value"])
-        ):
+        if not _IDENTIFIER_FACT(fact):
             raise ShadowReviewValueError("shadow-review provider linkage is invalid")
         try:
             kind = ClaimKind(fact["kind"])
@@ -1274,45 +1201,7 @@ def _validate_provider_linkage(
     ):
         raise ShadowReviewValueError("shadow-review provider linkage is invalid")
     for fact in formats:
-        if (
-            type(fact) is not dict
-            or set(fact)
-            != {
-                "chapters",
-                "date_confidence",
-                "date_event",
-                "date_normalized",
-                "date_precision",
-                "kind",
-                "links",
-                "role",
-                "scope",
-                "source_ordinal",
-                "taxonomy_type",
-                "value",
-            }
-            or fact["chapters"] is not None
-            or type(fact["kind"]) is not str
-            or fact["kind"] != "physical_format"
-            or fact["role"] is not None
-            or type(fact["scope"]) is not str
-            or fact["scope"] not in {"work", "edition"}
-            or type(fact["source_ordinal"]) is not int
-            or fact["source_ordinal"] < 0
-            or fact["links"] != []
-            or any(
-                fact[key] is not None
-                for key in (
-                    "date_confidence",
-                    "date_event",
-                    "date_normalized",
-                    "date_precision",
-                    "taxonomy_type",
-                )
-            )
-            or type(fact["value"]) is not str
-            or not _bounded_scalar(fact["value"])
-        ):
+        if not _FORMAT_FACT(fact):
             raise ShadowReviewValueError("shadow-review provider linkage is invalid")
         try:
             projected = ProviderEvidence(
@@ -1329,13 +1218,8 @@ def _validate_provider_linkage(
             raise ShadowReviewValueError("shadow-review provider linkage is invalid")
 
 
-def _bounded_scalar(value: object) -> bool:
-    return (
-        type(value) is str
-        and 1 <= len(value) <= MAX_SCALAR_CHARACTERS
-        and value.strip() == value
-        and not any(ord(character) < 0x20 for character in value)
-    )
+def _maybe[E: Enum](kind: type[E], value: object) -> E | None:
+    return None if value is None else kind(value)
 
 
 @overload
@@ -1354,7 +1238,7 @@ def _copy_json(value: object) -> object:
     return value
 
 
-def _canonical_object(serialized: str, maximum: int) -> dict[str, object]:
+def _canonical_object(serialized: str, maximum: int) -> dict[str, Any]:
     try:
         if (
             type(serialized) is not str
