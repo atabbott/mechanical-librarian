@@ -392,9 +392,16 @@ class ChargeTransport(httpx.BaseTransport):
     and handed back unchanged to the product's adapter.
     """
 
-    def __init__(self, delegate: httpx.BaseTransport, *, paid: bool) -> None:
+    def __init__(
+        self,
+        delegate: httpx.BaseTransport,
+        *,
+        paid: bool,
+        deadline_seconds: float = _CHAT_DEADLINE_SECONDS,
+    ) -> None:
         self._delegate = delegate
         self._paid = paid
+        self._deadline_seconds = deadline_seconds
         self.posted = False
         self.charge: Decimal | None = None
 
@@ -408,7 +415,7 @@ class ChargeTransport(httpx.BaseTransport):
         if not self._paid or self.posted:
             raise httpx.UnsupportedProtocol("paid request not authorised")
         self.posted = True
-        deadline = time.monotonic() + _CHAT_DEADLINE_SECONDS
+        deadline = time.monotonic() + self._deadline_seconds
         response = self._delegate.handle_request(request)
         body = bytearray()
         try:
