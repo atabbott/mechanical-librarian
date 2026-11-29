@@ -3,8 +3,8 @@
 A workbench instrument, deliberately not part of the installed product.
 Nothing here reads a file or the network: ``scripts/model_qualifier.py``
 hands each scorer the owner's frozen answers and the replies the product's
-own admission accepted, and writes what comes back. Every score here is a
-count; the pass rule is literal (ties pass) and the paired bootstrap
+own admission accepted, and records what comes back. Every score is
+built from counts; the pass rule is literal (ties pass) and the paired bootstrap
 interval is information only. Any margin would be a pass mark, and pass
 marks are the owner's.
 """

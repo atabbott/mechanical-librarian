@@ -3,9 +3,10 @@
 `scripts/model_qualifier.py` qualifies a candidate model for the four AI
 tasks (cover review, description advice, taste profiles and suggestions) on a
 frozen case pack: your answers to a fixed set of cases, kept on your Mac. It
-is a workbench tool, not part of the installed product. This page covers
-building, labelling and sealing the pack. Nothing here sends anything to a
-model or needs a key.
+is a workbench tool, not part of the installed product. Building, labelling
+and sealing the pack send nothing to a model and need no key. A run sends the
+pack's cases to the candidate and to today's recommended model for each task,
+scores both against your answers, and says whether the candidate passes.
 
 The pack is one private folder (owner-only: folders 700, files 600). It holds
 covers from your library, provider descriptions and your answers, so it never
@@ -128,5 +129,124 @@ Sealing checks every case again with the app's own checks, refuses a pack
 with cases still unanswered, and writes `PACK/pack.json`: the digest of every
 file. It prints the case counts and the pack digest. If you change answers or
 add a part afterwards, import them and seal again. The digest changes, and
-runs made before will not match it. The
-labelling pages are never sealed.
+runs made before will not match it. The labelling pages are never sealed.
+
+## 4. Preflight
+
+Save your OpenRouter key on its own in a file only you can read, for example
+`~/.openrouter-key`, then run `chmod 600 ~/.openrouter-key`. The key is never
+printed or written anywhere else.
+
+```
+uv run python scripts/model_qualifier.py preflight --pack PACK \
+    --candidate openrouter:vendor/model-name \
+    --tasks cover,description,taste-profile,suggestions \
+    --openrouter-key-file ~/.openrouter-key
+```
+
+- `--candidate`: the engine and the exact model id. OpenRouter is the only
+  engine for now.
+- `--tasks`: any of the four, separated by commas.
+- `--spend-cap-usd`: the most the run may spend, $10 unless you say, at most
+  $100.
+- `--builds`: taste profiles built by each model, 3 unless you say.
+- `--cover-vocabulary revised`: send the revised cover questions instead of
+  the current ones the app sends.
+
+The preflight makes only OpenRouter's free key and model checks. It prints the
+pack, the candidate, each task's reference, each model's prices, the requests
+per task, the most the run can cost and a confirmation code. The code covers
+the pack, the models, their prices and every option, so a change to any of
+them needs a new preflight.
+
+Each reference is read from the app: the recommended cover reviewer, taste
+builder and suggestion judge. No description model is recommended, so
+description advice is compared with the model the app's cost evidence
+measured. The reference judge also judges every taste profile, so profiles
+from both builders are judged the same way.
+
+## 5. Run
+
+Run the command the preflight printed, with `NEW_FOLDER` replaced by a folder
+that does not exist yet. Requests go one at a time, the candidate's and the
+reference's in turn, and both see byte-identical inputs. A full run is about
+1,300 requests, most of them taste picks, and takes one to two hours. It
+prints progress every 25 requests.
+
+The run stops before any request that could pass the cap, when OpenRouter
+does not report a charge or reports more than the request's worst case, after
+five failures in a row, when you press Ctrl-C, and when a reply holds your
+key. It never retries. A request OpenRouter refuses (400, 401, 402, 403, 404
+or 429) costs nothing. A reply the app refuses does not stop the run.
+
+`--reference-run RUN` reuses an earlier run's reference replies instead of
+asking the reference again. The earlier run must have used the same pack,
+reference models, instructions, schemas, cover questions and `--builds`. Measuring the
+reference in every run is the default, because a model can change behind the
+same name.
+
+The run folder is private, like the pack:
+
+- `plan.json`: the plan the code was made from, and when the run started.
+- `requests/`: each request's admitted reply, failure and charge.
+- `result.json`: counts only, with no case, text, word, image or title. It is
+  the only file safe to share.
+
+`score` rebuilds `result.json` from the run folder and the pack, with no
+network, and prints the same lines as the run:
+
+```
+uv run python scripts/model_qualifier.py score --run RUN --pack PACK
+```
+
+## 6. Read the result
+
+The run prints one line per task:
+
+- Passed: every candidate request was answered, the app's own checks admitted
+  every reply, and the score is at least the reference's. A tie passes.
+- Failed: the app refused a candidate reply, or the score is worse.
+- Incomplete: the run stopped, or a request got no answer, so the models
+  could not be compared.
+
+Both models are scored on the same cases:
+
+- Cover review counts field errors, so lower is better. A field is one
+  cover's answer to one question you did not mark Can't tell. A model's
+  `unknown` on such a field is an error. With the current questions, the 8
+  that have a revised answer to compare are scored.
+- Description advice counts descriptions right: admitted, with the answer you
+  expected (or Either), no Must go word, every Must stay word, and a Ready
+  answer that meets the app's floor for writing without you.
+- Taste profiles and suggestions count picks matched to the art you picked.
+  Taste profiles compares each builder's profiles under the reference judge.
+  Suggestions compares the two judges under the reference's profiles.
+  Keeping the current cover, or abstaining, is right when you kept it.
+
+The difference line is candidate minus reference, with a 95% interval from
+10,000 paired resamples over cases. It is there for information. The verdict
+is the plain comparison and sets no margin. With models of equal skill the
+candidate passes somewhat more than half the time, and at about 120 held-out
+picks a 4-point taste gap is inside the noise. The reference taste builder
+and the taste design were chosen on these cases, which favours the reference
+slightly.
+
+A reference reply the app refuses counts as wrong for the reference and never
+fails the candidate. If a reference taste profile is refused, the tasks that
+judge under it are incomplete. `result.json` also holds each task's secondary
+counts: errors by question, rare answers hit and missed, words removed and
+kept, switches and abstentions.
+
+The failures line uses these codes:
+
+| Code | Meaning |
+|---|---|
+| `output_rejected` | The model answered, and the app's checks refused the reply. |
+| `malformed_response` | The reply was not the JSON the request asked for. |
+| `response_too_large` | The reply was larger than the app accepts. |
+| `request_rejected` | The app refused to build the request. Nothing was sent. |
+| `invalid_key`, `quota_exhausted`, `rate_limited` | OpenRouter refused the key, the account is out of credit, or it wants you to slow down. |
+| `model_unavailable`, `model_text_only`, `data_policy_refused`, `image_limit_exceeded` | The model is not listed, cannot read images, is not allowed by your OpenRouter privacy settings, or takes fewer images. |
+| `transport`, `unreachable`, `timed_out` | The connection failed, or the answer did not arrive in time. |
+| `unknown_charge` | A taste request was sent, but its outcome and charge are unknown. |
+| `key_in_reply` | A reply held your key. It was not saved. Make a new key. |
