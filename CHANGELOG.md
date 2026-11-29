@@ -227,6 +227,11 @@ brackets are GitHub issues.
   recommended model. A preflight prints the requests and the most the run can
   cost before anything is sent, and the run stops under a spending cap
   (ADR-0110, #2092, #2094).
+- **Ledger migration.** Through the reviewer access API, each AI task can use
+  a pinned Claude or GPT model family directly, with a write-only key per
+  service; OpenRouter choices stay and a saved Codex choice turns off (#2097).
+- **Derived regeneration required.** Description advice and taste suggestions
+  can record Anthropic or OpenAI as the service that wrote them (#2097).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 

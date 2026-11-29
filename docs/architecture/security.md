@@ -424,18 +424,25 @@ again when written. It adds no egress or credential. Try again needs the
 owner session and its request token and must name the profile version in
 use.
 
-### OpenRouter
+### Reviewer egress
 
-Egress is fixed to `https://openrouter.ai` and one exact model, with
-`require_parameters: true`. Cover, [taste
+Each task runs on one engine, with one attempt and no fallback or retry
+([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)). Each engine's
+write-only key goes only to its fixed origin, in its own header:
+`https://openrouter.ai`, `https://api.anthropic.com` (`x-api-key`) or
+`https://api.openai.com` (bearer). No origin, proxy or key comes from the
+environment. A lab request names the exact model of its family in the pinned
+table and asks for strict structured output; OpenAI requests set
+`store: false`. OpenRouter requests name one exact model with
+`require_parameters: true`; cover, [taste
 profile](ai-boundary.md#taste-profile-builder) and taste judge requests deny
-data collection;
-description requests set `allow_fallbacks: false`. Upstream data practice is
-unverified. Responses past each endpoint's cap are refused as
-`response_too_large`, whatever `Content-Length` says. One deadline spans the
-key, catalogue and chat requests; a single read can overrun it by its phase
-cap (30 seconds by default). Error bodies are read up to 8 KiB to recognise
-known refusals and never kept.
+data collection, and description requests set `allow_fallbacks: false`.
+Upstream data practice is unverified. A reply from another model, a refusal
+or a cut-off answer is unusable. Responses past each endpoint's cap are
+refused as `response_too_large`, whatever `Content-Length` says. One deadline
+spans a call's requests; a single read can overrun it by its phase cap (30
+seconds by default). OpenRouter error bodies are read up to 8 KiB to recognise
+known refusals and never kept; a lab's are not read.
 
 ### No local reviewer process
 

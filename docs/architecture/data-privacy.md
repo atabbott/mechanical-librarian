@@ -99,7 +99,8 @@ discards everything.
 **Settings and access.** In store mode the application database holds owner
 settings and their secrets: the Audiobookshelf token and provider API keys.
 In file mode those secrets stay in the files `config.json` names. In either
-mode an OpenRouter key is kept write-only in the application database. The
+mode each reviewer key (OpenRouter, Anthropic, OpenAI) is kept write-only in
+the application database, and goes only to its own engine. The
 owner password is held as a verifier. The session database holds only digests
 of session tokens and clients. Earlier builds kept a Codex sign-in in
 `/data/reviewer`; no reviewer uses that directory now, and the owner may
@@ -203,8 +204,9 @@ The product sends no telemetry. It contacts only:
   previews with their sizes and the book's format, and the profile version's
   rules, the owner's own included; never a title or file.
   OpenRouter cover, taste profile and
-  suggestion requests ask providers to deny data collection; description requests do not. Read the model provider's data
-  policy before enabling any of them.
+  suggestion requests ask providers to deny data collection; description requests do not. OpenAI requests ask not to be
+  stored; Anthropic requests carry no retention setting. Read the engine's or
+  model provider's data policy before enabling any of them.
 
 ## What surfaces show
 
