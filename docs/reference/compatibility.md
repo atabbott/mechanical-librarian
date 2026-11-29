@@ -97,7 +97,7 @@ refused.
 | `review-bootstrap-v2` | The store-mode bootstrap document at `/run/secrets/review-bootstrap.json` |
 | `owner-settings-v7` | Store-mode owner settings in the application database, including Book matching (`matching.work_identity`) and Current covers |
 | `setup-state-v5` | Incomplete first-run setup, with libraries and their folders recorded before sources, including the setup claim token digest ([ADR-0086](../architecture/decisions/0086-deployment-held-setup-claim-token.md)). A setup left unfinished by an earlier build is refused at startup |
-| `reviewer-access-v6` | Optional reviewer access for cover review, description advice, the taste profile and its suggestion model |
+| `reviewer-access-v7` | Optional reviewer access for cover review, description advice, the taste profile and its suggestion model |
 
 ### Reports, proposals and policy
 

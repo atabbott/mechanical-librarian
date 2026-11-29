@@ -111,8 +111,10 @@ CEILING = {
     # 3503 since #2033 closes the pipeline's two private stores when its
     # composition fails: one ExitStack around the body and the re-wraps
     # its indent forced (owner's instruction, 2026-11-24). 3276 since #2056
-    # removed Codex: its sign-in manager, lease, bindings and runners.
-    "composition.py": 3276,
+    # removed Codex: its sign-in manager, lease, bindings and runners. 3294
+    # since #2097 wired the Anthropic and OpenAI adapters: two imports, the
+    # lab factory keyword and the description identity's lab profile.
+    "composition.py": 3294,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {

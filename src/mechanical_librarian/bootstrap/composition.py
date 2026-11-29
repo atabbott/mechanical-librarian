@@ -128,6 +128,8 @@ from mechanical_librarian.adapters.retained_covers import (
     ContentAddressedOriginals,
     RetainedCoverStore,
 )
+from mechanical_librarian.adapters.reviewers.anthropic import AnthropicReviewer
+from mechanical_librarian.adapters.reviewers.openai import OpenAIReviewer
 from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterReviewer
 from mechanical_librarian.application.batch import (
     BatchError,
@@ -256,7 +258,10 @@ from mechanical_librarian.application.review_web import (
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
 )
-from mechanical_librarian.application.reviewer_contracts import openrouter_profile
+from mechanical_librarian.application.reviewer_contracts import (
+    lab_profile,
+    openrouter_profile,
+)
 from mechanical_librarian.application.setup_connection import (
     SetupConnectionOperation,
     SetupConnectionVerification,
@@ -358,6 +363,7 @@ if TYPE_CHECKING:
     from mechanical_librarian.application.review_pipeline import (
         ReviewPipelineRepository,
     )
+    from mechanical_librarian.domain.reviewer_access import LabEngine
 
 
 class _StoreRuntimeActivation:
@@ -3128,8 +3134,15 @@ def _bind_description_authority(
     """Bind each connection to passive, bounded current profile reads."""
 
     def identity(engine: str, model: str | None) -> tuple[str, str] | None:
-        if engine == "openrouter" and model is not None:
+        if model is None:
+            return None
+        if engine == "openrouter":
             return model, hashlib.sha256(openrouter_profile(model)).hexdigest()
+        if engine in {"anthropic", "openai"}:
+            profile = lab_profile(
+                cast("LabEngine", engine), model, "description_rewrite"
+            )
+            return model, hashlib.sha256(profile).hexdigest()
         return None
 
     store = repository.description_advice_store()
@@ -3153,6 +3166,11 @@ def _compose_reviewer_access(
     return ReviewerAccessOperations(
         repository.reviewer_access_store(),
         openrouter_factory=lambda key, model: OpenRouterReviewer(key, model),
+        lab_factory=lambda engine, key, model: (
+            AnthropicReviewer(key, model)
+            if engine == "anthropic"
+            else OpenAIReviewer(key, model)
+        ),
         taste_daily_requests=review.cover_taste_build_daily_requests,
         judge_daily_requests=review.cover_taste_judge_daily_requests,
     )

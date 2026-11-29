@@ -119,6 +119,7 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
     ReviewerAccessRepositoryError,
     ReviewerAccessView,
+    ReviewerLabAccessView,
 )
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterPublicFailure,
@@ -161,8 +162,11 @@ from mechanical_librarian.domain.review_field_classification import (
     ReviewFieldState,
 )
 from mechanical_librarian.domain.reviewer_access import (
+    AnthropicFamily,
     CoverModelMetadata,
     DescriptionModelMetadata,
+    LabEngine,
+    OpenAIFamily,
     OpenRouterModelId,
 )
 from mechanical_librarian.domain.upgrade_notice import (
@@ -598,6 +602,20 @@ class _OpenRouterWriteRequest(_ReviewerRevisionRequest):
     model: OpenRouterModelId
 
 
+class _AnthropicWriteRequest(_ReviewerRevisionRequest):
+    task: _ReviewerTaskName = "cover_observation"
+    # Empty reuses the saved Anthropic key.
+    api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
+    family: AnthropicFamily
+
+
+class _OpenAIWriteRequest(_ReviewerRevisionRequest):
+    task: _ReviewerTaskName = "cover_observation"
+    # Empty reuses the saved OpenAI key.
+    api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
+    family: OpenAIFamily
+
+
 class _SeriesValue(_ClosedModel):
     name: str = Field(max_length=512)
     sequence: str | None = Field(max_length=512)
@@ -957,7 +975,7 @@ class _CoverConsiderationResponse(_StoredDocumentCopy):
     policy_reference: str
     provider_fetching: bool
     ready: bool
-    reviewer_engine: Literal["codex", "openrouter"] | None
+    reviewer_engine: Literal["codex", "anthropic", "openai", "openrouter"] | None
     reviewer_model: str | None = Field(max_length=256)
     reviewer_access_revision: StrictInt | None = Field(ge=0)
     reviewer_failure_code: OpenRouterPublicFailure | None = None
@@ -980,7 +998,7 @@ class _SelectedDescriptionAdvice(_ClosedModel):
 class _DescriptionAdviceResponse(_ClosedModel):
     state: Literal["requested", "running", "succeeded", "failed", "interrupted"]
     failure: Literal["unavailable", "invalid_output", "interrupted"] | None
-    engine: Literal["codex", "openrouter"]
+    engine: Literal["anthropic", "openai", "openrouter"]
     model: str = Field(max_length=256)
     attempt_id: str = Field(pattern=r"^description_attempt_[0-9a-f]{32}$")
     current: bool
@@ -1555,7 +1573,7 @@ class _HistoryDescriptionItem(_ClosedModel):
         "abandoned",
         "no_change_required",
     ]
-    engine: Literal["codex", "openrouter"]
+    engine: Literal["codex", "anthropic", "openai", "openrouter"]
     model: str = Field(max_length=256)
     candidate: _DescriptionCandidateCopy | None
     decision: _DescriptionDecisionCopy | None
@@ -3684,6 +3702,9 @@ _BODY_PATH_LIMITS = {
     # The write contract permits a 2,048-character key plus its
     # model, revision, and JSON framing.
     "/api/v1/reviewer-access/openrouter": 4_096,
+    # The same key bound with a family name instead of a model.
+    "/api/v1/reviewer-access/anthropic": 4_096,
+    "/api/v1/reviewer-access/openai": 4_096,
     "/api/v1/reviewer-access/description-model/test": 4_096,
     "/api/v1/reviewer-access/taste-model/test": 4_096,
     "/api/v1/reviewer-access/judge-model/test": 4_096,
@@ -4262,6 +4283,103 @@ def _register_reviewer_access_routes(
             )
         except _REVIEWER_FAILURES as error:
             raise problem(error) from None
+
+    @app.get(
+        "/api/v1/reviewer-access/labs",
+        response_model=ReviewerLabAccessView,
+        responses={status: {"model": _ErrorResponse} for status in (401, 503)},
+    )
+    def reviewer_lab_access(
+        ml_session: str = Depends(authenticated_session_cookie),
+    ) -> ReviewerLabAccessView:
+        _require_session(application, ml_session)
+        try:
+            return authority().read_labs()
+        except _REVIEWER_FAILURES as error:
+            raise problem(error) from None
+
+    def write_lab(
+        engine: LabEngine,
+        request: _AnthropicWriteRequest | _OpenAIWriteRequest,
+        ml_session: str,
+        x_csrf_token: str,
+    ) -> ReviewerLabAccessView:
+        _require_session(application, ml_session, x_csrf_token)
+        try:
+            return authority().configure_lab(
+                engine,
+                request.expected_revision,
+                request.api_key.get_secret_value(),
+                request.family,
+                request.task,
+            )
+        except _REVIEWER_FAILURES as error:
+            # As OpenRouter's write: anything untyped may follow the saved key.
+            raise problem(error) from None
+
+    def clear_lab(
+        engine: LabEngine,
+        request: _ReviewerRevisionRequest,
+        ml_session: str,
+        x_csrf_token: str,
+    ) -> ReviewerLabAccessView:
+        _require_session(application, ml_session, x_csrf_token)
+        try:
+            return authority().clear_lab(engine, request.expected_revision)
+        except _REVIEWER_FAILURES as error:
+            raise problem(error) from None
+
+    lab_responses: dict[int | str, dict[str, Any]] = {
+        status: {"model": _ErrorResponse} for status in (401, 403, 409, 413, 422, 503)
+    }
+
+    @app.put(
+        "/api/v1/reviewer-access/anthropic",
+        response_model=ReviewerLabAccessView,
+        responses=lab_responses,
+    )
+    def write_anthropic(
+        request: _AnthropicWriteRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> ReviewerLabAccessView:
+        return write_lab("anthropic", request, ml_session, x_csrf_token)
+
+    @app.delete(
+        "/api/v1/reviewer-access/anthropic",
+        response_model=ReviewerLabAccessView,
+        responses=lab_responses,
+    )
+    def clear_anthropic(
+        request: _ReviewerRevisionRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> ReviewerLabAccessView:
+        return clear_lab("anthropic", request, ml_session, x_csrf_token)
+
+    @app.put(
+        "/api/v1/reviewer-access/openai",
+        response_model=ReviewerLabAccessView,
+        responses=lab_responses,
+    )
+    def write_openai(
+        request: _OpenAIWriteRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> ReviewerLabAccessView:
+        return write_lab("openai", request, ml_session, x_csrf_token)
+
+    @app.delete(
+        "/api/v1/reviewer-access/openai",
+        response_model=ReviewerLabAccessView,
+        responses=lab_responses,
+    )
+    def clear_openai(
+        request: _ReviewerRevisionRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> ReviewerLabAccessView:
+        return clear_lab("openai", request, ml_session, x_csrf_token)
 
     @app.put(
         "/api/v1/reviewer-access/selection",

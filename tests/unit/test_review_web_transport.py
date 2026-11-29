@@ -2447,6 +2447,13 @@ def test_confirm_automatic_read_back_failure_is_uncertain_not_refused(
             "/api/v1/reviewer-access/selection",
             {"engine": None, "expected_revision": 1},
         ),
+        ("get", "/api/v1/reviewer-access/labs", None),
+        (
+            "put",
+            "/api/v1/reviewer-access/openai",
+            {"api_key": "synthetic", "expected_revision": 1, "family": "gpt_luna"},
+        ),
+        ("delete", "/api/v1/reviewer-access/anthropic", {"expected_revision": 1}),
     ),
 )
 def test_closed_admission_on_reviewer_routes_is_a_structured_unavailability(
@@ -2463,7 +2470,14 @@ def test_closed_admission_on_reviewer_routes_is_a_structured_unavailability(
     )
 
     access = Mock(spec=ReviewerAccessOperations)
-    for name in ("read", "configure_openrouter", "select_none"):
+    for name in (
+        "read",
+        "configure_openrouter",
+        "select_none",
+        "read_labs",
+        "configure_lab",
+        "clear_lab",
+    ):
         getattr(access, name).side_effect = ReviewApplicationError("unavailable")
     web.client.close()
     web.client = TestClient(
@@ -2521,6 +2535,7 @@ class _SavedKeyOpenRouter:
 def _real_reviewer_access_client(
     web: ReviewWebContext[FakeReviewRepository],
     root: Path,
+    lab_factory: object | None = None,
 ) -> tuple[TestClient, object, object]:
     """Serve real reviewer access over a real store; 500s are answered, not raised."""
     from mechanical_librarian.application.reviewer_access import (
@@ -2529,7 +2544,11 @@ def _real_reviewer_access_client(
 
     repository = open_repository(root / "reviewer.sqlite", cross_thread=True)
     store = repository.reviewer_access_store()
-    access = ReviewerAccessOperations(store, openrouter_factory=_SavedKeyOpenRouter)
+    access = ReviewerAccessOperations(
+        store,
+        openrouter_factory=_SavedKeyOpenRouter,
+        lab_factory=lab_factory,
+    )
     web.client.close()
     web.client = TestClient(
         create_transport_test_app(
@@ -2583,8 +2602,8 @@ def test_committed_openrouter_key_with_a_failed_view_is_a_server_error(
         )
         assert refused.status_code == 422, refused.text
         assert refused.json()["error"]["code"] == "reviewer_access_invalid"
-        document, key = store.snapshot()
-        assert (document.revision, key) == (1, None)
+        document, keys = store.snapshot()
+        assert (document.revision, keys) == (1, {})
 
         response = client.put(
             "/api/v1/reviewer-access/openrouter",
@@ -2593,8 +2612,8 @@ def test_committed_openrouter_key_with_a_failed_view_is_a_server_error(
         )
 
         assert response.status_code == 500, response.text
-        document, key = store.snapshot()
-        assert (document.revision, key) == (2, "synthetic-key")
+        document, keys = store.snapshot()
+        assert (document.revision, keys) == (2, {"openrouter": "synthetic-key"})
         assert document.cover_observation is not None
         assert document.cover_observation.model == "a/b"
     finally:
@@ -2640,6 +2659,138 @@ def test_a_codex_selection_is_refused_before_any_write(
         )
         assert accepted.status_code == 200, accepted.text
         assert store.snapshot()[0].revision == 2
+    finally:
+        repository.close()
+
+
+class _CheckedLab:
+    """A lab adapter whose key check passes unless its key says otherwise."""
+
+    checks: list[tuple[str, str]] = []
+
+    def __init__(self, engine: str, key: str, model: str) -> None:
+        self.engine, self.key, self.model = engine, key, model
+
+    def check(self) -> None:
+        from mechanical_librarian.application.reviewer_contracts import (
+            OpenRouterReviewerError,
+        )
+
+        _CheckedLab.checks.append((self.engine, self.model))
+        if self.key == "refused-key":
+            raise OpenRouterReviewerError("invalid_key")
+
+    def close(self) -> None:
+        return None
+
+
+def test_lab_routes_check_save_read_and_clear_each_labs_key(
+    web: ReviewWebContext[FakeReviewRepository], tmp_path: Path
+) -> None:
+    """PUT checks the family's pinned model and saves the task's choice and
+    the key; GET reads without any adapter; DELETE forgets the key and its
+    tasks. The key never comes back (ADR-0109 s5)."""
+    _CheckedLab.checks = []
+    client, store, repository = _real_reviewer_access_client(web, tmp_path, _CheckedLab)
+    try:
+        login = web.login()
+        headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
+        read = client.get("/api/v1/reviewer-access/labs", headers=web.origin)
+        assert read.status_code == 200, read.text
+        from mechanical_librarian.application.reviewer_access import (
+            REVIEWER_LAB_ACCESS_VIEW_SCHEMA,
+        )
+
+        assert read.json()["schema_version"] == REVIEWER_LAB_ACCESS_VIEW_SCHEMA
+        assert [family["family"] for family in read.json()["families"]] == [
+            "claude_haiku",
+            "claude_sonnet",
+            "claude_opus",
+            "gpt_luna",
+            "gpt_terra",
+            "gpt_sol",
+        ]
+        assert _CheckedLab.checks == []
+        for path, body in (
+            # The other lab's family, a model in place of a family, a field
+            # the request does not have.
+            ("/api/v1/reviewer-access/anthropic", {"family": "gpt_luna"}),
+            ("/api/v1/reviewer-access/openai", {"family": "claude_opus"}),
+            ("/api/v1/reviewer-access/openai", {"model": "gpt-6-luna"}),
+            (
+                "/api/v1/reviewer-access/openai",
+                {"family": "gpt_luna", "base_url": "https://example.test"},
+            ),
+        ):
+            refused = client.put(
+                path,
+                headers=headers,
+                json={"api_key": "lab-key", "expected_revision": 1, **body},
+            )
+            assert refused.status_code == 422, (path, body, refused.text)
+        no_csrf = client.put(
+            "/api/v1/reviewer-access/openai",
+            headers={**web.origin, "x-csrf-token": "not-the-token"},
+            json={"api_key": "lab-key", "expected_revision": 1, "family": "gpt_luna"},
+        )
+        assert no_csrf.status_code == 403
+        assert _CheckedLab.checks == []
+        failed = client.put(
+            "/api/v1/reviewer-access/openai",
+            headers=headers,
+            json={
+                "api_key": "refused-key",
+                "expected_revision": 1,
+                "family": "gpt_luna",
+            },
+        )
+        assert failed.status_code == 422
+        assert failed.json()["error"]["code"] == "invalid_key"
+        assert store.snapshot()[1] == {}
+        saved = client.put(
+            "/api/v1/reviewer-access/openai",
+            headers=headers,
+            json={
+                "api_key": "lab-key",
+                "expected_revision": 1,
+                "family": "gpt_terra",
+                "task": "description_rewrite",
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        assert "lab-key" not in saved.text
+        assert saved.json()["keys_configured"] == {
+            "anthropic": False,
+            "openai": True,
+            "openrouter": False,
+        }
+        assert saved.json()["mappings"]["description_rewrite"] == {
+            "engine": "openai",
+            "family": "gpt_terra",
+        }
+        assert _CheckedLab.checks[-1] == ("openai", "gpt-6.1-terra")
+        stale = client.put(
+            "/api/v1/reviewer-access/anthropic",
+            headers=headers,
+            json={
+                "api_key": "other-key",
+                "expected_revision": 1,
+                "family": "claude_haiku",
+            },
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "reviewer_access_stale"
+        assert store.snapshot()[1] == {"openai": "lab-key"}
+        cleared = client.request(
+            "DELETE",
+            "/api/v1/reviewer-access/openai",
+            headers=headers,
+            json={"expected_revision": 2},
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["keys_configured"]["openai"] is False
+        assert cleared.json()["mappings"]["description_rewrite"] is None
+        assert store.snapshot()[1] == {}
     finally:
         repository.close()
 
@@ -2970,6 +3121,10 @@ _REVIEWER_MUTATIONS = (
     ("post", "/api/v1/reviewer-access/openrouter/refresh"),
     ("put", "/api/v1/reviewer-access/openrouter"),
     ("delete", "/api/v1/reviewer-access/openrouter"),
+    ("put", "/api/v1/reviewer-access/anthropic"),
+    ("delete", "/api/v1/reviewer-access/anthropic"),
+    ("put", "/api/v1/reviewer-access/openai"),
+    ("delete", "/api/v1/reviewer-access/openai"),
     ("put", "/api/v1/reviewer-access/selection"),
 )
 
@@ -3353,6 +3508,11 @@ def test_openapi_is_deterministic_and_secret_free(
         ("put", "/api/v1/reviewer-access/openrouter"),
         ("post", "/api/v1/reviewer-access/openrouter/refresh"),
         ("put", "/api/v1/reviewer-access/selection"),
+        ("get", "/api/v1/reviewer-access/labs"),
+        ("put", "/api/v1/reviewer-access/anthropic"),
+        ("delete", "/api/v1/reviewer-access/anthropic"),
+        ("put", "/api/v1/reviewer-access/openai"),
+        ("delete", "/api/v1/reviewer-access/openai"),
         ("get", "/api/v1/settings"),
         ("patch", "/api/v1/settings"),
         ("post", "/api/v1/provider-recovery/retry"),
@@ -3716,11 +3876,11 @@ def test_composition_uses_one_application_owner_for_worker_threads(
     repository.operation_lock = RLock()
     repository.reviewer_access_store.return_value.read.return_value = (
         SimpleNamespace(cover_observation=None),
-        False,
+        frozenset(),
     )
     repository.reviewer_access_store.return_value.snapshot.return_value = (
         SimpleNamespace(cover_observation=None),
-        None,
+        {},
     )
     database = Path(web.temporary.name) / "application.sqlite3"
     certificate, private_key = synthetic_tls_identity(Path(web.temporary.name))

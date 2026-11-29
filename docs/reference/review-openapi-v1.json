@@ -1,6 +1,31 @@
 {
   "components": {
     "schemas": {
+      "AnthropicTaskSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "engine": {
+            "const": "anthropic",
+            "title": "Engine",
+            "type": "string"
+          },
+          "family": {
+            "enum": [
+              "claude_haiku",
+              "claude_sonnet",
+              "claude_opus"
+            ],
+            "title": "Family",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine",
+          "family"
+        ],
+        "title": "AnthropicTaskSelection",
+        "type": "object"
+      },
       "AudibleCatalogProviderSettings": {
         "additionalProperties": false,
         "properties": {
@@ -414,6 +439,8 @@
           "engine": {
             "enum": [
               "codex",
+              "anthropic",
+              "openai",
               "openrouter"
             ],
             "title": "Engine",
@@ -604,6 +631,37 @@
         "title": "DescriptionModelMetadata",
         "type": "object"
       },
+      "FamilyPrices": {
+        "additionalProperties": false,
+        "description": "US dollars per million tokens.",
+        "properties": {
+          "cached_input": {
+            "maxLength": 16,
+            "minLength": 1,
+            "title": "Cached Input",
+            "type": "string"
+          },
+          "input": {
+            "maxLength": 16,
+            "minLength": 1,
+            "title": "Input",
+            "type": "string"
+          },
+          "output": {
+            "maxLength": 16,
+            "minLength": 1,
+            "title": "Output",
+            "type": "string"
+          }
+        },
+        "required": [
+          "input",
+          "cached_input",
+          "output"
+        ],
+        "title": "FamilyPrices",
+        "type": "object"
+      },
       "GoogleBooksProviderSettings": {
         "additionalProperties": false,
         "properties": {
@@ -729,6 +787,171 @@
         "title": "ItunesSearchProviderSettings",
         "type": "object"
       },
+      "LabFamilyView": {
+        "additionalProperties": false,
+        "description": "One family of the pinned table, as the owner chooses from it.",
+        "properties": {
+          "engine": {
+            "enum": [
+              "anthropic",
+              "openai"
+            ],
+            "title": "Engine",
+            "type": "string"
+          },
+          "family": {
+            "enum": [
+              "claude_haiku",
+              "claude_sonnet",
+              "claude_opus",
+              "gpt_luna",
+              "gpt_terra",
+              "gpt_sol"
+            ],
+            "title": "Family",
+            "type": "string"
+          },
+          "image_tokens": {
+            "discriminator": {
+              "mapping": {
+                "tiles": "#/components/schemas/TileImageTokens",
+                "unknown": "#/components/schemas/UnknownImageTokens"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TileImageTokens"
+              },
+              {
+                "$ref": "#/components/schemas/UnknownImageTokens"
+              }
+            ],
+            "title": "Image Tokens"
+          },
+          "long_prompt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LongPromptPrices"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "prices": {
+            "$ref": "#/components/schemas/FamilyPrices"
+          }
+        },
+        "required": [
+          "family",
+          "engine",
+          "model",
+          "prices",
+          "long_prompt",
+          "image_tokens"
+        ],
+        "title": "LabFamilyView",
+        "type": "object"
+      },
+      "LabKeysView": {
+        "additionalProperties": false,
+        "properties": {
+          "anthropic": {
+            "title": "Anthropic",
+            "type": "boolean"
+          },
+          "openai": {
+            "title": "Openai",
+            "type": "boolean"
+          },
+          "openrouter": {
+            "title": "Openrouter",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "anthropic",
+          "openai",
+          "openrouter"
+        ],
+        "title": "LabKeysView",
+        "type": "object"
+      },
+      "LabMappingsView": {
+        "additionalProperties": false,
+        "description": "Each task's lab selection; a task off or on OpenRouter reads null.",
+        "properties": {
+          "cover_observation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnthropicTaskSelection"
+              },
+              {
+                "$ref": "#/components/schemas/OpenAITaskSelection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Observation"
+          },
+          "cover_taste_build": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnthropicTaskSelection"
+              },
+              {
+                "$ref": "#/components/schemas/OpenAITaskSelection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Taste Build"
+          },
+          "cover_taste_judge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnthropicTaskSelection"
+              },
+              {
+                "$ref": "#/components/schemas/OpenAITaskSelection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Taste Judge"
+          },
+          "description_rewrite": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnthropicTaskSelection"
+              },
+              {
+                "$ref": "#/components/schemas/OpenAITaskSelection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description Rewrite"
+          }
+        },
+        "required": [
+          "cover_observation",
+          "description_rewrite",
+          "cover_taste_build",
+          "cover_taste_judge"
+        ],
+        "title": "LabMappingsView",
+        "type": "object"
+      },
       "LibrarySettings": {
         "additionalProperties": false,
         "properties": {
@@ -828,6 +1051,51 @@
         "title": "LibrarySettings",
         "type": "object"
       },
+      "LongPromptPrices": {
+        "additionalProperties": false,
+        "description": "The tier a lab bills above a prompt size; `None` when the lab's\nthreshold is not verified, so no cost is worked out from it.",
+        "properties": {
+          "above_prompt_tokens": {
+            "anyOf": [
+              {
+                "maximum": 10000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Above Prompt Tokens"
+          },
+          "cached_input": {
+            "maxLength": 16,
+            "minLength": 1,
+            "title": "Cached Input",
+            "type": "string"
+          },
+          "input": {
+            "maxLength": 16,
+            "minLength": 1,
+            "title": "Input",
+            "type": "string"
+          },
+          "output": {
+            "maxLength": 16,
+            "minLength": 1,
+            "title": "Output",
+            "type": "string"
+          }
+        },
+        "required": [
+          "input",
+          "cached_input",
+          "output",
+          "above_prompt_tokens"
+        ],
+        "title": "LongPromptPrices",
+        "type": "object"
+      },
       "MatchingCheck": {
         "additionalProperties": false,
         "description": "How far current cover comparisons follow Book matching (#1355).\n\n`current_works` counts current cases; `checking` those whose comparison is\nqueued for the re-check; `failed` those whose re-check gave up or was not\ntaken, which saving the setting again retries.",
@@ -899,6 +1167,31 @@
           "observed_at"
         ],
         "title": "MeasuredRun",
+        "type": "object"
+      },
+      "OpenAITaskSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "engine": {
+            "const": "openai",
+            "title": "Engine",
+            "type": "string"
+          },
+          "family": {
+            "enum": [
+              "gpt_luna",
+              "gpt_terra",
+              "gpt_sol"
+            ],
+            "title": "Family",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine",
+          "family"
+        ],
+        "title": "OpenAITaskSelection",
         "type": "object"
       },
       "OpenLibraryProviderSettings": {
@@ -1655,6 +1948,44 @@
         "title": "ReviewerEngineStatus",
         "type": "object"
       },
+      "ReviewerLabAccessView": {
+        "additionalProperties": false,
+        "description": "Direct lab access, read without any network call (ADR-0109).",
+        "properties": {
+          "families": {
+            "items": {
+              "$ref": "#/components/schemas/LabFamilyView"
+            },
+            "maxItems": 6,
+            "title": "Families",
+            "type": "array"
+          },
+          "keys_configured": {
+            "$ref": "#/components/schemas/LabKeysView"
+          },
+          "mappings": {
+            "$ref": "#/components/schemas/LabMappingsView"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "reviewer-lab-access-view-v1",
+            "default": "reviewer-lab-access-view-v1",
+            "title": "Schema Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "keys_configured",
+          "mappings",
+          "families"
+        ],
+        "title": "ReviewerLabAccessView",
+        "type": "object"
+      },
       "SecretPresence": {
         "additionalProperties": false,
         "properties": {
@@ -1894,6 +2225,59 @@
           "endpoint"
         ],
         "title": "TargetSettings",
+        "type": "object"
+      },
+      "TileImageTokens": {
+        "additionalProperties": false,
+        "description": "Tokens per image: one per `tile_px` square, after scaling the long\nedge to at most `max_long_edge_px`, at most `max_tokens`.",
+        "properties": {
+          "kind": {
+            "const": "tiles",
+            "title": "Kind",
+            "type": "string"
+          },
+          "max_long_edge_px": {
+            "maximum": 100000.0,
+            "minimum": 1.0,
+            "title": "Max Long Edge Px",
+            "type": "integer"
+          },
+          "max_tokens": {
+            "maximum": 1000000.0,
+            "minimum": 1.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "tile_px": {
+            "maximum": 1024.0,
+            "minimum": 1.0,
+            "title": "Tile Px",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "tile_px",
+          "max_long_edge_px",
+          "max_tokens"
+        ],
+        "title": "TileImageTokens",
+        "type": "object"
+      },
+      "UnknownImageTokens": {
+        "additionalProperties": false,
+        "description": "The lab's image-token rule for this model is not verified.",
+        "properties": {
+          "kind": {
+            "const": "unknown",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "UnknownImageTokens",
         "type": "object"
       },
       "_ActivityCapability": {
@@ -3041,6 +3425,49 @@
           "option"
         ],
         "title": "_AdultEbookQualification",
+        "type": "object"
+      },
+      "_AnthropicWriteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "format": "password",
+            "title": "Api Key",
+            "type": "string",
+            "writeOnly": true
+          },
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "family": {
+            "enum": [
+              "claude_haiku",
+              "claude_sonnet",
+              "claude_opus"
+            ],
+            "title": "Family",
+            "type": "string"
+          },
+          "task": {
+            "default": "cover_observation",
+            "enum": [
+              "cover_observation",
+              "description_rewrite",
+              "cover_taste_build",
+              "cover_taste_judge"
+            ],
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "api_key",
+          "family"
+        ],
+        "title": "_AnthropicWriteRequest",
         "type": "object"
       },
       "_AppearanceResponse": {
@@ -4526,6 +4953,8 @@
               {
                 "enum": [
                   "codex",
+                  "anthropic",
+                  "openai",
                   "openrouter"
                 ],
                 "type": "string"
@@ -6294,7 +6723,8 @@
           },
           "engine": {
             "enum": [
-              "codex",
+              "anthropic",
+              "openai",
               "openrouter"
             ],
             "title": "Engine",
@@ -7472,6 +7902,8 @@
           "engine": {
             "enum": [
               "codex",
+              "anthropic",
+              "openai",
               "openrouter"
             ],
             "title": "Engine",
@@ -9101,6 +9533,49 @@
           "tracks"
         ],
         "title": "_MediaHealthObservation",
+        "type": "object"
+      },
+      "_OpenAIWriteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "format": "password",
+            "title": "Api Key",
+            "type": "string",
+            "writeOnly": true
+          },
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "family": {
+            "enum": [
+              "gpt_luna",
+              "gpt_terra",
+              "gpt_sol"
+            ],
+            "title": "Family",
+            "type": "string"
+          },
+          "task": {
+            "default": "cover_observation",
+            "enum": [
+              "cover_observation",
+              "description_rewrite",
+              "cover_taste_build",
+              "cover_taste_judge"
+            ],
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "api_key",
+          "family"
+        ],
+        "title": "_OpenAIWriteRequest",
         "type": "object"
       },
       "_OpenRouterWriteRequest": {
@@ -23156,6 +23631,232 @@
         "summary": "Reviewer Access"
       }
     },
+    "/api/v1/reviewer-access/anthropic": {
+      "delete": {
+        "operationId": "clear_anthropic_api_v1_reviewer_access_anthropic_delete",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_ReviewerRevisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewerLabAccessView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Clear Anthropic"
+      },
+      "put": {
+        "operationId": "write_anthropic_api_v1_reviewer_access_anthropic_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_AnthropicWriteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewerLabAccessView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Write Anthropic"
+      }
+    },
     "/api/v1/reviewer-access/description-model/test": {
       "post": {
         "operationId": "test_description_model_api_v1_reviewer_access_description_model_test_post",
@@ -23383,6 +24084,275 @@
           }
         ],
         "summary": "Test Judge Model"
+      }
+    },
+    "/api/v1/reviewer-access/labs": {
+      "get": {
+        "operationId": "reviewer_lab_access_api_v1_reviewer_access_labs_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewerLabAccessView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Reviewer Lab Access"
+      }
+    },
+    "/api/v1/reviewer-access/openai": {
+      "delete": {
+        "operationId": "clear_openai_api_v1_reviewer_access_openai_delete",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_ReviewerRevisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewerLabAccessView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Clear Openai"
+      },
+      "put": {
+        "operationId": "write_openai_api_v1_reviewer_access_openai_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_OpenAIWriteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewerLabAccessView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Write Openai"
       }
     },
     "/api/v1/reviewer-access/openrouter": {
