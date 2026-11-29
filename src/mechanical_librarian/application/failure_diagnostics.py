@@ -601,7 +601,7 @@ _REVIEWER_EVENT_FIELDS: dict[str, FieldCheck] = {
         "unexpected",
     ),
     "exit_status": bounded_integer(-64, 255),
-    "stderr": one_of("none", "bwrap", "other"),
+    "stderr": one_of("none", "bwrap_namespace", "bwrap_mount", "bwrap", "other"),
     "error": one_of(*_SIGN_IN_ERROR_NAMES, "other"),
 }
 
@@ -649,12 +649,25 @@ def reviewer_sandbox_check_event(
             "stderr": (
                 "none"
                 if not stderr
-                else "bwrap"
+                else _bwrap_refusal(stderr.partition(b"\n")[0])
                 if stderr.startswith(b"bwrap: ")
                 else "other"
             ),
         },
     )
+
+
+def _bwrap_refusal(line: bytes) -> str:
+    """Name the layer bubblewrap's first stderr line says refused it (#2056).
+
+    The kernel or the engine refusing a new namespace reads differently from
+    a security module refusing a mount inside one, such as AppArmor's
+    `docker-default` denying "Failed to make / slave"."""
+    if any(word in line for word in (b"namespace", b"uid map", b"gid map")):
+        return "bwrap_namespace"
+    if any(word in line for word in (b"mount", b"slave", b"pivot_root")):
+        return "bwrap_mount"
+    return "bwrap"
 
 
 def codex_sign_in_event(error: BaseException) -> tuple[dict[str, object]]:

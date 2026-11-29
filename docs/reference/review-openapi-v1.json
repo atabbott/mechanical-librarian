@@ -10794,7 +10794,7 @@
         "additionalProperties": false,
         "properties": {
           "active": {
-            "$ref": "#/components/schemas/_RichFieldPreviewResponse"
+            "$ref": "#/components/schemas/_PolicyFieldSideResponse"
           },
           "active_destination": {
             "enum": [
@@ -10815,7 +10815,7 @@
             "type": "string"
           },
           "draft": {
-            "$ref": "#/components/schemas/_RichFieldPreviewResponse"
+            "$ref": "#/components/schemas/_PolicyFieldSideResponse"
           },
           "draft_destination": {
             "enum": [
@@ -10837,6 +10837,88 @@
           "destination"
         ],
         "title": "_PolicyFieldComparisonResponse",
+        "type": "object"
+      },
+      "_PolicyFieldSideResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "current_value": {
+            "title": "Current Value"
+          },
+          "desired_value": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Desired Value"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "narrowed_for_target": {
+            "title": "Narrowed For Target",
+            "type": "boolean"
+          },
+          "option": {
+            "title": "Option",
+            "type": "string"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "qualified_value": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qualified Value"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "refusal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refusal"
+          },
+          "target_state": {
+            "title": "Target State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_value",
+          "desired_value",
+          "field",
+          "narrowed_for_target",
+          "option",
+          "outcome",
+          "qualified_value",
+          "reason",
+          "target_state",
+          "refusal"
+        ],
+        "title": "_PolicyFieldSideResponse",
         "type": "object"
       },
       "_PolicyImpactResponse": {

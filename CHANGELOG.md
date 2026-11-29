@@ -57,6 +57,13 @@ brackets are GitHub issues.
   value: Recommended, Your choice, Automatic's choice or Pinned, and its source
   and recommendation lines, as well as the action the card's name already gave
   (#2069).
+- **Derived regeneration required.** When one source names an audiobook's
+  authors in their stored order and another names the same people in another
+  order, or two sources each reorder them, Authors is kept instead of asking
+  you to choose between two identical values (#2074).
+- **Derived regeneration required.** Open Library covers now offer the cover
+  Open Library lists first on the record, which is the one it shows, instead
+  of the record's oldest (#1757).
 - A field Automatic decided says "You can change it here." only where the field
   offers a choice or a value of your own, as your own decisions already do
   (#2034).
@@ -198,6 +205,18 @@ brackets are GitHub issues.
   card reads Before your change and writes back the description it replaced.
   Once you keep the value a field had before your change, its card reads Keep
   current value again (#1976).
+- Description advice asked for while preparation runs, or together with a Book
+  matching change, now reaches every work. Before, a work that Book matching's
+  check projected again, or whose scan ended with failures, kept its request
+  waiting with no scan to serve it, and a request for a case since replaced, or
+  for a work with no description to advise on, was never cleared. Scan now
+  pressed during a run's third rediscovery waits for the next poll (#2062).
+- Choosing the description adviser, or a description it finishes, no longer
+  fails with "review preparation producer changed during active work" when an
+  earlier scan of the library ran under different settings (#2080).
+- A refused Codex sandbox's `reviewer_sandbox_check` log line now says whether
+  Bubblewrap was refused a new namespace (`bwrap_namespace`) or a mount inside
+  one (`bwrap_mount`), as Docker's default AppArmor profile does (#2056).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 

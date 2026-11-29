@@ -204,7 +204,10 @@ decorated one, counting the local title
 Authors need complete creator sets. A neutral package set counts only when an
 explicit opening author set or an independent provider set confirms every
 member. Local-only fill or preservation is supported; local-only replacement
-of populated authors stays manual.
+of populated authors stays manual. On a recording, a source that names the
+current authors in another order states the current order, and is one
+alternative with any source that names them in that order, so the field is
+kept (#2074).
 
 The canonical contributor display elects a provider form only when two
 independent authorities state the same complete list and the local list is the

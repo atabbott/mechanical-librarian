@@ -45,6 +45,7 @@ from mechanical_librarian.domain.audio_inspection import (
 from mechanical_librarian.domain.audiobook_corroboration import (
     candidate_recording_runtime_veto,
 )
+from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
 from mechanical_librarian.domain.cover_automatic_decision import (
     SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
 )
@@ -220,45 +221,6 @@ _AUDIOBOOK_LANGUAGE_REGION_TEXT = (
     "region is never done for you on audiobooks; choose the plain language "
     "yourself if you want it."
 )
-_AUTOMATIC_REFUSAL_TEXT = {
-    "isbn_title_material_conflict": "The sources disagree about the work or title. Choose the title yourself.",
-    "no_candidate": "No source offered a value that can be used here.",
-    "ambiguous_evidence": "The sources do not agree on one value.",
-    "target_work_contradicted": "The sources suggest this value belongs to a different work.",
-    "target_work_applicability_unproved": "The sources do not show that this value describes this work.",
-    "target_state_unusable": "The current value cannot be changed for you.",
-    "automatic_unqualified": "Automatic is not offered for this kind of change, so it is left to you.",
-    "manifestation_verification_required": "The sources do not confirm this ISBN for this edition.",
-    "description_quality_floor_not_met": "No source description meets the rules for choosing one for you.",
-    "candidate_language_differs": "The value comes from a source in a different language from this book.",
-    "candidate_credit_prefixed": 'The proposed value starts with a credit label such as "Narrated by", so it is never written for you.',
-    "candidate_strips_marks": "The proposed value drops accents from a name you already have, so it is never written for you.",
-    "candidate_promotional_title": 'The proposed title carries an announcement such as "Now a Major Motion Picture", so it is never written for you.',
-    "insufficient_support": "Not enough sources agree to choose a value for you.",
-    "series_membership_incomplete": "The sources give an incomplete or unreadable series or position.",
-    "series_conflicting_membership": "The sources disagree about the series.",
-    "series_provider_evidence_required": "No source confirms this series.",
-    "subtitle_local_corroboration_required": "No other source confirms this subtitle.",
-    "subtitle_restates_series": "The proposed subtitle only repeats the series, so it is never written for you.",
-    "subtitle_segment_provider_dissent": "The sources disagree with splitting the title this way.",
-    "subtitle_segment_decorated_consensus": "The sources do not support splitting this text into a subtitle.",
-    "atomic_bundle_unavailable": "A linked field this choice depends on is unavailable.",
-    "corroborated_split_unavailable": "The confirmed title and subtitle do not match the current combined title.",
-    "option_evidence_unavailable": "The source details your chosen option needs are unavailable.",
-    "policy_option_unavailable": "The option you chose does not apply to this field.",
-    "target_projection_oversized": "The result would be longer than the library accepts.",
-    "policy_off": "Tag handling is off.",
-    "explicit_unsupported": "Explicit content is never marked for you with this setting.",
-    "source_value_malformed_or_incomplete": "The sources give an unreadable or incomplete ISBN.",
-    "source_values_conflict": "The sources give different ISBNs.",
-    "source_value_insufficient_association": "The sources do not tie this ISBN closely enough to this recording.",
-    "source_unavailable": "The sources could not be read.",
-    "source_value_absent": "No source supplied an ISBN.",
-    "series_provider_failure_isbn": "An ISBN lookup did not return a usable answer.",
-    "series_provider_failure_work": "A title and author lookup did not return a usable answer.",
-    "series_provider_failure_asin": "An ASIN lookup did not return a usable answer.",
-    "owner_link_unqualified": "Only the book you linked supports this value, so it is left to you.",
-}
 
 CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str]]]
 
@@ -3810,7 +3772,7 @@ def _automatic_withheld(
     ):
         message, condition = _UNOFFERED_DISSENT_TEXT, "competing_evidence"
     else:
-        message = _AUTOMATIC_REFUSAL_TEXT.get(
+        message = AUTOMATIC_REFUSAL_TEXT.get(
             outcome.reason_code,
             "No value was chosen for you, and no more specific reason is known.",
         )

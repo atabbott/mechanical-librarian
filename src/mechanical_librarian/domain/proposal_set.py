@@ -147,7 +147,7 @@ PROPOSAL_SCHEMA = "proposal-set-v8"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v49"
+POLICY_VERSION = "fixed-conservative-v50"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
@@ -6295,10 +6295,12 @@ def _alternatives(
             # A recording's authors in another order name the same people, so
             # the alternative states the target's own order and preserves it
             # rather than adding to it; an ebook's order stays a difference
-            # (#1252).
+            # (#1252). It is then one alternative with any source that names
+            # them in that order (#2074).
             proposal_value = _value(
                 destination, tuple(cast("tuple[str, ...]", target.value))
             )
+            respelled = True
         if (
             destination is TargetDestination.AUTHORS
             and target.state is TargetFieldState.VALUE
@@ -6359,8 +6361,9 @@ def _alternatives(
         else:
             assessment = ProposalAssessment.FILLS_EMPTY
         entries.append((proposal_value, assessment, values, respelled))
-    # A respelled preservation states a value another group may already hold;
-    # equal values are one alternative carrying both groups' evidence.
+    # A respelled or reordered preservation states a value another group may
+    # already hold; equal values are one alternative carrying both groups'
+    # evidence.
     respelled_keys = {
         _entry_key(value, values)
         for value, _, values, respelled in entries
