@@ -208,6 +208,7 @@ class Fake:
         }
         self.replies: dict[tuple[str, str], Callable[[dict[str, Any]], str]] = {}
         self.on_post: Callable[[dict[str, Any]], None] | None = None
+        self.text_only: set[str] = set()
 
     def __call__(self) -> httpx.BaseTransport:
         return httpx.MockTransport(self.respond)
@@ -221,7 +222,9 @@ class Fake:
                     {
                         "id": model,
                         "architecture": {
-                            "input_modalities": ["text", "image"],
+                            "input_modalities": ["text"]
+                            if model in self.text_only
+                            else ["text", "image"],
                             "output_modalities": ["text"],
                         },
                         "supported_parameters": ["structured_outputs"],
@@ -396,15 +399,15 @@ def test_preflight_sends_nothing_and_prints_the_plan(
     digest = qp.verify(sealed)["pack_sha256"]
     lines = text.splitlines()
     assert lines[:8] == [
-        "Pack: 2 cover cases, 2 description cases, 1 calibration picks and 2 "
+        "Pack: 2 cover cases, 2 description cases, 1 calibration pick and 2 "
         f"held-out picks. Digest {digest[:12]}.",
         f"Candidate: {CANDIDATE} on openrouter",
         f"Reference for cover review: {REFERENCES['cover']} on openrouter",
         f"Reference for description advice: {REFERENCES['description']} on openrouter",
         f"Reference for taste profiles: {REFERENCES['build']} on openrouter",
         f"Reference for suggestions: {REFERENCES['judge']} on openrouter",
-        f"Picks under every taste profile come from {REFERENCES['judge']} on "
-        "openrouter.",
+        f"{REFERENCES['judge']} on openrouter judges the taste profiles from both "
+        "builders.",
         f"Prices for {REFERENCES['build']}: $1 per million prompt tokens, $2 per "
         "million completion tokens, $0 per image, $0 per request",
     ]
@@ -416,7 +419,7 @@ def test_preflight_sends_nothing_and_prints_the_plan(
         in lines
     )
     assert (
-        "Taste profiles: 18 requests (9 for the candidate, 9 for the reference)"
+        "Taste profiles: 18 requests (3 for the candidate, 15 for the reference)"
         in lines
     )
     assert (
@@ -431,6 +434,7 @@ def test_preflight_sends_nothing_and_prints_the_plan(
         "Spending cap: $10.00. The run stops before any request that could pass it."
         in lines
     )
+    assert not any(line.startswith("This is above the cap") for line in lines)
     assert lines[-2] == (
         "Nothing has been sent to a model. To run it, replace NEW_FOLDER with a "
         "folder that does not exist yet:"
@@ -464,9 +468,19 @@ def test_run_scores_every_task_and_score_rebuilds_it_byte_for_byte(
         "right, against 2 for the reference."
     )
     assert lines[4] == (
-        "Taste profiles passed: 9 of 9 answers valid. 100.0% of picks matched, "
+        "Taste profiles passed: 3 of 3 answers valid. 100.0% of picks matched, "
         "against 100.0% for the reference."
     )
+    assert lines[5] == "Difference 0 points (95% interval 0 to 0)."
+    assert lines[6] == (
+        "Suggestions passed: 6 of 6 answers valid. 100.0% of picks matched, "
+        "against 100.0% for the reference."
+    )
+    # Counted by the model that answers: the candidate built 3 profiles; the
+    # reference built 3 and judged 6 picks under each builder's profiles.
+    taste = result["tasks"]["taste-profile"]
+    assert taste["candidate"]["requests_planned"] == 3
+    assert taste["reference"]["requests_planned"] == 15
     assert lines[-1] == "Spent $0.03 of $10.00."
     assert result["spent_usd"] == "0.032"
     assert result["schema_version"] == "model-qualifier-result-v1"
@@ -712,7 +726,7 @@ def test_the_cap_stops_before_a_request_that_could_pass_it(
     assert result["stopped"] == "spending_cap"
     assert result["tasks"]["cover"]["verdict"] == "incomplete"
     assert text.splitlines() == [
-        "Cover review incomplete: 0 of 4 requests sent.",
+        "Cover review incomplete: 0 of 4 requests answered.",
         "Spent $0.00 of $0.04.",
         "Stopped before a request that could pass the spending cap. Raise "
         "--spend-cap-usd or lower --builds, then run the preflight again.",
@@ -751,7 +765,15 @@ def test_refusals_cost_nothing_and_count_as_failures(
     )
     assert result["spent_usd"] == "0"
     assert result["failures"] == {"rate_limited": 5}
-    assert "Failures: 5 rate_limited. The guide says what each means." in text
+    # Five requests were sent and refused: none was answered.
+    assert text.splitlines() == [
+        "Cover review incomplete: 0 of 4 requests answered.",
+        "Description advice incomplete: 0 of 4 requests answered.",
+        "Spent $0.00 of $10.00.",
+        "Failures: 5 rate_limited. The guide says what each means.",
+        "Stopped after five failures in a row. Put right what the failures line "
+        "names, then run the preflight again.",
+    ]
 
 
 def test_ctrl_c_during_a_request_is_recorded_with_its_charge(
@@ -1160,3 +1182,108 @@ def test_a_rejected_reference_reply_is_wrong_for_the_reference_only(
     assert again["tasks"]["cover"]["reference"]["score"]["errors"] == 32
     assert again["tasks"]["cover"]["reference"]["replies_reused"] == 2
     assert again["failures"] == {}
+
+
+# ------------------------------------------------------------- round 2
+
+
+def test_a_rejected_reference_build_is_wrong_for_the_reference(
+    sealed: Path, key_file: Path, tmp_path: Path
+) -> None:
+    """S6 and amendment 1: the reference judge's picks under a refused
+    reference profile score as no verdict for the reference, so taste profiles
+    stays scorable; suggestions is incomplete, since the candidate judge has
+    no profile to work from."""
+    fake = Fake()
+    builds: list[int] = []
+
+    def first_refused(body: dict[str, Any]) -> str:
+        builds.append(1)
+        if len(builds) == 1:
+            return json.dumps({"sections": {"drawn_to": ["Art."]}})
+        return _DEFAULT_REPLIES["cover_taste_profile"](body)
+
+    fake.replies[(REFERENCES["build"], "cover_taste_profile")] = first_refused
+    code, text, result = _run(_options(sealed, key_file), tmp_path / "first", fake)
+    assert code == 2
+    verdicts = _verdicts(result)
+    taste = result["tasks"]["taste-profile"]
+    assert verdicts["taste-profile"] == "passed"
+    assert taste["candidate"]["score"]["correct"] == 6
+    assert taste["reference"]["score"]["correct"] == 4
+    assert taste["reference"]["score"]["no_verdict"] == 2
+    assert taste["failures"] == {"output_rejected": 1}
+    assert verdicts["suggestions"] == "incomplete"
+    assert "Suggestions incomplete: 11 of 15 requests answered." in text
+    # Reused, the refused build reads the same way.
+    options = _options(sealed, key_file, "--reference-run", str(tmp_path / "first"))
+    code, _text, again = _run(options, tmp_path / "second", Fake())
+    assert _verdicts(again)["taste-profile"] == "passed"
+    assert again["tasks"]["taste-profile"]["reference"]["score"]["correct"] == 4
+    assert _verdicts(again)["suggestions"] == "incomplete"
+
+
+def test_preflight_warns_when_the_worst_case_is_above_the_cap(
+    sealed: Path, key_file: Path
+) -> None:
+    options = _options(sealed, key_file, "--spend-cap-usd", "0.01", tasks="cover")
+    code, text = _main(["preflight", *options], Fake())
+    assert code == 0
+    lines = text.splitlines()
+    index = lines.index(
+        "Spending cap: $0.01. The run stops before any request that could pass it."
+    )
+    assert lines[index + 1] == (
+        "This is above the cap, so the run stops early if its charges come near "
+        "the cap."
+    )
+
+
+def test_an_output_folder_needs_its_parent(
+    sealed: Path, key_file: Path, tmp_path: Path
+) -> None:
+    options = _options(sealed, key_file, tasks="cover")
+    _status, text = _main(["preflight", *options], Fake())
+    fake = Fake()
+    output = tmp_path / "missing" / "run"
+    message = (
+        f"{tmp_path / 'missing'} does not exist. Make it first, or pass a folder "
+        "inside one that does."
+    )
+    with pytest.raises(qp.PackRefused) as refused:
+        _main(
+            ["run", *options, "--output", str(output), "--confirm", _code(text)], fake
+        )
+    assert str(refused.value) == message
+    assert fake.posts() == 0
+
+
+def test_a_text_only_model_is_told_which_tasks_to_leave_out(
+    sealed: Path, key_file: Path
+) -> None:
+    fake = Fake()
+    fake.text_only.add(CANDIDATE)
+    with pytest.raises(qp.PackRefused) as refused:
+        _main(["preflight", *_options(sealed, key_file, tasks="cover")], fake)
+    assert str(refused.value) == (
+        f"OpenRouter refused the model check for {CANDIDATE}. Nothing was sent. "
+        "This model cannot read images. Leave cover, taste-profile and suggestions "
+        "out of --tasks."
+    )
+    assert fake.posts() == 0
+
+
+def test_the_charge_stop_names_its_next_step() -> None:
+    assert mq._STOPPED["charge_above_ceiling"] == (
+        "Stopped because a request cost more than its worst case, so the spending "
+        "cap cannot be relied on. Check the charge in your OpenRouter activity."
+    )
+
+
+@pytest.mark.parametrize(
+    ("count", "expected"),
+    [(0, "0 requests"), (1, "1 request"), (2, "2 requests"), (1200, "1,200 requests")],
+    ids=["zero", "one", "two", "thousands"],
+)
+def test_counts_are_singular_for_one(count: int, expected: str) -> None:
+    assert qp.counted(count, "request") == expected

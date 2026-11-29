@@ -181,16 +181,19 @@ _REFUSAL_REMEDIES = {
     "preflight again.",
     "rate_limited": "Wait a minute, then run the preflight again.",
     "model_unavailable": "Check the model id on OpenRouter.",
-    "model_text_only": "This model cannot read images, so it cannot do this task.",
+    "model_text_only": "This model cannot read images. Leave cover, taste-profile "
+    "and suggestions out of --tasks.",
     "data_policy_refused": "Allow this model in your OpenRouter privacy settings.",
 }
 _STOPPED = {
     "spending_cap": "Stopped before a request that could pass the spending cap. "
     "Raise --spend-cap-usd or lower --builds, then run the preflight again.",
     "unknown_charge": smoke._STOPPED["unknown_charge"],
-    "consecutive_failures": smoke._STOPPED["consecutive_failures"],
+    "consecutive_failures": "Stopped after five failures in a row. Put right what "
+    "the failures line names, then run the preflight again.",
     "charge_above_ceiling": "Stopped because a request cost more than its worst "
-    "case, so the spending cap cannot be relied on for that model.",
+    "case, so the spending cap cannot be relied on. Check the charge in your "
+    "OpenRouter activity.",
     "interrupted": smoke._STOPPED["interrupted"],
     "key_in_reply": "Stopped because a reply contained your OpenRouter key. The "
     "reply was not saved. Make a new key on OpenRouter and delete this one.",
@@ -493,6 +496,18 @@ def task_sides(
         return builds + judged, reference, builds
     judges = [r for r in requests if r.kind == "judge" and r.role == "candidate"]
     return judges, reference, judges
+
+
+def answered_by(
+    task: str, requests: Sequence[Request]
+) -> tuple[list[Request], list[Request]]:
+    """A task's requests by the model that answers them: the candidate's own,
+    then the reference's. On taste profiles the reference judge also picks
+    under the candidate's profiles; those picks are the reference model's
+    requests, though they score on the candidate's side."""
+    candidate, reference, own = task_sides(task, requests)
+    mine = set(own)
+    return own, [r for r in (*candidate, *reference) if r not in mine]
 
 
 def _nonce(digest: str, *parts: object) -> bytes:
@@ -798,7 +813,7 @@ def probe_prices(
             prices[(engine_name, model, kind)] = engine.prices(adapter, kind)
         except OpenRouterReviewerError as error:
             raise pack.PackRefused(
-                f"OpenRouter refused the model check for {model} ({error.code}). "
+                f"OpenRouter refused the model check for {model}. "
                 "Nothing was sent. "
                 + _REFUSAL_REMEDIES.get(error.code, "Try the preflight again later.")
             ) from error
@@ -836,8 +851,8 @@ def print_plan(plan: Plan, run_command: str, out: TextIO) -> None:
             lines.append(f"Reference for {name}: {reference} on {REFERENCE_ENGINE}")
     if "taste-profile" in plan.tasks:
         lines.append(
-            "Picks under every taste profile come from "
-            f"{plan.references['judge']} on {REFERENCE_ENGINE}."
+            f"{plan.references['judge']} on {REFERENCE_ENGINE} judges the taste "
+            "profiles from both builders."
         )
     million = Decimal(1_000_000)
     shown: set[tuple[str, Prices]] = set()
@@ -855,25 +870,34 @@ def print_plan(plan: Plan, run_command: str, out: TextIO) -> None:
     sending = set(plan.to_send)
     counted: Counter[Request] = Counter()
     for task in plan.tasks:
-        candidate_side, reference_side, _own = task_sides(task, plan.requests)
-        mine = [r for r in candidate_side if r in sending]
-        theirs = [r for r in reference_side if r in sending]
+        own, by_reference = answered_by(task, plan.requests)
+        mine = [r for r in own if r in sending]
+        theirs = [r for r in by_reference if r in sending]
         counted.update(mine + theirs)
         lines.append(
-            f"{TASK_NAMES[task]}: {len(mine) + len(theirs):,} requests "
+            f"{TASK_NAMES[task]}: {pack.counted(len(mine) + len(theirs), 'request')} "
             f"({len(mine):,} for the candidate, {len(theirs):,} for the reference)"
         )
     shared = sum(1 for count in counted.values() if count > 1)
     if shared:
         lines.append(
-            f"Taste profiles and suggestions share {shared:,} reference requests, "
-            "counted once in the total."
+            f"Taste profiles and suggestions share "
+            f"{pack.counted(shared, 'reference request')}, counted once in the total."
         )
     worst = sum((plan.ceiling(r) for r in plan.to_send), Decimal(0))
+    total = len(plan.to_send)
+    every = "the 1 request" if total == 1 else f"all {total:,} requests"
     lines += [
-        f"Worst case for all {len(plan.to_send):,} requests: {smoke._money(worst)}",
+        f"Worst case for {every}: {smoke._money(worst)}",
         f"Spending cap: {smoke._money(plan.cap)}. The run stops before any request "
         "that could pass it.",
+    ]
+    if worst > plan.cap:
+        lines.append(
+            "This is above the cap, so the run stops early if its charges come near "
+            "the cap."
+        )
+    lines += [
         f"Confirmation code: {plan.code}",
         "",
         "Nothing has been sent to a model. To run it, replace NEW_FOLDER with a "
@@ -1103,7 +1127,10 @@ def _new_run_folder(path: Path) -> None:
             f"{path} already exists. Pass a folder that does not exist yet."
         ) from error
     except FileNotFoundError as error:
-        raise pack.PackRefused(f"The folder above {path} does not exist.") from error
+        raise pack.PackRefused(
+            f"{path.parent} does not exist. Make it first, or pass a folder inside "
+            "one that does."
+        ) from error
     path.chmod(0o700)
 
 
@@ -1213,7 +1240,8 @@ def _send_all(
                 spent += attempt.charge
             if sent % PROGRESS_EVERY == 0:
                 out.write(
-                    f"Sent {sent:,} of {total:,} requests, {smoke._money(spent)} so far.\n"
+                    f"Sent {sent:,} of {pack.counted(total, 'request')}, "
+                    f"{smoke._money(spent)} so far.\n"
                 )
                 out.flush()
             for reason, happened in (
@@ -1392,6 +1420,11 @@ def _side_counts(
     side: Sequence[Request], records: Records, sending: set[Request]
 ) -> dict[str, int]:
     return {
+        "replies_answered": sum(
+            outcome(records[r]) in ("admitted", "rejected")
+            for r in side
+            if r in sending
+        ),
         "replies_reused": sum(r not in sending for r in side),
         "replies_valid": sum(outcome(records[r]) == "admitted" for r in side),
         "requests_planned": len(side),
@@ -1410,6 +1443,21 @@ def _failures(records: Iterable[Mapping[str, Any] | None]) -> dict[str, int]:
         and record["failure"] != "interrupted"
     )
     return dict(sorted(counted.items()))
+
+
+def _settled(request: Request, records: Records) -> bool:
+    """Answered, or a pick by the reference judge under a profile the app
+    refused: that pick has no verdict and counts as wrong (S6, amendment 1).
+    A candidate judge under a refused reference profile stays unsettled."""
+    if outcome(records[request]) in ("admitted", "rejected"):
+        return True
+    if request.kind != "judge" or request.role != "reference":
+        return False
+    assert request.profile is not None and request.build is not None
+    build = Request(
+        "build", request.profile, f"build-{request.build}", build=request.build
+    )
+    return outcome(records.get(build)) == "rejected"
 
 
 def _task_document(
@@ -1441,8 +1489,9 @@ def _task_document(
             (("candidate", "reference"), ("reference", "reference")),
             records,
         )
-    outcomes = [outcome(records[r]) for r in (*candidate, *reference)]
-    complete = stopped is None and all(o in ("admitted", "rejected") for o in outcomes)
+    complete = stopped is None and all(
+        _settled(r, records) for r in (*candidate, *reference)
+    )
     rejected = any(outcome(records[r]) == "rejected" for r in own)
     cluster_key = "primary" if task in ("cover", "description") else "correct"
     verdict = scoring.task_verdict(
@@ -1455,9 +1504,11 @@ def _task_document(
     seed = f"{data.digest}:{task}"
     low, high = scoring.paired_interval(score.clusters, seed, percent=score.percent)
     kinds = sorted({r.kind for r in (*candidate, *reference)})
+    # Counts follow the model that answers; scores follow the side scored.
+    by_candidate, by_reference = answered_by(task, requests)
     return {
         "candidate": {
-            **_side_counts(candidate, records, sending),
+            **_side_counts(by_candidate, records, sending),
             "score": score.candidate,
         },
         "contracts": {kind: plan["contracts"][kind] for kind in kinds},
@@ -1467,7 +1518,7 @@ def _task_document(
         "failures": _failures(records[r] for r in (*candidate, *reference)),
         "interval": [round(low, 4), round(high, 4)],
         "reference": {
-            **_side_counts(reference, records, sending),
+            **_side_counts(by_reference, records, sending),
             "score": score.reference,
         },
         "verdict": verdict,
@@ -1573,19 +1624,24 @@ def result_lines(result: Mapping[str, Any]) -> list[str]:
                 side["requests_planned"] - side["replies_reused"]
                 for side in (mine, theirs)
             )
-            sent = mine["requests_sent"] + theirs["requests_sent"]
-            lines.append(f"{name} incomplete: {sent:,} of {planned:,} requests sent.")
+            answered = mine["replies_answered"] + theirs["replies_answered"]
+            lines.append(
+                f"{name} incomplete: {answered:,} of "
+                f"{pack.counted(planned, 'request')} answered."
+            )
             continue
-        places = 1 if task in ("taste-profile", "suggestions") else 0
+        taste = task in ("taste-profile", "suggestions")
+        places = 1 if taste else 0
         lines.append(
             f"{name} {verdict}: {mine['replies_valid']:,} of "
-            f"{mine['requests_planned']:,} answers valid. "
+            f"{pack.counted(mine['requests_planned'], 'answer')} valid. "
             + _score_sentence(task, mine["score"], theirs["score"])
         )
         low, high = document["interval"]
+        unit = " points" if taste else ""
         lines.append(
-            f"Difference {_signed(document['difference'], places)} (95% interval "
-            f"{_signed(low, places)} to {_signed(high, places)})."
+            f"Difference {_signed(document['difference'], places)}{unit} (95% "
+            f"interval {_signed(low, places)} to {_signed(high, places)})."
         )
     spent = Decimal(result["spent_usd"])
     cap = Decimal(result["spend_cap_usd"])
@@ -1620,8 +1676,8 @@ def _score_sentence(
         )
     if task == "description":
         return (
-            f"{mine['correct']:,} of {mine['cases']:,} descriptions right, against "
-            f"{theirs['correct']:,} for the reference."
+            f"{mine['correct']:,} of {pack.counted(mine['cases'], 'description')} "
+            f"right, against {theirs['correct']:,} for the reference."
         )
     return (
         f"{mine['primary']:.1f}% of picks matched, against "
@@ -1737,16 +1793,16 @@ def _pack(arguments: argparse.Namespace, out: TextIO) -> None:
             arguments.cases,
         )
         kept = (
-            f"Kept {summary.kept} cover cases with {summary.detail['images']} "
-            "covers to check."
+            f"Kept {pack.counted(summary.kept, 'cover case')} with "
+            f"{pack.counted(summary.detail['images'], 'cover')} to check."
         )
     elif arguments.kind == "taste":
         summary = pack.build_taste(
             arguments.cases, arguments.previews, arguments.out, arguments.calibration
         )
         kept = (
-            f"Kept {summary.detail['calibration']} calibration picks and "
-            f"{summary.detail['held_out']} held-out picks."
+            f"Kept {pack.counted(summary.detail['calibration'], 'calibration pick')}"
+            f" and {pack.counted(summary.detail['held_out'], 'held-out pick')}."
         )
     else:
         summary = pack.build_descriptions(
@@ -1756,7 +1812,7 @@ def _pack(arguments: argparse.Namespace, out: TextIO) -> None:
             pack.parse_cleanup(arguments.cleanup),
         )
         kept = (
-            f"Kept {summary.kept} description cases, "
+            f"Kept {pack.counted(summary.kept, 'description case')}, "
             f"{summary.detail['several_sources']} with two or more sources."
         )
     unused = summary.detail.get("not_selected", 0)
