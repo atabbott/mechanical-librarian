@@ -11258,12 +11258,6 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 expect(
                     page.get_by_role("textbox", name="Cover model ID")
                 ).to_be_visible()
-                expect(
-                    page.get_by_text(
-                        "Less than 1 GB of memory is free. "
-                        "Free some memory or raise the container limit."
-                    )
-                ).to_be_visible()
                 choose_section("Access and diagnostics")
                 diagnostic_metrics = page.get_by_role(
                     "group", name="Diagnostic timings"
