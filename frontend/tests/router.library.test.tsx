@@ -5389,6 +5389,10 @@ describe('Library route', () => {
       expect(badge).toHaveTextContent(
         chooser === 'automatic' ? /^Automatic’s choice$/u : /^Your choice$/u,
       )
+      // A screen reader hears who chose it too, not only that it is checked.
+      expect(card).toHaveAccessibleDescription(
+        chooser === 'automatic' ? 'Automatic’s choice' : 'Your choice',
+      )
       expect(
         screen
           .getByRole('radio', { name: /Choose current value/u })
@@ -6072,11 +6076,15 @@ describe('Library route', () => {
     // The recommended card carries its reason, so the header has no caption (#1765).
     expect(recommendedComparison.querySelector(':scope > header > small')).toBeNull()
     // A proposed cover card is named by its sources, never "Alternative N" (#1519).
-    expect(
-      within(recommendedComparison)
-        .getByRole('radio', { name: 'Choose Open Library cover, 800 × 1200 px (2)' })
-        .querySelector('small'),
-    ).toHaveTextContent(/^Recommended$/u)
+    const recommendedCard = within(recommendedComparison).getByRole('radio', {
+      name: 'Choose Open Library cover, 800 × 1200 px (2)',
+    })
+    expect(recommendedCard.querySelector('small')).toHaveTextContent(/^Recommended$/u)
+    // A screen reader hears the mark, the title and the reason the card shows (#1837).
+    expect(recommendedCard).toHaveAccessibleDescription(
+      `Recommended ${recommendedCard.querySelector('strong')?.textContent ?? ''} ${recommendedCard.querySelector('.choice-recommendation')?.textContent ?? ''}`,
+    )
+    expect(recommendedCard.querySelector('.choice-recommendation')).not.toBeNull()
     expect(within(recommendedComparison).queryByText(/Alternative \d cover/u)).toBeNull()
 
     // The measured rules' stage says why nothing is recommended (#1363).
@@ -6288,11 +6296,14 @@ describe('Library route', () => {
     expect(
       within(suggested).queryByText('Your cover settings choose this cover.'),
     ).not.toBeInTheDocument()
-    expect(
-      within(suggested)
-        .getByRole('radio', { name: 'Choose Open Library cover, 800 × 1200 px (2)' })
-        .querySelector('small'),
-    ).toHaveTextContent(/^Suggested$/u)
+    const suggestedCard = within(suggested).getByRole('radio', {
+      name: 'Choose Open Library cover, 800 × 1200 px (2)',
+    })
+    expect(suggestedCard.querySelector('small')).toHaveTextContent(/^Suggested$/u)
+    // A suggestion has no reason line, so its mark is what says which card it is (#1837).
+    expect(suggestedCard).toHaveAccessibleDescription(
+      `Suggested ${suggestedCard.querySelector('strong')?.textContent ?? ''}`,
+    )
 
     // Once the owner keeps the current cover, the suggestion is no longer
     // pending: the field is headed as any answered comparison, keeps its
@@ -7119,7 +7130,7 @@ describe('Library route', () => {
         ] as const) {
           cleanup()
           const access: ReviewerAccessView = {
-            schema_version: 'reviewer-access-view-v7',
+            schema_version: 'reviewer-access-view-v8',
             taste_mapping: null,
             taste_metadata: null,
             taste_daily_requests: 8,
@@ -7134,30 +7145,17 @@ describe('Library route', () => {
             },
             revision: 9,
             mapping:
-              capability === 'null'
-                ? null
-                : capability === 'changed-engine'
-                  ? { engine: 'openrouter', model: 'synthetic-model' }
-                  : { engine: 'codex' },
+              capability === 'null' ? null : { engine: 'openrouter', model: 'synthetic/model' },
             description_mapping: null,
             description_metadata: null,
             description: null,
-            openrouter_key_configured: false,
-            codex: {
-              engine: 'codex',
-              state: capability === 'unconfigured' ? 'unconfigured' : 'failed',
-              reason: null,
-              model: null,
-              tier: null,
-              host_headroom_bytes: null,
-            },
+            openrouter_key_configured: capability === 'configured',
             openrouter: {
               engine: 'openrouter',
-              state: 'unconfigured',
+              state: capability === 'configured' ? 'configured' : 'unconfigured',
               reason: null,
-              model: null,
+              model: capability === 'configured' ? 'synthetic/model' : null,
               tier: null,
-              host_headroom_bytes: null,
             },
             recommendations: [],
             candidates: [],
@@ -7717,7 +7715,7 @@ describe('Library route', () => {
     const base = detail.fields[0]
     if (!base) throw new Error('cover fixture requires a field')
     const access: ReviewerAccessView = {
-      schema_version: 'reviewer-access-view-v7',
+      schema_version: 'reviewer-access-view-v8',
       taste_mapping: null,
       taste_metadata: null,
       taste_daily_requests: 8,
@@ -7729,26 +7727,17 @@ describe('Library route', () => {
       cover_metadata: null,
       cost_evidence: { models: [] },
       revision: 9,
-      mapping: { engine: 'codex' },
+      mapping: { engine: 'openrouter', model: 'synthetic/model' },
       description_mapping: null,
       description_metadata: null,
       description: null,
-      openrouter_key_configured: false,
-      codex: {
-        engine: 'codex',
-        state: 'failed',
-        reason: null,
-        model: null,
-        tier: null,
-        host_headroom_bytes: null,
-      },
+      openrouter_key_configured: true,
       openrouter: {
         engine: 'openrouter',
-        state: 'unconfigured',
+        state: 'configured',
         reason: null,
-        model: null,
+        model: 'synthetic/model',
         tier: null,
-        host_headroom_bytes: null,
       },
       recommendations: [],
       candidates: [],
@@ -7837,7 +7826,7 @@ describe('Library route', () => {
 
   // A retry-capable reviewer for the #1595 cover alert tests below.
   const retryAccess: ReviewerAccessView = {
-    schema_version: 'reviewer-access-view-v7',
+    schema_version: 'reviewer-access-view-v8',
     taste_mapping: null,
     taste_metadata: null,
     taste_daily_requests: 8,
@@ -7849,26 +7838,17 @@ describe('Library route', () => {
     cover_metadata: null,
     cost_evidence: { models: [] },
     revision: 9,
-    mapping: { engine: 'codex' },
+    mapping: { engine: 'openrouter', model: 'synthetic/model' },
     description_mapping: null,
     description_metadata: null,
     description: null,
-    openrouter_key_configured: false,
-    codex: {
-      engine: 'codex',
-      state: 'failed',
-      reason: null,
-      model: null,
-      tier: null,
-      host_headroom_bytes: null,
-    },
+    openrouter_key_configured: true,
     openrouter: {
       engine: 'openrouter',
-      state: 'unconfigured',
+      state: 'configured',
       reason: null,
-      model: null,
+      model: 'synthetic/model',
       tier: null,
-      host_headroom_bytes: null,
     },
     recommendations: [],
     candidates: [],
@@ -14796,7 +14776,7 @@ it('offers advised text in the ordinary Description chooser with its immutable a
     name: 'Choose advised value: Authored synthetic description.',
   })
   expect(option).toHaveTextContent('Description adviser')
-  expect(option).toHaveTextContent('codex · gpt-5.6-sol')
+  expect(option).toHaveTextContent('openrouter · openai/gpt-5.6-sol')
   const chooser = option.closest('section.direct-choice')
   if (!(chooser instanceof HTMLElement)) throw new Error('description choice area is missing')
   expect(

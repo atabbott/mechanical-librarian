@@ -199,13 +199,12 @@
       "dependencyDashboardApproval": true
     },
     {
-      "description": "List new FFmpeg and Codex releases on the dependency dashboard; approval opens a pull request whose Dockerfile checksums are refreshed by hand",
+      "description": "List new FFmpeg releases on the dependency dashboard; approval opens a pull request whose Dockerfile checksums are refreshed by hand",
       "matchManagers": [
         "custom.regex"
       ],
       "matchDepNames": [
-        "ffmpeg",
-        "@openai/codex"
+        "ffmpeg"
       ],
       "automerge": false,
       "dependencyDashboardApproval": true
@@ -237,17 +236,6 @@
       "datasourceTemplate": "github-tags",
       "extractVersionTemplate": "^n(?<version>[0-9]+\\.[0-9]+(?:\\.[0-9]+)?)$",
       "versioningTemplate": "semver-coerced"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": [
-        "/^Dockerfile$/"
-      ],
-      "matchStrings": [
-        "codex --version\\)\" = \"codex-cli (?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
-      ],
-      "depNameTemplate": "@openai/codex",
-      "datasourceTemplate": "npm"
     }
   ]
 }

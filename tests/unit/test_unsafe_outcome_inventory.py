@@ -68,11 +68,10 @@ COMMON: Row = {
 
 # `reviewer_failure_response`: every `ReviewerAccessApplicationError` code that
 # is not 409 or 503 is a 422 refusal. Each is raised before `_replace_document`
-# (provisioning, host, credential, probe and request checks in
-# `application/reviewer_access.py`), or by a command that commits nothing.
+# (credential, probe and request checks in `application/reviewer_access.py`),
+# or by a command that commits nothing.
 _REVIEWER_422 = frozenset(get_args(ReviewerAccessFailure)) - {
     "access_changed",
-    "credential_clear_failed",
     "unreachable",
     "timed_out",
 }
@@ -333,31 +332,12 @@ INVENTORY: dict[tuple[str, str], Row] = {
     # built outside the post-commit catch (`_refresh_openrouter` `else:`).
     ("POST", "/api/v1/reviewer-access/openrouter/refresh"): _REVIEWER_COMMIT,
     ("PUT", "/api/v1/reviewer-access/selection"): _REVIEWER_COMMIT,
-    ("DELETE", "/api/v1/reviewer-access/codex"): {
-        **_REVIEWER_COMMIT,
-        # `clear_codex` clears the credential before the document write.
-        (503, "credential_clear_failed"): "pre-commit",
-    },
-    ("POST", "/api/v1/reviewer-access/codex/device"): {
-        **_REVIEWER_COMMIT,
-        # Without a Codex selection to clear, the device flow starts and the
-        # view re-checks the revision: no document write, and the client
-        # reconciles a start on any error (`reviewerAccess.ts`).
-        (409, "reviewer_access_stale"): "no-commit",
-    },
-    ("POST", "/api/v1/reviewer-access/codex/recheck"): _REVIEWER_NO_COMMIT,
-    ("POST", "/api/v1/reviewer-access/codex/device/cancel"): _REVIEWER_NO_COMMIT,
-    # Price and disclosure probes never write (`test_description_model`,
-    # `describe_contained_description`).
+    # Price probes never write (`test_description_model`).
     ("POST", "/api/v1/reviewer-access/description-model/test"): _REVIEWER_NO_COMMIT,
     # `ReviewerAccessOperations.test_taste_model` probes and stores nothing,
     # for the taste build and the taste judge alike.
     ("POST", "/api/v1/reviewer-access/taste-model/test"): _REVIEWER_NO_COMMIT,
     ("POST", "/api/v1/reviewer-access/judge-model/test"): _REVIEWER_NO_COMMIT,
-    (
-        "POST",
-        "/api/v1/reviewer-access/description-model/contained",
-    ): _REVIEWER_NO_COMMIT,
     # --- metadata policy -----------------------------------------------------
     ("POST", "/api/v1/metadata-policy/drafts"): {
         **_POLICY_PROBLEM,

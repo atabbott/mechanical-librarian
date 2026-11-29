@@ -43,7 +43,7 @@ What works today:
 - Writes to Audiobookshelf. Before each write, Mechanical Librarian checks that
   its own database is consistent and that the planned change still matches the
   library.
-- An optional AI cover reviewer (Codex or an OpenRouter model) and optional
+- An optional AI cover reviewer (an OpenRouter model) and optional
   description advice. Reviewers are advisory only and never receive library
   credentials.
 - Plain words in the workspace, which is built to WCAG 2.2 AA. It works by
@@ -83,4 +83,6 @@ never edits Audiobookshelf's database directly.
 
 ## Licence
 
-[AGPL-3.0-or-later](LICENSE).
+[AGPL-3.0-or-later](LICENSE). The workspace bundles the Inter typeface,
+which is licensed under the
+[SIL Open Font License 1.1](LICENSES/Inter-OFL-1.1.txt).

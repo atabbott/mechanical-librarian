@@ -6,11 +6,10 @@ import { ModelPicker } from './ModelPicker'
 import { refusalCopy, uncertainWriteOutcome } from '../api/http'
 import type { CoverModelMetadata, ReviewHttp, ReviewerAccessView, TasteTask } from '../api/http'
 import { invalidateForegroundQueries } from '../queryWork'
-import { codexRefusal, codexUnavailable, credentialRefused, failureCopy } from '../reviewerAccess'
 
-// Settings → Reviewer › Taste profile and Suggestions (#1372): the engine,
-// Codex or an OpenRouter model, that writes the owner's taste profile, and the
-// one that compares each work's covers with it. The reviewer access panel
+// Settings → Reviewer › Taste profile and Suggestions (#1372): the OpenRouter
+// model that writes the owner's taste profile, and the one that compares each
+// work's covers with it. The reviewer access panel
 // renders one group per task with the view it has read; the groups differ
 // only in their words and the view members they read.
 
@@ -25,8 +24,6 @@ const copy = {
     without: 'Continue without a taste profile',
     limit: (limit: string) =>
       `Mechanical Librarian asks for at most ${limit} taste profiles a day.`,
-    codexCost: 'Taste profiles count against your plan’s usage limits, so no cost is shown.',
-    useCodex: 'Use Codex for taste profiles',
     model: 'Taste profile model',
     recommended: 'Recommended. Measured for taste profiles.',
     test: 'Test taste profile model and prices',
@@ -39,7 +36,6 @@ const copy = {
     lostCleared:
       'No answer came back. Check whether the taste profile model was cleared before trying again.',
     notCleared: 'The taste profile model was not cleared. Try again.',
-    codexRefused: 'Codex was not chosen for taste profiles. Reload, then try again.',
   },
   cover_taste_judge: {
     id: 'suggestion',
@@ -50,8 +46,6 @@ const copy = {
     none: 'No suggestion model selected.',
     without: 'Continue without suggestions',
     limit: (limit: string) => `Mechanical Librarian asks for at most ${limit} suggestions a day.`,
-    codexCost: 'Suggestions count against your plan’s usage limits, so no cost is shown.',
-    useCodex: 'Use Codex for suggestions',
     model: 'Suggestion model',
     recommended: 'Recommended. Measured for suggestions.',
     test: 'Test suggestion model and prices',
@@ -64,7 +58,6 @@ const copy = {
     lostCleared:
       'No answer came back. Check whether the suggestion model was cleared before trying again.',
     notCleared: 'The suggestion model was not cleared. Try again.',
-    codexRefused: 'Codex was not chosen for suggestions. Reload, then try again.',
   },
 } satisfies Record<TasteTask, Record<string, unknown>>
 
@@ -91,19 +84,14 @@ const prices = (metadata: CoverModelMetadata) =>
 // makes its cached view stale.
 const tasteProfileKey = ['covers', 'taste'] as const
 
-const useTasteModel = (
-  http: ReviewHttp,
-  view: ReviewerAccessView,
-  onCodexRefused: () => Promise<void>,
-  task: TasteTask,
-) => {
+const useTasteModel = (http: ReviewHttp, view: ReviewerAccessView, task: TasteTask) => {
   const cache = useQueryClient()
   const words = copy[task]
   const mapping = members(view, task).mapping
-  const [model, setModel] = useState(mapping?.engine === 'openrouter' ? mapping.model : '')
+  const [model, setModel] = useState(mapping?.model ?? '')
   const [key, setKey] = useState('')
   const [metadata, setMetadata] = useState<CoverModelMetadata | null>(null)
-  const [latest, setLatest] = useState<'test' | 'selection' | 'codex' | 'without' | null>(null)
+  const [latest, setLatest] = useState<'test' | 'selection' | 'without' | null>(null)
   // A write that got no answer may have landed, and one refused as stale
   // needs the current revision before Try again can succeed: read both again.
   const rereadAfterFailedWrite = () =>
@@ -140,28 +128,6 @@ const useTasteModel = (
     },
     onError: rereadAfterFailedWrite,
   })
-  const codex = useMutation({
-    mutationFn: () => http.selectReviewer('codex', view.revision, undefined, task),
-    retry: false,
-    onMutate: () => setLatest('codex'),
-    onSuccess: (saved) => {
-      // The OpenRouter draft no longer describes the choice, as on a fresh load.
-      setModel('')
-      setMetadata(null)
-      test.reset()
-      cache.setQueryData(['reviewer-access'], saved)
-      void cache.invalidateQueries({ queryKey: tasteProfileKey })
-    },
-    // A refused Codex sign-in is recorded into reviewer access; read it (#1617).
-    // Codex missing from the host keeps the row and its line, as the cover
-    // reviewer's Codex button does.
-    onError: (error) =>
-      credentialRefused(error)
-        ? onCodexRefused()
-        : codexUnavailable(error)
-          ? undefined
-          : rereadAfterFailedWrite(),
-  })
   // Continue without clears only this task (#1372 S11).
   const without = useMutation({
     mutationFn: () => http.selectReviewer(null, view.revision, undefined, task),
@@ -175,7 +141,7 @@ const useTasteModel = (
     },
     onError: rereadAfterFailedWrite,
   })
-  const error = latest === null ? null : { test, selection, codex, without }[latest].error
+  const error = latest === null ? null : { test, selection, without }[latest].error
   const failure =
     error === null
       ? null
@@ -183,16 +149,12 @@ const useTasteModel = (
         ? uncertainWriteOutcome(error)
           ? words.lostCleared
           : refusalCopy(error, words.notCleared)
-        : (latest === 'selection' || latest === 'codex') && uncertainWriteOutcome(error)
+        : latest === 'selection' && uncertainWriteOutcome(error)
           ? words.lostSaved
-          : latest === 'codex'
-            ? codexRefusal(error, words.codexRefused)
-            : credentialRefused(error)
-              ? failureCopy.credential_unavailable
-              : refusalCopy(error, words.setup)
+          : refusalCopy(error, words.setup)
   const failureUnder = (at: NonNullable<typeof latest>) =>
     failure !== null && latest === at ? <p role="alert">{failure}</p> : null
-  const busy = test.isPending || selection.isPending || codex.isPending || without.isPending
+  const busy = test.isPending || selection.isPending || without.isPending
   return {
     task,
     model,
@@ -203,7 +165,6 @@ const useTasteModel = (
     setMetadata,
     test,
     selection,
-    codex,
     without,
     latest,
     failureUnder,
@@ -214,20 +175,14 @@ const useTasteModel = (
 export const TasteReviewerSettings = ({
   http,
   view,
-  codexUsable,
-  codexManaged,
-  onCodexRefused,
   task = 'cover_taste_build',
 }: {
   http: ReviewHttp
   view: ReviewerAccessView
-  codexUsable: boolean
-  codexManaged: boolean
-  onCodexRefused: () => Promise<void>
   task?: TasteTask
 }) => {
-  const taste = useTasteModel(http, view, onCodexRefused, task)
-  const { codex, without, failureUnder, busy } = taste
+  const taste = useTasteModel(http, view, task)
+  const { without, failureUnder, busy } = taste
   const words = copy[task]
   const { mapping: selected, limit } = members(view, task)
   return (
@@ -240,19 +195,7 @@ export const TasteReviewerSettings = ({
         </div>
         <div className="settings-field-control">
           <p role="status">
-            {selected === null ? (
-              words.none
-            ) : selected.engine === 'openrouter' ? (
-              `Selected: ${selected.model} on OpenRouter.`
-            ) : (
-              <>
-                Selected: Codex (
-                <span className="settings-model-name">
-                  {view.codex.model ?? 'model unavailable'}
-                </span>
-                ).
-              </>
-            )}
+            {selected === null ? words.none : `Selected: ${selected.model} on OpenRouter.`}
           </p>
           {/* Mirrors Continue without description advice: aria-disabled while
               it runs, so a pending press keeps focus (#1584, #1663). */}
@@ -268,29 +211,6 @@ export const TasteReviewerSettings = ({
           <p>{words.limit(limit.toLocaleString('en-GB'))}</p>
         </div>
       </div>
-      {codexManaged ? (
-        <div className="settings-field-row">
-          <div>
-            <h4>Codex</h4>
-            <p>{words.codexCost}</p>
-          </div>
-          <div className="settings-field-control">
-            <p>Model: {view.codex.model ?? 'Unavailable'}</p>
-            {/* Already the choice: aria-disabled, so a press saves nothing
-                again and focus stays on the button. */}
-            <button
-              disabled={!codexUsable}
-              aria-disabled={busy || selected?.engine === 'codex' || undefined}
-              onClick={() => {
-                if (!busy && selected?.engine !== 'codex') codex.mutate()
-              }}
-            >
-              {words.useCodex}
-            </button>
-            {failureUnder('codex')}
-          </div>
-        </div>
-      ) : null}
       <TasteOpenRouterRow taste={taste} view={view} />
     </section>
   )

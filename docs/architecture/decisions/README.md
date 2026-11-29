@@ -29,12 +29,12 @@ status line that says who accepted it and when.
 | [0015](0015-isolated-shadow-reviewer.md) | superseded by 0016 | Isolate one qualification-only shadow reviewer |
 | [0016](0016-freeze-explainable-shadow-reviewer.md) | partly superseded by 0019 and 0026 | Freeze explainable publication-date shadow review |
 | [0017](0017-bounded-failure-diagnostics.md) | accepted | Bound provider and reviewer failure diagnostics |
-| [0018](0018-closed-title-creator-comparison.md) | accepted | Close title and creator comparison |
+| [0018](0018-closed-title-creator-comparison.md) | accepted; amended for #1880 | Close title and creator comparison |
 | [0019](0019-publication-date-precision-comparison.md) | accepted | Compare publication dates by precision |
 | [0020](0020-field-specific-acceptable-outcomes.md) | accepted; language rule superseded by 0065 | Model acceptable outcomes per field |
 | [0021](0021-coherent-bibliographic-combinations.md) | accepted; amended by 0075 | Bind dependent advice to coherent combinations |
 | [0022](0022-decision-ready-reviewer-packets.md) | accepted; amended by 0075 | Give reviewers decision summaries, not decisions |
-| [0024](0024-contain-qualification-reviewer-provider-state.md) | accepted | Separate reviewer credentials from disposable provider state |
+| [0024](0024-contain-qualification-reviewer-provider-state.md) | accepted; Codex reviewer superseded by 0109 | Separate reviewer credentials from disposable provider state |
 | [0025](0025-compile-policy-admissible-review-actions.md) | accepted; output mechanism superseded by 0027 | Compile policy-admissible reviewer actions before dispatch |
 | [0026](0026-bind-shadow-recommendation-semantics.md) | accepted; amended by 0027 | Bind candidate, keep-current and manual reviewer semantics |
 | [0027](0027-provider-admissible-shadow-output-schema.md) | accepted; partly superseded by 0028 | Use a provider-admissible reviewer output schema |
@@ -51,7 +51,7 @@ status line that says who accepted it and when.
 | [0038](0038-bounded-single-container-operations.md) | accepted | Bound operational evidence inside the container |
 | [0039](0039-continuous-guarded-application.md) | accepted; amended by 0108 | Apply guarded changes continuously without target CAS |
 | [0040](0040-source-only-contributor-workbench.md) | accepted; partly superseded by 0050 | Separate the runtime launcher from the contributor workbench |
-| [0041](0041-contract-contained-reviewer-kernel.md) | accepted; partly superseded by 0045 and 0050 | Contract the contained-reviewer kernel |
+| [0041](0041-contract-contained-reviewer-kernel.md) | accepted; partly superseded by 0045, 0050 and 0109 | Contract the contained-reviewer kernel |
 | [0042](0042-compose-authenticated-browser-operations.md) | accepted | Compose authenticated browser operations before transport |
 | [0043](0043-reproducible-react-browser-platform.md) | accepted; amended by 0106 (proposed) | Build a reproducible React browser platform |
 | [0044](0044-activate-persistent-react-workspace.md) | accepted | Activate one persistent authenticated React workspace |
@@ -72,7 +72,7 @@ status line that says who accepted it and when.
 | [0059](0059-deterministic-cover-election.md) | accepted; partly superseded by 0093 and 0094; amended by 0108 | Elect covers deterministically, apart from reviewer advice |
 | [0060](0060-dedicated-review-session-database.md) | accepted | Keep review sessions in a dedicated database |
 | [0061](0061-audiobook-provider-posture.md) | accepted | Admit keyless audiobook providers, Audible catalog first |
-| [0062](0062-owner-managed-reviewer-access.md) | accepted | Keep reviewer access owner-managed and task-scoped |
+| [0062](0062-owner-managed-reviewer-access.md) | accepted; Codex parts superseded by 0109 | Keep reviewer access owner-managed and task-scoped |
 | [0063](0063-isolated-audiobook-inspector.md) | accepted; multi-file exclusion superseded by 0066 | Read audiobook evidence through two isolated children |
 | [0064](0064-audiobook-provider-evidence-vocabularies.md) | accepted | Admit audiobook evidence vocabularies and corroboration rules |
 | [0065](0065-language-equivalence-classes.md) | accepted; amended for display names and automatic respelling | Group language codes by base and script |
@@ -91,7 +91,7 @@ status line that says who accepted it and when.
 | [0078](0078-preparation-claim-and-crash-recovery.md) | accepted | Keep preparation ownership and recover from crashes |
 | [0079](0079-supported-title-preservation-and-recovery.md) | accepted | Preserve supported titles and requeue explicit recovery |
 | [0080](0080-isbn-evidence-without-image.md) | accepted | Verify ebook ISBNs without image retrieval |
-| [0081](0081-image-owned-reviewer-provisioning.md) | accepted | Ship and validate the contained reviewer profile |
+| [0081](0081-image-owned-reviewer-provisioning.md) | superseded by 0109 | Ship and validate the contained reviewer profile |
 | [0082](0082-runtime-activity-facts.md) | accepted; amended by 0108 | Reuse Activity facts with exact source witnesses |
 | [0083](0083-validated-browse-document-reuse.md) | accepted | Reuse validated browse documents by exact bytes |
 | [0084](0084-persisted-attention-facts.md) | accepted; amended by 0108 | Persist which fields need the owner |
@@ -119,3 +119,5 @@ status line that says who accepted it and when.
 | [0106](0106-show-description-formatting.md) | proposed; amended by 0107 (proposed) | Show a description's formatting from a closed set of tags |
 | [0107](0107-write-description-formatting.md) | proposed | Write a description's formatting from a closed set of tags |
 | [0108](0108-ledger-and-derived-state.md) | accepted | Keep owner state in a ledger, regenerate derived state offline, and keep one record of the owner's answer per field |
+| [0109](0109-direct-lab-reviewer-access.md) | accepted | Replace Codex with direct Anthropic and OpenAI access |
+| [0110](0110-qualify-model-families-on-a-private-pack.md) | proposed | Qualify reviewer model families on a frozen private case pack |

@@ -105,9 +105,6 @@ export type CoverModelMetadata = ResponseSchema<'CoverModelMetadata'>
 export type ReviewerTask =
   'cover_observation' | 'description_rewrite' | 'cover_taste_build' | 'cover_taste_judge'
 export type ReviewerAccessView = ResponseSchema<'ReviewerAccessView'>
-export type CodexDeviceAuthState = ResponseSchema<'_CodexDeviceAuthResponse'>
-export type CodexDeviceStartResult = ResponseSchema<'_CodexDeviceStartResponse'>
-export type ContainedDescriptionDisclosure = ResponseSchema<'CodexDescriptionDisclosure'>
 
 // These validators live at the DTO mapping boundary so the editor cannot
 // silently become stricter than the generated API contract. Their names make
@@ -1447,7 +1444,6 @@ export interface ReviewHttp {
     value: { expected_revision: number; api_key: string; model: string; task?: ReviewerTask },
     signal?: AbortSignal,
   ): Promise<ReviewerAccessView>
-  describeContainedDescription(): Promise<ContainedDescriptionDisclosure>
   testDescriptionModel(
     value: { expected_revision: number; api_key: string; model: string },
     signal?: AbortSignal,
@@ -1459,16 +1455,11 @@ export interface ReviewHttp {
   ): Promise<CoverModelMetadata>
   clearOpenRouter(expectedRevision: number, signal?: AbortSignal): Promise<ReviewerAccessView>
   selectReviewer(
-    engine: 'codex' | null,
+    engine: null,
     expectedRevision: number,
     signal?: AbortSignal,
     task?: ReviewerTask,
   ): Promise<ReviewerAccessView>
-  startCodexDevice(expectedRevision: number, signal?: AbortSignal): Promise<CodexDeviceStartResult>
-  getCodexDevice(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<CodexDeviceAuthState>
-  recheckCodex(signal?: AbortSignal): Promise<CodexDeviceAuthState>
-  cancelCodexDevice(signal?: AbortSignal): Promise<CodexDeviceAuthState>
-  clearCodex(expectedRevision: number, signal?: AbortSignal): Promise<ReviewerAccessView>
   getLibrary(
     search: LibrarySearch,
     signal?: AbortSignal,
@@ -1908,10 +1899,9 @@ export class ReviewApiClient implements ReviewHttp {
     )
   }
   // Reviewer access is decoded whole (#1690). Every command, including the
-  // model test and the contained disclosure, maps its answer inside `mutate`:
-  // an answer that fails decoding or a named check is uncertain, never a
-  // refusal. The test and the disclosure write nothing, so that is the
-  // conservative direction (ADR-0091).
+  // model test, maps its answer inside `mutate`: an answer that fails decoding
+  // or a named check is uncertain, never a refusal. The test writes nothing,
+  // so that is the conservative direction (ADR-0091).
   async getReviewerAccess(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
     return mapReviewerAccess(await this.read('/api/v1/reviewer-access', signal, workClass))
   }
@@ -1940,18 +1930,6 @@ export class ReviewApiClient implements ReviewHttp {
       false,
       false,
       reviewerAccess,
-    )
-  }
-  async describeContainedDescription() {
-    return this.mutate(
-      '/api/v1/reviewer-access/description-model/contained',
-      {},
-      undefined,
-      undefined,
-      'POST',
-      false,
-      false,
-      (value) => value,
     )
   }
   async testDescriptionModel(
@@ -2000,7 +1978,7 @@ export class ReviewApiClient implements ReviewHttp {
     )
   }
   async selectReviewer(
-    engine: 'codex' | null,
+    engine: null,
     expectedRevision: number,
     signal?: AbortSignal,
     task?: ReviewerTask,
@@ -2011,62 +1989,6 @@ export class ReviewApiClient implements ReviewHttp {
       signal,
       undefined,
       'PUT',
-      false,
-      false,
-      reviewerAccess,
-    )
-  }
-  async startCodexDevice(expectedRevision: number, signal?: AbortSignal) {
-    return this.mutate(
-      '/api/v1/reviewer-access/codex/device',
-      { expected_revision: expectedRevision },
-      signal,
-      undefined,
-      'POST',
-      false,
-      false,
-      (value): CodexDeviceStartResult => {
-        const { access, device } = value
-        return { access: mapReviewerAccess(access), device: mapCodexDevice(device) }
-      },
-    )
-  }
-  async getCodexDevice(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
-    return mapCodexDevice(
-      await this.read('/api/v1/reviewer-access/codex/device', signal, workClass),
-    )
-  }
-  async recheckCodex(signal?: AbortSignal) {
-    return this.mutate(
-      '/api/v1/reviewer-access/codex/recheck',
-      {},
-      signal,
-      undefined,
-      'POST',
-      false,
-      false,
-      codexDevice,
-    )
-  }
-  async cancelCodexDevice(signal?: AbortSignal) {
-    return this.mutate(
-      '/api/v1/reviewer-access/codex/device/cancel',
-      {},
-      signal,
-      undefined,
-      'POST',
-      false,
-      false,
-      codexDevice,
-    )
-  }
-  async clearCodex(expectedRevision: number, signal?: AbortSignal) {
-    return this.mutate(
-      '/api/v1/reviewer-access/codex',
-      { expected_revision: expectedRevision },
-      signal,
-      undefined,
-      'DELETE',
       false,
       false,
       reviewerAccess,
@@ -2880,71 +2802,22 @@ const record = (value: unknown): value is Record<string, unknown> =>
 // The checks the reviewer-access schema cannot state (ADR-0091); the decoder
 // has already enforced every field (#1690). A status must fit the slot that
 // carries it (X40-X43 and the three `reviewerStatus` rows).
-const codexStates = new Set<ReviewerState>([
-  'ready',
-  'configured',
-  'starting',
-  'issued',
-  'waiting',
-  'validating',
-  'usable',
-  'expired',
-  'cancelled',
-  'failed',
-  'interrupted',
-  'host_unsupported',
-  'not_provisioned',
-])
 const openRouterStates = new Set<ReviewerState>([
   'unconfigured',
   'configured',
   'usable',
   ...reviewerFailureCodes,
 ])
-const codexProvisioningReasons = new Set<ReviewerReason>([
-  'profile_not_provisioned',
-  'profile_unreadable',
-  'profile_contract_mismatch',
-])
-const codexHostReasons = new Set<ReviewerReason>([
-  'host_evidence_unavailable',
-  'cgroup_limit_below_1_gib',
-  'headroom_below_1_gib',
-  'sandbox_unavailable',
-])
-const codexFailureReasons = new Set<ReviewerReason>([
-  'permission_or_profile',
-  'permission_or_process',
-  'protocol_or_process',
-  'restart_interrupted',
-  'sandbox_unavailable',
-])
 const openRouterFailures = new Set<ReviewerState>(reviewerFailureCodes)
-// The OpenRouter model grammar on the status model, which the schema shares
-// with the codex slot, so it cannot carry either pattern (X43).
+// The OpenRouter model grammar on the status model, which the schema cannot
+// carry as a pattern (X43).
 const openRouterModel =
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,190}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,31})?$/u
-const codexModel = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
-const reviewerStatus = (value: ReviewerEngineStatus, engine: 'codex' | 'openrouter') => {
+const reviewerStatus = (value: ReviewerEngineStatus) => {
   const { state, reason, model, tier } = value
-  if (value.engine !== engine) return false
-  if (engine === 'codex')
-    return (
-      codexStates.has(state) &&
-      (state === 'not_provisioned' ? model === null : model !== null && codexModel.test(model)) &&
-      tier === null &&
-      (state === 'not_provisioned'
-        ? reason !== null && codexProvisioningReasons.has(reason)
-        : state === 'host_unsupported'
-          ? reason !== null && codexHostReasons.has(reason)
-          : state === 'failed' || state === 'interrupted'
-            ? reason !== null && codexFailureReasons.has(reason)
-            : reason === null)
-    )
   const named = model !== null && openRouterModel.test(model)
   return (
     openRouterStates.has(state) &&
-    value.host_headroom_bytes === null &&
     (state === 'unconfigured'
       ? model === null && tier === null && reason === null
       : state === 'configured'
@@ -3089,9 +2962,8 @@ const mapCostEvidence = ({ models }: ReviewerAccessView['cost_evidence']): void 
 }
 
 const mapReviewerAccess = (value: ReviewerAccessView): ReviewerAccessView => {
-  if (!reviewerStatus(value.codex, 'codex') || !reviewerStatus(value.openrouter, 'openrouter'))
-    throw new ApiError(502, 'invalid_reviewer_access_response')
-  if (value.description !== null && !reviewerStatus(value.description, value.description.engine))
+  if (!reviewerStatus(value.openrouter)) throw new ApiError(502, 'invalid_reviewer_access_response')
+  if (value.description !== null && !reviewerStatus(value.description))
     throw new ApiError(502, 'invalid_description_reviewer')
   mapCostEvidence(value.cost_evidence)
   // Cover prices are observed for exactly the saved OpenRouter cover model.
@@ -3123,18 +2995,6 @@ const mapReviewerAccess = (value: ReviewerAccessView): ReviewerAccessView => {
 }
 const reviewerAccess = (value: ReviewerAccessView) => mapReviewerAccess(value)
 
-// Issued and waiting carry the sign-in prompt, and no other state does (X47).
-const mapCodexDevice = (value: CodexDeviceAuthState): CodexDeviceAuthState => {
-  const prompt = [value.verification_url, value.user_code, value.expires_in_seconds]
-  if (
-    value.state === 'issued' || value.state === 'waiting'
-      ? prompt.includes(null)
-      : prompt.some((part) => part !== null)
-  )
-    throw new ApiError(502, 'invalid_codex_device_response')
-  return value
-}
-const codexDevice = (value: CodexDeviceAuthState) => mapCodexDevice(value)
 // A settings answer is decoded before `mutate` hands it here; the decoder
 // fills a library's omitted language list with its default, the empty list.
 const settingsView = (value: SettingsView) => value

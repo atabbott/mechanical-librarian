@@ -639,60 +639,6 @@ export const preparationOutcomes = (
     .filter(([count], index) => index === 0 || count !== 0)
     .map(([count, words]) => `${count === undefined ? '…' : String(count)} ${words}`)
 
-// Why Automatic chose nothing, in the same sentence the review case reads
-// (`_AUTOMATIC_REFUSAL_TEXT` in `application/review_web.py`), so a reason is
-// worded once wherever it appears.
-export const automaticRefusalReasons: Readonly<Record<string, string>> = {
-  isbn_title_material_conflict:
-    'The sources disagree about the work or title. Choose the title yourself.',
-  no_candidate: 'No source offered a value that can be used here.',
-  ambiguous_evidence: 'The sources do not agree on one value.',
-  target_work_contradicted: 'The sources suggest this value belongs to a different work.',
-  target_work_applicability_unproved:
-    'The sources do not show that this value describes this work.',
-  target_state_unusable: 'The current value cannot be changed for you.',
-  automatic_unqualified: 'Automatic is not offered for this kind of change, so it is left to you.',
-  manifestation_verification_required: 'The sources do not confirm this ISBN for this edition.',
-  description_quality_floor_not_met:
-    'No source description meets the rules for choosing one for you.',
-  candidate_language_differs:
-    'The value comes from a source in a different language from this book.',
-  candidate_credit_prefixed:
-    'The proposed value starts with a credit label such as "Narrated by", so it is never written for you.',
-  candidate_strips_marks:
-    'The proposed value drops accents from a name you already have, so it is never written for you.',
-  candidate_promotional_title:
-    'The proposed title carries an announcement such as "Now a Major Motion Picture", so it is never written for you.',
-  insufficient_support: 'Not enough sources agree to choose a value for you.',
-  series_membership_incomplete: 'The sources give an incomplete or unreadable series or position.',
-  series_conflicting_membership: 'The sources disagree about the series.',
-  series_provider_evidence_required: 'No source confirms this series.',
-  subtitle_local_corroboration_required: 'No other source confirms this subtitle.',
-  subtitle_restates_series:
-    'The proposed subtitle only repeats the series, so it is never written for you.',
-  subtitle_segment_provider_dissent: 'The sources disagree with splitting the title this way.',
-  subtitle_segment_decorated_consensus:
-    'The sources do not support splitting this text into a subtitle.',
-  atomic_bundle_unavailable: 'A linked field this choice depends on is unavailable.',
-  corroborated_split_unavailable:
-    'The confirmed title and subtitle do not match the current combined title.',
-  option_evidence_unavailable: 'The source details your chosen option needs are unavailable.',
-  policy_option_unavailable: 'The option you chose does not apply to this field.',
-  target_projection_oversized: 'The result would be longer than the library accepts.',
-  policy_off: 'Tag handling is off.',
-  explicit_unsupported: 'Explicit content is never marked for you with this setting.',
-  source_value_malformed_or_incomplete: 'The sources give an unreadable or incomplete ISBN.',
-  source_values_conflict: 'The sources give different ISBNs.',
-  source_value_insufficient_association:
-    'The sources do not tie this ISBN closely enough to this recording.',
-  source_unavailable: 'The sources could not be read.',
-  source_value_absent: 'No source supplied an ISBN.',
-  series_provider_failure_isbn: 'An ISBN lookup did not return a usable answer.',
-  series_provider_failure_work: 'A title and author lookup did not return a usable answer.',
-  series_provider_failure_asin: 'An ASIN lookup did not return a usable answer.',
-  owner_link_unqualified: 'Only the book you linked supports this value, so it is left to you.',
-}
-
 export const evidenceRoleLabel = (role: EvidenceRole) =>
   ({
     local_presence: 'Already in the library',
@@ -714,20 +660,11 @@ export const coverReviewerLabel = (model: string) =>
   coverReviewerNames[model] ? `${coverReviewerNames[model]} (${model})` : model
 
 // A reviewer's state, inside `Advisory availability: …` (#1286).
+// `validating` is the page's own word while a key is being checked.
 export const reviewerStateLabels = {
-  ready: 'ready to sign in',
   configured: 'configured',
-  starting: 'starting',
-  issued: 'sign-in code issued',
-  waiting: 'waiting for you to sign in',
   validating: 'checking',
   usable: 'ready to use',
-  expired: 'sign-in expired',
-  cancelled: 'sign-in cancelled',
-  failed: 'failed',
-  interrupted: 'interrupted',
-  host_unsupported: 'not supported on this host',
-  not_provisioned: 'not set up on this host',
   unconfigured: 'not configured',
   invalid_key: 'API key refused',
   quota_exhausted: 'quota used up',
@@ -740,7 +677,7 @@ export const reviewerStateLabels = {
   timed_out: 'timed out',
   data_policy_refused: 'refused by data policy',
   image_limit_exceeded: 'too many images',
-} satisfies Record<ReviewerState, string>
+} satisfies Record<ReviewerState | 'validating', string>
 // What a configured reviewer's failure asks the owner to change, wherever the
 // failure is shown: reviewer access in Settings and a failed cover review.
 export const reviewerFailureCopy = {

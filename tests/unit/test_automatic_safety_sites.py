@@ -673,7 +673,7 @@ def test_cover_admission_checks_its_declared_set(
             tmp_path / "provider-recovery.sqlite"
         ),
     )
-    with patch.object(composition, "run_cover_packet_reviewer"):
+    with patch.object(composition, "OpenRouterReviewer"):
         pipeline = _run_qualified_cover_pipeline(
             repository, tmp_path, report, proposal, supervisor
         )

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import tempfile
@@ -14,6 +13,7 @@ from mechanical_librarian.adapters.operational_evidence import (
     LocalTimingStore,
     SupportBundle,
 )
+from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.private_recovery import PrivateCoverRecoveryStore
 from mechanical_librarian.application.metadata_report import (
@@ -118,16 +118,10 @@ def test_container_entrypoint_initializes_only_absent_exact_current_stores() -> 
                 8443,
                 first_boot_mode=FirstBootMode.INITIALIZE_SETUP,
             )
+            # No reviewer directory is made since Codex was removed (#2056).
             assert {value.name for value in root.iterdir()} == {
                 "application.sqlite3",
-                "reviewer",
             }
-            reviewer = root / "reviewer"
-            assert {value.name for value in reviewer.iterdir()} == {"auth", "jobs"}
-            for value in (reviewer, reviewer / "auth", reviewer / "jobs"):
-                assert value.stat().st_uid == os.geteuid()
-                assert value.stat().st_mode & 0o777 == 0o700
-                assert not value.is_symlink()
             serve.reset_mock(side_effect=True)
             container.main([])
             serve.assert_called_once_with(
@@ -167,7 +161,9 @@ def test_container_store_mode_prints_one_refusal_line_and_exits_1(
     root.mkdir(mode=0o700)
     database = root / "application.sqlite3"
     open_repository(database).close()
-    rewrite(database, "UPDATE ledger_meta SET derived_version=2")
+    rewrite(
+        database, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
+    )
     with (
         _patched_volume(root),
         patch.object(container.signal, "signal"),
@@ -226,17 +222,6 @@ def test_container_definition_keeps_one_non_root_process_volume_and_port() -> No
     root = Path(__file__).parents[2]
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
     compose = (root / "compose.yaml").read_text(encoding="utf-8")
-    seccomp = json.loads(
-        (root / "config" / "seccomp" / "contained-reviewer.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    seccomp_bytes = (
-        root / "config" / "seccomp" / "contained-reviewer.json"
-    ).read_bytes()
-    seccomp_license = (
-        root / "config" / "seccomp" / "LICENSE.moby-profiles"
-    ).read_bytes()
     assert "USER 65532:65532" in dockerfile
     assert (
         'ENTRYPOINT ["/opt/mechanical-librarian/bin/mechanical-librarian-container"]'
@@ -251,75 +236,22 @@ def test_container_definition_keeps_one_non_root_process_volume_and_port() -> No
     assert "memswap_limit: 2g" in compose
     assert "mem_limit: 1g" not in compose
     assert "memswap_limit: 1g" not in compose
-    assert "seccomp=./config/seccomp/contained-reviewer.json" in compose
-    assert seccomp["defaultAction"] == "SCMP_ACT_ERRNO"
-    assert (
-        hashlib.sha256(seccomp_bytes).hexdigest()
-        == "04151878f5bb17b00d216d552f8b8a8bc3683549517193e4f8d6501f1e7530ff"
-    )
-    assert (
-        hashlib.sha256(seccomp_license).hexdigest()
-        == "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
-    )
-    exact_rules = {
-        (
-            rule["names"][0],
-            rule["args"][0]["value"],
-            rule["args"][0]["valueTwo"],
-        )
-        for rule in seccomp["syscalls"]
-        if rule.get("comment", "").startswith("Allow only the exact")
-        or rule.get("comment", "").startswith("Allow the same exact")
-        or rule.get("comment", "").startswith("Allow Bubblewrap")
-    }
-    assert exact_rules == {
-        ("clone", 2_114_060_288, 1_040_318_464),
-        ("clone", 2_114_060_288, 2_114_060_288),
-    }
-    assert any(
-        rule["names"] == ["mount", "pivot_root", "umount2"]
-        and rule["action"] == "SCMP_ACT_ALLOW"
-        and rule.get("comment", "").startswith("Admit mount-namespace")
-        for rule in seccomp["syscalls"]
-    )
+    # The image carries no Codex or Bubblewrap, and Compose runs under
+    # Docker's default seccomp profile (#2056).
+    for removed in (
+        "codex",
+        "bwrap",
+        "bubblewrap",
+        "reviewer-build",
+        "/opt/mechanical-librarian/reviewer",
+    ):
+        assert removed not in dockerfile.lower(), removed
+        assert removed not in compose.lower(), removed
+    assert "seccomp=" not in compose
+    assert not (root / "config" / "seccomp").exists()
     assert compose.count("127.0.0.1:8080:8443") == 1
     assert compose.count("mechanical-librarian-data:/data") == 1
     assert "stop_grace_period: 610s" in compose
-
-
-def test_container_bundles_the_exact_verified_reviewer_artifacts() -> None:
-    dockerfile = (Path(__file__).parents[2] / "Dockerfile").read_text(encoding="utf-8")
-    assert 'package_version="0.147.0-linux-x64"' in dockerfile
-    assert 'package_version="0.147.0-linux-arm64"' in dockerfile
-    assert (
-        'expected_sha256="c969740cf8297e4c31905cd551efeb2c99af5080c12c236bdf825598b250139a"'
-        in dockerfile
-    )
-    assert (
-        'expected_sha256="4d09bf000597768dfa070b0e7c612f0fc258ac7fab364e570104ea625f918546"'
-        in dockerfile
-    )
-    assert 'npm pack "@openai/codex@$package_version"' in dockerfile
-    assert "--ignore-scripts --no-audit --no-fund" in dockerfile
-    assert 'echo "$expected_sha256  /tmp/codex/$archive" | sha256sum -c -' in dockerfile
-    assert 'test "$(/reviewer/bin/codex --version)" = "codex-cli 0.147.0"' in dockerfile
-    assert all(
-        value in dockerfile
-        for value in (
-            "sha256sum",
-            "bin/codex",
-            "bin/bwrap",
-            "LICENSE.codex",
-            "LICENSE.bubblewrap",
-        )
-    )
-    assert (
-        "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc" in dockerfile
-    )
-    assert (
-        "COPY --from=build /reviewer-proof /opt/mechanical-librarian/reviewer"
-        in dockerfile
-    )
 
 
 def test_container_lifecycle_qualifies_both_init_backed_application_runs() -> None:
@@ -776,45 +708,6 @@ def test_runtime_preparation_stop_is_closed_and_shared_with_support() -> None:
     )
     assert (invalid.stage, invalid.code, invalid.attempt) == ("discovery", "unknown", 1)
     assert "private" not in json.dumps(invalid.to_data())
-
-
-def test_image_profile_is_deterministic_and_binds_verified_artifacts(tmp_path):
-    from scripts.generate_contained_reviewer_profile import generate_profile
-
-    from mechanical_librarian.adapters.reviewers.contained_reviewer import (
-        load_contained_reviewer_profile_bytes,
-    )
-    from mechanical_librarian.application.contained_reviewer_contract import (
-        cover_profile_contract_mismatch,
-    )
-
-    (tmp_path / "bin").mkdir()
-    (tmp_path / "metadata").mkdir()
-    (tmp_path / "bin/codex").write_bytes(b"synthetic pinned codex")
-    (tmp_path / "bin/bwrap").write_bytes(b"synthetic pinned sandbox")
-    (tmp_path / "metadata/codex-package.json").write_text('{"version":"0.147.0"}')
-    (tmp_path / "metadata/bubblewrap-version.txt").write_text("bubblewrap 0.11.0\n")
-    payload = generate_profile(tmp_path)
-    assert payload == generate_profile(tmp_path)
-    profile = load_contained_reviewer_profile_bytes(payload)
-    assert cover_profile_contract_mismatch(profile.identity) is None
-    assert (
-        profile.identity.executable_sha256
-        == hashlib.sha256(b"synthetic pinned codex").hexdigest()
-    )
-    assert (
-        profile.identity.sandbox_sha256
-        == hashlib.sha256(b"synthetic pinned sandbox").hexdigest()
-    )
-    assert str(profile.auth_store_path) == "/data/reviewer/auth"
-    assert str(profile.job_root_path) == "/data/reviewer/jobs"
-    assert json.loads(payload)["limits"] == {
-        "timeout_seconds": 180,
-        "output_bytes": 65536,
-        "file_bytes": 1048576,
-        "memory_bytes": 1073741824,
-        "processes": 32,
-    }
 
 
 @pytest.mark.parametrize(

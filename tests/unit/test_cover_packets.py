@@ -62,18 +62,12 @@ sys.path.insert(0, str(ROOT / "workbench"))
 
 from mechanical_librarian_workbench import (  # type: ignore[import-not-found]  # noqa: E402  # reason: the workbench package is added to sys.path at import time above; the gate's mypy_path covers src/ only.
     CoverIdentityRequest,
-    CoverObservationRequest,
-    CoverPacketRequest,
-    IsolatedNetworkProfile,
     WorkbenchContext,
     WorkbenchFailure,
     WorkbenchOperations,
     execute,
 )
 
-from mechanical_librarian.adapters.reviewers import (  # noqa: E402
-    contained_reviewer as reviewer_adapter,
-)
 from mechanical_librarian.application import (  # noqa: E402
     cover_identity,
 )
@@ -122,9 +116,6 @@ from mechanical_librarian.application.cover_policy import (  # noqa: E402
     CoverPolicy,
     _observation_rows,
     adjudicate_cover_policy,
-)
-from mechanical_librarian.bootstrap import (  # noqa: E402
-    contained_reviewer as reviewer_binding,
 )
 
 
@@ -548,81 +539,9 @@ def test_normalization_fails_closed_on_hostile_source_shapes(
         prepare_cover_packet(_report((source,)).to_json(), lambda *_: payload)
 
 
-def test_five_candidate_scenario_binds_packet_attempt_and_image_order() -> None:
-    payloads = [_preview(index) for index in range(5)]
-    sources = [_source(0, payloads[0], incumbent=True)]
-    sources.extend(_source(index, payloads[index]) for index in range(1, 5))
-    report = _report(tuple(sources))
-    by_artifact = {
-        source.artifact.artifact_id: payload
-        for source, payload in zip(sources, payloads, strict=True)
-        if source.artifact is not None
-    }
-    packet = prepare_cover_packet(
-        report.to_json(), lambda artifact, _variant: by_artifact[artifact]
-    )
-    observed: list[tuple[object, ...]] = []
-
-    def operation(*_args: object) -> str:
-        return '{"ok":true}'
-
-    operations = WorkbenchOperations(
-        *(operation for _ in WorkbenchOperations.__dataclass_fields__)
-    )
-    operations = replace(
-        operations,
-        reopen_metadata_report=lambda *_: report.to_json(),
-        reopen_cover_preview=lambda _db, _artifacts, _report, artifact, _variant: (
-            by_artifact[artifact]
-        ),
-        run_cover_packet_reviewer=lambda *args: (
-            observed.append(args) or '{"status":"completed"}'  # type: ignore[func-returns-value]  # reason: the `or` deliberately records the call and yields the document; append's None is discarded.
-        ),
-    )
-    with WorkbenchContext.temporary() as context:
-        files = {
-            "contained-reviewer-profile.json": b"{}",
-            "cover-reviewer-instruction.txt": b"Inspect the ordered covers.",
-            "cover-reviewer-output-schema.json": b'{"additionalProperties":false,"properties":{},"type":"object"}',
-        }
-        for name, payload in files.items():
-            path = context.path(name)
-            path.write_bytes(payload)
-            if name.endswith("profile.json"):
-                path.chmod(0o600)
-        context.network = IsolatedNetworkProfile(
-            "isolated-test",
-            True,
-            True,
-            tuple(
-                sorted(
-                    {
-                        *(
-                            hashlib.sha256(value).hexdigest()
-                            for value in files.values()
-                        ),
-                        packet.packet_digest,
-                    }
-                )
-            ),
-        )
-        result = execute(context, CoverPacketRequest(report.report_id), operations)
-        assert result.name == "cover-packet-review"
-        assert len(tuple(context.path("attempts").iterdir())) == 1
-    assert len(observed) == 1
-    assert observed[0][2] == packet.document.encode()
-    image_arguments = observed[0][4]
-    assert isinstance(image_arguments, tuple)
-    assert [(value[0], value[1]) for value in image_arguments] == [
-        (value.reference, value.digest) for value in packet.images
-    ]
-    assert len(image_arguments) == 5
-
-
 def test_only_cover_entry_accepts_exact_packet_bound_images() -> None:
     packet, exact = _packet_case()
 
-    assert not hasattr(reviewer_binding, "run_contained_reviewer")
     admitted = admit_cover_review_request(
         "Inspect.",
         packet.document,
@@ -657,100 +576,9 @@ def test_only_cover_entry_rejects_images_unbound_to_the_packet(mismatch) -> None
     packet, exact = _packet_case()
 
     with pytest.raises(Exception, match="response_format"):
-        reviewer_binding.run_cover_packet_reviewer(
-            b"", b"instruction", packet.document.encode(), b"{}", mismatch(exact)
+        admit_cover_review_request(
+            "instruction", packet.document, "{}", mismatch(exact)
         )
-
-
-def test_cover_retries_only_one_proven_local_cli_abort_with_bound_attempt_evidence() -> (
-    None
-):
-    packet, images = _packet_case()
-    schema = '{"additionalProperties":false,"properties":{"summary":{"type":"string"}},"required":["summary"],"type":"object"}'
-    request_digests: list[str] = []
-    instances: list[object] = []
-
-    class FakeReviewer:
-        def __init__(self, _profile: object) -> None:
-            instances.append(self)
-
-        def run_cover(self, request, dispatched):
-            request_digests.append(request.digest)
-            dispatched(100 + len(instances), 100 + len(instances), "synthetic")
-            document = '{"summary":"safe"}'
-            return SimpleNamespace(
-                document=document,
-                digest=hashlib.sha256(document.encode()).hexdigest(),
-                attempts=(),
-            )
-
-    with (
-        mock.patch.object(
-            reviewer_binding,
-            "load_contained_reviewer_profile_bytes",
-            return_value=object(),
-        ),
-        mock.patch.object(reviewer_binding, "ContainedReviewerAdapter", FakeReviewer),
-    ):
-        envelope = json.loads(
-            reviewer_binding.run_cover_packet_reviewer(
-                b"profile",
-                b"Inspect.",
-                packet.document.encode(),
-                schema.encode(),
-                images,
-            )
-        )
-    assert len(instances) == 1
-    assert request_digests == [request_digests[0]]
-    assert envelope["attempt_evidence"] == []
-
-
-@pytest.mark.parametrize(
-    "code",
-    (
-        "local_cli_abort",
-        "runtime",
-        "response_format",
-        "auth",
-        "setup",
-        "malformed_output",
-        "timeout",
-    ),
-)
-def test_cover_retry_is_hard_capped_and_rejects_other_failures(code: str) -> None:
-    packet, images = _packet_case()
-    schema = '{"additionalProperties":false,"properties":{"summary":{"type":"string"}},"required":["summary"],"type":"object"}'
-    instances: list[object] = []
-
-    class FailingReviewer:
-        def __init__(self, _profile: object) -> None:
-            instances.append(self)
-
-        def run_cover(self, _request, dispatched):
-            dispatched(100 + len(instances), 100 + len(instances), "synthetic")
-            raise reviewer_adapter.ContainedReviewerProcessError(
-                code, count=19, digest="b" * 64
-            )
-
-    with (
-        mock.patch.object(
-            reviewer_binding,
-            "load_contained_reviewer_profile_bytes",
-            return_value=object(),
-        ),
-        mock.patch.object(
-            reviewer_binding, "ContainedReviewerAdapter", FailingReviewer
-        ),
-        pytest.raises(reviewer_adapter.ContainedReviewerProcessError),
-    ):
-        reviewer_binding.run_cover_packet_reviewer(
-            b"profile", b"Inspect.", packet.document.encode(), schema.encode(), images
-        )
-    # The binding constructs exactly one adapter and never retries itself; the
-    # retry belongs to `ContainedReviewerAdapter`, which this test substitutes,
-    # and is proven in `tests/unit/test_contained_reviewer.py`.
-    assert len(instances) == 1
 
 
 @pytest.fixture(scope="module")
@@ -1341,9 +1169,7 @@ def test_cover_entry_rejects_images_bound_to_non_packet_input() -> None:
         sort_keys=True,
     ).encode()
     with pytest.raises(Exception, match="response_format"):
-        reviewer_binding.run_cover_packet_reviewer(
-            b"", b"instruction", forged, b"{}", binding
-        )
+        admit_cover_review_request("instruction", forged.decode(), "{}", binding)
 
 
 def test_packet_retains_incumbent_deduplicates_and_shortlists_deterministically() -> (
@@ -2235,71 +2061,6 @@ def test_observation_report_persists_only_bound_retry_evidence() -> None:
         },
         {"dispatched": True},
     ]
-
-
-def test_typed_scenario_uses_only_closed_inputs_and_redacts_failure() -> None:
-    payloads = tuple(_preview(index) for index in range(1, 3))
-    sources = tuple(
-        _source(index, payload) for index, payload in enumerate(payloads, start=1)
-    )
-    report = _report(sources)
-    by_artifact = {
-        source.artifact.artifact_id: payload
-        for source, payload in zip(sources, payloads, strict=True)
-        if source.artifact is not None
-    }
-    packet = prepare_cover_packet(
-        report.to_json(), lambda artifact, _variant: by_artifact[artifact]
-    )
-
-    def operation(*_args: object) -> str:
-        return '{"ok":true}'
-
-    operations = WorkbenchOperations(
-        *(operation for _ in WorkbenchOperations.__dataclass_fields__)
-    )
-    operations = replace(
-        operations,
-        reopen_metadata_report=lambda *_: report.to_json(),
-        reopen_cover_preview=(
-            lambda _db, _artifacts, _report, artifact, _variant: by_artifact[artifact]
-        ),
-        run_cover_packet_reviewer=_observer_result,
-    )
-    with WorkbenchContext.temporary() as context:
-        profile = context.path("contained-reviewer-profile.json")
-        profile.write_bytes(b"synthetic-profile")
-        profile.chmod(0o600)
-        context.network = IsolatedNetworkProfile(
-            "isolated-test",
-            True,
-            True,
-            tuple(
-                sorted(
-                    {
-                        hashlib.sha256(b"synthetic-profile").hexdigest(),
-                        packet.packet_digest,
-                    }
-                )
-            ),
-        )
-        result = execute(context, CoverObservationRequest(report.report_id), operations)
-        document = json.loads(
-            context.path("artifacts/" + result.artifacts[0]).read_text(encoding="utf-8")
-        )
-        assert result.name == "cover-observation-report"
-        assert len(document["observations"]) == 2
-
-        invalid = replace(
-            operations,
-            run_cover_packet_reviewer=(
-                lambda *_: '{"private":"/untrusted/private/value"}'
-            ),
-        )
-        with pytest.raises(WorkbenchFailure) as caught:
-            execute(context, CoverObservationRequest(report.report_id), invalid)
-        assert caught.value.category == "invalid"
-        assert "private" not in str(caught.value)
 
 
 def test_identity_reauthenticates_every_source_to_the_normalized_transport() -> None:

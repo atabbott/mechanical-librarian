@@ -102,6 +102,9 @@ if TYPE_CHECKING:
     from mechanical_librarian.application.cover_consideration import (
         CoverConsiderationService,
     )
+    from mechanical_librarian.application.description_advice import (
+        DescriptionAdviceStore,
+    )
     from mechanical_librarian.application.operations import StageTimer
     from mechanical_librarian.application.review_application import SerializedGate
 
@@ -121,7 +124,7 @@ class DescriptionPreparation(Protocol):
 
 
 class ReviewStageRepository(ReviewPipelineRepository, Protocol):
-    """``ReviewPipelineRepository`` plus the three reads the stages also perform.
+    """``ReviewPipelineRepository`` plus the reads and store the stages also use.
 
     The pipeline hands every stage callback back exactly the repository the
     composition root's own factory created, so this states the capabilities that
@@ -139,6 +142,8 @@ class ReviewStageRepository(ReviewPipelineRepository, Protocol):
     def current_cover_consideration_level(self, review_case_id: str) -> str | None: ...
 
     def review_case_kept(self, review_case_id: str) -> bool: ...
+
+    def description_advice_store(self) -> DescriptionAdviceStore: ...
 
 
 class ReviewPipelineStages:
@@ -480,17 +485,25 @@ class ReviewPipelineStages:
         # A case kept only because its work was just written has nothing to
         # decide, so it spends no model request on a cover or description
         # (#1523). Its shadow outcome and level are projected as for any case.
-        if action.review_case_id is not None and cast(
-            "ReviewStageRepository", repository
-        ).review_case_kept(action.review_case_id):
+        # A description request for a case with nothing to advise is removed,
+        # since no preparation could serve it (#2062).
+        stage_repository = cast("ReviewStageRepository", repository)
+        if action.review_case_id is not None and stage_repository.review_case_kept(
+            action.review_case_id
+        ):
+            stage_repository.description_advice_store().discard_pending(
+                action.review_case_id
+            )
             return
         if action.report_id is not None:
-            report = MetadataReport.from_json(
-                cast("ReviewStageRepository", repository).get(action.report_id)
-            )
+            report = MetadataReport.from_json(stage_repository.get(action.report_id))
             if report.audio is not None and not admitted_audiobook_identity(report):
                 # The work route may offer a cover, never description advice
                 # (#1642).
+                if action.review_case_id is not None:
+                    stage_repository.description_advice_store().discard_pending(
+                        action.review_case_id
+                    )
                 if work_route_cover_offered(report):
                     self.prepare_cover(repository, action)
                 return
@@ -498,6 +511,8 @@ class ReviewPipelineStages:
         # another Book matching level is a matching check (#1355). Description
         # advice does not depend on the level, so it reuses any earlier
         # attempt and starts none: a matching check makes no model request.
+        # A request it leaves waiting asks for the library's next scan,
+        # whose ordinary projection serves it (#2062).
         matching_check = self._matching_check(repository, action)
         self.prepare_cover(repository, action)
         if self._prepare_description is not None:

@@ -1367,7 +1367,6 @@ describe('shipped first-run setup script', () => {
         return response({
           revision: 7,
           mapping: { engine: 'openrouter', model: 'openai/gpt-6-luna' },
-          codex: { state: 'host_unsupported' },
         })
       if (url === '/api/setup/change' && init?.method === 'POST') {
         changes.push(jsonBody(init.body))
@@ -1476,8 +1475,7 @@ describe('shipped first-run setup script', () => {
       })
       const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
         const url = requestUrl(request)
-        if (url === '/api/setup/reviewer-access')
-          return response({ revision: 7, mapping: null, codex: { state: 'host_unsupported' } })
+        if (url === '/api/setup/reviewer-access') return response({ revision: 7, mapping: null })
         if (url === '/api/setup/kick-off' && init?.method === 'POST') {
           kickoffs += 1
           return await held
@@ -1529,8 +1527,7 @@ describe('shipped first-run setup script', () => {
       let reads = 0
       const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
         const url = requestUrl(request)
-        if (url === '/api/setup/reviewer-access')
-          return response({ revision: 7, mapping: null, codex: { state: 'host_unsupported' } })
+        if (url === '/api/setup/reviewer-access') return response({ revision: 7, mapping: null })
         if (url === '/api/setup/kick-off' && init?.method === 'POST')
           return response({ detail: { error: code } }, status)
         if (url === '/api/setup/state') reads += 1
@@ -2200,7 +2197,7 @@ describe('shipped first-run setup script', () => {
       'fetch',
       vi.fn(async (request: RequestInfo | URL) =>
         requestUrl(request) === '/api/setup/reviewer-access'
-          ? response(reviewerAccess('not_provisioned', 'profile_not_provisioned'))
+          ? response(reviewerAccess())
           : response(setupState(step)),
       ),
     )
@@ -2445,7 +2442,7 @@ describe('shipped first-run setup script', () => {
     const fetch = vi.fn(async (request: RequestInfo | URL) => {
       if (requestUrl(request) === '/api/setup/reviewer-access')
         return response({
-          schema_version: 'reviewer-access-view-v4',
+          schema_version: 'reviewer-access-view-v8',
           taste_mapping: null,
           taste_metadata: null,
           taste_daily_requests: 8,
@@ -2457,13 +2454,12 @@ describe('shipped first-run setup script', () => {
           revision: 3,
           mapping: null,
           openrouter_key_configured: false,
-          codex: {
-            engine: 'codex',
-            state: 'host_unsupported',
-            reason: 'insufficient_headroom',
-            model: 'gpt-5.6-sol',
+          openrouter: {
+            engine: 'openrouter',
+            state: 'unconfigured',
+            reason: null,
+            model: null,
             tier: null,
-            host_headroom_bytes: 512,
           },
           recommendations: ['openai/gpt-6-luna'],
           candidates: [
@@ -2697,8 +2693,8 @@ describe('shipped first-run setup script', () => {
   })
 })
 
-const reviewerAccess = (state: string, reason: string | null = null) => ({
-  schema_version: 'reviewer-access-view-v4',
+const reviewerAccess = () => ({
+  schema_version: 'reviewer-access-view-v8',
   taste_mapping: null,
   taste_metadata: null,
   taste_daily_requests: 8,
@@ -2707,103 +2703,29 @@ const reviewerAccess = (state: string, reason: string | null = null) => ({
   cost_evidence: { models: [] },
   revision: 3,
   mapping: null,
-  codex: { state, reason, model: state === 'not_provisioned' ? null : 'gpt-5.6-sol' },
+  openrouter: {
+    engine: 'openrouter',
+    state: 'unconfigured',
+    reason: null,
+    model: null,
+    tier: null,
+  },
   recommendations: [],
   candidates: [],
   free_tier_caveat: 'Account limits apply.',
   data_use_caveat: 'Cover previews are sent to the selected provider.',
 })
 
-// The reviewer step checks an existing sign-in once per visit, unasked.
-const recheckAs = (state: string, failure: string | null = null) =>
-  response({ state, failure, verification_url: null, user_code: null })
-const isRecheck = (url: string, init?: RequestInit) =>
-  url.endsWith('/codex/recheck') && init?.method === 'POST'
-// Sign in with ChatGPT waits while that check runs.
-const signInReady = async () => {
+// The reviewer step is drawn once its access read answers.
+const reviewerReady = async () => {
   await screen.findByRole('heading', { name: 'Cover reviewer (optional)' })
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled(),
-  )
-  return screen.getByRole('button', { name: 'Sign in with ChatGPT' })
+  await screen.findByRole('button', { name: 'Skip for now' })
 }
-
-it('keeps alternatives usable when the contained profile is absent', async () => {
-  const fetch = vi.fn(async (request: RequestInfo | URL) =>
-    response(
-      requestUrl(request) === '/api/setup/reviewer-access'
-        ? reviewerAccess('not_provisioned', 'profile_not_provisioned')
-        : setupState('reviewer'),
-    ),
-  )
-  vi.stubGlobal('fetch', fetch)
-  runSetup()
-  expect(
-    await screen.findByText(
-      'The Codex profile is missing. Restore the image’s profile or correct the profile path, then restart the service.',
-    ),
-  ).toBeVisible()
-  // Only the remedy: no sign-in can start on this host, and none is in
-  // progress to cancel (#1516).
-  expect(screen.queryByRole('button', { name: 'Sign in with ChatGPT' })).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Cancel sign-in' })).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Check existing sign-in' })).toBeNull()
-  expect(
-    fetch.mock.calls.some(([request]) => /\/codex\/(device|recheck)$/u.test(requestUrl(request))),
-  ).toBe(false)
-  expect(screen.getByRole('button', { name: 'Skip for now' })).toBeEnabled()
-  expect(screen.getByRole('button', { name: 'Check key and use OpenRouter' })).toBeEnabled()
-  expect(screen.getByText('Uses your ChatGPT plan.')).toBeVisible()
-  expect(screen.queryByText(/Model:/u)).toBeNull()
-  expect(screen.queryByText(/Optional description advice/u)).toBeNull()
-})
-
-it('resumes an issued device flow after reload, cancels it, and offers a restart', async () => {
-  let cancelled = false
-  const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-    const url = requestUrl(request)
-    if (url.endsWith('/device/cancel')) {
-      cancelled = true
-      return response({ state: 'cancelled' })
-    }
-    if (url.endsWith('/device'))
-      return response({
-        state: 'waiting',
-        verification_url: 'https://auth.openai.com/codex/device',
-        user_code: 'ABCD-EFGH',
-      })
-    if (url.endsWith('/reviewer-access'))
-      return response(reviewerAccess(cancelled ? 'cancelled' : 'waiting'))
-    expect(init?.method).not.toBe('POST')
-    return response(setupState('reviewer'))
-  })
-  vi.stubGlobal('fetch', fetch)
-  runSetup()
-  expect(await screen.findByRole('link', { name: 'Open the device sign-in page' })).toBeVisible()
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }))
-  expect(await screen.findByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled()
-  expect(
-    fetch.mock.calls.filter(
-      ([request, init]) => requestUrl(request).endsWith('/device') && init?.method === 'POST',
-    ),
-  ).toHaveLength(0)
-})
-
-// A poll nobody pressed for is not a reviewer change that may have been saved.
-it('says nothing about a saved change when the sign-in poll gets no answer', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL) => {
-      const url = requestUrl(request)
-      if (url.endsWith('/device')) throw new TypeError('Failed to fetch')
-      if (url.endsWith('/reviewer-access')) return response(reviewerAccess('waiting'))
-      return response(setupState('reviewer'))
-    }),
-  )
-  runSetup()
-  expect(await screen.findByRole('alert')).toBeVisible()
-  expect(screen.queryByText(/No answer came back/u)).toBeNull()
-})
+// The OpenRouter check of a reviewer step with no reviewer chosen.
+const checkKeyReady = async () => {
+  await reviewerReady()
+  return screen.getByRole('button', { name: 'Check key and use OpenRouter' })
+}
 
 // The reviewer step focuses its heading on the next animation frame. A test
 // presses a control only after that, as an owner would; otherwise, under load,
@@ -2813,778 +2735,8 @@ const reviewerStepSettled = () =>
     expect(screen.getByRole('heading', { name: 'Cover reviewer (optional)' })).toHaveFocus(),
   )
 
-// A pressed sign-in that loses its answer may still have started, so it says so.
-it('says a pressed sign-in got no answer when its poll loses the connection', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-      const url = requestUrl(request)
-      if (url.endsWith('/device') && init?.method === 'POST') return response({ state: 'starting' })
-      if (url.endsWith('/device')) throw new TypeError('Failed to fetch')
-      if (isRecheck(url, init)) return recheckAs('ready')
-      if (url.endsWith('/reviewer-access')) return response(reviewerAccess('ready'))
-      return response(setupState('reviewer'))
-    }),
-  )
-  runSetup()
-  await signInReady()
-  await reviewerStepSettled()
-  fireEvent.click(screen.getByRole('button', { name: 'Sign in with ChatGPT' }))
-  expect(await screen.findByRole('alert')).toHaveTextContent(
-    'No answer came back. Check whether the reviewer change was saved before trying again.',
-  )
-})
-
-it('moves focus to Cancel sign-in after a pressed start (#1607)', async () => {
-  let started = false
-  let cancelled = false
-  const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-    const url = requestUrl(request)
-    if (url.endsWith('/device/cancel')) {
-      cancelled = true
-      return response({ state: 'cancelled' })
-    }
-    if (url.endsWith('/device') && init?.method === 'POST') {
-      started = true
-      return response({ state: 'starting' })
-    }
-    if (url.endsWith('/device'))
-      return response({
-        state: 'waiting',
-        verification_url: 'https://auth.openai.com/codex/device',
-        user_code: 'ABCD-1234',
-      })
-    if (isRecheck(url, init)) return recheckAs('ready')
-    if (url.endsWith('/reviewer-access'))
-      return response(reviewerAccess(cancelled ? 'cancelled' : started ? 'starting' : 'ready'))
-    return response(setupState('reviewer'))
-  })
-  vi.stubGlobal('fetch', fetch)
-  runSetup()
-  await screen.findByRole('heading', { name: 'Cover reviewer (optional)' })
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled(),
-  )
-  const start = screen.getByRole('button', { name: 'Sign in with ChatGPT' })
-  await reviewerStepSettled()
-  start.focus()
-  fireEvent.click(start)
-  const cancel = await screen.findByRole('button', { name: 'Cancel sign-in' })
-  await waitFor(() => expect(cancel).toHaveFocus())
-  expect(await screen.findByText('ABCD-1234')).toBeVisible()
-  fireEvent.click(cancel)
-  expect(await screen.findByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled()
-  expect(screen.getByRole('heading', { name: 'Cover reviewer (optional)' })).toBeVisible()
-  expect(screen.getByText('Not signed in', { selector: '.option p' })).toBeVisible()
-})
-
-it.each([
-  ['usable access', 'usable', null, null, 'Signed in', null],
-  [
-    'failed access (#1598 shape)',
-    'failed',
-    'permission_or_profile',
-    null,
-    'Not signed in',
-    'Your ChatGPT sign-in could not be checked. Sign in with ChatGPT again.',
-  ],
-  [
-    'a failed poll (main shape)',
-    'waiting',
-    null,
-    'protocol_or_process',
-    'Not signed in',
-    'Codex returned an unexpected sign-in result. Sign in with ChatGPT again.',
-  ],
-  ['cancelled access', 'cancelled', null, null, 'Not signed in', null],
-] as const)(
-  'names the Codex status in words, with its remedy, after %s (#1607)',
-  async (_case, state, reason, pollFailure, status, remedy) => {
-    let reads = 0
-    const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-      const url = requestUrl(request)
-      // The automatic check proves what the recorded state says.
-      if (isRecheck(url, init)) return recheckAs(state, reason)
-      if (url.endsWith('/device'))
-        return response({
-          state: 'failed',
-          failure: pollFailure,
-          verification_url: null,
-          user_code: null,
-        })
-      if (url.endsWith('/reviewer-access')) {
-        reads += 1
-        // Before #1598 the passive state after a finished flow reads `ready`.
-        return response(reviewerAccess(pollFailure && reads > 1 ? 'ready' : state, reason))
-      }
-      return response(setupState('reviewer'))
-    })
-    vi.stubGlobal('fetch', fetch)
-    runSetup()
-    // The step draws again once the check or the flow settles.
-    await waitFor(() => expect(screen.getByText(status)).toBeVisible())
-    if (remedy) await waitFor(() => expect(screen.getByText(remedy)).toBeVisible())
-    if (state === 'usable') expect(screen.getByRole('button', { name: 'Use Codex' })).toBeEnabled()
-    else
-      await waitFor(() =>
-        expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled(),
-      )
-    if (remedy) expect(screen.getByText(remedy)).toBeVisible()
-    // Said once on the card; the live region may repeat it.
-    expect(
-      within(document.querySelector<HTMLElement>('#setup-main') ?? document.body).queryAllByText(
-        remedyCopy,
-      ),
-    ).toHaveLength(remedy ? 1 : 0)
-    expect(screen.queryByText(/^Status:/u)).toBeNull()
-  },
-)
-
-const remedyCopy = /Sign in with ChatGPT again\./u
-
-it.each([
-  ['failed', 'protocol_or_process'],
-  ['interrupted', 'restart_interrupted'],
-] as const)(
-  'clears the %s remedy once Restart starts a new sign-in (#1607)',
-  async (state, reason) => {
-    let started = false
-    const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-      const url = requestUrl(request)
-      if (url.endsWith('/device') && init?.method === 'POST') {
-        started = true
-        return response({ state: 'starting' })
-      }
-      if (url.endsWith('/device'))
-        return response({
-          state: 'waiting',
-          verification_url: 'https://auth.openai.com/codex/device',
-          user_code: 'ABCD-1234',
-        })
-      if (isRecheck(url, init)) return recheckAs(state, reason)
-      if (url.endsWith('/reviewer-access'))
-        return response(started ? reviewerAccess('starting') : reviewerAccess(state, reason))
-      return response(setupState('reviewer'))
-    })
-    vi.stubGlobal('fetch', fetch)
-    runSetup()
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled(),
-    )
-    expect(screen.getByText(remedyCopy)).toBeVisible()
-    const restart = screen.getByRole('button', { name: 'Sign in with ChatGPT' })
-    await reviewerStepSettled()
-    restart.focus()
-    fireEvent.click(restart)
-    const cancel = await screen.findByRole('button', { name: 'Cancel sign-in' })
-    await waitFor(() => expect(cancel).toHaveFocus())
-    expect(await screen.findByText('ABCD-1234')).toBeVisible()
-    expect(screen.queryByText(remedyCopy)).toBeNull()
-  },
-)
-
-it('keys the remedy on the shown result when the automatic check reports usable over a failed access (#1607)', async () => {
-  const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-    const url = requestUrl(request)
-    if (url.endsWith('/recheck') && init?.method === 'POST')
-      return response({ state: 'usable', failure: null, verification_url: null, user_code: null })
-    if (url.endsWith('/reviewer-access'))
-      return response(reviewerAccess('failed', 'permission_or_profile'))
-    return response(setupState('reviewer'))
-  })
-  vi.stubGlobal('fetch', fetch)
-  runSetup()
-  expect(await screen.findByText('Signed in')).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Use Codex' })).toBeEnabled()
-  expect(screen.queryByText(remedyCopy)).toBeNull()
-})
-
-it.each(['usable access at load', 'a usable automatic check over failed access'] as const)(
-  'shows the recorded failure after a refused Use Codex with %s (#1617)',
-  async (shape) => {
-    let refused = false
-    const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-      const url = requestUrl(request)
-      if (url.endsWith('/reviewer/selection') && init?.method === 'POST') {
-        refused = true
-        return response({ detail: { error: 'credential_unavailable' } }, 409)
-      }
-      if (url.endsWith('/recheck') && init?.method === 'POST')
-        return response({ state: 'usable', failure: null, verification_url: null, user_code: null })
-      if (url.endsWith('/reviewer-access'))
-        return response(
-          shape === 'usable access at load' && !refused
-            ? reviewerAccess('usable')
-            : reviewerAccess('failed', 'permission_or_profile'),
-        )
-      return response(setupState('reviewer'))
-    })
-    vi.stubGlobal('fetch', fetch)
-    runSetup()
-    expect(await screen.findByText('Signed in')).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Use Codex' }))
-
-    expect(await screen.findByText('Not signed in')).toBeVisible()
-    expect(screen.getByText(remedyCopy)).toBeVisible()
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'You’re not signed in to ChatGPT. Sign in with ChatGPT, then choose Codex again.',
-    )
-    // The refusal sits just above the fresh option's first control, and the
-    // recorded refusal is not checked again on the same visit.
-    expect(screen.getByRole('alert').nextElementSibling).toBe(
-      screen.getByRole('button', { name: 'Sign in with ChatGPT' }),
-    )
-    expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled()
-    expect(
-      fetch.mock.calls.filter(([request, init]) => isRecheck(requestUrl(request), init)),
-    ).toHaveLength(shape === 'usable access at load' ? 0 : 1)
-    expect(screen.queryByRole('button', { name: 'Use Codex' })).toBeNull()
-    await waitFor(() =>
-      expect(screen.getByRole('heading', { name: 'Cover reviewer (optional)' })).toHaveFocus(),
-    )
-  },
-)
-
-it('keeps the read failure when access cannot be read after a refused Use Codex (#1617)', async () => {
-  let refused = false
-  const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-    const url = requestUrl(request)
-    if (url.endsWith('/reviewer/selection') && init?.method === 'POST') {
-      refused = true
-      return response({ detail: { error: 'credential_unavailable' } }, 409)
-    }
-    if (url.endsWith('/reviewer-access'))
-      return refused ? response({ error: 'unavailable' }, 503) : response(reviewerAccess('usable'))
-    return response(setupState('reviewer'))
-  })
-  vi.stubGlobal('fetch', fetch)
-  runSetup()
-  fireEvent.click(await screen.findByRole('button', { name: 'Use Codex' }))
-
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Use Codex' })).toBeNull())
-  const alerts = await screen.findAllByRole('alert')
-  expect(alerts).toHaveLength(1)
-  expect(alerts[0]).not.toHaveTextContent('You’re not signed in to ChatGPT')
-  // With no control to sit under, the read failure opens the form (#1618).
-  expect(alerts[0]?.parentElement?.firstElementChild).toBe(alerts[0])
-})
-
-it.each([
-  [
-    'access_changed',
-    409,
-    { detail: { error: 'access_changed' } },
-    'Reviewer settings changed elsewhere. Reload, then try again.',
-  ],
-  ['unavailable', 503, { error: 'unavailable' }, 'That step was not saved.'],
-])(
-  'shows a failed Use Codex (%s) directly under the button (#1618)',
-  async (_, status, body, message) => {
-    const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-      const url = requestUrl(request)
-      if (url.endsWith('/reviewer/selection') && init?.method === 'POST')
-        return response(body, status)
-      if (url.endsWith('/reviewer-access')) return response(reviewerAccess('usable'))
-      return response(setupState('reviewer'))
-    })
-    vi.stubGlobal('fetch', fetch)
-    runSetup()
-    const use = await screen.findByRole('button', { name: 'Use Codex' })
-    await reviewerStepSettled()
-    use.focus()
-    fireEvent.click(use)
-
-    const alert = await screen.findByRole('alert')
-    expect(screen.getAllByRole('alert')).toHaveLength(1)
-    expect(alert).toHaveTextContent(message)
-    expect(alert.previousElementSibling).toBe(use)
-    expect(use).toBeEnabled()
-    expect(use).toHaveFocus()
-    expect(screen.getByText('Signed in')).toBeVisible()
-  },
-)
-
-it('shows a failed automatic check under Sign in with ChatGPT without moving focus (#1618)', async () => {
-  const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-    const url = requestUrl(request)
-    if (isRecheck(url, init)) return response({ error: 'unavailable' }, 503)
-    if (url.endsWith('/reviewer-access'))
-      return response(reviewerAccess('failed', 'permission_or_profile'))
-    return response(setupState('reviewer'))
-  })
-  vi.stubGlobal('fetch', fetch)
-  runSetup()
-  await reviewerStepSettled()
-
-  const alert = await screen.findByRole('alert')
-  expect(alert).toHaveTextContent('That step was not saved.')
-  const signIn = screen.getByRole('button', { name: 'Sign in with ChatGPT' })
-  expect(alert.previousElementSibling).toBe(signIn)
-  expect(signIn).toBeEnabled()
-  expect(screen.getByText('Not signed in')).toBeVisible()
-  expect(screen.getByRole('heading', { name: 'Cover reviewer (optional)' })).toHaveFocus()
-})
-
-it('checks an existing Codex sign-in once without a press', async () => {
-  let release: (() => void) | undefined
-  const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-    const url = requestUrl(request)
-    if (isRecheck(url, init)) {
-      await new Promise<void>((resolve) => {
-        release = resolve
-      })
-      return recheckAs('usable')
-    }
-    if (url.endsWith('/reviewer-access')) return response(reviewerAccess('ready'))
-    return response(setupState('reviewer'))
-  })
-  vi.stubGlobal('fetch', fetch)
-  runSetup()
-
-  // While it runs the line says so, and Sign in with ChatGPT waits.
-  expect(await screen.findByText('Checking your ChatGPT sign-in…')).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeDisabled()
-  await waitFor(() => expect(release).toBeDefined())
-  release?.()
-  expect(await screen.findByText('Signed in', { selector: '.option p' })).toBeVisible()
-  await waitFor(() =>
-    expect(document.querySelector('#setup-status')).toHaveTextContent('Signed in'),
-  )
-  expect(screen.getByRole('button', { name: 'Use Codex' })).toBeEnabled()
-  expect(screen.queryByRole('button', { name: 'Sign in with ChatGPT' })).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Check existing sign-in' })).toBeNull()
-  expect(
-    fetch.mock.calls.filter(([request, init]) => isRecheck(requestUrl(request), init)),
-  ).toHaveLength(1)
-})
-
-it('shows a failed Cancel sign-in under the button and above the code (#1618)', async () => {
-  const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-    const url = requestUrl(request)
-    if (url.endsWith('/device/cancel') && init?.method === 'POST')
-      return response({ error: 'unavailable' }, 503)
-    if (url.endsWith('/device'))
-      return response({
-        state: 'waiting',
-        verification_url: 'https://auth.openai.com/codex/device',
-        user_code: 'ABCD-1234',
-      })
-    if (url.endsWith('/reviewer-access')) return response(reviewerAccess('waiting'))
-    return response(setupState('reviewer'))
-  })
-  vi.stubGlobal('fetch', fetch)
-  runSetup()
-  expect(await screen.findByText('ABCD-1234')).toBeVisible()
-  const cancel = screen.getByRole('button', { name: 'Cancel sign-in' })
-  await reviewerStepSettled()
-  cancel.focus()
-  fireEvent.click(cancel)
-
-  const alert = await screen.findByRole('alert')
-  expect(alert).toHaveTextContent('That step was not saved.')
-  expect(alert.previousElementSibling).toBe(cancel)
-  expect(alert.nextElementSibling).toBe(document.querySelector('[data-device-prompt]'))
-  expect(screen.getByText('ABCD-1234')).toBeVisible()
-  expect(cancel).toBeEnabled()
-  expect(cancel).toHaveFocus()
-})
-
-it('shows a failed device poll under Cancel sign-in without moving focus (#1618)', async () => {
-  let polls = 0
-  const fetch = vi.fn(async (request: RequestInfo | URL) => {
-    const url = requestUrl(request)
-    if (url.endsWith('/device')) {
-      polls += 1
-      return polls > 1
-        ? response({ error: 'unavailable' }, 503)
-        : response({
-            state: 'waiting',
-            verification_url: 'https://auth.openai.com/codex/device',
-            user_code: 'ABCD-1234',
-          })
-    }
-    if (url.endsWith('/reviewer-access')) return response(reviewerAccess('waiting'))
-    return response(setupState('reviewer'))
-  })
-  vi.stubGlobal('fetch', fetch)
-  runSetup()
-  await reviewerStepSettled()
-
-  const alert = await screen.findByRole('alert', {}, { timeout: 3000 })
-  expect(alert).toHaveTextContent('That step was not saved.')
-  expect(screen.getAllByRole('alert')).toHaveLength(1)
-  expect(alert.previousElementSibling).toBe(screen.getByRole('button', { name: 'Cancel sign-in' }))
-  expect(screen.getByRole('heading', { name: 'Cover reviewer (optional)' })).toHaveFocus()
-})
-
-it('clears a failed Start once the next Start succeeds (#1618)', async () => {
-  let starts = 0
-  const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-    const url = requestUrl(request)
-    if (url.endsWith('/device') && init?.method === 'POST') {
-      starts += 1
-      return starts === 1
-        ? response({ error: 'unavailable' }, 503)
-        : response({ state: 'starting' })
-    }
-    if (url.endsWith('/device'))
-      return response({
-        state: 'waiting',
-        verification_url: 'https://auth.openai.com/codex/device',
-        user_code: 'ABCD-1234',
-      })
-    if (isRecheck(url, init)) return recheckAs('ready')
-    if (url.endsWith('/reviewer-access')) return response(reviewerAccess('ready'))
-    return response(setupState('reviewer'))
-  })
-  vi.stubGlobal('fetch', fetch)
-  runSetup()
-  await screen.findByRole('heading', { name: 'Cover reviewer (optional)' })
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeEnabled(),
-  )
-  const start = screen.getByRole('button', { name: 'Sign in with ChatGPT' })
-  await reviewerStepSettled()
-  start.focus()
-  fireEvent.click(start)
-  expect((await screen.findByRole('alert')).previousElementSibling).toBe(start)
-  await waitFor(() => expect(start).not.toHaveAttribute('aria-disabled'))
-  fireEvent.click(start)
-
-  const cancel = await screen.findByRole('button', { name: 'Cancel sign-in' })
-  await waitFor(() => expect(cancel).toHaveFocus())
-  expect(await screen.findByText('ABCD-1234')).toBeVisible()
-  expect(screen.queryByRole('alert')).toBeNull()
-})
-
-it('restores a reviewer step whose form token rotated at the top of the fresh form (#1618)', async () => {
-  let reads = 0
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-      const url = requestUrl(request)
-      if (url.endsWith('/recheck') && init?.method === 'POST')
-        return response({ detail: { error: 'csrf' } }, 403)
-      if (url.endsWith('/reviewer-access'))
-        return response(reviewerAccess('failed', 'permission_or_profile'))
-      if (url === '/api/setup/state') reads += 1
-      return response(setupState('reviewer', { csrf_token: `token-${String(reads)}` }))
-    }),
-  )
-  runSetup()
-  // The automatic check meets a token another tab rotated.
-  const check = await screen.findByRole('button', { name: 'Sign in with ChatGPT' })
-
-  const alert = await screen.findByRole('alert')
-  expect(alert).toHaveTextContent(
-    'Setup changed in another tab. The latest recorded step has been restored.',
-  )
-  expect(alert.parentElement?.tagName).toBe('FORM')
-  expect(alert.parentElement?.firstElementChild).toBe(alert)
-  expect(check.isConnected).toBe(false)
-  expect(reads).toBe(2)
-  await reviewerStepSettled()
-})
-
-it.each([
-  ['Sign in with ChatGPT', 'ready', '/codex/device'],
-  ['Use Codex', 'usable', '/reviewer/selection'],
-  ['Cancel sign-in', 'waiting', '/device/cancel'],
-] as const)(
-  'asks to press %s again under its fresh button when the form token rotated',
-  async (name, codex, path) => {
-    let reads = 0
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-        const url = requestUrl(request)
-        if (url.endsWith(path) && init?.method === 'POST')
-          return response({ detail: { error: 'csrf' } }, 403)
-        if (isRecheck(url, init)) return recheckAs(codex)
-        if (url.endsWith('/device'))
-          return response({
-            state: 'waiting',
-            verification_url: 'https://auth.openai.com/codex/device',
-            user_code: 'ABCD-1234',
-          })
-        if (url.endsWith('/reviewer-access')) return response(reviewerAccess(codex))
-        if (url === '/api/setup/state') reads += 1
-        return response(setupState('reviewer', { csrf_token: `token-${String(reads)}` }))
-      }),
-    )
-    runSetup()
-    await reviewerStepSettled()
-    const pressed = await screen.findByRole('button', { name })
-    await waitFor(() => expect(pressed).toBeEnabled())
-    vi.mocked(Element.prototype.scrollIntoView).mockClear()
-    fireEvent.click(pressed)
-
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('Your session was refreshed. Press again.')
-    const fresh = screen.getByRole('button', { name })
-    expect(fresh).not.toBe(pressed)
-    expect(alert.previousElementSibling).toBe(fresh)
-    expect(reads).toBe(2)
-    await waitFor(() => expect(fresh).toHaveFocus())
-    expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(alert)
-  },
-)
-
-it('shows the sandbox remedy and stops polling when a sign-in meets a refused sandbox', async () => {
-  let started = false
-  const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-    const url = requestUrl(request)
-    if (isRecheck(url, init)) return recheckAs('ready')
-    if (url.endsWith('/codex/device') && init?.method === 'POST') {
-      started = true
-      return response({ state: 'starting' })
-    }
-    if (url.endsWith('/codex/device'))
-      return response({
-        state: 'failed',
-        failure: 'sandbox_unavailable',
-        verification_url: null,
-        user_code: null,
-      })
-    if (url.endsWith('/reviewer-access'))
-      return response(
-        started
-          ? reviewerAccess('host_unsupported', 'sandbox_unavailable')
-          : reviewerAccess('ready'),
-      )
-    return response(setupState('reviewer'))
-  })
-  vi.stubGlobal('fetch', fetch)
-  runSetup()
-  const signIn = await signInReady()
-  vi.mocked(Element.prototype.scrollIntoView).mockClear()
-  fireEvent.click(signIn)
-
-  const remedy = await screen.findByText(
-    'Codex could not start its sandbox on this host. The container log says why.',
-  )
-  expect(remedy).toBeVisible()
-  // The ending is said, the remedy brought into view, and focus stays in the
-  // card (it has no control left), not on the step heading.
-  await waitFor(() =>
-    expect(document.querySelector('#setup-status')?.textContent).toBe(
-      'Not signed in. Codex could not start its sandbox on this host. The container log says why.',
-    ),
-  )
-  await waitFor(() => expect(remedy).toHaveFocus())
-  expect(scrolled(remedy)).toBe(true)
-  expect(screen.queryByRole('button', { name: 'Sign in with ChatGPT' })).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Cancel sign-in' })).toBeNull()
-  expect(screen.getByText('Not signed in')).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Check key and use OpenRouter' })).toBeEnabled()
-  const reads = fetch.mock.calls.length
-  await new Promise((resolve) => setTimeout(resolve, 1200))
-  expect(fetch.mock.calls).toHaveLength(reads)
-})
-
-it('offers sign-in again once a restarted service no longer reports the refused sandbox', async () => {
-  let started = false
-  let restarted = false
-  let reads = 0
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-      const url = requestUrl(request)
-      if (isRecheck(url, init)) return recheckAs('ready')
-      if (url.endsWith('/codex/device') && init?.method === 'POST') {
-        started = true
-        return response({ state: 'starting' })
-      }
-      if (url.endsWith('/codex/device'))
-        return response({ state: 'failed', failure: 'sandbox_unavailable' })
-      if (url.endsWith('/reviewer-access'))
-        return response(
-          started && !restarted
-            ? reviewerAccess('host_unsupported', 'sandbox_unavailable')
-            : reviewerAccess('ready'),
-        )
-      if (url === '/api/setup/reviewer/openrouter')
-        return response({ detail: { error: 'csrf' } }, 403)
-      if (url === '/api/setup/state') reads += 1
-      return response(setupState('reviewer', { csrf_token: `token-${String(reads)}` }))
-    }),
-  )
-  runSetup()
-  fireEvent.click(await signInReady())
-  await screen.findByText(
-    'Codex could not start its sandbox on this host. The container log says why.',
-  )
-  // The owner fixes the host and restarts the service with setup still open;
-  // the next drawing reads access that no longer names the sandbox (#2011).
-  restarted = true
-  fireEvent.input(screen.getByLabelText('OpenRouter API key'), {
-    target: { value: 'synthetic-key' },
-  })
-  fireEvent.click(screen.getByRole('button', { name: 'Check key and use OpenRouter' }))
-  await screen.findByText('Your session was refreshed. Press again.')
-
-  expect(screen.getByRole('button', { name: 'Sign in with ChatGPT' })).toBeVisible()
-  expect(
-    screen.queryByText(
-      'Codex could not start its sandbox on this host. The container log says why.',
-    ),
-  ).toBeNull()
-})
-
-it('moves focus to the redrawn card command when a pressed sign-in ends', async () => {
-  let started = false
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-      const url = requestUrl(request)
-      if (isRecheck(url, init)) return recheckAs('ready')
-      if (url.endsWith('/codex/device') && init?.method === 'POST') {
-        started = true
-        return response({ state: 'starting' })
-      }
-      if (url.endsWith('/codex/device'))
-        return response({ state: 'usable', failure: null, verification_url: null, user_code: null })
-      if (url.endsWith('/reviewer-access'))
-        return response(reviewerAccess(started ? 'usable' : 'ready'))
-      return response(setupState('reviewer'))
-    }),
-  )
-  runSetup()
-  fireEvent.click(await signInReady())
-  const use = await screen.findByRole('button', { name: 'Use Codex' })
-  await waitFor(() => expect(use).toHaveFocus())
-  await waitFor(() =>
-    expect(document.querySelector('#setup-status')?.textContent).toBe('Signed in'),
-  )
-})
-
-it('says how a resumed sign-in ended without taking focus', async () => {
-  let polls = 0
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL) => {
-      const url = requestUrl(request)
-      if (url.endsWith('/codex/device')) {
-        polls += 1
-        return response({ state: 'failed', failure: 'sandbox_unavailable' })
-      }
-      if (url.endsWith('/reviewer-access'))
-        return response(
-          polls
-            ? reviewerAccess('host_unsupported', 'sandbox_unavailable')
-            : reviewerAccess('waiting'),
-        )
-      return response(setupState('reviewer'))
-    }),
-  )
-  vi.mocked(Element.prototype.scrollIntoView).mockClear()
-  runSetup()
-  const remedy = await screen.findByText(
-    'Codex could not start its sandbox on this host. The container log says why.',
-  )
-  await waitFor(() =>
-    expect(document.querySelector('#setup-status')?.textContent).toContain(
-      'Codex could not start its sandbox on this host.',
-    ),
-  )
-  await reviewerStepSettled()
-  expect(remedy).not.toHaveFocus()
-  // Nobody pressed anything, so the view is not moved to the result.
-  await new Promise((resolve) => requestAnimationFrame(resolve))
-  expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).not.toContain(remedy)
-})
-
-it('blocks sign-in with the sandbox remedy when the automatic check meets a refused sandbox', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-      const url = requestUrl(request)
-      if (isRecheck(url, init)) return recheckAs('failed', 'sandbox_unavailable')
-      if (url.endsWith('/reviewer-access')) return response(reviewerAccess('ready'))
-      return response(setupState('reviewer'))
-    }),
-  )
-  runSetup()
-  expect(
-    await screen.findByText(
-      'Codex could not start its sandbox on this host. The container log says why.',
-    ),
-  ).toBeVisible()
-  expect(screen.getByText('Not signed in')).toBeVisible()
-  expect(screen.queryByRole('button', { name: 'Sign in with ChatGPT' })).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Use Codex' })).toBeNull()
-})
-
-it('keeps an issued code in place across polls and copies exactly the code', async () => {
-  const fetch = vi.fn(async (request: RequestInfo | URL) => {
-    const url = requestUrl(request)
-    if (url.endsWith('/device'))
-      return response({
-        state: 'issued',
-        verification_url: 'https://auth.openai.com/codex/device',
-        user_code: 'ABCD-EFGHJ',
-      })
-    if (url.endsWith('/reviewer-access')) return response(reviewerAccess('issued'))
-    return response(setupState('reviewer'))
-  })
-  vi.stubGlobal('fetch', fetch)
-  runSetup()
-  const link = await screen.findByRole('link', { name: 'Open the device sign-in page' })
-  expect(link).toHaveAttribute('target', '_blank')
-  expect(link).toHaveAttribute('rel', 'noreferrer')
-  const code = screen.getByText('ABCD-EFGHJ')
-  expect(code.tagName).toBe('CODE')
-  const polls = () =>
-    fetch.mock.calls.filter(([request]) => requestUrl(request).endsWith('/device')).length
-  const seen = polls()
-  await waitFor(() => expect(polls()).toBeGreaterThan(seen), { timeout: 3000 })
-  // A poll that returns the same code must not rebuild it under a selection.
-  expect(code.isConnected).toBe(true)
-  fireEvent.click(screen.getByRole('button', { name: 'Copy code' }))
-  expect(await screen.findByText(/Code selected\. Press Ctrl\+C/u)).toBeVisible()
-  expect(getSelection()?.toString()).toBe('ABCD-EFGHJ')
-})
-
-it('prevents duplicate starts and preserves the reviewer step after session expiry', async () => {
-  let release: ((value: Response) => void) | undefined
-  const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-    const url = requestUrl(request)
-    if (url.endsWith('/device') && init?.method === 'POST')
-      return new Promise<Response>((resolve) => {
-        release = resolve
-      })
-    if (isRecheck(url, init)) return recheckAs('ready')
-    if (url.endsWith('/reviewer-access')) return response(reviewerAccess('ready'))
-    return response(
-      setupState('reviewer', {
-        completed_steps: ['claim', 'connect', 'libraries', 'mounts', 'providers'],
-      }),
-    )
-  })
-  vi.stubGlobal('fetch', fetch)
-  runSetup()
-  const start = await signInReady()
-  await reviewerStepSettled()
-  start.focus()
-  fireEvent.click(start)
-  fireEvent.click(start)
-  expect(start).not.toBeDisabled()
-  expect(start).toHaveAttribute('aria-disabled', 'true')
-  expect(
-    fetch.mock.calls.filter(
-      ([request, init]) => requestUrl(request).endsWith('/device') && init?.method === 'POST',
-    ),
-  ).toHaveLength(1)
-  release?.(response({ error: 'unauthorized' }, 401))
-  expect(await screen.findByRole('alert')).toHaveTextContent('Your sign-in expired')
-  expect(screen.getByRole('heading', { name: 'Cover reviewer (optional)' })).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Change Choose libraries' })).toBeVisible()
-  expect(start).toBeEnabled()
-})
-
 it.each([
   ['reviewer_unconfigured', 'The chosen reviewer is not ready any more'],
-  ['not_provisioned', 'Codex is not set up on this host'],
   ['unreachable', 'OpenRouter could not be reached'],
   ['timed_out', 'OpenRouter did not answer in time. Check network access, then retry.'],
   [
@@ -3601,17 +2753,16 @@ it.each([
     vi.stubGlobal(
       'fetch',
       vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-        if (isRecheck(requestUrl(request), init)) return recheckAs('ready')
         if (init?.method === 'POST') return response({ error: code }, 422)
         return response(
           requestUrl(request).endsWith('/reviewer-access')
-            ? reviewerAccess('ready')
+            ? reviewerAccess()
             : setupState('reviewer'),
         )
       }),
     )
     runSetup()
-    const start = await signInReady()
+    const start = await checkKeyReady()
     await reviewerStepSettled()
     start.focus()
     fireEvent.click(start)
@@ -3636,17 +2787,16 @@ it.each([
         const url = requestUrl(request)
         if (url === '/api/setup/reviewer' && init?.method === 'POST')
           return response({ detail: { error: code } }, status)
-        if (isRecheck(url, init)) return recheckAs('ready')
         if (url.endsWith('/reviewer-access'))
           return response({
-            ...reviewerAccess('ready'),
+            ...reviewerAccess(),
             mapping: mapped ? { engine: 'openrouter', model: 'openai/gpt-6-luna' } : null,
           })
         return response(setupState('reviewer'))
       }),
     )
     runSetup()
-    await signInReady()
+    await reviewerReady()
     const pressed = screen.getByRole('button', { name })
     await reviewerStepSettled()
     pressed.focus()
@@ -3662,26 +2812,24 @@ it.each([
     expect(alert.nextElementSibling).toBeNull()
     expect(pressed).toBeEnabled()
     expect(pressed).toHaveFocus()
-    expect(screen.getByText(mapped ? 'Selected: GPT-6 Luna' : 'Not signed in')).toBeVisible()
+    if (mapped) expect(screen.getByText('Selected: GPT-6 Luna')).toBeVisible()
+    else expect(screen.getByRole('button', { name: 'Check key and use OpenRouter' })).toBeVisible()
   },
 )
 
-it('keeps one alert when a failed Start is followed by a failed Continue (#1664)', async () => {
+it('keeps one alert when a failed key check is followed by a failed Skip for now (#1664)', async () => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
       const url = requestUrl(request)
       if (url === '/api/setup/reviewer' && init?.method === 'POST')
         return response({ detail: { error: 'unavailable' } }, 503)
-      if (isRecheck(url, init)) return recheckAs('ready')
       if (init?.method === 'POST') return response({ error: 'unreachable' }, 422)
-      return response(
-        url.endsWith('/reviewer-access') ? reviewerAccess('ready') : setupState('reviewer'),
-      )
+      return response(url.endsWith('/reviewer-access') ? reviewerAccess() : setupState('reviewer'))
     }),
   )
   runSetup()
-  const start = await signInReady()
+  const start = await checkKeyReady()
   await reviewerStepSettled()
   start.focus()
   fireEvent.click(start)
@@ -3701,21 +2849,20 @@ it('keeps one alert when a failed Start is followed by a failed Continue (#1664)
 })
 
 it('asks for a choice when Continue is pressed with no reviewer chosen', async () => {
-  const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async (request) => {
     const url = requestUrl(request)
-    if (isRecheck(url, init)) return recheckAs('ready')
-    if (url.endsWith('/reviewer-access')) return response(reviewerAccess('ready'))
+    if (url.endsWith('/reviewer-access')) return response(reviewerAccess())
     return response(setupState('reviewer'))
   })
   vi.stubGlobal('fetch', fetch)
   runSetup()
-  await signInReady()
+  await reviewerReady()
   const next = screen.getByRole('button', { name: 'Continue' })
   expect(next).toHaveClass('primary')
   fireEvent.click(next)
 
   const alert = await screen.findByRole('alert')
-  expect(alert).toHaveTextContent('Choose Codex or OpenRouter, or skip for now.')
+  expect(alert).toHaveTextContent('Check a key and use OpenRouter, or skip for now.')
   expect(alert.previousElementSibling).toContainElement(next)
   expect(
     fetch.mock.calls.filter(
@@ -3724,54 +2871,12 @@ it('asks for a choice when Continue is pressed with no reviewer chosen', async (
   ).toHaveLength(0)
 })
 
-it('leaves blocked Codex controls disabled after a failed Continue without a reviewer (#1664)', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
-      const url = requestUrl(request)
-      if (url === '/api/setup/reviewer' && init?.method === 'POST')
-        return response({ detail: { error: 'unavailable' } }, 503)
-      return response(
-        url.endsWith('/reviewer-access')
-          ? reviewerAccess('not_provisioned', 'profile_not_provisioned')
-          : setupState('reviewer'),
-      )
-    }),
-  )
-  runSetup()
-  const skip = await screen.findByRole('button', { name: 'Skip for now' })
-  await reviewerStepSettled()
-  const codex = screen.getByRole('heading', { name: 'Codex' }).closest('.option')
-  if (!codex) throw new Error('Codex option missing')
-  // A blocked host offers no sign-in controls at all.
-  expect(within(codex as HTMLElement).queryAllByRole('button')).toHaveLength(0)
-  skip.focus()
-  fireEvent.click(skip)
-
-  const alert = await screen.findByRole('alert')
-  await waitFor(() => expect(alert).toHaveTextContent('That step was not saved.'))
-  expect(skip).toBeEnabled()
-  // Only what the press disabled is enabled again; the blocked host still
-  // offers no sign-in.
-  expect(within(codex as HTMLElement).queryAllByRole('button')).toHaveLength(0)
-  expect(screen.getByRole('button', { name: 'Check key and use OpenRouter' })).toBeEnabled()
-})
-
 // jsdom has no focus fixup, so focus alone cannot fail in these tests; a browser
 // drops focus to the page when the focused button becomes natively disabled. The
 // mechanism is proved instead: the pressed button stays enabled, is marked
 // aria-disabled, and a repeat press sends nothing (#1678).
-it.each([
-  ['Use Codex', 'usable', null, '/api/setup/reviewer/selection'],
-  ['Sign in with ChatGPT', 'ready', null, '/api/setup/reviewer/codex/device'],
-  ['Cancel sign-in', 'waiting', null, '/api/setup/reviewer/codex/device/cancel'],
-  [
-    'Check key and use OpenRouter',
-    'not_provisioned',
-    'profile_not_provisioned',
-    '/api/setup/reviewer/openrouter',
-  ],
-] as const)('keeps %s focused while it runs (#1678)', async (name, state, reason, path) => {
+it('keeps Check key and use OpenRouter focused while it runs (#1678)', async () => {
+  const path = '/api/setup/reviewer/openrouter'
   let release: ((value: Response) => void) | undefined
   const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
     const url = requestUrl(request)
@@ -3779,14 +2884,7 @@ it.each([
       return new Promise<Response>((resolve) => {
         release = resolve
       })
-    if (isRecheck(url, init)) return recheckAs(state, reason)
-    if (url === '/api/setup/reviewer/codex/device')
-      return response({
-        state: 'waiting',
-        verification_url: 'https://auth.openai.com/codex/device',
-        user_code: 'ABCD-1234',
-      })
-    if (url === '/api/setup/reviewer-access') return response(reviewerAccess(state, reason))
+    if (url === '/api/setup/reviewer-access') return response(reviewerAccess())
     return response(setupState('reviewer'))
   })
   const posts = () =>
@@ -3795,19 +2893,15 @@ it.each([
     ).length
   vi.stubGlobal('fetch', fetch)
   runSetup()
-  if (name === 'Sign in with ChatGPT') await signInReady()
-  const pressed = await screen.findByRole('button', { name })
+  const pressed = await screen.findByRole('button', { name: 'Check key and use OpenRouter' })
   await reviewerStepSettled()
-  const openRouter = name === 'Check key and use OpenRouter'
-  if (openRouter) {
-    fireEvent.click(screen.getByRole('button', { name: 'Choose another model' }))
-    fireEvent.input(screen.getByRole('textbox', { name: 'Model ID' }), {
-      target: { value: 'provider/model' },
-    })
-    fireEvent.input(screen.getByLabelText('OpenRouter API key'), {
-      target: { value: 'synthetic-key' },
-    })
-  }
+  fireEvent.click(screen.getByRole('button', { name: 'Choose another model' }))
+  fireEvent.input(screen.getByRole('textbox', { name: 'Model ID' }), {
+    target: { value: 'provider/model' },
+  })
+  fireEvent.input(screen.getByLabelText('OpenRouter API key'), {
+    target: { value: 'synthetic-key' },
+  })
   pressed.focus()
   fireEvent.click(pressed)
 
@@ -3817,26 +2911,16 @@ it.each([
   fireEvent.click(pressed)
   expect(posts()).toBe(1)
 
-  if (openRouter) {
-    release?.(response({ detail: { error: 'invalid_key' } }, 400))
-    const alert = await screen.findByRole('alert')
-    await waitFor(() =>
-      expect(alert).toHaveTextContent(
-        'OpenRouter rejected this key. Replace it and check it again.',
-      ),
-    )
-    // A field refusal still focuses its field (#1618).
-    const key = screen.getByLabelText('OpenRouter API key')
-    expect(key).toHaveFocus()
-    expect(key).toHaveAttribute('aria-invalid', 'true')
-    expect(alert.nextElementSibling).toBe(pressed)
-  } else {
-    release?.(response({ detail: { error: 'unavailable' } }, 503))
-    const alert = await screen.findByRole('alert')
-    await waitFor(() => expect(alert).toHaveTextContent('That step was not saved.'))
-    expect(pressed.nextElementSibling).toBe(alert)
-    expect(pressed).toHaveFocus()
-  }
+  release?.(response({ detail: { error: 'invalid_key' } }, 400))
+  const alert = await screen.findByRole('alert')
+  await waitFor(() =>
+    expect(alert).toHaveTextContent('OpenRouter rejected this key. Replace it and check it again.'),
+  )
+  // A field refusal still focuses its field (#1618).
+  const key = screen.getByLabelText('OpenRouter API key')
+  expect(key).toHaveFocus()
+  expect(key).toHaveAttribute('aria-invalid', 'true')
+  expect(alert.nextElementSibling).toBe(pressed)
   expect(pressed).not.toHaveAttribute('aria-disabled')
   expect(pressed).toBeEnabled()
   expect(posts()).toBe(1)
@@ -3885,7 +2969,7 @@ it.each([
     '/api/setup/reviewer',
     503,
     'unavailable',
-    'Sign in with ChatGPT',
+    'Check key and use OpenRouter',
   ],
   [
     'Continue',
@@ -3894,7 +2978,7 @@ it.each([
     '/api/setup/reviewer',
     409,
     'reviewer_unconfigured',
-    'Sign in with ChatGPT',
+    'Change model or key',
   ],
   ['Start', 'kick_off', 'Start', '/api/setup/kick-off', 503, 'activation_failed', null],
 ] as const)(
@@ -3908,10 +2992,9 @@ it.each([
           release = resolve
         })
       if (url.startsWith('/api/setup/libraries?')) return response({ libraries: [discoveredShelf] })
-      if (isRecheck(url, init)) return recheckAs('ready')
       if (url === '/api/setup/reviewer-access')
         return response({
-          ...reviewerAccess('ready'),
+          ...reviewerAccess(),
           mapping:
             name === 'Continue' ? { engine: 'openrouter', model: 'openai/gpt-6-luna' } : null,
         })
@@ -3932,7 +3015,7 @@ it.each([
     vi.stubGlobal('fetch', fetch)
     runSetup()
 
-    if (step === 'reviewer') await signInReady()
+    if (step === 'reviewer') await reviewerReady()
     const title = await screen.findByRole('heading', { name: heading })
     await waitFor(() => expect(title).toHaveFocus())
     if (step === 'providers') await untickSources()
@@ -3963,7 +3046,7 @@ it('keeps validated reviewer prices visible before Continue and on reopen', asyn
   let saved = false
   let advanced = false
   const access = () => ({
-    ...reviewerAccess('not_provisioned', 'profile_not_provisioned'),
+    ...reviewerAccess(),
     mapping: saved ? { engine: 'openrouter', model: 'openai/gpt-6-luna' } : null,
     cover_metadata: saved
       ? {
@@ -4047,8 +3130,7 @@ it.each([
       'fetch',
       vi.fn(async (request: RequestInfo | URL) => {
         const url = requestUrl(request)
-        if (url === '/api/setup/reviewer-access')
-          return response(reviewerAccess('not_provisioned', 'profile_not_provisioned'))
+        if (url === '/api/setup/reviewer-access') return response(reviewerAccess())
         if (url === '/api/setup/reviewer/openrouter')
           return response({ detail: { error: code } }, 422)
         return response(setupState('reviewer'))
@@ -4101,7 +3183,7 @@ const scrolled = (element: Element) =>
 // OpenRouter as the chosen reviewer. The check's own answer says usable; a later
 // read of reviewer access says only configured, as the server does.
 const chosenOpenRouter = (saved: boolean, checked = false) => ({
-  ...reviewerAccess('not_provisioned', 'profile_not_provisioned'),
+  ...reviewerAccess(),
   mapping: saved ? { engine: 'openrouter', model: 'openai/gpt-6-luna' } : null,
   openrouter: {
     state: checked ? 'usable' : saved ? 'configured' : 'unconfigured',
@@ -4268,8 +3350,7 @@ it('keeps the model and key and asks to press again under the OpenRouter button 
   let reads = 0
   const fetch = vi.fn<typeof globalThis.fetch>(async (request) => {
     const url = requestUrl(request)
-    if (url === '/api/setup/reviewer-access')
-      return response(reviewerAccess('not_provisioned', 'profile_not_provisioned'))
+    if (url === '/api/setup/reviewer-access') return response(reviewerAccess())
     if (url === '/api/setup/reviewer/openrouter')
       return response({ detail: { error: 'csrf' } }, 403)
     if (url === '/api/setup/state') reads += 1
@@ -4317,8 +3398,7 @@ it('restores the changed step at the top of the fresh form when the token rotate
     'fetch',
     vi.fn(async (request: RequestInfo | URL) => {
       const url = requestUrl(request)
-      if (url === '/api/setup/reviewer-access')
-        return response(reviewerAccess('not_provisioned', 'profile_not_provisioned'))
+      if (url === '/api/setup/reviewer-access') return response(reviewerAccess())
       if (url === '/api/setup/reviewer/openrouter')
         return response({ detail: { error: 'csrf' } }, 403)
       if (url === '/api/setup/state') reads += 1
@@ -4407,8 +3487,7 @@ it.each([
       'fetch',
       vi.fn(async (request: RequestInfo | URL) => {
         const url = requestUrl(request)
-        if (url === '/api/setup/reviewer-access')
-          return response(reviewerAccess('not_provisioned', 'profile_not_provisioned'))
+        if (url === '/api/setup/reviewer-access') return response(reviewerAccess())
         if (url === '/api/setup/reviewer/openrouter') {
           if (status === 0) throw new TypeError('Failed to fetch')
           return response({ detail: { error: code } }, status)
@@ -4453,8 +3532,7 @@ it('opens Choose another model to show a refused model from the closed state', a
     'fetch',
     vi.fn(async (request: RequestInfo | URL) => {
       const url = requestUrl(request)
-      if (url === '/api/setup/reviewer-access')
-        return response(reviewerAccess('not_provisioned', 'profile_not_provisioned'))
+      if (url === '/api/setup/reviewer-access') return response(reviewerAccess())
       if (url === '/api/setup/reviewer/openrouter')
         return response({ detail: { error: 'model_text_only' } }, 422)
       return response(setupState('reviewer'))
@@ -4642,10 +3720,9 @@ it('resumes at the folder step with only the not-found libraries', async () => {
 it('resumes at the reviewer step after sources', async () => {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+    vi.fn(async (request: RequestInfo | URL) => {
       const url = requestUrl(request)
-      if (isRecheck(url, init)) return recheckAs('ready')
-      if (url.endsWith('/reviewer-access')) return response(reviewerAccess('ready'))
+      if (url.endsWith('/reviewer-access')) return response(reviewerAccess())
       return response(
         setupState('reviewer', {
           completed_steps: ['claim', 'connect', 'libraries', 'mounts', 'providers'],
@@ -4660,7 +3737,7 @@ it('resumes at the reviewer step after sources', async () => {
   )
   runSetup()
 
-  await signInReady()
+  await reviewerReady()
   await reviewerStepSettled()
   const ledger = setupLedger()
   expect(within(ledger).getByText('Cover reviewer (optional)').closest('li')).toHaveAttribute(

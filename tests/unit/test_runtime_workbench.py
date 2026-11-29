@@ -24,9 +24,7 @@ from mechanical_librarian_workbench import (  # type: ignore[import-not-found]  
     CAPABILITIES,
     BatchRequest,
     CatalogueRequest,
-    ContainedReviewerRequest,
     CoverIdentityRequest,
-    CoverObservationRequest,
     CoverPolicyRequest,
     DecisionPreviewRequest,
     IsolatedNetworkProfile,
@@ -39,13 +37,6 @@ from mechanical_librarian_workbench import (  # type: ignore[import-not-found]  
     WorkbenchResult,
     execute,
     scenarios,  # noqa: E402
-)
-
-from mechanical_librarian.adapters.reviewers.contained_reviewer import (  # noqa: E402
-    ContainedReviewerProcessError,
-)
-from mechanical_librarian.application.contained_reviewer_contract import (  # noqa: E402
-    ContainedReviewerAttempt,
 )
 
 
@@ -68,16 +59,6 @@ def _network_files(context: WorkbenchContext) -> tuple[str, ...]:
     profile = context.path("contained-reviewer-profile.json")
     profile.write_text("{}", encoding="utf-8")
     profile.chmod(0o600)
-    context.path("reviewer-instruction.txt").write_text(
-        "Summarize the input.", encoding="utf-8"
-    )
-    context.path("reviewer-input.json").write_text(
-        '{"value":"synthetic"}', encoding="utf-8"
-    )
-    context.path("reviewer-output-schema.json").write_text(
-        '{"$schema":"https://json-schema.org/draft/2020-12/schema","additionalProperties":false,"properties":{"summary":{"type":"string"}},"required":["summary"],"type":"object"}',
-        encoding="utf-8",
-    )
     context.path("batch.json").write_text("{}", encoding="utf-8")
     return tuple(
         sorted(
@@ -86,9 +67,6 @@ def _network_files(context: WorkbenchContext) -> tuple[str, ...]:
                 for name in (
                     "config.json",
                     "contained-reviewer-profile.json",
-                    "reviewer-instruction.txt",
-                    "reviewer-input.json",
-                    "reviewer-output-schema.json",
                     "batch.json",
                 )
             }
@@ -103,7 +81,7 @@ def test_runtime_exposes_only_review_server() -> None:
 
 
 def test_workbench_catalogue_maps_every_relocated_capability() -> None:
-    assert len(CAPABILITIES) == 19
+    assert len(CAPABILITIES) == 16
     assert {
         operation for capability in CAPABILITIES for operation in capability.operations
     } == set(WorkbenchOperations.__dataclass_fields__)
@@ -112,14 +90,7 @@ def test_workbench_catalogue_maps_every_relocated_capability() -> None:
 @pytest.mark.parametrize("name", tuple(WorkbenchOperations.__dataclass_fields__))
 def test_default_bindings_are_the_shared_application_composition(name: str) -> None:
     operations = WorkbenchOperations.production_operations()
-    if name == "run_contained_reviewer":
-        assert (
-            "scripts.workbench_contained_reviewer"
-            == getattr(operations, name).__module__
-        )
-        assert not hasattr(composition, name)
-    else:
-        assert getattr(operations, name) is getattr(composition, name)
+    assert getattr(operations, name) is getattr(composition, name)
 
 
 def test_every_catalogued_scenario_executes_through_typed_requests() -> None:
@@ -145,14 +116,7 @@ def test_every_catalogued_scenario_executes_through_typed_requests() -> None:
         BatchRequest("inspect"),
         BatchRequest("run", manifest_id=digest),
         DecisionPreviewRequest("case"),
-        ContainedReviewerRequest(
-            "invoke",
-            instruction="reviewer-instruction.txt",
-            input_document="reviewer-input.json",
-            output_schema="reviewer-output-schema.json",
-        ),
         CoverIdentityRequest("report"),
-        CoverObservationRequest("report"),
         CoverPolicyRequest("report"),
     )
     with WorkbenchContext.temporary() as context:
@@ -170,7 +134,6 @@ def test_every_catalogued_scenario_executes_through_typed_requests() -> None:
         operations = replace(_operations(), run_batch=batch)
         prepared = mock.Mock(document="{}", images=())
         classified = mock.Mock(document='{"ok":true}')
-        observed = mock.Mock(document='{"ok":true}')
         adjudicated = mock.Mock(document='{"ok":true}')
         with (
             mock.patch(
@@ -182,10 +145,6 @@ def test_every_catalogued_scenario_executes_through_typed_requests() -> None:
                 return_value=classified,
             ),
             mock.patch(
-                "mechanical_librarian_workbench.scenarios.observe_cover_packet",
-                return_value=observed,
-            ),
-            mock.patch(
                 "mechanical_librarian_workbench.scenarios.adjudicate_cover_policy",
                 return_value=adjudicated,
             ),
@@ -193,10 +152,8 @@ def test_every_catalogued_scenario_executes_through_typed_requests() -> None:
             results = tuple(
                 execute(context, request, operations) for request in requests
             )
-        assert [item.name for item in results] == [
-            item.name for item in CAPABILITIES if item.name != "cover-packet-review"
-        ]
-        assert len(tuple(context.path("attempts").iterdir())) == 7
+        assert [item.name for item in results] == [item.name for item in CAPABILITIES]
+        assert len(tuple(context.path("attempts").iterdir())) == 5
         batch_artifact = context.path("artifacts/" + results[12].artifacts[0])
         assert json.loads(batch_artifact.read_text(encoding="utf-8")) == {
             "completed": True,
@@ -305,67 +262,6 @@ def test_batch_failed_completion_and_events_are_preserved() -> None:
     }
     assert result.data["status"] == "failed"
     assert "batch-run failed" in result.summary
-
-
-def test_contained_reviewer_uses_admitted_bytes_after_durable_attempt() -> None:
-    request = ContainedReviewerRequest(
-        "invoke",
-        instruction="reviewer-instruction.txt",
-        input_document="reviewer-input.json",
-        output_schema="reviewer-output-schema.json",
-    )
-    with WorkbenchContext.temporary() as context:
-        context.network = IsolatedNetworkProfile(
-            "isolated-test", True, True, _network_files(context)
-        )
-        expected = tuple(
-            context.path(name).read_bytes()
-            for name in (
-                "contained-reviewer-profile.json",
-                "reviewer-instruction.txt",
-                "reviewer-input.json",
-                "reviewer-output-schema.json",
-            )
-        )
-        original_require_network = context.require_network
-        fsync_calls: list[int] = []
-        real_fsync = os.fsync
-
-        def bind_then_replace(
-            *paths: Path,
-            private_first: bool = False,
-        ) -> tuple[bytes, ...]:
-            bound = original_require_network(
-                *paths,
-                private_first=private_first,
-            )
-            for path in paths:
-                path.write_bytes(b'"replaced after admission"')
-            return bound
-
-        def invoke(*payloads: object) -> str:
-            assert len(fsync_calls) >= 2
-            assert (
-                expected[0],
-                "invoke",
-                expected[1],
-                expected[2],
-                expected[3],
-            ) == payloads
-            return '{"ok":true}'
-
-        operations = replace(_operations(), run_contained_reviewer=invoke)
-        with (
-            mock.patch.object(context, "require_network", bind_then_replace),
-            mock.patch(
-                "mechanical_librarian_workbench.context.os.fsync",
-                side_effect=lambda descriptor: (
-                    fsync_calls.append(descriptor),  # type: ignore[func-returns-value]  # reason: the tuple deliberately records the call and yields element [1]; append's None is discarded.
-                    real_fsync(descriptor),
-                )[1],
-            ),
-        ):
-            execute(context, request, operations)
 
 
 @pytest.mark.parametrize(
@@ -602,34 +498,6 @@ def test_operation_failures_are_redacted() -> None:
         with pytest.raises(WorkbenchFailure, match="scenario failed") as caught:
             execute(context, ReportRequest("inspect", report_id="report"), operations)
     assert "private" not in str(caught.value)
-
-
-def test_contained_terminal_attempt_evidence_crosses_redacting_boundary() -> None:
-    attempts = (
-        ContainedReviewerAttempt(True, "local_cli_abort", 19, "a" * 64),
-        ContainedReviewerAttempt(True),
-    )
-
-    def fail(*_args: object) -> str:
-        raise ContainedReviewerProcessError("runtime", attempts=attempts)
-
-    request = ContainedReviewerRequest(
-        "invoke",
-        instruction="reviewer-instruction.txt",
-        input_document="reviewer-input.json",
-        output_schema="reviewer-output-schema.json",
-    )
-    with WorkbenchContext.temporary() as context:
-        context.network = IsolatedNetworkProfile(
-            "isolated-test", True, True, _network_files(context)
-        )
-        operations = replace(_operations(), run_contained_reviewer=fail)
-        with pytest.raises(WorkbenchFailure, match="scenario failed") as caught:
-            execute(context, request, operations)
-    assert caught.value.attempts == attempts
-    assert "local_cli_abort" not in str(caught.value)
-    with pytest.raises(ValueError):
-        WorkbenchFailure("failed", attempts=(object(),))
 
 
 def test_operation_contract_json_preserves_application_field_order() -> None:

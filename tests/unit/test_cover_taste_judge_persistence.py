@@ -35,7 +35,6 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 )
 from mechanical_librarian.adapters.persistence.schema import _COVER_TASTE_TRIGGERS
 from mechanical_librarian.application.contained_reviewer_contract import (
-    ContainedReviewerError,
     canonical_json,
 )
 from mechanical_librarian.application.cover_packet_semantics import (
@@ -63,6 +62,7 @@ from mechanical_librarian.application.review_web import ReviewWebError
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessApplicationError,
 )
+from mechanical_librarian.application.reviewer_contracts import OpenRouterReviewerError
 from mechanical_librarian.domain.cover_automatic_decision import (
     SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
 )
@@ -328,14 +328,18 @@ def test_an_unknown_charge_stops_the_day(library, answer, failure, stopped) -> N
     assert len(client.items) == (1 if stopped else 2)
 
 
-def test_a_codex_failure_pauses_the_judge_without_stopping_the_day(library) -> None:
-    """A Codex run that fails is `unavailable`: counted, never a stopped day,
-    and judging pauses 600 seconds so an outage costs a few requests an hour."""
+def test_a_run_that_sends_no_verdict_pauses_the_judge_without_stopping_the_day(
+    library,
+) -> None:
+    """A run that fails without a reply is `unavailable`: counted, never a
+    stopped day, and judging pauses 600 seconds so an outage costs a few
+    requests an hour."""
     _version(library.repository)
-    client = _Client(library, lambda _item, _request: ContainedReviewerError("timeout"))
+    client = _Client(
+        library, lambda _item, _request: OpenRouterReviewerError("unreachable")
+    )
     clock = _Clock()
-    service, access = _service(library, client, clock)
-    access.engine = "codex"
+    service, _access = _service(library, client, clock)
     assert service.wake(NOW)
     assert [row[2:] for row in _rows(library)] == [("failed", "unavailable")]
     assert _count(library) == [(1, None)]

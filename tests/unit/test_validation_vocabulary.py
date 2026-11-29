@@ -10,6 +10,7 @@ from mechanical_librarian.domain.validation import (
     bounded_utf8_text,
     closed_document,
     exact_type,
+    list_of,
     literal,
     non_negative_integer,
     nonempty_text,
@@ -330,6 +331,22 @@ def test_tuple_of_accepts_an_exact_tuple_of_valid_members_within_its_bound() -> 
 def test_tuple_of_without_a_bound_checks_members_only() -> None:
     assert tuple_of(boolean)((True,) * 1000)
     assert not tuple_of(boolean)((True, 1))
+
+
+class _List(list[object]):
+    """A ``list`` subclass, which exact-type sequence checks must reject."""
+
+
+def test_list_of_accepts_an_exact_list_of_valid_members_within_its_bound() -> None:
+    names = list_of(text, 2)
+    assert names([])
+    assert names(["a", "b"])
+    assert list_of(boolean)([True] * 1000)
+    assert not names(["a", "b", "c"])
+    assert not names(("a",))
+    assert not names(_List(["a"]))
+    assert not names(["a", _Text("b")])
+    assert not names(["a", 1])
 
 
 def test_optional_accepts_none_or_whatever_its_check_accepts() -> None:

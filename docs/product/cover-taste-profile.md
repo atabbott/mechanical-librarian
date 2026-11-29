@@ -11,8 +11,7 @@ boundary](../architecture/ai-boundary.md#taste-profile-builder).
 
 Before the first profile, it reads "No taste profile yet" and says what is
 missing: "Set up the taste profile model in Settings.", linking to Settings →
-Reviewer (no model is chosen, or its Codex sign-in or OpenRouter key is not
-ready), or "{n} of 25 picks saved." once any count, then Start 25 picks, which
+Reviewer (no model is chosen, or its OpenRouter key is not ready), or "{n} of 25 picks saved." once any count, then Start 25 picks, which
 opens Covers' [picks](#picks). A
 first profile needs 25 recorded choices and a later one 10 more; at most 4
 are scheduled a day. After an upgrade a profile can be built only from choices
@@ -166,8 +165,8 @@ another rule or word, no rebuild is scheduled; Try again still asks for one.
 ## Settings
 
 Settings → Reviewer › Taste profile, inside the reviewer panel below the
-description adviser, picks what writes the taste profile: Codex or an
-OpenRouter vision model. It says what the model receives, which model is
+description adviser, picks the OpenRouter vision model that writes the taste
+profile. It says what the model receives, which model is
 selected, and the daily limit, "Mechanical Librarian asks for at most 8 taste
 profiles a day.", which the configuration sets
 ([configuration](../reference/configuration.md#taste-profile)). Continue
@@ -176,15 +175,11 @@ description advice.
 
 Settings → Reviewer › Suggestions, below it, is built the same way for the
 model that suggests switches: it says what that model receives, the daily
-limit, "Mechanical Librarian asks for at most 5,000 suggestions a day.", Use
-Codex for suggestions, Test suggestion model and prices, Use for suggestions,
+limit, "Mechanical Librarian asks for at most 5,000 suggestions a day.", Test
+suggestion model and prices, Use for suggestions,
 and Continue without suggestions, which stops suggestions only.
 
-The Codex row appears once Codex is signed in or selected for any task. It
-names the Codex model, says taste profiles count against the plan's usage
-limits, and Use Codex for taste profiles selects it; it is disabled until the
-Codex sign-in is usable. While the Codex sign-in is not usable, no taste profile
-build is scheduled. The OpenRouter row offers recommended models measured
+The OpenRouter row offers recommended models measured
 for taste profiles, and Test taste profile model and prices shows the model's
 prices per input token, output token, image and request before Use for taste
 profile saves it. A failure shows under the button that met it.

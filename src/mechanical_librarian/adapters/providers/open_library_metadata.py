@@ -2089,22 +2089,20 @@ def _cover_id(source: dict[str, Any]) -> _CoverId:
     if type(covers) is not list:
         return _CoverId(None, CoverSourceState.REJECTED)
     # `-1` is Open Library's "no cover" marker, not an invalid id: it is
-    # dropped, and any other invalid member still rejects the whole list.
+    # dropped, and any other invalid member, or a repeated id, still rejects
+    # the whole list. The first id left is the cover Open Library shows for
+    # the record (#1757).
     covers = [value for value in covers if not (type(value) is int and value == -1)]
-    values = tuple(
-        sorted(
-            {
-                value
-                for value in covers
-                if type(value) is int
-                and not isinstance(value, bool)
-                and 0 < value <= 2_147_483_647
-            }
-        )
-    )
+    values = {
+        value
+        for value in covers
+        if type(value) is int
+        and not isinstance(value, bool)
+        and 0 < value <= 2_147_483_647
+    }
     if len(values) != len(covers):
         return _CoverId(None, CoverSourceState.REJECTED)
-    return _CoverId(values[0] if values else None)
+    return _CoverId(covers[0] if covers else None)
 
 
 def _cover_descriptors(

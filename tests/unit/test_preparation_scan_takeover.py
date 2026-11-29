@@ -899,3 +899,341 @@ def test_claim_pass_cost_does_not_grow_with_a_finished_library(
     ten_steps = claim_steps(10)
     thousand_steps = claim_steps(1_000)
     assert thousand_steps <= ten_steps + 80
+
+
+# --- #1816: description work during the first preparation --------------------
+
+
+@pytest.mark.parametrize(
+    "first_scan_state",
+    ("completed", "completed_with_failures"),
+    ids=("completed", "completed_with_failures"),
+)
+def test_a_description_request_during_the_first_preparation_starts_the_library_scan(
+    tmp_path: Path, first_scan_state: str
+) -> None:
+    # Another library's first scan is still queued, so the first preparation
+    # runs on. The poll would not scan ebooks until it finishes, and never
+    # after failures; description work asked for it starts B now (#1816).
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    connection = library.repository._connection
+    if first_scan_state == "completed":
+        connection.execute(
+            "UPDATE review_preparation_scans SET state='completed' WHERE scan_id=?",
+            (SCAN_A,),
+        )
+        connection.commit()
+    library.repository.request_review_scan(
+        "primary", "fiction", "lib-2", PRODUCER, 25, first_boot=True
+    )
+    scans_sql = "SELECT * FROM review_preparation_scans ORDER BY scan_id"
+    triggers_sql = (
+        "SELECT COUNT(*) FROM review_preparation_presentation WHERE row_kind='trigger'"
+    )
+    before = tuple(connection.execute(scans_sql))
+    triggers = connection.execute(triggers_sql).fetchone()
+
+    # The poll's request still waits for the first preparation.
+    library.repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 26)
+    assert tuple(connection.execute(scans_sql)) == before
+
+    _choose_description(library, 27)
+
+    after = {row[0]: row for row in connection.execute(scans_sql)}
+    assert set(after) == {row[0] for row in before} | {SCAN_B}
+    assert all(after[row[0]] == row for row in before)
+    assert connection.execute(
+        "SELECT state,requested_at FROM review_preparation_scans WHERE scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == ("queued", 27)
+    (progress,), _paused = library.repository.review_pipeline_status(LIBRARY)
+    assert progress is not None and (progress.scan_id, progress.state) == (
+        SCAN_B,
+        "queued",
+    )
+    assert connection.execute(triggers_sql).fetchone() == triggers
+    assert connection.execute(
+        "SELECT review_case_id FROM description_preparation_pending"
+    ).fetchall() == [(library.case_id,)]
+    library.reopen()
+    assert _library_state(library) == "queued"
+    library.repository.close()
+
+
+# --- #2062: description work outlives a scan that ends with failures --------
+
+
+def _pending(library: _Library) -> list[str]:
+    return [
+        case
+        for (case,) in library.repository._connection.execute(
+            "SELECT review_case_id FROM description_preparation_pending ORDER BY 1"
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "request_kind",
+    ("description", "scan", "exhausted"),
+    ids=("description", "scan", "exhausted"),
+)
+def test_description_work_asked_for_during_a_scan_that_ends_with_failures_gets_another_scan(
+    tmp_path: Path, request_kind: str
+) -> None:
+    """A description request made while B runs survives B's failure (#2062).
+
+    Before, B settled ``completed_with_failures`` and dropped the request,
+    and the poll never scans a library whose scan ended with failures, so
+    item-1 kept its request waiting behind a finished work. Another scan
+    request (``scan``) still settles as before, and so does a run that has
+    already rediscovered its library three times (``exhausted``).
+    """
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    library.repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    _discover_b(library, 31)
+    if request_kind == "scan":
+        library.repository.request_review_scan(
+            "primary", "ebooks", "lib-1", PRODUCER, 33
+        )
+    else:
+        _choose_description(library, 33)
+    connection = library.repository._connection
+    assert connection.execute(
+        "SELECT rescan_requested FROM review_preparation_scans WHERE scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == (1,)
+    if request_kind == "exhausted":
+        connection.execute(
+            "UPDATE review_preparation_scans SET refresh_count=3 WHERE scan_id=?",
+            (SCAN_B,),
+        )
+        connection.commit()
+    _fail_item_2_again(library, 34)
+    assert library.repository.claim_review_pipeline_action(40) is None
+
+    if request_kind != "description":
+        assert _scan_states(library)[SCAN_B] == "completed_with_failures"
+        assert _library_state(library) == "completed_with_failures"
+        library.reopen()
+        library.repository.close()
+        return
+    # Activity shows the library still preparing while the request waits.
+    assert _scan_states(library)[SCAN_B] == "queued"
+    assert _library_state(library) == "queued"
+    assert connection.execute(
+        "SELECT COUNT(*) FROM review_preparation_absences WHERE scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == (0,)
+    assert _pending(library) == [library.case_id]
+    library.reopen()
+    discovery = _claim(library, 41)
+    assert (discovery.stage, discovery.scan_id) == ("discovery", SCAN_B)
+    library.repository.complete_review_discovery(
+        discovery, 3, "b" * 64, _entries(library.report), 42
+    )
+    assert _works(library)["item-1"] == (SCAN_B, "projection", "queued")
+    library.reopen()
+    library.repository.close()
+
+
+@pytest.mark.parametrize(
+    "successor_request", (False, True), ids=("replaced", "successor_requested")
+)
+def test_a_description_request_for_a_replaced_case_goes_when_the_scan_settles(
+    tmp_path: Path, successor_request: bool
+) -> None:
+    """A request naming a case a policy change replaced is removed (#2062).
+
+    No reader looks a request up by a replaced case, so before it stayed
+    for good. A request for the current successor stays.
+    """
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    library.repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    _discover_b(library, 31)
+    _choose_description(library, 33)
+    _activate_policy(library, 34)
+    action = _claim(library, 40)
+    assert (action.item_id, action.stage) == ("item-1", "proposal")
+    current = library.repository.current_resolved_metadata_policy("ebooks")
+    assert current is not None
+    successor = evaluate_report(
+        library.report, current.resolved_id, dict(current.destinations)
+    )
+    library.repository.publish_proposal(successor)
+    library.repository.advance_review_pipeline_action(
+        action, successor.proposal_set_id, 41
+    )
+    action = _claim(library, 42)
+    admitted = json.loads(library.repository.admit_review_case(successor))
+    successor_case = admitted["review_case_id"]
+    assert successor_case != library.case_id
+    library.repository.advance_review_pipeline_action(action, successor_case, 43)
+    if successor_request:
+        connection = library.repository._connection
+        connection.execute("BEGIN IMMEDIATE")
+        request_description_preparation(connection, 44, review_case_id=successor_case)
+        connection.execute("COMMIT")
+    assert library.case_id in _pending(library)
+    action = _claim(library, 45)
+    assert (action.item_id, action.stage) == ("item-1", "projection")
+    library.repository.advance_review_pipeline_action(action, None, 46)
+    _fail_item_2_again(library, 47)
+    assert library.repository.claim_review_pipeline_action(50) is None
+    assert _pending(library) == ([successor_case] if successor_request else [])
+    library.reopen()
+    library.repository.close()
+
+
+def test_scans_asked_for_during_a_run_rediscover_the_library_at_most_three_times(
+    tmp_path: Path,
+) -> None:
+    """A run rediscovers its library at most three times (#2062).
+
+    Before, each scan asked for while B ran queued B again, so a fourth
+    rediscovery broke the ``refresh_count`` bound and B's discovery failed.
+    Now B completes once it has rediscovered three times; the poll scans a
+    completed library again.
+    """
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    library.repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    connection = library.repository._connection
+    scan_sql = (
+        "SELECT state,refresh_count,rescan_requested "
+        "FROM review_preparation_scans WHERE scan_id=?"
+    )
+    at = 31
+    for discoveries in (1, 2, 3):
+        _discover_b(library, at)
+        assert connection.execute(scan_sql, (SCAN_B,)).fetchone() == (
+            "processing",
+            discoveries,
+            0,
+        )
+        # Another scan is asked for while B runs, as Scan now does.
+        library.repository.request_review_scan(
+            "primary", "ebooks", "lib-1", PRODUCER, at + 2
+        )
+        action = _claim(library, at + 3)
+        assert (action.item_id, action.stage) == ("item-2", "extraction")
+        # A book with no file does not stop the library (#2013).
+        library.repository.fail_review_pipeline_action(
+            action, "item_no_media", False, at + 4
+        )
+        assert library.repository.claim_review_pipeline_action(at + 5) is None
+        at += 6
+    assert connection.execute(scan_sql, (SCAN_B,)).fetchone() == ("completed", 3, 0)
+    assert _library_state(library) == "completed"
+    library.reopen()
+    library.repository.close()
+
+
+@pytest.mark.parametrize(
+    "absent_on", ("third_discovery", "none"), ids=("third_discovery", "none")
+)
+def test_a_book_missing_only_at_the_runs_last_rediscovery_is_not_retired(
+    tmp_path: Path, absent_on: str
+) -> None:
+    """An absence needs a confirming discovery before it retires (ADR-0031).
+
+    A run that has rediscovered its library three times cannot confirm an
+    absence its last discovery staged, so it retires nothing; the next run,
+    as the poll starts it, confirms and retires the book (#2062).
+    """
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    repository = library.repository
+    connection = repository._connection
+    repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    only_item_2 = (_ebook("item-2", "2" * 64),)
+
+    def run_discovery(at: int, entries: tuple[CatalogueEntry, ...]) -> None:
+        discovery = _claim(library, at)
+        assert (discovery.stage, discovery.scan_id) == ("discovery", SCAN_B)
+        repository.complete_review_discovery(
+            discovery, len(entries), "c" * 64, entries, at + 1
+        )
+
+    def finish_item_2(at: int) -> None:
+        action = _claim(library, at)
+        assert (action.item_id, action.stage) == ("item-2", "extraction")
+        repository.fail_review_pipeline_action(action, "item_no_media", False, at + 1)
+
+    def item_1_case() -> str | None:
+        return connection.execute(
+            "SELECT review_case_id FROM current_review_case_lineages "
+            "WHERE item_id='item-1'"
+        ).fetchone()[0]
+
+    at = 31
+    for discoveries in (1, 2, 3):
+        missing = absent_on == "third_discovery" and discoveries == 3
+        run_discovery(at, only_item_2 if missing else _entries(library.report))
+        if discoveries < 3:
+            # Another scan is asked for while B runs, as Scan now does.
+            repository.request_review_scan(
+                "primary", "ebooks", "lib-1", PRODUCER, at + 2
+            )
+        finish_item_2(at + 3)
+        assert repository.claim_review_pipeline_action(at + 5) is None
+        at += 6
+    assert connection.execute(
+        "SELECT state,refresh_count,rescan_requested "
+        "FROM review_preparation_scans WHERE scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == ("completed", 3, 0)
+    assert item_1_case() == library.case_id
+    assert connection.execute(
+        "SELECT COUNT(*) FROM review_preparation_absences"
+    ).fetchone() == (0,)
+    library.reopen()
+    repository = library.repository
+    connection = repository._connection
+    if absent_on == "none":
+        repository.close()
+        return
+
+    # The poll's next run finds the book gone twice and retires it.
+    repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, at)
+    at += 1
+    run_discovery(at, only_item_2)
+    finish_item_2(at + 2)
+    assert repository.claim_review_pipeline_action(at + 4) is None
+    assert _scan_states(library)[SCAN_B] == "queued"
+    assert item_1_case() == library.case_id
+    at += 5
+    run_discovery(at, only_item_2)
+    finish_item_2(at + 2)
+    assert repository.claim_review_pipeline_action(at + 4) is None
+    assert _scan_states(library)[SCAN_B] == "completed"
+    assert item_1_case() is None
+    library.reopen()
+    library.repository.close()
+
+
+def test_a_description_request_asks_only_the_librarys_latest_scan(
+    tmp_path: Path,
+) -> None:
+    """An older scan row under another producer is not asked again (#2080).
+
+    After a settings change the first-boot scan A keeps the producer it ran
+    under while B runs under the current one. Choosing the adviser asked a scan for
+    every scan row of the library, so the request under A's producer met B
+    running under another and raised "producer changed during active work".
+    """
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    connection = library.repository._connection
+    connection.execute(
+        "UPDATE review_preparation_scans SET producer_fingerprint=? WHERE scan_id=?",
+        ("e" * 64, SCAN_A),
+    )
+    connection.commit()
+    library.repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    _discover_b(library, 31)
+    _choose_description(library, 33)
+    assert _pending(library) == [library.case_id]
+    assert connection.execute(
+        "SELECT state,producer_fingerprint,rescan_requested "
+        "FROM review_preparation_scans WHERE scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == ("processing", PRODUCER, 1)
+    library.reopen()
+    library.repository.close()

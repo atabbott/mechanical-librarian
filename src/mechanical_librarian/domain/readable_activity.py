@@ -21,6 +21,7 @@ import sys
 from dataclasses import dataclass
 from typing import cast
 
+from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
 from mechanical_librarian.domain.field_effect import CONNECTION_REPLAN_LIMIT
 
 __all__ = [
@@ -62,12 +63,17 @@ _COVER_TOKEN = re.compile(r"^cover_[0-9a-f]{64}$")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _WHITESPACE = re.compile(r"\s+")
 
+# Activity names an ISBN refusal in the review case's words, as a phrase
+# without the full stop (#1819).
 ISBN_REFUSAL_REASONS = {
-    "source_value_absent": "No source supplied an ISBN",
-    "source_unavailable": "The sources could not be read",
-    "source_value_malformed_or_incomplete": "The sources give an unreadable or incomplete ISBN",
-    "source_values_conflict": "The sources give different ISBNs",
-    "source_value_insufficient_association": "The sources do not tie this ISBN closely enough to this recording",
+    code: AUTOMATIC_REFUSAL_TEXT[code].removesuffix(".")
+    for code in (
+        "source_value_absent",
+        "source_unavailable",
+        "source_value_malformed_or_incomplete",
+        "source_values_conflict",
+        "source_value_insufficient_association",
+    )
 }
 
 _DESTINATION_LABELS = {

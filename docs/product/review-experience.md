@@ -87,8 +87,8 @@ covers the claim token and container.
   unticked before Continue. Hardcover and Google Books need an API key while
   they are on. Without either, setup says most ebooks will wait for your
   review, and lets you continue.
-- The reviewer step checks an existing Codex sign-in unasked and offers one
-  Sign in with ChatGPT button. OpenRouter starts on the recommended model with
+- The reviewer step offers OpenRouter, or Skip for now. It starts on the
+  recommended model with
   its cost per 1,000 works; other models wait behind Choose another model, and
   prices and data use sit in a closed section. A chosen model folds the card
   behind Change model or key. You set up description advice later, in
@@ -606,7 +606,7 @@ libraries. On again, its covers turn on, not its libraries.
 Each library lists its languages by name, the first marked Preferred, with
 buttons to move or remove each and a picker to add one, up to eight.
 
-Reviewer sign-in, validation and tests apply at once, outside Save
+Reviewer key checks and tests apply at once, outside Save
 settings. Cover and description pickers show cost per 1,000 works. One
 OpenRouter key serves all three tasks; replacing it keeps every choice.
 Reviewer advice allows no write

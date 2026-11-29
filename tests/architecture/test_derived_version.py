@@ -33,6 +33,9 @@ from tests.support import ledger_documents
 # {derived version: (digest, issue whose CHANGELOG entry declares it)}
 PINNED: dict[int, tuple[str, int]] = {
     1: ("af3e3fc67bc6126866413fb7b31f11fd76a58ee9346d312a1deff9a8b8dcc1d9", 2040),
+    2: ("8dd844723b0aaa03d8e3a42d0cfe121bb892885cceb01599d0297d9680a46992", 1880),
+    3: ("bbcf85451c37eca5e577f1b63520d6d7a4eac28f184d9155d6ea27a07c4822db", 2074),
+    4: ("7937db61342d8cca1f62da565e3b3e0efc9a7700e2d655b3600412edf7a243d9", 1757),
 }
 
 _DOMAIN = "mechanical_librarian.domain."
@@ -122,10 +125,6 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
         (
             "scripts.qualify_container_lifecycle",
             "CONTAINER_LIFECYCLE_EVIDENCE_SCHEMA",
-        ),
-        (
-            "scripts.workbench_contained_reviewer",
-            "CONTAINED_REVIEWER_WORKBENCH_RESULT_SCHEMA",
         ),
     }
 )

@@ -1,1 +1,1 @@
-"""Contained reviewer implementations behind application-owned contracts."""
+"""Reviewer engine adapters behind application-owned contracts."""

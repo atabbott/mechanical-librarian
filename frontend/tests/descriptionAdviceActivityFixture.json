@@ -147,7 +147,7 @@
         },
         {
           "label": "Adviser",
-          "value": "codex · gpt-5.6-sol"
+          "value": "openrouter · openai/gpt-5.6-sol"
         }
       ],
       "failure": "unavailable",
@@ -185,7 +185,7 @@
         },
         {
           "label": "Adviser",
-          "value": "codex · gpt-5.6-sol"
+          "value": "openrouter · openai/gpt-5.6-sol"
         }
       ],
       "failure": null,
@@ -206,11 +206,11 @@
       "category": "automatic",
       "change": "Kept Existing description.",
       "change_detail": "Kept Description as Existing description.",
-      "change_id": "automatic_decision_a165d6b909f7f930645a7022a379d88436362fffa961a9c6605c1e99f1bc16e7",
-      "check_group": "report_38667f621b787c5a9ce40e7398acbbb1689a30eee22a44acfe47cfe12a66ff4b",
+      "change_id": "automatic_decision_02b0b168876dc65249e164bcf5d29c782f9e121a98c360ba2755af29123979a9",
+      "check_group": "report_c565c202c248dd12b12fc8ce8f3c519affbd645c2bddaba8baca239e30f2166c",
       "destination": "description",
       "diagnostic": null,
-      "event_id": "automatic_decision_a165d6b909f7f930645a7022a379d88436362fffa961a9c6605c1e99f1bc16e7",
+      "event_id": "automatic_decision_02b0b168876dc65249e164bcf5d29c782f9e121a98c360ba2755af29123979a9",
       "event_type": "metadata",
       "evidence": [
         {

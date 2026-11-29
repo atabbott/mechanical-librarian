@@ -63,71 +63,69 @@ it('retains the actual paused fetch class and promotes only background work', as
   expect(client.getQueryData(key)).toBe('foreground result')
 })
 
-it.each([
-  ['activity'],
-  ['policy', 'transition'],
-  ['reviewer-access', 'codex-device'],
-  ['review-preparation'],
-])('keeps one completion obligation for held background ticks on %j', async (...key) => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const timers = new Map<number, () => void>()
-  let serial = 0
-  const dispose = mountBackgroundWork(client, {
-    schedule: (run) => {
-      timers.set(++serial, run)
-      return serial
-    },
-    cancel: (handle) => {
-      timers.delete(handle)
-    },
-  })
-  const reads: {
-    resolve: (value: string) => void
-    reject: (error: Error) => void
-    signal: AbortSignal
-  }[] = []
-  const observer = new QueryObserver(client, {
-    queryKey: key,
-    initialData: 'initial',
-    staleTime: Infinity,
-    queryFn: ({ signal }) =>
-      new Promise<string>((resolve, reject) => reads.push({ resolve, reject, signal })),
-  })
-  const stop = observer.subscribe(() => undefined)
-  onTestFinished(() => {
-    stop()
-    dispose()
-    client.clear()
-  })
-  const query = client.getQueryCache().find({ queryKey: key, exact: true })
-  if (!query) throw new Error('query required')
-  const first = invalidateBackgroundQueries(client, { queryKey: key })
-  for (let i = 0; i < 10; i += 1) void invalidateBackgroundQueries(client, { queryKey: key })
-  expect(reads).toHaveLength(1)
-  expect(reads[0]?.signal.aborted).toBe(false)
-  client.setQueryData(key, 'manual publication')
-  expect(hasBackgroundDebt(client, query)).toBe(true)
-  expect(query.state.isInvalidated).toBe(true)
-  reads[0]?.resolve('before ticks')
-  await first
-  expect(timers.size).toBe(1)
-  for (const run of timers.values()) run()
-  timers.clear()
-  expect(reads).toHaveLength(2)
-  expect(hasBackgroundDebt(client, query)).toBe(false)
-  void invalidateBackgroundQueries(client, { queryKey: key })
-  reads[1]?.reject(new Error('unavailable'))
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  expect(query.state.status).toBe('error')
-  expect(query.state.isInvalidated).toBe(true)
-  expect(hasBackgroundDebt(client, query)).toBe(false)
-  expect(timers.size).toBe(0)
-  const retry = invalidateBackgroundQueries(client, { queryKey: key })
-  expect(reads).toHaveLength(3)
-  reads[2]?.resolve('new event confirmed')
-  await retry
-  expect(query.state.data).toBe('new event confirmed')
-})
+it.each([['activity'], ['policy', 'transition'], ['reviewer-access'], ['review-preparation']])(
+  'keeps one completion obligation for held background ticks on %j',
+  async (...key) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const timers = new Map<number, () => void>()
+    let serial = 0
+    const dispose = mountBackgroundWork(client, {
+      schedule: (run) => {
+        timers.set(++serial, run)
+        return serial
+      },
+      cancel: (handle) => {
+        timers.delete(handle)
+      },
+    })
+    const reads: {
+      resolve: (value: string) => void
+      reject: (error: Error) => void
+      signal: AbortSignal
+    }[] = []
+    const observer = new QueryObserver(client, {
+      queryKey: key,
+      initialData: 'initial',
+      staleTime: Infinity,
+      queryFn: ({ signal }) =>
+        new Promise<string>((resolve, reject) => reads.push({ resolve, reject, signal })),
+    })
+    const stop = observer.subscribe(() => undefined)
+    onTestFinished(() => {
+      stop()
+      dispose()
+      client.clear()
+    })
+    const query = client.getQueryCache().find({ queryKey: key, exact: true })
+    if (!query) throw new Error('query required')
+    const first = invalidateBackgroundQueries(client, { queryKey: key })
+    for (let i = 0; i < 10; i += 1) void invalidateBackgroundQueries(client, { queryKey: key })
+    expect(reads).toHaveLength(1)
+    expect(reads[0]?.signal.aborted).toBe(false)
+    client.setQueryData(key, 'manual publication')
+    expect(hasBackgroundDebt(client, query)).toBe(true)
+    expect(query.state.isInvalidated).toBe(true)
+    reads[0]?.resolve('before ticks')
+    await first
+    expect(timers.size).toBe(1)
+    for (const run of timers.values()) run()
+    timers.clear()
+    expect(reads).toHaveLength(2)
+    expect(hasBackgroundDebt(client, query)).toBe(false)
+    void invalidateBackgroundQueries(client, { queryKey: key })
+    reads[1]?.reject(new Error('unavailable'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(query.state.status).toBe('error')
+    expect(query.state.isInvalidated).toBe(true)
+    expect(hasBackgroundDebt(client, query)).toBe(false)
+    expect(timers.size).toBe(0)
+    const retry = invalidateBackgroundQueries(client, { queryKey: key })
+    expect(reads).toHaveLength(3)
+    reads[2]?.resolve('new event confirmed')
+    await retry
+    expect(query.state.data).toBe('new event confirmed')
+  },
+)
 
 it('retains hidden debt and never transfers it to a same-key replacement', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
