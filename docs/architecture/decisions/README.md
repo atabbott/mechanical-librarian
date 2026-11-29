@@ -120,3 +120,4 @@ status line that says who accepted it and when.
 | [0107](0107-write-description-formatting.md) | proposed | Write a description's formatting from a closed set of tags |
 | [0108](0108-ledger-and-derived-state.md) | accepted | Keep owner state in a ledger, regenerate derived state offline, and keep one record of the owner's answer per field |
 | [0109](0109-direct-lab-reviewer-access.md) | accepted | Replace Codex with direct Anthropic and OpenAI access |
+| [0110](0110-qualify-model-families-on-a-private-pack.md) | proposed | Qualify reviewer model families on a frozen private case pack |

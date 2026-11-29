@@ -7,6 +7,8 @@ is a workbench tool, not part of the installed product. Building, labelling
 and sealing the pack send nothing to a model and need no key. A run sends the
 pack's cases to the candidate and to today's recommended model for each task,
 scores both against your answers, and says whether the candidate passes.
+[ADR-0110](../architecture/decisions/0110-qualify-model-families-on-a-private-pack.md)
+records the method.
 
 The pack is one private folder (owner-only: folders 700, files 600). It holds
 covers from your library, provider descriptions and your answers, so it never
