@@ -837,6 +837,42 @@ def test_retained_refused_answers_leave_failure_diagnostics_unchanged() -> None:
     assert "Private Synthetic Title" not in encoded
 
 
+def test_a_bubblewrap_refusal_names_the_refusing_layer(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A refused namespace and a refused mount log differently (#2056)."""
+    from mechanical_librarian.application.failure_diagnostics import (
+        emit_reviewer_events,
+        reviewer_sandbox_check_event,
+    )
+
+    for stderr in (
+        b"bwrap: Failed to make / slave: Permission denied\n",
+        b"bwrap: Can't mount proc on /newroot/proc: /private/secret\n",
+        b"bwrap: No permissions to create new namespace, likely because\n",
+        b"bwrap: setting up uid map: Permission denied\n",
+        b"bwrap: /private/secret refused\nbwrap: mount namespace\n",
+        b"seccomp: mount refused\n",
+    ):
+        emit_reviewer_events(
+            reviewer_sandbox_check_event,
+            check="sandbox_probe",
+            outcome="exit_nonzero",
+            exit_status=1,
+            stderr=stderr,
+        )
+    written = capsys.readouterr().err
+    assert "private" not in written and "secret" not in written
+    assert [json.loads(line)["stderr"] for line in written.splitlines()] == [
+        "bwrap_mount",
+        "bwrap_mount",
+        "bwrap_namespace",
+        "bwrap_namespace",
+        "bwrap",
+        "other",
+    ]
+
+
 def test_reviewer_events_carry_only_closed_words_and_bounded_integers(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

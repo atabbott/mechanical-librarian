@@ -211,6 +211,9 @@ brackets are GitHub issues.
 - Choosing the description adviser, or a description it finishes, no longer
   fails with "review preparation producer changed during active work" when an
   earlier scan of the library ran under different settings (#2080).
+- A refused Codex sandbox's `reviewer_sandbox_check` log line now says whether
+  Bubblewrap was refused a new namespace (`bwrap_namespace`) or a mount inside
+  one (`bwrap_mount`), as Docker's default AppArmor profile does (#2056).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 
