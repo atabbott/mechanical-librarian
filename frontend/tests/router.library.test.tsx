@@ -14807,7 +14807,7 @@ it('offers advised text in the ordinary Description chooser with its immutable a
     name: 'Choose advised value: Authored synthetic description.',
   })
   expect(option).toHaveTextContent('Description adviser')
-  expect(option).toHaveTextContent('codex · gpt-5.6-sol')
+  expect(option).toHaveTextContent('openrouter · openai/gpt-5.6-sol')
   const chooser = option.closest('section.direct-choice')
   if (!(chooser instanceof HTMLElement)) throw new Error('description choice area is missing')
   expect(

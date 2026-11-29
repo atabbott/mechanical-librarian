@@ -57,6 +57,7 @@ from mechanical_librarian.application.review_pipeline import ReviewPipelineError
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
 from mechanical_librarian.application.reviewer_contracts import (
     ReviewerProvisioningStatus,
+    openrouter_profile,
 )
 from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
 from mechanical_librarian.domain.cover_taste import TasteProfile
@@ -223,8 +224,17 @@ def _access(repository: SQLiteMetadataReportRepository) -> ReviewerAccessOperati
         codex_identity=lambda: IDENTITY,
         codex_binding=lambda: (*IDENTITY, _runner),
         codex_description_binding=lambda: (*IDENTITY, _runner),
-        openrouter_factory=lambda key, model: _OpenRouter(key, model, []),
+        openrouter_factory=lambda key, model: _WireOpenRouter(key, model, []),
     )
+
+
+class _WireOpenRouter(_OpenRouter):
+    """The fake OpenRouter, whose description requests `_runner` answers."""
+
+    def run_description(
+        self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
+    ) -> str:
+        return _runner(profile, instruction, packet, schema, ())
 
 
 @contextmanager
@@ -243,9 +253,12 @@ def _description_case(
     store.bind_settings(
         DescriptionAdviceSettings(automatic_application=prepared.get("automatic", True))
     )
-    profile = hashlib.sha256(IDENTITY[1]).hexdigest()
     store.bind_identity(
-        lambda engine, _model: (IDENTITY[0], profile) if engine == "codex" else None
+        lambda engine, model: (
+            (model, hashlib.sha256(openrouter_profile(model)).hexdigest())
+            if engine == "openrouter" and model is not None
+            else None
+        )
     )
     activity = ContinuousGuardedApplication(
         repository,

@@ -749,7 +749,7 @@ def test_description_setup_can_reuse_saved_shared_key_without_resubmitting_it():
 
 
 def test_description_pending_cancellation_preserves_configured_cover_task(tmp_path):
-    from tests.support.description_advice import _prepared
+    from tests.support.description_advice import DESCRIPTION_KEY, _prepared
 
     captured = []
     repository, store, binding, _, _ = _prepared(
@@ -759,7 +759,9 @@ def test_description_pending_cancellation_preserves_configured_cover_task(tmp_pa
         ),
     )
     access, calls = captured[0]
-    cover = access.select_codex(expected_revision=2, task="cover_observation")
+    cover = access.configure_openrouter(
+        expected_revision=2, api_key=DESCRIPTION_KEY, model="example/cover"
+    )
     disabled = access.select_none(
         expected_revision=cover.revision, task="description_rewrite"
     )

@@ -525,7 +525,19 @@ def test_disabled_task_cancellation_preserves_reselection_intent(tmp_path, resel
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceService,
     )
-    from tests.support.description_advice import _prepared
+    from tests.support.description_advice import (
+        DESCRIPTION_KEY,
+        DESCRIPTION_MODEL,
+        _prepared,
+    )
+
+    def reselect_adviser():
+        access.configure_openrouter(
+            expected_revision=3,
+            api_key=DESCRIPTION_KEY,
+            model=DESCRIPTION_MODEL,
+            task="description_rewrite",
+        )
 
     captured = []
     repository, store, binding, _, _ = _prepared(
@@ -540,7 +552,7 @@ def test_disabled_task_cancellation_preserves_reselection_intent(tmp_path, resel
     with pytest.raises(ValueError, match="retry unavailable"):
         store.request_retry(binding.review_case_id, 21)
     if reselect == "before":
-        access.select_codex(expected_revision=3, task="description_rewrite")
+        reselect_adviser()
     service = DescriptionAdviceService(
         store, access, store.current_settings, lambda: 22
     )
@@ -552,7 +564,7 @@ def test_disabled_task_cancellation_preserves_reselection_intent(tmp_path, resel
         "SELECT count(*) FROM description_preparation_pending"
     ).fetchone() == ((1,) if reselect == "before" else (0,))
     if reselect == "after":
-        access.select_codex(expected_revision=3, task="description_rewrite")
+        reselect_adviser()
         assert repository._connection.execute(
             "SELECT count(*) FROM description_preparation_pending"
         ).fetchone() == (1,)
@@ -564,7 +576,19 @@ def test_configured_unavailable_identity_keeps_pending_intent(tmp_path, monkeypa
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceService,
     )
-    from tests.support.description_advice import _prepared
+    from tests.support.description_advice import (
+        DESCRIPTION_KEY,
+        DESCRIPTION_MODEL,
+        _prepared,
+    )
+
+    def reselect_adviser():
+        access.configure_openrouter(
+            expected_revision=3,
+            api_key=DESCRIPTION_KEY,
+            model=DESCRIPTION_MODEL,
+            task="description_rewrite",
+        )
 
     captured = []
     repository, store, binding, _, _ = _prepared(

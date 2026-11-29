@@ -280,6 +280,11 @@ const describedByOpenRouter = variant('refresh.description-openrouter', openRout
     model: ((doc as Json).mapping as Json).model,
   })(doc),
 )
+const describedByCodex = variant(
+  'cleared.description-codex',
+  openRouterCleared,
+  replacing('/description_mapping', { engine: 'codex' }),
+)
 const unavailable = variant(
   'decisionAcknowledgement.unavailable',
   decisionBase,
@@ -473,7 +478,7 @@ const PRESENCE_SITES: readonly (readonly [string, Family, string, Case, string])
     'mapReviewerAccess:2279',
     'ReviewerAccess',
     'CodexTaskSelection',
-    openRouterCleared,
+    describedByCodex,
     '/description_mapping',
   ],
   [

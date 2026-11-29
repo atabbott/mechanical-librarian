@@ -78,8 +78,8 @@ from mechanical_librarian.application.reviewer_access import (
 )
 from mechanical_librarian.application.reviewer_contracts import (
     ReviewerProvisioningStatus,
+    openrouter_profile,
 )
-from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
 from mechanical_librarian.domain.cover_taste import TASTE_FIRST_BUILD_DECISIONS
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceBinding,
@@ -103,7 +103,10 @@ from mechanical_librarian.domain.setup_state import (
     claim_token_digest,
 )
 from tests.support.cover_taste import record_owner_cover_decisions
-from tests.support.description_advice import _preserved_description_report
+from tests.support.description_advice import (
+    _preserved_description_report,
+    select_openrouter_description,
+)
 from tests.support.ledger_documents import DOCUMENTS
 from tests.support.ledger_partition import regenerate
 from tests.support.owner_field_record import assert_record_recomputes, resume
@@ -115,7 +118,6 @@ from tests.support.prepared_library import (
     planned,
     prepared,
 )
-from tests.unit.test_reviewer_access_application import _Auth
 
 FIXTURE = (
     Path(__file__).parents[1]
@@ -359,13 +361,10 @@ def _import_identifiers(repository: SQLiteMetadataReportRepository, path: Path) 
     assert record.linked == 1 and not replayed
 
 
-_ADVISER = ("gpt-5.6-sol", b"synthetic-contained-profile")
-
-
 def _advise(
     _profile: bytes, instruction: bytes, inputs: bytes, schema: bytes, _images: object
 ) -> str:
-    """The contained adviser: one ready description for the request."""
+    """The OpenRouter adviser: one ready description for the request."""
     request = ContainedReviewRequest(
         instruction.decode(), inputs.decode(), schema.decode()
     )
@@ -379,32 +378,17 @@ def _advise(
 
 def _author_description(library: Library) -> None:
     """Prepare description advice for one more work, whose sources hold a
-    description, through the real service on a selected contained adviser,
+    description, through the real service on a selected OpenRouter adviser,
     and record the owner's choice of it through the real command."""
     repository = library.root
-    unused = cast(Any, _unused)
-    access = ReviewerAccessOperations(
-        repository.reviewer_access_store(),
-        codex_auth=_Auth("usable"),
-        codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-            True, None, model=_ADVISER[0]
-        ),
-        codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-        codex_identity=lambda: _ADVISER,
-        codex_binding=unused,
-        codex_description_binding=lambda: (*_ADVISER, _advise),
-        openrouter_factory=unused,
-    )
-    view = access.select_codex(
-        expected_revision=access.read().revision, task="description_rewrite"
-    )
+    access = select_openrouter_description(repository, _advise)
     settings = DescriptionAdviceSettings(automatic_application=False)
     store = repository.description_advice_store()
     store.bind_settings(settings)
     store.bind_identity(
-        lambda engine, _model: (
-            (_ADVISER[0], hashlib.sha256(_ADVISER[1]).hexdigest())
-            if engine == "codex"
+        lambda engine, model: (
+            (model, hashlib.sha256(openrouter_profile(model)).hexdigest())
+            if engine == "openrouter" and model is not None
             else None
         )
     )
@@ -427,7 +411,7 @@ def _author_description(library: Library) -> None:
         proposal_set_id=proposal.proposal_set_id,
         target_fingerprint=report.target.fingerprint,
         policy_generation=library.generation(),
-        access_revision=view.revision,
+        access_revision=access.read().revision,
         preferences_digest=description_digest(settings.model_dump()),
     )
     with patch.object(description_advice_store.uuid, "uuid4", lambda: _ATTEMPT_ID):

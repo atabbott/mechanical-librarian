@@ -66,17 +66,27 @@
     },
     "data_use_caveat": "Cover requests go only to OpenRouter providers that do not collect request data. Those providers may still keep requests for a time, so read their data policies before you choose a model.",
     "description": {
-      "engine": "codex",
-      "host_headroom_bytes": 2147483648,
-      "model": "gpt-5.6-sol",
+      "engine": "openrouter",
+      "host_headroom_bytes": null,
+      "model": "openai/gpt-5.6-sol",
       "reason": null,
-      "state": "usable",
+      "state": "configured",
       "tier": null
     },
     "description_mapping": {
-      "engine": "codex"
+      "engine": "openrouter",
+      "model": "openai/gpt-5.6-sol"
     },
-    "description_metadata": null,
+    "description_metadata": {
+      "completion_price": "0.000002",
+      "model": "openai/gpt-5.6-sol",
+      "observed_at": 1,
+      "prompt_price": "0.000001",
+      "request_price": "0",
+      "structured_outputs": true,
+      "text_input": true,
+      "text_output": true
+    },
     "free_tier_caveat": "OpenRouter limits free models to 20 requests a minute and 50 a day, or 1,000 a day once you have bought $10 of credits.",
     "judge_daily_requests": 5000,
     "judge_mapping": null,

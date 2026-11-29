@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -17,14 +18,17 @@ from mechanical_librarian.application.contained_reviewer_contract import (
 from mechanical_librarian.application.description_advice import DescriptionAdviceService
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
 from mechanical_librarian.application.reviewer_contracts import (
-    ReviewerProvisioningStatus,
+    openrouter_profile,
 )
-from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceSettings,
 )
 from tests.support.cover_selections import ALL_COVER_POINTERS
 from tests.support.description_advice import (
+    DESCRIPTION_KEY,
+    DESCRIPTION_MODEL,
+    UNUSED_CODEX,
+    DescriptionOpenRouter,
     _guarded_application,
     _prepared,
     _preserved_description_report,
@@ -42,7 +46,6 @@ from tests.support.owner_field_record import (
     hold_token,
     record_recomputes,  # noqa: F401
 )
-from tests.unit.test_reviewer_access_application import _Auth
 
 
 @pytest.fixture(autouse=True)
@@ -591,13 +594,10 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
 
     from mechanical_librarian.bootstrap import composition
     from mechanical_librarian.domain.proposal_set import ProposalSet
-    from tests.support.description_advice import _contained_profile
     from tests.unit.test_shadow_outcome_persistence import (
         _pipeline_configuration,
         _run_qualified_cover_pipeline,
     )
-
-    profile = _contained_profile(tmp_path)
 
     def pipeline_probe(repository, report, deterministic, access, calls):
         configuration = _pipeline_configuration()
@@ -607,7 +607,6 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
             review=replace(
                 configuration.review,
                 description_automatic_application=True,
-                cover_reviewer_profile_file=str(profile),
             ),
         )
         recovery = composition.SQLiteProviderRecoveryStore.open(
@@ -654,7 +653,6 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
                 supervisor._pipeline._observation_repository_factory,
             ):
                 bound = factory()
-                original_profile = profile.read_bytes()
                 try:
                     assert (
                         bound.description_advice_store().read(
@@ -662,17 +660,19 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
                         )["current"]
                         is True
                     )
-                    changed_profile = json.loads(original_profile)
-                    changed_profile["model"] = "changed-synthetic-model"
-                    profile.write_text(canonical_json(changed_profile))
-                    assert (
-                        bound.description_advice_store().read(
-                            deterministic.review_case_id
-                        )["current"]
-                        is False
-                    )
+                    # The composed identity reads the current profile bytes.
+                    with patch.object(
+                        composition,
+                        "openrouter_profile",
+                        lambda _model: b"changed-synthetic-profile",
+                    ):
+                        assert (
+                            bound.description_advice_store().read(
+                                deterministic.review_case_id
+                            )["current"]
+                            is False
+                        )
                 finally:
-                    profile.write_bytes(original_profile)
                     bound.close()
             assert len(calls) == 1
             from mechanical_librarian.adapters.persistence.description_advice import (
@@ -765,7 +765,6 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
     repository, *_ = _prepared(
         tmp_path,
         pipeline_probe=pipeline_probe,
-        contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
     )
     repository.close()
 
@@ -782,13 +781,11 @@ def test_resume_starts_pending_description_work_without_waiting_for_a_poll(
 
     from mechanical_librarian.bootstrap import composition
     from mechanical_librarian.domain.proposal_set import ProposalSet
-    from tests.support.description_advice import _contained_profile
     from tests.unit.test_shadow_outcome_persistence import (
         _pipeline_configuration,
         _run_qualified_cover_pipeline,
     )
 
-    profile = _contained_profile(tmp_path)
     scan_sql = (
         "SELECT state,requested_at,updated_at FROM review_preparation_scans "
         "WHERE connection_name='primary' AND library_name='ebooks' "
@@ -806,7 +803,6 @@ def test_resume_starts_pending_description_work_without_waiting_for_a_poll(
             review=replace(
                 configuration.review,
                 description_automatic_application=True,
-                cover_reviewer_profile_file=str(profile),
             ),
         )
         recovery = composition.SQLiteProviderRecoveryStore.open(
@@ -916,7 +912,6 @@ def test_resume_starts_pending_description_work_without_waiting_for_a_poll(
     repository, *_ = _prepared(
         tmp_path,
         pipeline_probe=pipeline_probe,
-        contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
     )
     repository.close()
 
@@ -949,7 +944,7 @@ def test_invalid_adviser_output_is_bounded_failed_history_without_retry(
     attempt = repository._connection.execute(
         "SELECT state,failure,engine,model FROM description_advice_attempts"
     ).fetchone()
-    assert attempt == ("failed", "invalid_output", "codex", "gpt-5.6-sol")
+    assert attempt == ("failed", "invalid_output", "openrouter", DESCRIPTION_MODEL)
     assert repository._connection.execute(
         "SELECT count(*) FROM description_advice_candidates"
     ).fetchone() == (0,)
@@ -1068,21 +1063,10 @@ def test_second_preparation_worker_observes_running_attempt_without_lock_or_disp
 
             other_access = ReviewerAccessOperations(
                 second.reviewer_access_store(),
-                codex_auth=_Auth("usable"),
-                codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-                    True, None, model="gpt-5.6-sol"
+                **UNUSED_CODEX,
+                openrouter_factory=lambda _key, model: DescriptionOpenRouter(
+                    model, unexpected_dispatch
                 ),
-                codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-                codex_identity=lambda: (
-                    "gpt-5.6-sol",
-                    b"synthetic-contained-profile",
-                ),
-                codex_binding=lambda: (
-                    "gpt-5.6-sol",
-                    b"synthetic-contained-profile",
-                    unexpected_dispatch,
-                ),
-                openrouter_factory=lambda *_: pytest.fail("unexpected engine"),
             )
             try:
                 service = DescriptionAdviceService(
@@ -1405,58 +1389,6 @@ def test_fake_authority_requires_explicit_value_for_persisted_authored_decision(
     repository.close()
 
 
-@pytest.mark.parametrize("origin", ["human", "automatic_policy"])
-@pytest.mark.parametrize("drift", ["model", "profile", "unavailable"])
-def test_live_contained_identity_drift_refuses_admission_and_authority(
-    tmp_path: Path,
-    origin: str,
-    drift: str,
-) -> None:
-    from mechanical_librarian.domain.field_effect import FieldEffectError
-
-    identity = ("gpt-5.6-sol", b"synthetic-contained-profile")
-    unavailable = False
-
-    def current_identity() -> tuple[str, bytes]:
-        if unavailable:
-            raise RuntimeError("synthetic profile unavailable")
-        return identity
-
-    repository, store, binding, candidate, _ = _prepared(
-        tmp_path, contained_identity=current_identity
-    )
-    decision = store.admit(candidate.candidate_id, binding, origin, "a" * 64, 11)
-    authority = PersistedFieldEffectAuthority(repository)
-    assert authority.resolve(decision).decision_value == {
-        "kind": "text",
-        "value": candidate.output.description,
-    }
-    if drift == "model":
-        identity = ("changed-synthetic-model", identity[1])
-    elif drift == "profile":
-        identity = (identity[0], b"changed-synthetic-profile")
-    else:
-        unavailable = True
-    assert store.read(binding.review_case_id)["current"] is False
-    assert (
-        store.read(binding.review_case_id)["candidate"]["candidate_id"]
-        == candidate.candidate_id
-    )
-    with pytest.raises(ValueError, match="candidate request mismatch"):
-        store.admit(candidate.candidate_id, binding, origin, "b" * 64, 12)
-    with pytest.raises(FieldEffectError, match="authority_binding"):
-        authority.resolve(decision)
-    # Idempotent replay is historical acknowledgement, not renewed authority.
-    assert (
-        store.admit(candidate.candidate_id, binding, origin, "a" * 64, 12) == decision
-    )
-    assert any(
-        event["kind"] == "description_selected"
-        for event in repository.get_review_case_history(binding.review_case_id, 50)
-    )
-    repository.close()
-
-
 @pytest.mark.parametrize("boundary", ["preclaim", "claim", "target"])
 def test_profile_drift_between_guarded_boundaries_never_writes(
     tmp_path: Path,
@@ -1465,14 +1397,14 @@ def test_profile_drift_between_guarded_boundaries_never_writes(
     from mechanical_librarian.domain.field_effect import FieldEffectError
     from tests.support.field_effects import CAPABILITY
 
-    identity = ("gpt-5.6-sol", b"synthetic-contained-profile")
+    identity = (DESCRIPTION_MODEL, openrouter_profile(DESCRIPTION_MODEL))
     calls = []
 
     def capture(_repository, _report, _decision, _access, dispatched):
         calls.append(dispatched)
 
     repository, store, binding, candidate, _ = _prepared(
-        tmp_path, contained_identity=lambda: identity, pipeline_probe=capture
+        tmp_path, bound_identity=lambda: identity, pipeline_probe=capture
     )
     decision = store.admit(candidate.candidate_id, binding, "human", "a" * 64, 11)
     authority = PersistedFieldEffectAuthority(repository)
@@ -1523,20 +1455,15 @@ def test_primary_and_independent_activity_bind_passive_profile_after_reopen(
     from dataclasses import replace
 
     from mechanical_librarian.bootstrap import composition
-    from tests.support.description_advice import _contained_profile
     from tests.unit.test_shadow_outcome_persistence import _pipeline_configuration
 
-    profile = _contained_profile(tmp_path)
-    repository, store, binding, candidate, _ = _prepared(
-        tmp_path, contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes())
-    )
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
     configuration = _pipeline_configuration()
     assert configuration.review is not None
     configuration = replace(
         configuration,
         review=replace(
             configuration.review,
-            cover_reviewer_profile_file=str(profile),
             description_automatic_application=True,
         ),
     )
@@ -1579,20 +1506,24 @@ def test_primary_and_independent_activity_bind_passive_profile_after_reopen(
                 ]
                 is True
             )
-            profile.unlink()
-            assert (
-                reopened.description_advice_store().read(binding.review_case_id)[
-                    "current"
-                ]
-                is False
-            )
+            with patch.object(
+                composition,
+                "openrouter_profile",
+                lambda _model: b"changed-synthetic-profile",
+            ):
+                assert (
+                    reopened.description_advice_store().read(binding.review_case_id)[
+                        "current"
+                    ]
+                    is False
+                )
         finally:
             reopened.close()
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         with primary_gate:
             pool.submit(independent).result(timeout=5)
-    assert store.read(binding.review_case_id)["current"] is False
+    assert store.read(binding.review_case_id)["current"] is True
     access.attach_serialization(lambda call: call())
     access.close()
     repository.close()
@@ -1880,14 +1811,12 @@ def test_coalesced_successor_continues_through_real_projection(
     from mechanical_librarian.domain.metadata_report import TargetField
     from mechanical_librarian.domain.proposal_set import evaluate_report
     from tests.support.automatic_no_change import _automatic_no_change_inputs
-    from tests.support.description_advice import _contained_profile
     from tests.support.proposal_evidence import _report
     from tests.unit.test_shadow_outcome_persistence import (
         _pipeline_configuration,
         _run_qualified_cover_pipeline,
     )
 
-    profile = _contained_profile(tmp_path)
     original, *_ = _automatic_no_change_inputs("description_preserved")
     successor = _report(
         fields=tuple(
@@ -1914,7 +1843,6 @@ def test_coalesced_successor_continues_through_real_projection(
             result = _prepared(
                 tmp_path,
                 automatic=automatic,
-                contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
                 during_dispatch=block,
                 result_current=False,
             )
@@ -1936,17 +1864,11 @@ def test_coalesced_successor_continues_through_real_projection(
         )
         access = ReviewerAccessOperations(
             access_repository.reviewer_access_store(),
-            codex_auth=_Auth("usable"),
-            codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-                True, None, model="gpt-5.6-sol"
+            **UNUSED_CODEX,
+            openrouter_factory=lambda _key, model: DescriptionOpenRouter(
+                model,
+                lambda *_: pytest.fail("continuation dispatched again"),
             ),
-            codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-            codex_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
-            codex_binding=lambda: pytest.fail("unexpected cover dispatch"),
-            codex_description_binding=lambda: pytest.fail(
-                "continuation dispatched again"
-            ),
-            openrouter_factory=lambda *_: pytest.fail("unexpected external transport"),
         )
         configuration = _pipeline_configuration()
         assert configuration.review is not None
@@ -1955,7 +1877,6 @@ def test_coalesced_successor_continues_through_real_projection(
             review=replace(
                 configuration.review,
                 description_automatic_application=automatic,
-                cover_reviewer_profile_file=str(profile),
             ),
         )
         recovery = composition.SQLiteProviderRecoveryStore.open(
@@ -2113,77 +2034,6 @@ def test_coalesced_successor_continues_through_real_projection(
             access_repository.close()
             cleanup.set()
             future.result(timeout=10)
-
-
-def test_composed_contained_description_uses_image_free_port_and_exact_profile(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    import hashlib
-    from dataclasses import replace
-
-    from mechanical_librarian.application.contained_reviewer_contract import (
-        ContainedReviewRequest,
-        ContainedReviewResult,
-    )
-    from mechanical_librarian.bootstrap import composition, contained_reviewer
-    from mechanical_librarian.domain.metadata_report import MetadataReport
-    from tests.support.description_advice import _contained_profile
-    from tests.unit.test_shadow_outcome_persistence import _pipeline_configuration
-
-    profile = _contained_profile(tmp_path)
-    repository, store, binding, previous, _ = _prepared(
-        tmp_path,
-        automatic=False,
-        contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
-    )
-    review = _pipeline_configuration().review
-    assert review is not None
-    review = replace(review, cover_reviewer_profile_file=str(profile))
-    monkeypatch.setattr(
-        composition, "CodexDeviceAuthManager", lambda *_args, **_kwargs: _Auth("usable")
-    )
-    monkeypatch.setattr(
-        composition,
-        "reviewer_host_status",
-        lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-    )
-
-    def unexpected(*_args, **_kwargs):
-        pytest.fail("description task must not use OpenRouter or cover dispatch")
-
-    monkeypatch.setattr(composition, "OpenRouterReviewer", unexpected)
-    monkeypatch.setattr(composition, "run_cover_packet_reviewer", unexpected)
-    dispatched = []
-
-    def engine(_self, request, on_dispatch):
-        assert type(request) is ContainedReviewRequest
-        assert not hasattr(request, "images")
-        dispatched.append(request)
-        on_dispatch(1, 1, "synthetic-process")
-        document = canonical_json(
-            {"description": "Composed authored description.", "disposition": "ready"}
-        )
-        return ContainedReviewResult(
-            document, hashlib.sha256(document.encode()).hexdigest()
-        )
-
-    monkeypatch.setattr(contained_reviewer.ContainedReviewerAdapter, "run", engine)
-    access = composition._compose_reviewer_access(repository, review)
-    report = MetadataReport.from_json(
-        repository.get_review_case_report(binding.review_case_id)
-    )
-    candidate = DescriptionAdviceService(
-        store, access, store.current_settings, lambda: 20
-    ).prepare(report, binding, lambda: store.binding_is_current(binding), retry=True)
-    assert candidate is not None and candidate.candidate_id != previous.candidate_id
-    assert candidate.engine == "codex" and candidate.model == "gpt-5.6-sol"
-    assert candidate.profile_digest == hashlib.sha256(profile.read_bytes()).hexdigest()
-    assert candidate.output.description == "Composed authored description."
-    assert len(dispatched) == 1
-    assert candidate.request_digest == dispatched[0].digest
-    access.close()
-    repository.close()
 
 
 @pytest.mark.parametrize("wrong_model", [False, True])
@@ -2355,14 +2205,10 @@ def test_guarded_runtime_composition_binds_its_reopened_description_store(
         FakeTargetService,
     )
     from mechanical_librarian.bootstrap import composition
-    from tests.support.description_advice import _contained_profile
     from tests.support.field_effects import CAPABILITY
     from tests.unit.test_shadow_outcome_persistence import _pipeline_configuration
 
-    profile = _contained_profile(tmp_path)
-    repository, _, binding, _, _ = _prepared(
-        tmp_path, contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes())
-    )
+    repository, _, binding, _, _ = _prepared(tmp_path)
     reopened = open_repository(
         tmp_path / "reports.sqlite", authority=repository.authority
     )
@@ -2376,7 +2222,6 @@ def test_guarded_runtime_composition_binds_its_reopened_description_store(
         configuration,
         review=replace(
             configuration.review,
-            cover_reviewer_profile_file=str(profile),
             description_automatic_application=True,
         ),
     )
@@ -2407,11 +2252,17 @@ def test_guarded_runtime_composition_binds_its_reopened_description_store(
             reopened.description_advice_store().read(binding.review_case_id)["current"]
             is True
         )
-        profile.unlink()
-        assert (
-            reopened.description_advice_store().read(binding.review_case_id)["current"]
-            is False
-        )
+        with patch.object(
+            composition,
+            "openrouter_profile",
+            lambda _model: b"changed-synthetic-profile",
+        ):
+            assert (
+                reopened.description_advice_store().read(binding.review_case_id)[
+                    "current"
+                ]
+                is False
+            )
         assert target._effects == {}
     finally:
         recovery.close()
@@ -2591,7 +2442,7 @@ def test_worker_attempt_and_owner_gate_waiting_for_sqlite_complete_without_inver
     owner_ready = threading.Event()
     worker_gate_states = []
     settings = store.current_settings()
-    profile = b"synthetic-contained-profile"
+    profile = openrouter_profile(DESCRIPTION_MODEL)
 
     def owner():
         own = open_repository(
@@ -2630,15 +2481,8 @@ def test_worker_attempt_and_owner_gate_waiting_for_sqlite_complete_without_inver
         local.bind_identity(passive)
         access = ReviewerAccessOperations(
             own.reviewer_access_store(),
-            codex_auth=_Auth("usable"),
-            codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-                True, None, model="gpt-5.6-sol"
-            ),
-            codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-            codex_identity=lambda: (candidate.model, profile),
-            codex_binding=original_access._codex_binding,
-            codex_description_binding=original_access._codex_description_binding,
-            openrouter_factory=lambda *_: pytest.fail("unexpected engine"),
+            **UNUSED_CODEX,
+            openrouter_factory=original_access._openrouter_factory,
         )
 
         def serialized(call):
@@ -2686,14 +2530,14 @@ def test_worker_attempt_and_owner_gate_waiting_for_sqlite_complete_without_inver
 def test_attempt_transition_drift_never_publishes_or_admits_stale_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str, drift: str
 ) -> None:
-    identity = ("gpt-5.6-sol", b"synthetic-contained-profile")
+    identity = (DESCRIPTION_MODEL, openrouter_profile(DESCRIPTION_MODEL))
     captured = []
 
     def capture(_repository, report, _decision, access, calls):
         captured.append((report, access, calls))
 
     repository, store, binding, candidate, _ = _prepared(
-        tmp_path, contained_identity=lambda: identity, pipeline_probe=capture
+        tmp_path, bound_identity=lambda: identity, pipeline_probe=capture
     )
     report, access, calls = captured[0]
     staged_current = True
@@ -2701,7 +2545,12 @@ def test_attempt_transition_drift_never_publishes_or_admits_stale_request(
     def change():
         nonlocal identity, staged_current
         if drift == "access":
-            access.select_codex(expected_revision=2, task="description_rewrite")
+            access.configure_openrouter(
+                expected_revision=2,
+                api_key=DESCRIPTION_KEY,
+                model=DESCRIPTION_MODEL,
+                task="description_rewrite",
+            )
         elif drift == "task":
             access.select_none(expected_revision=2, task="description_rewrite")
         elif drift == "model":
@@ -2754,8 +2603,11 @@ def test_attempt_transition_drift_never_publishes_or_admits_stale_request(
         retry=True,
     )
     assert result is None
+    # The passive model and profile are the store's; the dispatch reads the
+    # selection's own, so their drift is found only when the result is kept.
     dispatched = boundary == "dispatch_to_finish" or (
-        boundary == "start_to_dispatch" and drift in {"preferences", "staged_case"}
+        boundary == "start_to_dispatch"
+        and drift in {"model", "profile", "preferences", "staged_case"}
     )
     assert len(calls) == 1 + int(dispatched)
     row = repository._connection.execute(
@@ -2951,21 +2803,17 @@ def test_description_failure_phase_is_bounded_and_not_retried(
 
 
 def test_real_projection_consumes_disabled_description_intent_once(tmp_path):
-    from dataclasses import replace
 
     from mechanical_librarian.bootstrap import composition
     from mechanical_librarian.domain.proposal_set import ProposalSet
-    from tests.support.description_advice import _contained_profile
     from tests.unit.test_shadow_outcome_persistence import (
         _pipeline_configuration,
         _run_qualified_cover_pipeline,
     )
 
-    profile = _contained_profile(tmp_path)
     captured = []
     repository, store, binding, _, deterministic = _prepared(
         tmp_path,
-        contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
         pipeline_probe=lambda _repo, report, _decision, access, calls: captured.append(
             (report, access, calls)
         ),
@@ -2973,10 +2821,6 @@ def test_real_projection_consumes_disabled_description_intent_once(tmp_path):
     report, access, calls = captured[0]
     configuration = _pipeline_configuration()
     assert configuration.review is not None
-    configuration = replace(
-        configuration,
-        review=replace(configuration.review, cover_reviewer_profile_file=str(profile)),
-    )
     recovery = composition.SQLiteProviderRecoveryStore.open(
         tmp_path / "provider-recovery.sqlite"
     )
@@ -3479,10 +3323,10 @@ def test_confirming_automatic_decides_a_description_again_in_the_new_generation(
         bound_store.bind_identity(
             lambda engine, _model: (
                 (
-                    "gpt-5.6-sol",
-                    hashlib.sha256(b"synthetic-contained-profile").hexdigest(),
+                    DESCRIPTION_MODEL,
+                    hashlib.sha256(openrouter_profile(DESCRIPTION_MODEL)).hexdigest(),
                 )
-                if engine == "codex"
+                if engine == "openrouter"
                 else None
             )
         )
@@ -3737,13 +3581,11 @@ def test_description_advice_chosen_with_a_book_matching_check_reaches_the_work(
     )
     from mechanical_librarian.bootstrap import composition
     from mechanical_librarian.domain.proposal_set import ProposalSet
-    from tests.support.description_advice import _contained_profile
     from tests.unit.test_shadow_outcome_persistence import (
         _pipeline_configuration,
         _run_qualified_cover_pipeline,
     )
 
-    profile = _contained_profile(tmp_path)
     scan_sql = (
         "SELECT state,refresh_count FROM review_preparation_scans "
         "WHERE connection_name='primary' AND library_name='ebooks' "
@@ -3758,7 +3600,6 @@ def test_description_advice_chosen_with_a_book_matching_check_reaches_the_work(
             review=replace(
                 configuration.review,
                 description_automatic_application=True,
-                cover_reviewer_profile_file=str(profile),
             ),
         )
         recovery = composition.SQLiteProviderRecoveryStore.open(
@@ -3895,6 +3736,5 @@ def test_description_advice_chosen_with_a_book_matching_check_reaches_the_work(
     repository, *_ = _prepared(
         tmp_path,
         pipeline_probe=pipeline_probe,
-        contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
     )
     repository.close()

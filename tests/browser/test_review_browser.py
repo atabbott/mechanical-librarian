@@ -78,6 +78,7 @@ from mechanical_librarian.application.reviewer_access import (
 )
 from mechanical_librarian.application.reviewer_contracts import (
     ReviewerProvisioningStatus,
+    openrouter_profile,
 )
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.audio_inspection import (
@@ -1653,13 +1654,14 @@ def _server(
             value for value in decisions if value.destination == "description"
         )
         case_id = deterministic.review_case_id
-        description_profile = b"synthetic-contained-description-profile"
+        description_model = "synthetic/description-a"
+        description_profile = openrouter_profile(description_model)
         description_calls = []
         unavailable = False
 
         class DescriptionOpenRouter(_OpenRouter):
-            def run_description(self, *args):
-                pytest.fail("browser metadata fixture dispatched an OpenRouter model")
+            def run_description(self, profile, instruction, packet, schema):
+                return description_runner(profile, instruction, packet, schema, ())
 
             def probe_description(self):
                 from mechanical_librarian.application.reviewer_contracts import (
@@ -1723,17 +1725,7 @@ def _server(
                 True, None, model="gpt-5.6-sol"
             ),
             codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-            codex_identity=lambda: ("synthetic-contained-model", description_profile),
-            codex_binding=lambda: (
-                "synthetic-contained-model",
-                description_profile,
-                description_runner,
-            ),
-            codex_description_binding=lambda: (
-                "synthetic-contained-model",
-                description_profile,
-                description_runner,
-            ),
+            codex_binding=lambda: pytest.fail("unexpected contained reviewer"),
             openrouter_factory=lambda key, model: DescriptionOpenRouter(key, model, []),
         )
         if description_fixture in {"missing_prices", "unavailable_model"}:
@@ -1760,17 +1752,17 @@ def _server(
                 False  # Only a subsequent explicit refresh can recover metadata.
             )
         else:
-            reviewer_access.select_codex(
-                expected_revision=1, task="description_rewrite"
+            reviewer_access.configure_openrouter(
+                expected_revision=1,
+                api_key="synthetic-key",
+                model=description_model,
+                task="description_rewrite",
             )
         store = repository.description_advice_store()
         store.bind_identity(
-            lambda engine, _model: (
-                (
-                    "synthetic-contained-model",
-                    hashlib.sha256(description_profile).hexdigest(),
-                )
-                if engine == "codex"
+            lambda engine, model: (
+                (model, hashlib.sha256(openrouter_profile(model)).hexdigest())
+                if engine == "openrouter" and model is not None
                 else None
             )
         )
@@ -12022,7 +12014,7 @@ def test_description_advice_displays_real_persisted_outcomes(state, monkeypatch)
         from tests.support.description_advice import qualify_description_advice
 
         # The server runs in this process, so the record holds for its life.
-        qualify_description_advice(monkeypatch, "synthetic-contained-model")
+        qualify_description_advice(monkeypatch, "synthetic/description-a")
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         root.chmod(0o700)
@@ -12105,7 +12097,9 @@ def test_description_advice_displays_real_persisted_outcomes(state, monkeypatch)
                 else:
                     expect(select).to_be_visible()
                     expect(select).to_contain_text("Description adviser")
-                    expect(select).to_contain_text("codex · synthetic-contained-model")
+                    expect(select).to_contain_text(
+                        "openrouter · synthetic/description-a"
+                    )
                     if state in {"automatic", "no_change"}:
                         expect(select).to_have_attribute("aria-checked", "true")
                         expect(current).to_have_attribute("aria-checked", "false")
@@ -12390,7 +12384,9 @@ def test_description_unavailable_inputs_and_explicit_metadata_recovery(state):
                     "region", name="Description adviser", exact=True
                 )
                 if state == "no_alternatives":
-                    expect(adviser).to_contain_text("Selected: Codex (")
+                    expect(adviser).to_contain_text(
+                        "Selected: synthetic/description-a on OpenRouter."
+                    )
                 else:
                     expect(adviser).to_contain_text("Status: model unavailable.")
                     expect(adviser).to_contain_text("Test this model to see its prices")

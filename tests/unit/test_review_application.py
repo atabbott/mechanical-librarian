@@ -1096,7 +1096,7 @@ def test_attached_reviewer_selection_returns_success_and_supported_invalidations
     from mechanical_librarian.application.reviewer_access import (
         ReviewerAccessOperations,
     )
-    from tests.support.description_advice import _prepared
+    from tests.support.description_advice import DESCRIPTION_MODEL, _prepared
 
     captured: list[ReviewerAccessOperations] = []
     persisted, _store, binding, _candidate, _deterministic = _prepared(
@@ -1130,12 +1130,15 @@ def test_attached_reviewer_selection_returns_success_and_supported_invalidations
         assert removed.description_mapping is None
         assert removed.mapping is None
         assert access.read().revision == removed.revision
-        selected = access.select_codex(
-            expected_revision=removed.revision, task="description_rewrite"
+        selected = access.configure_openrouter(
+            expected_revision=removed.revision,
+            api_key="",
+            model=DESCRIPTION_MODEL,
+            task="description_rewrite",
         )
         assert selected.revision == removed.revision + 1
         assert selected.description_mapping is not None
-        assert selected.description_mapping.engine == "codex"
+        assert selected.description_mapping.engine == "openrouter"
         assert selected.mapping is None
         assert access.read().description_mapping == selected.description_mapping
         assert persisted._connection.execute(
