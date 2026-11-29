@@ -787,7 +787,7 @@ def test_seal_binds_every_file_and_its_digest_is_stable(
     assert second["pack_sha256"] == first["pack_sha256"]
     assert qp.verify(pack) == second
     assert qp.pack_line(second) == (
-        "Pack: 2 cover cases, 2 description cases, 1 calibration picks and "
+        "Pack: 2 cover cases, 2 description cases, 1 calibration pick and "
         f"2 held-out picks. Digest {second['pack_sha256'][:12]}."
     )
 
@@ -917,17 +917,17 @@ def test_command_line_builds_labels_imports_and_seals(
     assert cli.main(["pack", "seal", "--pack", str(target)], out=out) == 0
     lines = out.getvalue().splitlines()
     assert lines[:3] == [
-        "Kept 1 cover cases with 2 covers to check.",
+        "Kept 1 cover case with 2 covers to check.",
         "Left out: 1 missing a preview, 1 refused by the cover packet check.",
         "1 more could be used. Raise --cases to include them.",
     ]
     assert lines[3:5] == [
-        "Kept 1 calibration picks and 2 held-out picks.",
+        "Kept 1 calibration pick and 2 held-out picks.",
         "Left out: 1 missing a preview, 1 with no other art to suggest.",
     ]
     assert lines[5] == f"Labelling sheet: {target / 'labelling' / 'covers.html'}"
     assert lines[6] == "Saved answers for 2 of 2 covers."
-    assert lines[7].startswith("Pack: 1 cover cases, 0 description cases, ")
+    assert lines[7].startswith("Pack: 1 cover case, 0 description cases, ")
 
 
 def test_command_line_refuses_a_missing_section(tmp_path: Path) -> None:
