@@ -8,7 +8,17 @@ from typing import Literal
 
 from mechanical_librarian.application.contained_reviewer_contract import canonical_json
 from mechanical_librarian.application.cover_observation import Reviewer
-from mechanical_librarian.domain.reviewer_access import OpenRouterTaskSelection
+from mechanical_librarian.application.cover_taste_contract import TASTE_OUTPUT_TOKENS
+from mechanical_librarian.application.cover_taste_judge_contract import (
+    TASTE_JUDGE_OUTPUT_TOKENS,
+)
+from mechanical_librarian.application.reviewer_model_families import model_entry
+from mechanical_librarian.domain.reviewer_access import (
+    LabEngine,
+    OpenRouterTaskSelection,
+    ReviewerEngine,
+    ReviewerTask,
+)
 
 # The closed provider failures an owner may see, and what each asks them to change.
 OpenRouterPublicFailure = Literal[
@@ -120,10 +130,39 @@ def openrouter_taste_judge_profile(model: str) -> bytes:
     ).encode("utf-8")
 
 
+# Each task's output-token ceiling, the same on every engine (ADR-0109 s4).
+LAB_OUTPUT_TOKENS: dict[ReviewerTask, int] = {
+    "cover_observation": 8192,
+    "description_rewrite": 8192,
+    "cover_taste_build": TASTE_OUTPUT_TOKENS,
+    "cover_taste_judge": TASTE_JUDGE_OUTPUT_TOKENS,
+}
+
+
+def lab_profile(engine: LabEngine, model: str, task: ReviewerTask) -> bytes:
+    """Bind one task on a lab to the exact model that runs it and its
+    request posture: the output ceiling and the family's effort and thinking
+    pins (ADR-0109 s2, s4)."""
+    entry = model_entry(engine, model)
+    if entry is None or task not in LAB_OUTPUT_TOKENS:
+        raise ValueError("invalid lab reviewer model")
+    return canonical_json(
+        {
+            "effort": entry.effort,
+            "engine": engine,
+            "max_tokens": LAB_OUTPUT_TOKENS[task],
+            "model": entry.model,
+            "schema_version": "lab-reviewer-profile-v1",
+            "task": task,
+            "thinking": entry.thinking,
+        }
+    ).encode("utf-8")
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewerDispatch:
     access_revision: int
-    engine: Literal["openrouter"]
+    engine: ReviewerEngine
     model: str
     profile: bytes
     runner: Reviewer
@@ -132,9 +171,12 @@ class ReviewerDispatch:
     def __post_init__(self) -> None:
         if type(self.access_revision) is not int or self.access_revision < 1:
             raise ValueError("invalid reviewer access revision")
-        if self.engine != "openrouter":
+        if self.engine == "openrouter":
+            OpenRouterTaskSelection(engine="openrouter", model=self.model)
+        elif self.engine not in {"anthropic", "openai"} or (
+            model_entry(self.engine, self.model) is None
+        ):
             raise ValueError("invalid reviewer engine")
-        OpenRouterTaskSelection(engine="openrouter", model=self.model)
         if type(self.profile) is not bytes or not self.profile:
             raise ValueError("invalid reviewer profile")
 
@@ -144,9 +186,11 @@ __all__ = [
     "OpenRouterFailure",
     "OpenRouterPublicFailure",
     "OpenRouterReviewerError",
+    "LAB_OUTPUT_TOKENS",
     "ReviewerDispatch",
     "ReviewerStatus",
     "ReviewerStatusReason",
+    "lab_profile",
     "openrouter_profile",
     "openrouter_cover_profile",
     "openrouter_taste_judge_profile",

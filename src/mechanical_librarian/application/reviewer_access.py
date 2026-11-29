@@ -31,15 +31,30 @@ from mechanical_librarian.application.reviewer_contracts import (
     ReviewerDispatch,
     ReviewerStatus,
     ReviewerStatusReason,
+    lab_profile,
     openrouter_cover_profile,
     openrouter_profile,
     openrouter_taste_judge_profile,
     openrouter_taste_profile,
 )
+from mechanical_librarian.application.reviewer_model_families import (
+    FAMILY_ENGINES,
+    FamilyPrices,
+    LongPromptPrices,
+    TileImageTokens,
+    UnknownImageTokens,
+    family_entry,
+    model_families,
+)
 from mechanical_librarian.domain.reviewer_access import (
     _OPENROUTER_MODEL_ID,
+    AnthropicTaskSelection,
     CoverModelMetadata,
     DescriptionModelMetadata,
+    LabEngine,
+    LabTaskSelection,
+    ModelFamily,
+    OpenAITaskSelection,
     OpenRouterTaskSelection,
     ReviewerAccessDocument,
     ReviewerEngine,
@@ -57,6 +72,24 @@ ReviewerAccessViewSchemaVersion = Literal["reviewer-access-view-v8"]
 REVIEWER_ACCESS_VIEW_SCHEMA: Final[ReviewerAccessViewSchemaVersion] = (
     "reviewer-access-view-v8"
 )
+ReviewerLabAccessViewSchemaVersion = Literal["reviewer-lab-access-view-v1"]
+REVIEWER_LAB_ACCESS_VIEW_SCHEMA: Final[ReviewerLabAccessViewSchemaVersion] = (
+    "reviewer-lab-access-view-v1"
+)
+_TASKS: Final[tuple[ReviewerTask, ...]] = (
+    "cover_observation",
+    "description_rewrite",
+    "cover_taste_build",
+    "cover_taste_judge",
+)
+# Each task's saved catalogue metadata, which only an OpenRouter selection of
+# exactly that model may carry.
+_METADATA: Final[dict[ReviewerTask, str]] = {
+    "cover_observation": "cover_metadata",
+    "description_rewrite": "description_metadata",
+    "cover_taste_build": "taste_metadata",
+    "cover_taste_judge": "judge_metadata",
+}
 # The measured default for taste profile builds (#1372 R5).
 TASTE_RECOMMENDED_MODEL: Final = "anthropic/claude-sonnet-5.5"
 
@@ -87,9 +120,9 @@ class ReviewerAccessRepositoryError(RuntimeError):
 
 
 class ReviewerAccessRepository(Protocol):
-    def read(self) -> tuple[ReviewerAccessDocument, bool]: ...
+    def read(self) -> tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]: ...
 
-    def snapshot(self) -> tuple[ReviewerAccessDocument, str | None]: ...
+    def snapshot(self) -> tuple[ReviewerAccessDocument, dict[ReviewerEngine, str]]: ...
 
     def revision_is_current(self, revision: int) -> bool: ...
 
@@ -97,11 +130,9 @@ class ReviewerAccessRepository(Protocol):
         self,
         document: ReviewerAccessDocument,
         expected_revision: int,
-        openrouter_key: str | None = None,
-        clear_openrouter_key: bool = False,
-    ) -> tuple[ReviewerAccessDocument, bool]: ...
-
-    def openrouter_key(self) -> str: ...
+        secret: tuple[ReviewerEngine, str] | None = None,
+        clear: ReviewerEngine | None = None,
+    ) -> tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]: ...
 
 
 class OpenRouterClient(Protocol):
@@ -120,6 +151,27 @@ class OpenRouterClient(Protocol):
         packet: bytes,
         schema: bytes,
         images: tuple[tuple[str, str, bytes], ...],
+    ) -> str: ...
+
+    def close(self) -> None: ...
+
+
+class LabClient(Protocol):
+    """One lab adapter for one pinned model (ADR-0109 s4)."""
+
+    def check(self) -> None: ...
+
+    def run(
+        self,
+        profile: bytes,
+        instruction: bytes,
+        packet: bytes,
+        schema: bytes,
+        images: tuple[tuple[str, str, bytes], ...],
+    ) -> str: ...
+
+    def run_description(
+        self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
     ) -> str: ...
 
     def close(self) -> None: ...
@@ -238,14 +290,59 @@ class ReviewerAccessView(_Closed):
     )
 
 
+class LabFamilyView(_Closed):
+    """One family of the pinned table, as the owner chooses from it."""
+
+    family: ModelFamily
+    engine: LabEngine
+    model: StrictStr
+    prices: FamilyPrices
+    long_prompt: LongPromptPrices | None
+    image_tokens: TileImageTokens | UnknownImageTokens = Field(discriminator="kind")
+
+
+class LabKeysView(_Closed):
+    anthropic: StrictBool
+    openai: StrictBool
+    openrouter: StrictBool
+
+
+class LabMappingsView(_Closed):
+    """Each task's lab selection; a task off or on OpenRouter reads null."""
+
+    cover_observation: LabTaskSelection | None
+    description_rewrite: LabTaskSelection | None
+    cover_taste_build: LabTaskSelection | None
+    cover_taste_judge: LabTaskSelection | None
+
+
+class ReviewerLabAccessView(_Closed):
+    """Direct lab access, read without any network call (ADR-0109)."""
+
+    schema_version: ReviewerLabAccessViewSchemaVersion = REVIEWER_LAB_ACCESS_VIEW_SCHEMA
+    revision: StrictInt
+    keys_configured: LabKeysView
+    mappings: LabMappingsView
+    families: tuple[LabFamilyView, ...] = Field(max_length=6)
+
+
 OpenRouterFactory = Callable[[str, str], OpenRouterClient]
+# (engine, key, pinned model ID) -> one lab adapter.
+LabFactory = Callable[[LabEngine, str, str], LabClient]
+
+
+def _lab(selection: ReviewerTaskSelection | None) -> LabTaskSelection | None:
+    return (
+        selection
+        if isinstance(selection, AnthropicTaskSelection | OpenAITaskSelection)
+        else None
+    )
 
 
 def _openrouter(
     selection: ReviewerTaskSelection | None,
 ) -> OpenRouterTaskSelection | None:
-    """A task's selection as this build runs it: a stored Codex selection,
-    whose engine is gone, is off (ADR-0109)."""
+    """A task's OpenRouter selection; a lab's is not one (ADR-0109)."""
     return selection if isinstance(selection, OpenRouterTaskSelection) else None
 
 
@@ -257,6 +354,7 @@ class ReviewerAccessOperations:
         repository: ReviewerAccessRepository,
         *,
         openrouter_factory: OpenRouterFactory,
+        lab_factory: LabFactory | None = None,
         taste_daily_requests: int = 8,
         judge_daily_requests: int = 5_000,
     ) -> None:
@@ -266,6 +364,7 @@ class ReviewerAccessOperations:
         self._changed: Callable[[], None] = lambda: None
         self._repository = repository
         self._openrouter_factory = openrouter_factory
+        self._lab_factory = lab_factory
         self._serialized: Callable[[Callable[[], object]], object] = lambda call: call()
 
     def attach_changes(self, changed: Callable[[], None]) -> None:
@@ -292,28 +391,32 @@ class ReviewerAccessOperations:
         self,
         document: ReviewerAccessDocument,
         expected_revision: int,
-        openrouter_key: str | None = None,
-        clear_openrouter_key: bool = False,
+        secret: tuple[ReviewerEngine, str] | None = None,
+        clear: ReviewerEngine | None = None,
     ) -> tuple[ReviewerAccessDocument, bool]:
-        """Serialize mapping publishers with credential-changing commands."""
+        """Serialize mapping publishers with credential-changing commands;
+        the answer says whether the OpenRouter key is saved."""
         with self._command_lock:
-            return cast(
-                "tuple[ReviewerAccessDocument, bool]",
+            saved, engines = cast(
+                "tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]",
                 self._serialized(
                     lambda: self._repository.replace(
-                        document,
-                        expected_revision,
-                        openrouter_key,
-                        clear_openrouter_key,
+                        document, expected_revision, secret, clear
                     )
                 ),
             )
+        return saved, "openrouter" in engines
 
-    def _snapshot(self) -> tuple[ReviewerAccessDocument, str | None]:
+    def _keys(self) -> tuple[ReviewerAccessDocument, dict[ReviewerEngine, str]]:
+        """The document and every key, from one snapshot."""
         return cast(
-            "tuple[ReviewerAccessDocument, str | None]",
+            "tuple[ReviewerAccessDocument, dict[ReviewerEngine, str]]",
             self._serialized(self._repository.snapshot),
         )
+
+    def _snapshot(self) -> tuple[ReviewerAccessDocument, str | None]:
+        document, keys = self._keys()
+        return document, keys.get("openrouter")
 
     def _require_revision(self, revision: int) -> None:
         if not self.revision_is_current(revision):
@@ -561,9 +664,14 @@ class ReviewerAccessOperations:
     ) -> str | None:
         """The task's selected model, without any transport: OpenRouter needs
         its key saved."""
-        document, key = self._snapshot()
+        document, keys = self._keys()
+        lab = _lab(getattr(document, task))
+        if lab is not None:
+            return family_entry(lab.family).model if lab.engine in keys else None
         selection = _openrouter(getattr(document, task))
-        return None if selection is None or key is None else selection.model
+        return (
+            None if selection is None or "openrouter" not in keys else selection.model
+        )
 
     def open_taste_build(self) -> tuple[str, bytes, TasteBuildClient]:
         """One client for one taste build, opened at the current access revision."""
@@ -580,8 +688,12 @@ class ReviewerAccessOperations:
     def _open_taste(
         self, task: Literal["cover_taste_build", "cover_taste_judge"]
     ) -> tuple[ReviewerEngine, str, bytes, object]:
-        document, key = self._snapshot()
+        document, keys = self._keys()
+        lab = _lab(getattr(document, task))
+        if lab is not None:
+            return self._open_lab_taste(document.revision, keys, lab, task)
         selection = _openrouter(getattr(document, task))
+        key = keys.get("openrouter")
         if selection is None:
             raise ReviewerAccessApplicationError("not_configured")
         if key is None:
@@ -609,6 +721,167 @@ class ReviewerAccessOperations:
             )(selection.model),
             client,
         )
+
+    def _open_lab_taste(
+        self,
+        revision: int,
+        keys: dict[ReviewerEngine, str],
+        selection: LabTaskSelection,
+        task: Literal["cover_taste_build", "cover_taste_judge"],
+    ) -> tuple[ReviewerEngine, str, bytes, object]:
+        model = family_entry(selection.family).model
+        key = keys.get(selection.engine)
+        if key is None:
+            raise ReviewerAccessApplicationError("credential_unavailable")
+        try:
+            client = self._lab_client(selection.engine, key, model)
+        except Exception:
+            raise ReviewerAccessApplicationError("unreachable") from None
+        if not isinstance(
+            client,
+            TasteBuildClient if task == "cover_taste_build" else TasteJudgeClient,
+        ):
+            client.close()
+            raise ReviewerAccessApplicationError("unreachable")
+        if not self._repository.revision_is_current(revision):
+            client.close()
+            raise ReviewerAccessApplicationError("access_changed")
+        return (
+            selection.engine,
+            model,
+            lab_profile(selection.engine, model, task),
+            client,
+        )
+
+    def _lab_client(self, engine: LabEngine, key: str, model: str) -> LabClient:
+        if self._lab_factory is None:
+            raise RuntimeError("no lab adapter")
+        return self._lab_factory(engine, key, model)
+
+    def read_labs(self) -> ReviewerLabAccessView:
+        """The labs' keys, mappings and the family table; no network call."""
+        document, keys = self._keys()
+        return self._lab_view(document, frozenset(keys))
+
+    def _lab_view(
+        self, document: ReviewerAccessDocument, engines: frozenset[ReviewerEngine]
+    ) -> ReviewerLabAccessView:
+        return ReviewerLabAccessView(
+            revision=document.revision,
+            keys_configured=LabKeysView(
+                anthropic="anthropic" in engines,
+                openai="openai" in engines,
+                openrouter="openrouter" in engines,
+            ),
+            mappings=LabMappingsView(
+                **{task: _lab(getattr(document, task)) for task in _TASKS}
+            ),
+            families=tuple(
+                LabFamilyView(
+                    family=entry.family,
+                    engine=entry.engine,
+                    model=entry.model,
+                    prices=entry.prices,
+                    long_prompt=entry.long_prompt,
+                    image_tokens=entry.image_tokens,
+                )
+                for entry in model_families().families
+            ),
+        )
+
+    def configure_lab(
+        self,
+        engine: LabEngine,
+        expected_revision: int,
+        api_key: str,
+        family: ModelFamily,
+        task: ReviewerTask,
+    ) -> ReviewerLabAccessView:
+        """Check the key with one model lookup for the family's model, then
+        save the task's selection and the key together (ADR-0109 s5). An
+        empty key reuses the engine's saved one."""
+        if FAMILY_ENGINES.get(family) != engine or task not in _TASKS:
+            raise ReviewerAccessApplicationError("reviewer_access_invalid")
+        document, keys = self._keys()
+        api_key = api_key or keys.get(engine, "")
+        if not credential(api_key):
+            raise ReviewerAccessApplicationError("reviewer_access_invalid")
+        model = family_entry(family).model
+        try:
+            client = self._lab_client(engine, api_key, model)
+        except OpenRouterReviewerError as error:
+            raise ReviewerAccessApplicationError(
+                _public_openrouter_failure(error)
+            ) from None
+        except Exception:
+            raise ReviewerAccessApplicationError("unreachable") from None
+        try:
+            client.check()
+        except OpenRouterReviewerError as error:
+            raise ReviewerAccessApplicationError(
+                _public_openrouter_failure(error)
+            ) from None
+        finally:
+            client.close()
+        # The family's lab was checked above; the model admits it again.
+        selection = (
+            AnthropicTaskSelection.model_validate(
+                {"engine": "anthropic", "family": family}
+            )
+            if engine == "anthropic"
+            else OpenAITaskSelection.model_validate(
+                {"engine": "openai", "family": family}
+            )
+        )
+        replacement = ReviewerAccessDocument.model_validate(
+            {
+                **document.model_dump(),
+                "revision": expected_revision + 1,
+                task: selection,
+                _METADATA[task]: None,
+            }
+        )
+        with self._command_lock:
+            saved, engines = cast(
+                "tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]",
+                self._serialized(
+                    lambda: self._repository.replace(
+                        replacement, expected_revision, (engine, api_key), None
+                    )
+                ),
+            )
+        self._notify_changed()
+        return self._lab_view(saved, engines)
+
+    def clear_lab(
+        self, engine: LabEngine, expected_revision: int
+    ) -> ReviewerLabAccessView:
+        """Forget the engine's key and turn off every task on it."""
+        if engine not in {"anthropic", "openai"}:
+            raise ReviewerAccessApplicationError("reviewer_access_invalid")
+        document, _keys = self._keys()
+        replacement = ReviewerAccessDocument.model_validate(
+            {
+                **document.model_dump(),
+                "revision": expected_revision + 1,
+                **{
+                    task: None
+                    for task in _TASKS
+                    if getattr(getattr(document, task), "engine", None) == engine
+                },
+            }
+        )
+        with self._command_lock:
+            saved, engines = cast(
+                "tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]",
+                self._serialized(
+                    lambda: self._repository.replace(
+                        replacement, expected_revision, None, engine
+                    )
+                ),
+            )
+        self._notify_changed()
+        return self._lab_view(saved, engines)
 
     def _configure_openrouter(
         self,
@@ -671,7 +944,7 @@ class ReviewerAccessOperations:
             }
         )
         document, configured = self._replace_document(
-            replacement, expected_revision, openrouter_key=api_key
+            replacement, expected_revision, secret=("openrouter", api_key)
         )
         self._notify_changed()
         status = ReviewerEngineStatus(
@@ -726,7 +999,7 @@ class ReviewerAccessOperations:
             }
         )
         document, configured = self._replace_document(
-            replacement, expected_revision, clear_openrouter_key=True
+            replacement, expected_revision, clear="openrouter"
         )
         self._notify_changed()
         return self._view(document=document, configured=configured, committed=True)
@@ -737,8 +1010,12 @@ class ReviewerAccessOperations:
     def _dispatch_cover_observation(
         self, task: ReviewerTask = "cover_observation"
     ) -> ReviewerDispatch:
-        document, key = self._snapshot()
+        document, keys = self._keys()
+        lab = _lab(getattr(document, task))
+        if lab is not None:
+            return self._lab_dispatch(document.revision, keys, lab, task)
         selection = _openrouter(getattr(document, task))
+        key = keys.get("openrouter")
         if selection is None:
             raise ReviewerAccessApplicationError("not_configured")
         identity = (
@@ -769,6 +1046,47 @@ class ReviewerAccessOperations:
             raise ReviewerAccessApplicationError("access_changed", identity)
         return dispatch
 
+    def _lab_dispatch(
+        self,
+        revision: int,
+        keys: dict[ReviewerEngine, str],
+        selection: LabTaskSelection,
+        task: ReviewerTask,
+    ) -> ReviewerDispatch:
+        """One lab request for the task, on the family's pinned model, with
+        the mapping and key from the caller's one snapshot."""
+        model = family_entry(selection.family).model
+        profile = lab_profile(selection.engine, model, task)
+        identity = (revision, selection.engine, model, profile)
+        key = keys.get(selection.engine)
+        if key is None:
+            raise ReviewerAccessApplicationError("credential_unavailable", identity)
+        try:
+            client = self._lab_client(selection.engine, key, model)
+        except Exception:
+            raise ReviewerAccessApplicationError("unreachable", identity) from None
+
+        def run(
+            profile: bytes,
+            instruction: bytes,
+            packet: bytes,
+            schema: bytes,
+            images: tuple[tuple[str, str, bytes], ...],
+        ) -> str:
+            try:
+                if task == "description_rewrite":
+                    return client.run_description(profile, instruction, packet, schema)
+                return client.run(profile, instruction, packet, schema, images)
+            finally:
+                client.close()
+
+        if not self._repository.revision_is_current(revision):
+            client.close()
+            raise ReviewerAccessApplicationError("access_changed", identity)
+        return ReviewerDispatch(
+            revision, selection.engine, model, profile, run, client.close
+        )
+
     def dispatch_description_rewrite(self) -> ReviewerDispatch:
         return self._dispatch_cover_observation("description_rewrite")
 
@@ -788,6 +1106,16 @@ class ReviewerAccessOperations:
         task: ReviewerTask = "cover_observation",
     ) -> tuple[int, str, str, bytes] | None:
         document, _key = self._snapshot()
+        lab = _lab(getattr(document, task))
+        if lab is not None:
+            model = family_entry(lab.family).model
+            self._require_revision(document.revision)
+            return (
+                document.revision,
+                lab.engine,
+                model,
+                lab_profile(lab.engine, model, task),
+            )
         selection = _openrouter(getattr(document, task))
         if selection is None:
             return None
@@ -922,9 +1250,12 @@ __all__ = [
     "ReviewerAccessApplicationError",
     "ReviewerAccessOperations",
     "ReviewerAccessFailure",
+    "LabClient",
+    "LabFactory",
     "ReviewerAccessRepositoryError",
     "ReviewerAccessView",
     "ReviewerDispatch",
+    "ReviewerLabAccessView",
     "ReviewerEngineStatus",
     "OpenRouterRecommendation",
     "TasteJudgeClient",
