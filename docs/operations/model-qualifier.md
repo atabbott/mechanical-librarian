@@ -160,9 +160,8 @@ pack, the candidate, each task's reference, each model's prices, the requests
 per task, the most the run can cost and a confirmation code. Requests are
 counted by the model that answers them. If the most the run can cost is above
 the cap, the preflight says so: the run then stops early if its charges come
-near the cap. The code covers
-the pack, the models, their prices and every option, so a change to any of
-them needs a new preflight.
+near the cap. The code covers the pack, the models, their prices and every
+option, so a change to any of them needs a new preflight.
 
 Each reference is read from the app: the recommended cover reviewer, taste
 builder and suggestion judge. No description model is recommended, so
@@ -190,14 +189,15 @@ The run stops:
 - when you press Ctrl-C
 - when a reply holds your key
 
-It never retries, and a stopped run cannot be resumed. A request OpenRouter refuses (400, 401, 402, 403, 404
-or 429) costs nothing. A reply the app refuses does not stop the run.
+It never retries, and a stopped run cannot be resumed. A request OpenRouter
+refuses (400, 401, 402, 403, 404 or 429) costs nothing. A reply the app
+refuses does not stop the run.
 
 `--reference-run RUN` reuses an earlier run's reference replies instead of
 asking the reference again. The earlier run must have used the same pack,
-reference models, instructions, schemas, cover questions and `--builds`. Measuring the
-reference in every run is the default, because a model can change behind the
-same name.
+reference models, instructions, schemas, cover questions and `--builds`.
+Measuring the reference in every run is the default, because a model can
+change behind the same name.
 
 The run folder is private, like the pack:
 
@@ -223,7 +223,8 @@ The run prints one line per task:
 - Incomplete: the run stopped, or a request got no answer, so the models
   could not be compared. The line says how many requests were answered. Put
   right what the failures or stop line names, then run the preflight again
-  and start a new run.
+  and start a new run. If suggestions is incomplete with neither line, a
+  reference taste profile was refused (see below).
 
 Both models are scored on the same cases:
 
@@ -254,9 +255,13 @@ slightly.
 A reference reply the app refuses counts as wrong for the reference and never
 fails the candidate. If a reference taste profile is refused, the reference
 judge's picks under it count as wrong for the reference, and suggestions is
-incomplete, because the candidate judge has no profile to work from. `result.json` also holds each task's secondary
-counts: errors by question, rare answers hit and missed, words removed and
-kept, switches and abstentions.
+incomplete, because the candidate judge has no profile to work from. Reusing
+that run with `--reference-run` gives the same result, so start a new run
+without it.
+
+`result.json` also holds each task's secondary counts: errors by question,
+rare answers hit and missed, words removed and kept, switches and
+abstentions.
 
 The failures line uses these codes:
 
@@ -273,5 +278,5 @@ The failures line uses these codes:
 | `model_unavailable`, `data_policy_refused` | The model is not listed, or your OpenRouter privacy settings do not allow it. Check the model id, or allow the model in those settings. |
 | `model_text_only`, `image_limit_exceeded` | The model cannot read images, or takes fewer than the request holds. Leave cover, taste-profile and suggestions out of `--tasks`. |
 | `transport`, `unreachable`, `timed_out` | The connection failed, OpenRouter refused the request for a reason it did not explain (such as a 400), or the answer did not arrive in time. Try again later. |
-| `unknown_charge` | A taste request was sent, but its outcome and charge are unknown. |
+| `unknown_charge` | A taste request was sent, but its outcome and charge are unknown. Check the charge in your OpenRouter activity. |
 | `key_in_reply` | A reply held your key. It was not saved. Make a new key. |

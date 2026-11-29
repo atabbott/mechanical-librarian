@@ -187,14 +187,16 @@ _REFUSAL_REMEDIES = {
 }
 _STOPPED = {
     "spending_cap": "Stopped before a request that could pass the spending cap. "
-    "Raise --spend-cap-usd or lower --builds, then run the preflight again.",
+    "Raise --spend-cap-usd, or lower --builds or leave a task out of --tasks, "
+    "then run the preflight again.",
     "unknown_charge": smoke._STOPPED["unknown_charge"],
     "consecutive_failures": "Stopped after five failures in a row. Put right what "
     "the failures line names, then run the preflight again.",
     "charge_above_ceiling": "Stopped because a request cost more than its worst "
     "case, so the spending cap cannot be relied on. Check the charge in your "
     "OpenRouter activity.",
-    "interrupted": smoke._STOPPED["interrupted"],
+    "interrupted": "Stopped because the run was interrupted. Run the preflight "
+    "again to start a new run.",
     "key_in_reply": "Stopped because a reply contained your OpenRouter key. The "
     "reply was not saved. Make a new key on OpenRouter and delete this one.",
 }
@@ -894,8 +896,8 @@ def print_plan(plan: Plan, run_command: str, out: TextIO) -> None:
     ]
     if worst > plan.cap:
         lines.append(
-            "This is above the cap, so the run stops early if its charges come near "
-            "the cap."
+            "The worst case is above the cap, so the run stops early if its charges "
+            "come near the cap."
         )
     lines += [
         f"Confirmation code: {plan.code}",

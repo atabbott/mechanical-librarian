@@ -434,7 +434,7 @@ def test_preflight_sends_nothing_and_prints_the_plan(
         "Spending cap: $10.00. The run stops before any request that could pass it."
         in lines
     )
-    assert not any(line.startswith("This is above the cap") for line in lines)
+    assert not any(line.startswith("The worst case is above the cap") for line in lines)
     assert lines[-2] == (
         "Nothing has been sent to a model. To run it, replace NEW_FOLDER with a "
         "folder that does not exist yet:"
@@ -729,7 +729,8 @@ def test_the_cap_stops_before_a_request_that_could_pass_it(
         "Cover review incomplete: 0 of 4 requests answered.",
         "Spent $0.00 of $0.04.",
         "Stopped before a request that could pass the spending cap. Raise "
-        "--spend-cap-usd or lower --builds, then run the preflight again.",
+        "--spend-cap-usd, or lower --builds or leave a task out of --tasks, then run "
+        "the preflight again.",
     ]
 
 
@@ -797,7 +798,7 @@ def test_ctrl_c_during_a_request_is_recorded_with_its_charge(
     assert result["unknown_charges"] == 1
     assert result["spent_usd"] == "0.001"
     assert "One request's charge is unknown." in text
-    assert "Stopped because the run was interrupted." in text
+    assert mq._STOPPED["interrupted"] in text
 
 
 def test_ctrl_c_between_requests_stops_the_run(
@@ -1234,8 +1235,8 @@ def test_preflight_warns_when_the_worst_case_is_above_the_cap(
         "Spending cap: $0.01. The run stops before any request that could pass it."
     )
     assert lines[index + 1] == (
-        "This is above the cap, so the run stops early if its charges come near "
-        "the cap."
+        "The worst case is above the cap, so the run stops early if its charges come "
+        "near the cap."
     )
 
 
