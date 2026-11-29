@@ -1,10 +1,10 @@
 # ADR-0081: Ship and validate the contained reviewer profile
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-09-28
 - Owners: project maintainers
 - Supersedes: none (extends ADR-0062's profile authorship and passive-read boundary)
-- Superseded by: none
+- Superseded by: ADR-0109
 
 ## Context
 

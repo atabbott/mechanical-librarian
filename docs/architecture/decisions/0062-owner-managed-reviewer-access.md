@@ -5,7 +5,8 @@
 - Owners: project maintainers
 - Supersedes: deployment-owned reviewer enablement in ADR-0058 and the
   deferred OpenRouter boundary in ADR-0041 for `cover_observation` only
-- Superseded by: none
+- Superseded by: ADR-0109 for the Codex engine, its image artifacts, seccomp
+  profile, Bubblewrap sandbox, reviewer memory ceilings and device sign-in
 
 ## Context
 
