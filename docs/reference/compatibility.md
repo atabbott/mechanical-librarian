@@ -198,8 +198,8 @@ reviewer queues, bulk or reversal effects, destructive operations, media
 writes, arbitrary target requests, or a plugin or generic provider interface.
 
 Some things exist only in the source tree and are not installed: catalogue,
-foreground batch, report, cover-preview, proposal, review-case, deterministic
-preview and contained-reviewer workbench scenarios
+foreground batch, report, cover-preview, proposal, review-case and
+deterministic preview workbench scenarios
 ([Contributor workbench](../development/contributor-workbench.md)). They run
 against disposable or explicitly approved private test state. Generated
 OpenAPI DTOs and frontend source are build inputs. Private qualification

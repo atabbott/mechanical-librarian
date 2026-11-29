@@ -437,28 +437,14 @@ key, catalogue and chat requests; a single read can overrun it by its phase
 cap (30 seconds by default). Error bodies are read up to 8 KiB to recognise
 known refusals and never kept.
 
-### Contained Codex reviewer
+### No local reviewer process
 
-Each use re-admits the image-owned or deployment-owned profile bytes; an
-invalid override never falls back
-([ADR-0081](decisions/0081-image-owned-reviewer-provisioning.md)). Device
-sign-in uses a private staging `CODEX_HOME`; cancellation or shutdown kills
-the exact process group and proves it dead. A new credential is used only
-after the owner selects Codex again.
-
-- The container is non-root, read-only, capability-free and
-  no-new-privileges, with PID and memory ceilings; its seccomp profile admits
-  only Bubblewrap's namespace setup
-  ([deployment](../operations/deployment.md#contained-codex-reviewer)).
-- Inside, a second seccomp program checks the architecture and denies
-  `unshare`, `setns` and process creation. No procfs is mounted.
-- Broker, supervisor and namespace init have 64 MiB address-space ceilings,
-  Codex 832 MiB.
-- Every optional Codex tool is off (shell, agents, plugins, browser, web
-  search, image viewing). `danger-full-access` only skips a
-  redundant inner sandbox: the process sees only the sealed binary,
-  read-only credential, private job directory, images and one request's
-  network.
+Every reviewer is one HTTPS request from the serving process
+([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)); the image ships no
+reviewer binary, sandbox or sign-in store. The container is non-root,
+read-only, capability-free and no-new-privileges, with PID and memory ceilings,
+under Docker's default seccomp profile
+([deployment](../operations/deployment.md#resource-limits)).
 
 ### Cover observer
 
@@ -473,8 +459,8 @@ the Book matching level the comparison binds.
 Each preview is verified against its report digest and re-encoded into a
 metadata-free single-frame PNG; admission requires byte equality after
 re-decoding. Bytes, taste profile JPEGs (`/images/NN.jpg`) and taste judge
-PNGs (`/images/NN.png`) go into sealed memory descriptors, re-verified in the child before Bubblewrap copies them
-read-only.
+PNGs (`/images/NN.png`) are admitted only when their digests match the
+request packet, before anything is sent.
 
 ### Description advice
 

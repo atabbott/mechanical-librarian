@@ -101,8 +101,9 @@ settings and their secrets: the Audiobookshelf token and provider API keys.
 In file mode those secrets stay in the files `config.json` names. In either
 mode an OpenRouter key is kept write-only in the application database. The
 owner password is held as a verifier. The session database holds only digests
-of session tokens and clients. A Codex sign-in is kept in the
-private `/data/reviewer/auth` directory.
+of session tokens and clients. Earlier builds kept a Codex sign-in in
+`/data/reviewer`; no reviewer uses that directory now, and the owner may
+delete it.
 
 ## What is never retained
 
@@ -201,8 +202,7 @@ The product sends no telemetry. It contacts only:
   The suggestion model receives one work's current and alternative covers as
   previews with their sizes and the book's format, and the profile version's
   rules, the owner's own included; never a title or file.
-  With Codex selected, those covers go to OpenAI through the owner's ChatGPT
-  sign-in, as cover review's do. OpenRouter cover, taste profile and
+  OpenRouter cover, taste profile and
   suggestion requests ask providers to deny data collection; description requests do not. Read the model provider's data
   policy before enabling any of them.
 

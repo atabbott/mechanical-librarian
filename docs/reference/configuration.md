@@ -40,7 +40,7 @@ The bootstrap is a closed `review-bootstrap-v2` document
 | `tls_certificate_file`, `tls_private_key_file` | Optional pair, as in [`review`](#review) |
 | `trusted_proxy_ips` | Up to 16, as in [`review`](#review) |
 | `mounts` | Up to 32 read-only mount mappings, as in [`mounts`](#mounts) |
-| `cover_reviewer_profile_file` | Optional; defaults to the image profile, see [contained reviewer profile](#contained-reviewer-profile) |
+| `cover_reviewer_profile_file` | Optional; accepted with no effect, see [retired reviewer profile](#retired-reviewer-profile) |
 
 It holds no owner credential.
 
@@ -507,47 +507,21 @@ When `diagnostic_timings_enabled` is `true`, the container keeps the newest
 no work values and are advisory, not an audit record. The stages are listed in
 [observability](../operations/observability.md#diagnostic-timings).
 
-### Contained reviewer profile
+### Retired reviewer profile
 
-`cover_reviewer_profile_file` names the contained Codex reviewer profile. It
-is set by the deployment, never in the browser.
-
-- Store mode and setup use the image profile
-  `/opt/mechanical-librarian/reviewer/profile.json` when no path is given.
-- In file mode, `null` leaves Codex unprovisioned. Model-free review and
-  OpenRouter remain available.
-- An explicit path is used as given and never falls back when missing or
-  invalid.
-
-The profile must be an owner-only regular file in canonical form, opened
-without following symlinks, whose paths are absolute paths that contain no NUL
-character. Its fixed contract is:
-
-| Setting | Value |
-| --- | --- |
-| Model | `gpt-5.6-sol` |
-| Reasoning | `medium` |
-| Timeout | 180 seconds |
-| Output | 65,536 bytes |
-| File | 1,048,576 bytes |
-| Memory | 1 GiB |
-| Processes | 32 |
-
-It binds the image's checksummed `bin/codex` and `bin/bwrap` in that directory.
-Codex credentials and jobs live in `/data/reviewer/auth` and
-`/data/reviewer/jobs`.
-
-Start-up checks the profile without running anything or using the network.
-A missing, unreadable or mismatched profile reports its remedy: restore the
-image profile, correct the path, or regenerate it, then restart. The
-application never repairs a profile.
+`cover_reviewer_profile_file` named the profile of the contained Codex
+reviewer that earlier builds ran. Codex is gone, so the field is still
+accepted, in the bootstrap and in `review`, but has no effect: nothing reads
+the path. You may delete the field and the file it names, and the
+`/data/reviewer` directory those builds used; no reviewer uses it now.
 
 ### Reviewer access
 
 Which reviewer serves each task is application state (`reviewer-access-v6`),
 not configuration. Cover review, description advice, the taste profile
-and its suggestion model each select Codex or an optional OpenRouter model; the OpenRouter models share
-one write-only key that is never returned.
+and its suggestion model each select an OpenRouter model or none; the models
+share one write-only key that is never returned. A task an earlier build gave
+to Codex reads as none until an OpenRouter model is chosen for it.
 
 A model is accepted only if it supports structured outputs, returns text and
 takes the task's input: images for cover review, the taste profile and its suggestion model, text
@@ -569,9 +543,9 @@ pending cover effects until the owner chooses again.
 ### Taste profile
 
 `cover_taste_build_daily_requests` is how many taste profile requests
-Mechanical Librarian sends in one UTC day, to Codex or OpenRouter. Every
-request counts: scheduled builds, failed builds and the owner's Try again, on
-either engine. When the limit is reached, or OpenRouter does not confirm what
+Mechanical Librarian sends in one UTC day to OpenRouter. Every
+request counts: scheduled builds, failed builds and the owner's Try again.
+When the limit is reached, or OpenRouter does not confirm what
 a request cost, no build starts until the next UTC day. At most 4 builds are scheduled a day whatever the
 limit. Settings → Reviewer shows the limit read-only; in store mode it is 8.
 

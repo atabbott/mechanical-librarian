@@ -43,7 +43,7 @@ What works today:
 - Writes to Audiobookshelf. Before each write, Mechanical Librarian checks that
   its own database is consistent and that the planned change still matches the
   library.
-- An optional AI cover reviewer (Codex or an OpenRouter model) and optional
+- An optional AI cover reviewer (an OpenRouter model) and optional
   description advice. Reviewers are advisory only and never receive library
   credentials.
 - Plain words in the workspace, which is built to WCAG 2.2 AA. It works by
