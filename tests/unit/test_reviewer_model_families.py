@@ -52,11 +52,11 @@ def test_the_table_pins_each_family_to_one_model_and_posture() -> None:
         assert entry.image_tokens.kind == (
             "tiles" if entry.engine == "anthropic" else "unknown"
         )
-    # Unverified long-prompt thresholds are absent, never guessed.
+    # Each long-prompt threshold is the one the lab's pricing page states.
     assert [
         None if entry.long_prompt is None else entry.long_prompt.above_prompt_tokens
         for entry in table.families
-    ] == [100_000, None, None, None, None, None]
+    ] == [100_000, None, None, 272_000, 272_000, 272_000]
 
 
 def test_lookups_resolve_only_the_tables_own_pairs() -> None:

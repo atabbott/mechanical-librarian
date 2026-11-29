@@ -73,7 +73,7 @@
     "output": "0.50"
    },
    "long_prompt": {
-    "above_prompt_tokens": null,
+    "above_prompt_tokens": 272000,
     "input": "0.20",
     "cached_input": "0.02",
     "output": "0.75"
@@ -94,7 +94,7 @@
     "output": "5"
    },
    "long_prompt": {
-    "above_prompt_tokens": null,
+    "above_prompt_tokens": 272000,
     "input": "2",
     "cached_input": "0.10",
     "output": "7.50"
@@ -115,7 +115,7 @@
     "output": "10"
    },
    "long_prompt": {
-    "above_prompt_tokens": null,
+    "above_prompt_tokens": 272000,
     "input": "4",
     "cached_input": "0.20",
     "output": "15"
