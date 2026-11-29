@@ -7130,7 +7130,7 @@ describe('Library route', () => {
         ] as const) {
           cleanup()
           const access: ReviewerAccessView = {
-            schema_version: 'reviewer-access-view-v7',
+            schema_version: 'reviewer-access-view-v8',
             taste_mapping: null,
             taste_metadata: null,
             taste_daily_requests: 8,
@@ -7145,30 +7145,17 @@ describe('Library route', () => {
             },
             revision: 9,
             mapping:
-              capability === 'null'
-                ? null
-                : capability === 'changed-engine'
-                  ? { engine: 'openrouter', model: 'synthetic-model' }
-                  : { engine: 'codex' },
+              capability === 'null' ? null : { engine: 'openrouter', model: 'synthetic/model' },
             description_mapping: null,
             description_metadata: null,
             description: null,
-            openrouter_key_configured: false,
-            codex: {
-              engine: 'codex',
-              state: capability === 'unconfigured' ? 'unconfigured' : 'failed',
-              reason: null,
-              model: null,
-              tier: null,
-              host_headroom_bytes: null,
-            },
+            openrouter_key_configured: capability === 'configured',
             openrouter: {
               engine: 'openrouter',
-              state: 'unconfigured',
+              state: capability === 'configured' ? 'configured' : 'unconfigured',
               reason: null,
-              model: null,
+              model: capability === 'configured' ? 'synthetic/model' : null,
               tier: null,
-              host_headroom_bytes: null,
             },
             recommendations: [],
             candidates: [],
@@ -7728,7 +7715,7 @@ describe('Library route', () => {
     const base = detail.fields[0]
     if (!base) throw new Error('cover fixture requires a field')
     const access: ReviewerAccessView = {
-      schema_version: 'reviewer-access-view-v7',
+      schema_version: 'reviewer-access-view-v8',
       taste_mapping: null,
       taste_metadata: null,
       taste_daily_requests: 8,
@@ -7740,26 +7727,17 @@ describe('Library route', () => {
       cover_metadata: null,
       cost_evidence: { models: [] },
       revision: 9,
-      mapping: { engine: 'codex' },
+      mapping: { engine: 'openrouter', model: 'synthetic/model' },
       description_mapping: null,
       description_metadata: null,
       description: null,
-      openrouter_key_configured: false,
-      codex: {
-        engine: 'codex',
-        state: 'failed',
-        reason: null,
-        model: null,
-        tier: null,
-        host_headroom_bytes: null,
-      },
+      openrouter_key_configured: true,
       openrouter: {
         engine: 'openrouter',
-        state: 'unconfigured',
+        state: 'configured',
         reason: null,
-        model: null,
+        model: 'synthetic/model',
         tier: null,
-        host_headroom_bytes: null,
       },
       recommendations: [],
       candidates: [],
@@ -7848,7 +7826,7 @@ describe('Library route', () => {
 
   // A retry-capable reviewer for the #1595 cover alert tests below.
   const retryAccess: ReviewerAccessView = {
-    schema_version: 'reviewer-access-view-v7',
+    schema_version: 'reviewer-access-view-v8',
     taste_mapping: null,
     taste_metadata: null,
     taste_daily_requests: 8,
@@ -7860,26 +7838,17 @@ describe('Library route', () => {
     cover_metadata: null,
     cost_evidence: { models: [] },
     revision: 9,
-    mapping: { engine: 'codex' },
+    mapping: { engine: 'openrouter', model: 'synthetic/model' },
     description_mapping: null,
     description_metadata: null,
     description: null,
-    openrouter_key_configured: false,
-    codex: {
-      engine: 'codex',
-      state: 'failed',
-      reason: null,
-      model: null,
-      tier: null,
-      host_headroom_bytes: null,
-    },
+    openrouter_key_configured: true,
     openrouter: {
       engine: 'openrouter',
-      state: 'unconfigured',
+      state: 'configured',
       reason: null,
-      model: null,
+      model: 'synthetic/model',
       tier: null,
-      host_headroom_bytes: null,
     },
     recommendations: [],
     candidates: [],

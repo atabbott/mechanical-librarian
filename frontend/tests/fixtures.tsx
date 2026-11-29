@@ -417,9 +417,6 @@ export const createHttp = (): ReviewHttp => ({
   refreshOpenRouter: vi.fn(async () => {
     throw new Error('not configured')
   }),
-  describeContainedDescription: vi.fn(async () => {
-    throw new Error('unavailable')
-  }),
   testDescriptionModel: vi.fn(async () => {
     throw new Error('not configured')
   }),
@@ -433,25 +430,6 @@ export const createHttp = (): ReviewHttp => ({
     throw new Error('not configured')
   }),
   selectReviewer: vi.fn(async () => {
-    throw new Error('not configured')
-  }),
-  startCodexDevice: vi.fn(async () => {
-    throw new Error('not configured')
-  }),
-  getCodexDevice: vi.fn(async () => {
-    throw new Error('not configured')
-  }),
-  recheckCodex: vi.fn(async () => ({
-    state: 'usable' as const,
-    failure: null,
-    verification_url: null,
-    user_code: null,
-    expires_in_seconds: null,
-  })),
-  cancelCodexDevice: vi.fn(async () => {
-    throw new Error('not configured')
-  }),
-  clearCodex: vi.fn(async () => {
     throw new Error('not configured')
   }),
   getLibrary: vi.fn(async () => library),

@@ -77,7 +77,6 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerEngineStatus,
 )
 from mechanical_librarian.application.reviewer_contracts import (
-    ReviewerProvisioningStatus,
     openrouter_profile,
 )
 from mechanical_librarian.domain import audiobook_decision_qualification
@@ -686,22 +685,11 @@ def _server(
     )
     reviewer_access: ReviewerAccessOperations | Mock | None = None
     if configured_cover_reviewer:
-        from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
-        from tests.unit.test_reviewer_access_application import _Auth, _OpenRouter
+        from tests.unit.test_reviewer_access_application import _OpenRouter
 
         assert cover
         reviewer_access = ReviewerAccessOperations(
             repository.reviewer_access_store(),
-            codex_auth=_Auth("usable"),
-            codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-                True, None, model="gpt-5.6-sol"
-            ),
-            codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-            codex_binding=lambda: (
-                "synthetic-contained-model",
-                b"synthetic-cover-profile",
-                lambda *_args: "{}",
-            ),
             openrouter_factory=lambda key, model: _OpenRouter(key, model, []),
         )
         reviewer_access.configure_openrouter(
@@ -1524,13 +1512,6 @@ def _server(
         revision=1,
         mapping=None,
         openrouter_key_configured=False,
-        codex=ReviewerEngineStatus(
-            engine="codex",
-            model="gpt-5.6-sol",
-            state="host_unsupported",
-            reason="headroom_below_1_gib",
-            host_headroom_bytes=536_870_912,
-        ),
         openrouter=ReviewerEngineStatus(engine="openrouter", state="unconfigured"),
     )
     if reviewer_access is None:
@@ -1545,14 +1526,13 @@ def _server(
         from mechanical_librarian.application.description_advice import (
             DescriptionAdviceService,
         )
-        from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
         from mechanical_librarian.domain.description_advice import (
             DescriptionAdviceBinding,
             description_digest,
         )
         from tests.support.automatic_decisions import _automatic_decisions
         from tests.support.automatic_no_change import _automatic_no_change_inputs
-        from tests.unit.test_reviewer_access_application import _Auth, _OpenRouter
+        from tests.unit.test_reviewer_access_application import _OpenRouter
 
         report, category, option, _ = _automatic_no_change_inputs(
             "description_preserved"
@@ -1720,12 +1700,6 @@ def _server(
 
         reviewer_access = ReviewerAccessOperations(
             repository.reviewer_access_store(),
-            codex_auth=_Auth("usable"),
-            codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-                True, None, model="gpt-5.6-sol"
-            ),
-            codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-            codex_binding=lambda: pytest.fail("unexpected contained reviewer"),
             openrouter_factory=lambda key, model: DescriptionOpenRouter(key, model, []),
         )
         if description_fixture in {"missing_prices", "unavailable_model"}:
@@ -7499,11 +7473,6 @@ def test_refused_openrouter_validation_is_shown_beside_its_button_on_a_phone(
         },
         "revision": 3,
         "mapping": None,
-        "codex": {
-            "state": "not_provisioned",
-            "reason": "profile_not_provisioned",
-            "model": None,
-        },
         "recommendations": ["openai/gpt-6-luna"],
         "candidates": [
             {"model": f"synthetic/vision-{index}", "tier": "paid", "suggested": False}
@@ -9854,13 +9823,6 @@ def test_first_run_installed_semantics_responsiveness_and_handoff() -> None:
                             revision=1,
                             mapping=None,
                             openrouter_key_configured=False,
-                            codex=ReviewerEngineStatus(
-                                engine="codex",
-                                model="gpt-5.6-sol",
-                                state="host_unsupported",
-                                reason="headroom_below_1_gib",
-                                host_headroom_bytes=536_870_912,
-                            ),
                             openrouter=ReviewerEngineStatus(
                                 engine="openrouter", state="unconfigured"
                             ),
@@ -10522,10 +10484,23 @@ def test_setup_reviewer_buttons_dim_and_announce_while_pending(
     color_scheme: Literal["light", "dark"],
 ) -> None:
     """Pending reviewer-step buttons look pending and say so (#1698)."""
-    codex = {"state": "unconfigured"}
     mapping: dict[str, dict[str, str] | None] = {"value": None}
     held: dict[str, Route] = {}
     errors: list[str] = []
+
+    def access() -> dict[str, object]:
+        return {
+            **ReviewerAccessView(
+                revision=1,
+                mapping=None,
+                openrouter_key_configured=mapping["value"] is not None,
+                openrouter=ReviewerEngineStatus(
+                    engine="openrouter",
+                    state="configured" if mapping["value"] else "unconfigured",
+                ),
+            ).model_dump(mode="json"),
+            "mapping": mapping["value"],
+        }
 
     def setup_api(route: Route) -> None:
         path = urlparse(route.request.url).path
@@ -10561,32 +10536,7 @@ def test_setup_reviewer_buttons_dim_and_announce_while_pending(
                 }
             )
         elif path == "/api/setup/reviewer-access":
-            route.fulfill(
-                json={
-                    **ReviewerAccessView(
-                        revision=1,
-                        mapping=None,
-                        openrouter_key_configured=False,
-                        codex=ReviewerEngineStatus(
-                            engine="codex",
-                            model="gpt-5.6-sol",
-                            state=cast(Any, codex["state"]),
-                        ),
-                        openrouter=ReviewerEngineStatus(
-                            engine="openrouter", state="unconfigured"
-                        ),
-                    ).model_dump(mode="json"),
-                    "mapping": mapping["value"],
-                }
-            )
-        elif path == "/api/setup/reviewer/codex/device" and method == "GET":
-            route.fulfill(
-                json={
-                    "state": "waiting",
-                    "verification_url": "https://auth.invalid/device",
-                    "user_code": "ABCD-1234",
-                }
-            )
+            route.fulfill(json=access())
         elif method == "POST":
             held[path] = route
         else:
@@ -10611,88 +10561,44 @@ def test_setup_reviewer_buttons_dim_and_announce_while_pending(
                 _setup_asset_server(certificate, key, reserved_port) as origin,
                 _closing_context(context),
             ):
-                status = page.locator("#setup-status")
                 page.goto(origin)
-                # The automatic check leaves Sign in natively disabled and
-                # dimmed, and is not announced: nobody pressed anything.
-                sign_in = page.get_by_role("button", name="Sign in with ChatGPT")
-                expect(
-                    page.get_by_text("Checking your ChatGPT sign-in…")
-                ).to_be_visible()
-                expect(sign_in).to_be_disabled()
-                checking = sign_in.evaluate(_PENDING_STYLE)
-                assert checking["opacity"] == "1"
-                assert checking["cursor"] == "not-allowed"
-                expect(status).not_to_contain_text("Checking")
-                _release(
-                    page,
-                    held,
-                    "/api/setup/reviewer/codex/recheck",
-                    {"engine": "codex", "state": "unconfigured"},
-                )
-                expect(status).to_have_text("Not signed in")
-                expect(sign_in).to_be_enabled()
-                idle = sign_in.evaluate(_PENDING_STYLE)
-                assert checking["color"] != idle["color"]
-
                 # A phone with 200% text, where the card runs below the fold.
                 page.set_viewport_size({"width": 390, "height": 844})
                 set_root_text(page, "200%")
-                sign_in.focus()
-                sign_in.press("Enter")
-                expect(status).to_have_text("Starting sign-in…")
-                _assert_pending(sign_in, idle)
+                page.get_by_label("OpenRouter API key").fill("synthetic-key")
+                expect(
+                    page.get_by_role("button", name="Check key and use OpenRouter")
+                ).to_be_visible()
+                # Its name changes while it runs, so it is held by position.
+                save = page.locator("#setup-openrouter-change > button:last-of-type")
+                idle = save.evaluate(_PENDING_STYLE)
+                save.focus()
+                save.press("Enter")
+                # The pressed button says what is happening, and keeps focus.
+                expect(save).to_have_text("Checking key…")
+                expect(save).to_have_attribute("aria-live", "polite")
+                _assert_pending(save, idle)
+                mapping["value"] = {
+                    "engine": "openrouter",
+                    "model": "openai/gpt-6-luna",
+                }
                 _release(
                     page,
                     held,
-                    "/api/setup/reviewer/codex/device",
-                    {"engine": "codex", "state": "starting"},
+                    "/api/setup/reviewer/openrouter",
+                    {
+                        **access(),
+                        "openrouter": {"engine": "openrouter", "state": "usable"},
+                    },
                 )
-                cancel = page.get_by_role("button", name="Cancel sign-in")
-                expect(cancel).to_be_focused()
-                # Focus stays on Cancel, so the code is spoken there.
-                expect(status).to_have_text(
-                    "Open the device sign-in page in a new tab and enter this "
-                    "code: ABCD-1234"
-                )
-                idle = cancel.evaluate(_PENDING_STYLE)
-                cancel.press("Enter")
-                expect(status).to_have_text("Cancelling sign-in…")
-                _assert_pending(cancel, idle)
-                _release(
-                    page,
-                    held,
-                    "/api/setup/reviewer/codex/device/cancel",
-                    {"engine": "codex", "state": "cancelled"},
-                )
-                # The redrawn card's own line is spoken after a cancel, and
-                # focus returns to its command rather than the step heading.
-                expect(status).to_have_text("Not signed in")
-                expect(sign_in).to_be_enabled()
-                expect(sign_in).to_be_focused()
-                page.evaluate(_TWO_FRAMES)
-                assert sign_in.evaluate(
-                    "node => { const box = node.getBoundingClientRect(); "
-                    "return box.top >= 0 && box.bottom <= innerHeight + 0.5; }"
-                ), "focused Sign in is off screen after a cancel"
-
-                codex["state"] = "usable"
-                page.goto(origin)
-                use = page.get_by_role("button", name="Use Codex")
-                expect(use).to_be_enabled()
-                idle = use.evaluate(_PENDING_STYLE)
-                use.focus()
-                use.press("Enter")
-                expect(status).to_have_text("Selecting Codex…")
-                _assert_pending(use, idle)
-                mapping["value"] = {"engine": "codex"}
-                _release(page, held, "/api/setup/reviewer/selection", {"revision": 2})
-                expect(status).to_have_text("Codex selected.")
+                expect(
+                    page.locator("#setup-main").get_by_text("Selected: GPT-6 Luna")
+                ).to_be_visible()
 
                 # The primary button dims its fill too, over either theme's.
                 proceed = page.get_by_role("button", name="Continue", exact=True)
+                expect(proceed).to_be_focused()
                 idle = proceed.evaluate(_PENDING_STYLE)
-                proceed.focus()
                 proceed.press("Enter")
                 pending = _assert_pending(proceed, idle)
                 assert pending["background"] != idle["background"]
@@ -15542,9 +15448,6 @@ def test_packaged_description_cost_in_settings_and_cover_only_setup(width: int) 
             engine="openrouter", model="openai/gpt-6-luna"
         ),
         openrouter_key_configured=False,
-        codex=ReviewerEngineStatus(
-            engine="codex", state="not_provisioned", reason="profile_not_provisioned"
-        ),
         openrouter=ReviewerEngineStatus(engine="openrouter", state="unconfigured"),
     )
     assert [(row.task, row.per_1000_usd) for row in access.cost_evidence.models] == [
