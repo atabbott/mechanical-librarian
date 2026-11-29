@@ -40,6 +40,7 @@ _DROPPED = {
     "packet_refused": "refused by the cover packet check",
     "unreadable": "not in the shape the builder reads",
     "no_other_art": "with no other art to suggest",
+    "pick_beyond_cap": "with the pick beyond the 12 covers a suggestion can show",
     "no_description": "with no description the adviser could use",
     "duplicate": "the same as another case",
 }
@@ -132,7 +133,7 @@ def _pack(arguments: argparse.Namespace, out: TextIO) -> None:
         (
             kept,
             _dropped_line(dict(summary.dropped)),
-            f"{unused} more could be used; raise --cases to include them."
+            f"{unused} more could be used. Raise --cases to include them."
             if unused
             else None,
         ),
@@ -158,8 +159,8 @@ def main(argv: Sequence[str] | None = None, *, out: TextIO = sys.stdout) -> int:
             answered, total = pack.import_description_answers(
                 arguments.pack, arguments.file
             )
-        noun = "cover" if arguments.kind == "covers" else "description"
-        out.write(f"Saved answers for {answered} of {total} {noun} cases.\n")
+        noun = "covers" if arguments.kind == "covers" else "descriptions"
+        out.write(f"Saved answers for {answered} of {total} {noun}.\n")
     return 0
 
 

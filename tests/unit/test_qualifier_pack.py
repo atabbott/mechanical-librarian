@@ -352,6 +352,39 @@ def test_taste_build_draws_calibration_and_judge_sets(
     assert answers == {"answers": {"held-01": {"art": "B"}, "held-02": {"art": "B"}}}
 
 
+def test_a_pick_beyond_the_judge_cap_is_left_out_with_its_reason(
+    tmp_path: Path,
+) -> None:
+    previews = tmp_path / "transport"
+    previews.mkdir()
+
+    def image(position: int, art: int, **flags: bool) -> dict[str, Any]:
+        payload = _canonical(4, 6, position)
+        (previews / f"{_digest(payload)}.png").write_bytes(payload)
+        return {
+            "position": position,
+            "current": flags.get("current", False),
+            "picked": flags.get("picked", False),
+            "width": 300,
+            "height": 450,
+            "transport_sha256": _digest(payload),
+            "art": art,
+        }
+
+    calibration = [image(1, 0, current=True), image(2, 1, picked=True)]
+    wide = [image(10, 0, current=True)] + [
+        image(10 + art, art, picked=art == 13) for art in range(1, 14)
+    ]
+    cases = [
+        {"case_id": "calibration", "medium": "ebook", "images": calibration},
+        {"case_id": "wide", "medium": "ebook", "images": wide},
+    ]
+    summary = qp.build_taste(
+        _write(tmp_path / "picks.json", {"cases": cases}), previews, tmp_path / "p", 1
+    )
+    assert dict(summary.dropped) == {"pick_beyond_cap": 1}
+
+
 def test_audiobook_portrait_is_wrong_only_beside_usable_square_art() -> None:
     assert qp.wrong_shape("audiobook", 300, 450, square_exists=True)
     assert not qp.wrong_shape("audiobook", 300, 450, square_exists=False)
@@ -378,7 +411,8 @@ def _description_store(database: Path) -> list[str]:
     texts = {
         "item-a": (
             f"An invented tale of {CANARY} and a lighthouse. A bestselling sensation.",
-            f"A second invented account of {CANARY}, the lighthouse and its keeper.",
+            f"A second invented account of {CANARY}, the lighthouse and the "
+            "keeper\u2019s light.",
         ),
         "item-b": (
             f"A short invented story about {CANARY} at a party <dance> & more.",
@@ -552,6 +586,14 @@ def test_cover_sheet_is_offline_and_prefilled(pack: Path) -> None:
     assert '"designed_placeholder"' in page
     assert page.count('class="cover"') == 4
     assert "../previews/" in page
+    # Each preview's size is fixed, so a jump does not land past the image.
+    assert page.count('width="1" height="1"') == 4
+    # Checked follows the questions it confirms.
+    first = page.index('id="cover-1"')
+    assert page.index("Series styling", first) < page.index('class="check"', first)
+    assert '<span id="keeping">Your answers save in this browser' in page
+    assert qp.NOT_KEEPING in page
+    assert 'id="load-file"' in page and 'type="file"' in page
 
 
 def test_description_sheet_is_offline_and_escapes_text(pack: Path) -> None:
@@ -588,7 +630,7 @@ def test_cover_import_writes_frozen_answers(pack: Path, tmp_path: Path) -> None:
     first = sorted(sheet["answers"])[0]
     sheet["answers"] = {first: sheet["answers"][first]}
     file = _write(tmp_path / "cover-answers.json", sheet)
-    assert qp.import_cover_answers(pack, file) == (1, 2)
+    assert qp.import_cover_answers(pack, file) == (2, 4)
     stored = json.loads((pack / "cover" / "answers.json").read_bytes())
     assert stored == {
         "answers": sheet["answers"],
@@ -657,20 +699,53 @@ def test_description_import_writes_frozen_answers(pack: Path, tmp_path: Path) ->
     [
         (["harbour"], [], "is not in that description"),
         (["art"], [], "is not in that description"),
-        (["lighthouse"], ["Lighthouse"], "changed since the sheet saved it"),
+        (["lighthouse"], ["Lighthouse"], "is marked twice in description 1"),
+        (["keeper\u2019s light"], ["Keeper's  light"], "is marked twice"),
         ([f"lighthouse{index}" for index in range(21)], [], "changed since"),
         (["l"], [], "changed since the sheet saved it"),
     ],
-    ids=["not_in_sources", "inside_a_word", "in_both_lists", "too_many", "too_short"],
+    ids=[
+        "not_in_sources",
+        "inside_a_word",
+        "in_both_lists",
+        "in_both_lists_after_folding",
+        "too_many",
+        "too_short",
+    ],
 )
 def test_description_import_refuses_unusable_terms(
     pack: Path, tmp_path: Path, keep: list[str], remove: list[str], message: str
 ) -> None:
     sheet = _description_sheet_answers(pack)
-    case = next(iter(sheet["answers"]))
+    case = _lighthouse_case(pack)
     sheet["answers"][case] = {"disposition": "either", "keep": keep, "remove": remove}
     with pytest.raises(qp.PackRefused, match=message):
         qp.import_description_answers(pack, _write(tmp_path / "d.json", sheet))
+
+
+def _lighthouse_case(pack: Path) -> str:
+    section = qp.read_description_section(pack)
+    assert section is not None
+    return next(
+        case
+        for case, descriptions in section.cases.items()
+        if "lighthouse" in descriptions[0]
+    )
+
+
+def test_description_import_drops_a_repeat_within_one_list(
+    pack: Path, tmp_path: Path
+) -> None:
+    sheet = _description_sheet_answers(pack)
+    case = _lighthouse_case(pack)
+    sheet["answers"][case]["keep"] = [
+        "keeper\u2019s light",
+        "Keeper's  light",
+        "KEEPER\u2019S LIGHT",
+    ]
+    qp.import_description_answers(pack, _write(tmp_path / "d.json", sheet))
+    stored = json.loads((pack / "description" / "answers.json").read_bytes())
+    assert stored["answers"][case]["keep"] == ["keeper\u2019s light"]
 
 
 def _answer_everything(pack: Path, tmp_path: Path) -> None:
@@ -744,6 +819,47 @@ def test_non_canonical_preview_is_refused_at_seal(pack: Path, tmp_path: Path) ->
         qp.seal(pack)
 
 
+def test_verify_refuses_a_part_added_after_the_seal(
+    october_covers: dict[str, Any], october_picks: dict[str, Any], tmp_path: Path
+) -> None:
+    target = tmp_path / "pack"
+    qp.build_taste(october_picks["cases"], october_picks["previews"], target, 1)
+    assert qp.seal(target)["counts"]["cover_cases"] == 0
+    _build_covers(october_covers, target)
+    with pytest.raises(qp.PackRefused, match="changed after it was sealed"):
+        qp.verify(target)
+
+
+def test_verify_refuses_a_seal_that_binds_nothing(pack: Path, tmp_path: Path) -> None:
+    _answer_everything(pack, tmp_path)
+    document = qp.seal(pack)
+    document["files"] = {}
+    document["pack_sha256"] = qp.pack_digest({})
+    (pack / "pack.json").write_text(canonical_json(document), encoding="utf-8")
+    with pytest.raises(qp.PackRefused, match="changed after it was sealed"):
+        qp.verify(pack)
+
+
+def test_out_must_be_empty_or_a_pack(
+    october_covers: dict[str, Any], tmp_path: Path
+) -> None:
+    other = tmp_path / "desktop"
+    other.mkdir(mode=0o755)
+    (other / "notes.txt").write_text("invented", encoding="utf-8")
+    with pytest.raises(qp.PackRefused, match="is not empty and is not a pack"):
+        _build_covers(october_covers, other)
+    assert stat.S_IMODE(other.stat().st_mode) == 0o755
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert _build_covers(october_covers, empty).kept == 2
+
+
+def test_rare_flags_honour_the_adjudication() -> None:
+    assert qp._rare(50, {"r": {"flags": ["m"], "excluded": []}})
+    assert not qp._rare(50, {"r": {"flags": ["m"], "excluded": ["m"]}})
+    assert not qp._rare(50, {"r": {"flags": ["g", "t"], "excluded": ["t"]}})
+
+
 def test_seal_refuses_a_folder_that_is_not_a_pack(tmp_path: Path) -> None:
     with pytest.raises(qp.PackRefused, match="is not a pack"):
         qp.seal(tmp_path)
@@ -799,14 +915,14 @@ def test_command_line_builds_labels_imports_and_seals(
     assert lines[:3] == [
         "Kept 1 cover cases with 2 covers to check.",
         "Left out: 1 missing a preview, 1 refused by the cover packet check.",
-        "1 more could be used; raise --cases to include them.",
+        "1 more could be used. Raise --cases to include them.",
     ]
     assert lines[3:5] == [
         "Kept 1 calibration picks and 2 held-out picks.",
         "Left out: 1 missing a preview, 1 with no other art to suggest.",
     ]
     assert lines[5] == f"Labelling sheet: {target / 'labelling' / 'covers.html'}"
-    assert lines[6] == "Saved answers for 1 of 1 cover cases."
+    assert lines[6] == "Saved answers for 2 of 2 covers."
     assert lines[7].startswith("Pack: 1 cover cases, 0 description cases, ")
 
 

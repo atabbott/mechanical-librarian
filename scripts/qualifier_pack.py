@@ -151,7 +151,7 @@ _EDITED_ANSWERS = (
     "answers again from the sheet."
 )
 _CHANGED = (
-    "The pack changed after it was sealed. Seal it again; runs made before will "
+    "The pack changed after it was sealed. Seal it again. Runs made before will "
     "not match it."
 )
 
@@ -208,13 +208,30 @@ def _write_json(path: Path, value: object) -> None:
     _write_new(path, canonical_json(value).encode("utf-8"))
 
 
+# What an existing --out folder may hold: a pack's own entries, and the file
+# Finder leaves in any folder it shows.
+_PACK_ENTRIES = frozenset(
+    {"cover", "description", "taste", "previews", "labelling", "pack.json", ".DS_Store"}
+)
+PARTS: dict[str, tuple[str, ...]] = {
+    "cover": ("cover/answers.json", "cover/cases.json", "cover/prefill.json"),
+    "description": ("description/answers.json", "description/cases.json"),
+    "taste": ("taste/answers.json", "taste/set.json"),
+}
+
+
 def _private_folder(path: Path) -> None:
-    """Create an owner-only folder, or accept the existing pack folder."""
+    """Create an owner-only folder, or accept an empty or existing pack folder."""
     if path.is_symlink():
         raise _not_a_pack(path)
     if path.exists():
-        if not path.is_dir():
-            raise _not_a_pack(path)
+        if not path.is_dir() or {entry.name for entry in path.iterdir()} - (
+            _PACK_ENTRIES
+        ):
+            raise PackRefused(
+                f"{path} is not empty and is not a pack. Pass a new folder or a "
+                "pack folder."
+            )
         path.chmod(0o700)
         return
     try:
@@ -533,8 +550,11 @@ def build_taste(
             continue
         judged = _judge_set(images)
         picked = next(image for image in images if image["picked"])
-        if judged is None or picked["art"] not in {image["art"] for image in judged}:
+        if judged is None:
             summary.dropped["no_other_art"] += 1
+            continue
+        if picked["art"] not in {image["art"] for image in judged}:
+            summary.dropped["pick_beyond_cap"] += 1
             continue
         name = f"held-{len(held_out) + 1:02d}"
         held_out.append(
@@ -676,7 +696,10 @@ def _case_labels(value: object) -> tuple[int, dict[str, dict[str, Any]]] | None:
 
 def _rare(order: int, images: Mapping[str, Mapping[str, Any]]) -> bool:
     for image in images.values():
-        flags = set(image["flags"])
+        dropped = {_FLAG_QUESTION.get(flag) for flag in image["excluded"]} - {None}
+        flags = {
+            flag for flag in image["flags"] if _FLAG_QUESTION.get(flag) not in dropped
+        }
         if flags & {"p", "m", "l", "g"} or (
             "f" in flags and order >= FORMAT_FLAG_FROM_ORDER
         ):
@@ -1040,6 +1063,10 @@ def _answered_cover_cases(section: CoverSection, answers: Mapping[str, Any]) -> 
     )
 
 
+def _cover_count(section: CoverSection) -> int:
+    return sum(len(references) for references in section.references.values())
+
+
 def import_cover_answers(pack: Path, path: Path) -> tuple[int, int]:
     """Validate the cover sheet's file and write `cover/answers.json`."""
     section = read_cover_section(pack)
@@ -1065,41 +1092,55 @@ def import_cover_answers(pack: Path, path: Path) -> tuple[int, int]:
             }
         ).encode("utf-8"),
     )
-    return _answered_cover_cases(section, document["answers"]), len(section.cases)
+    answered = sum(len(images) for images in document["answers"].values())
+    return answered, _cover_count(section)
 
 
-def description_answer_refusal(
-    answer: object, descriptions: Sequence[str]
-) -> str | None:
-    """Why a description answer cannot stand, or None (contract S1)."""
+def clean_description_answer(
+    answer: object, descriptions: Sequence[str], number: int
+) -> dict[str, Any]:
+    """The answer with any repeat within one list dropped (contract S1, S5).
+
+    Terms are compared as the scorer matches them, after `normalise_text`.
+    Raises `PackRefused` with what to do when the answer cannot stand.
+    """
     if (
         type(answer) is not dict
         or set(answer) != {"disposition", "keep", "remove"}
         or answer["disposition"] not in DISPOSITIONS
     ):
-        return _EDITED_ANSWERS
+        raise PackRefused(_EDITED_ANSWERS)
     seen: dict[str, str] = {}
+    cleaned: dict[str, Any] = {"disposition": answer["disposition"]}
     for name in ("remove", "keep"):
         terms = answer[name]
         if type(terms) is not list or len(terms) > MAX_TERMS:
-            return _EDITED_ANSWERS
+            raise PackRefused(_EDITED_ANSWERS)
+        kept: list[str] = []
         for term in terms:
             if (
                 type(term) is not str
                 or not MIN_TERM_CHARACTERS <= len(term) <= MAX_TERM_CHARACTERS
                 or term != term.strip()
             ):
-                return _EDITED_ANSWERS
+                raise PackRefused(_EDITED_ANSWERS)
             key = normalise_text(term)
+            if seen.get(key) == name:
+                continue
             if key in seen:
-                return _EDITED_ANSWERS
-            seen[key] = name
+                raise PackRefused(
+                    f"\u201c{term}\u201d is marked twice in description {number}. "
+                    "Remove one in the sheet and save again."
+                )
             if not any(term_present(term, text) for text in descriptions):
-                return (
-                    f"“{term}” is not in that description. Mark words "
+                raise PackRefused(
+                    f"\u201c{term}\u201d is not in that description. Mark words "
                     "from the description itself."
                 )
-    return None
+            seen[key] = name
+            kept.append(term)
+        cleaned[name] = kept
+    return cleaned
 
 
 def import_description_answers(pack: Path, path: Path) -> tuple[int, int]:
@@ -1117,17 +1158,19 @@ def import_description_answers(pack: Path, path: Path) -> tuple[int, int]:
         )
     if set(document) != {"answers", "pack_code", "schema_version"}:
         raise PackRefused(_EDITED_ANSWERS)
+    numbers = {case: number for number, case in enumerate(section.cases, 1)}
+    cleaned = {}
     for case, answer in document["answers"].items():
         if case not in section.cases:
             raise PackRefused(_EDITED_ANSWERS)
-        refusal = description_answer_refusal(answer, section.cases[case])
-        if refusal is not None:
-            raise PackRefused(refusal)
+        cleaned[case] = clean_description_answer(
+            answer, section.cases[case], numbers[case]
+        )
     _replace(
         pack / "description" / "answers.json",
-        canonical_json({"answers": document["answers"]}).encode("utf-8"),
+        canonical_json({"answers": cleaned}).encode("utf-8"),
     )
-    return len(document["answers"]), len(section.cases)
+    return len(cleaned), len(section.cases)
 
 
 # ------------------------------------------------------------ seal (S1)
@@ -1186,8 +1229,11 @@ def _expected_description_files(pack: Path, section: DescriptionSection) -> None
     if type(stored) is not dict or not set(stored) <= set(section.cases):
         raise _not_a_pack(pack)
     for case, answer in stored.items():
-        if description_answer_refusal(answer, section.cases[case]) is not None:
-            raise _not_a_pack(pack)
+        try:
+            if clean_description_answer(answer, section.cases[case], 1) != answer:
+                raise ValueError
+        except (PackRefused, ValueError) as error:
+            raise _not_a_pack(pack) from error
     missing = len(section.cases) - len(stored)
     if missing:
         raise PackRefused(
@@ -1306,17 +1352,17 @@ def _sealed_files(pack: Path) -> tuple[list[str], dict[str, int]]:
     if cover is not None:
         digests, images = _expected_cover_files(pack, cover)
         previews += digests
-        files += ["cover/answers.json", "cover/cases.json", "cover/prefill.json"]
+        files += PARTS["cover"]
         counts.update(cover_cases=len(cover.cases), cover_images=images)
     description = read_description_section(pack)
     if description is not None:
         _expected_description_files(pack, description)
-        files += ["description/answers.json", "description/cases.json"]
+        files += PARTS["description"]
         counts["description_cases"] = len(description.cases)
     if (pack / "taste").exists():
         digests, calibration, held_out = _expected_taste_files(pack)
         previews += digests
-        files += ["taste/answers.json", "taste/set.json"]
+        files += PARTS["taste"]
         counts.update(calibration=calibration, held_out=held_out)
     if not files:
         raise _not_a_pack(pack)
@@ -1372,8 +1418,15 @@ def verify(pack: Path) -> dict[str, Any]:
         or type(document.get("files")) is not dict
     ):
         raise _not_a_pack(pack)
+    files = document["files"]
+    unsealed_part = any(
+        (pack / part).exists() and not set(layout) <= set(files)
+        for part, layout in PARTS.items()
+    )
+    if not files or unsealed_part:
+        raise PackRefused(_CHANGED)
     try:
-        current = _file_digests(pack, list(document["files"]))
+        current = _file_digests(pack, list(files))
     except PackRefused as error:
         raise PackRefused(_CHANGED) from error
     if current != document["files"] or document.get("pack_sha256") != pack_digest(
@@ -1465,48 +1518,70 @@ header p{margin:0;color:var(--muted);flex-basis:100%}
 .status{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 button{font:inherit;padding:8px 14px;border-radius:6px;border:1px solid var(--accent);
 background:var(--accent);color:var(--accent-fg);cursor:pointer}
-button.quiet,#next{background:transparent;color:var(--accent)}
+button.quiet,#next,#load{background:transparent;color:var(--accent)}
 button:focus-visible,input:focus-visible+span{outline:3px solid var(--accent);
 outline-offset:2px}
-main{max-width:1100px;margin:0 auto;padding:16px;display:grid;gap:16px}
+main{max-width:1100px;margin:0 auto;padding:16px;display:grid;
+grid-template-columns:minmax(0,1fr);gap:16px}
 article{background:var(--card);border:1px solid var(--line);border-radius:8px;
 padding:16px}
-article.cover{display:grid;grid-template-columns:minmax(120px,320px) 1fr;gap:16px}
+article.cover{display:grid;grid-template-columns:minmax(120px,320px) minmax(0,1fr);
+gap:16px}
 figure{margin:0}
 figure img{display:block;width:320px;max-width:100%;height:auto;
 outline:1px solid var(--line)}
 figcaption{color:var(--muted);margin-top:4px}
-fieldset{border:0;margin:0 0 12px;padding:0}
+.questions{display:grid;gap:0 24px}
+@media (min-width:1024px){main{max-width:1280px}
+.questions{grid-template-columns:1fr 1fr}
+.questions fieldset{margin-bottom:6px}
+.questions label{min-height:26px;margin:0 12px 0 0}}
+fieldset{border:0;margin:0 0 12px;padding:0;min-width:0}
 fieldset.missing{outline:2px dashed var(--accent);outline-offset:4px}
 legend{font-weight:600;margin-bottom:4px}
 .flagged{font-weight:400;color:var(--muted);margin-left:8px}
 label{display:inline-flex;align-items:center;gap:6px;margin:2px 14px 2px 0;
 min-height:32px}
 label.checked{font-weight:600}
-.source p{white-space:pre-wrap;margin:0 0 12px}
+.done{border-top:1px solid var(--line);padding-top:8px}
+.source p{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px}
 .tools{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}
-.lists{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:0 0 12px}
+.lists{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;
+margin:0 0 12px}
 .lists ul{margin:0;padding-left:1.2rem}
-.lists li{margin:2px 0}
+.lists li{margin:2px 0;overflow-wrap:anywhere}
 .lists li button{padding:2px 8px;margin-left:8px}
 .note{color:var(--muted);min-height:1.45em;margin:0}
-@media (max-width:640px){article.cover,.lists{grid-template-columns:1fr}
+@media (max-width:640px){article.cover,.lists{grid-template-columns:minmax(0,1fr)}
 label{min-height:44px}}
 @media (max-width:640px),(max-height:600px){header{position:static}
 html{scroll-padding-top:0}}
 """
 
-_STORE_SCRIPT = """
+NOT_KEEPING = (
+    "This browser is not keeping your answers. Open this page in Chrome or Firefox."
+)
+
+_STORE_SCRIPT = r"""
+let keeping = true;
+function say(text) { document.getElementById("saved").textContent = text; }
+function notKeeping() {
+  keeping = false;
+  document.getElementById("keeping").textContent = NOT_KEEPING;
+  say(NOT_KEEPING);
+}
 const store = (() => {
   try { localStorage.setItem("probe", "1"); localStorage.removeItem("probe");
         return localStorage; } catch (error) { return null; }
 })();
+if (!store) notKeeping();
 function load(key) {
   try { return JSON.parse((store && store.getItem(key)) || "null"); }
   catch (error) { return null; }
 }
 function persist(key, value) {
-  if (store) { try { store.setItem(key, JSON.stringify(value)); } catch (e) {} }
+  if (!keeping) return;
+  try { store.setItem(key, JSON.stringify(value)); } catch (error) { notKeeping(); }
 }
 function download(name, value) {
   const blob = new Blob([JSON.stringify(value, null, 1)], {type: "application/json"});
@@ -1515,10 +1590,35 @@ function download(name, value) {
   link.download = name;
   document.body.appendChild(link); link.click(); link.remove();
 }
-function say(text) { document.getElementById("saved").textContent = text; }
+function loader(apply) {
+  const input = document.getElementById("load-file");
+  document.getElementById("load").addEventListener("click", () => input.click());
+  input.addEventListener("change", () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      input.value = "";
+      let value = null;
+      try { value = JSON.parse(reader.result); } catch (error) {}
+      if (!value || value.schema_version !== SCHEMA || !value.answers
+          || typeof value.answers !== "object") {
+        say("That file is not an answers file from this sheet."); return;
+      }
+      if (value.pack_code !== PACK) {
+        say("These answers belong to another pack. Load the file saved from "
+          + "this pack's sheet.");
+        return;
+      }
+      apply(value.answers);
+      say(keeping ? "Loaded the answers in " + file.name + "." : NOT_KEEPING);
+    };
+    reader.readAsText(file);
+  });
+}
 """
 
-_COVER_SCRIPT = """
+_COVER_SCRIPT = r"""
 const key = "qualifier-covers-" + PACK;
 const saved = load(key);
 const state = saved && saved.answers && saved.checked ? saved
@@ -1527,61 +1627,64 @@ COVERS.forEach(c => {
   if (!state.answers[c.key]) state.answers[c.key] = Object.assign({}, c.prefill);
 });
 const total = COVERS.length;
+const article = c => document.getElementById("cover-" + c.number);
 function complete(c) { return QUESTIONS.every(q => state.answers[c.key][q]); }
 function show() {
   const checked = COVERS.filter(c => state.checked[c.key]).length;
   document.getElementById("progress").textContent =
     checked + " of " + total + " covers checked";
 }
-function markMissing(article) {
-  const open = Array.from(article.querySelectorAll("fieldset")).filter(
+function markMissing(card) {
+  const open = Array.from(card.querySelectorAll("fieldset")).filter(
     set => !set.querySelector("input:checked"));
   open.forEach(set => set.classList.add("missing"));
   return open[0];
 }
-function refreshFlags(c) {
-  document.querySelectorAll('[data-flag^="' + c.key + '|"]').forEach(span => {
-    span.hidden = Boolean(state.answers[c.key][span.dataset.flag.split("|")[1]]);
+function paint(c) {
+  const card = article(c);
+  card.querySelectorAll("input[type=radio]").forEach(input => {
+    input.checked = state.answers[c.key][input.dataset.question] === input.value;
+  });
+  card.querySelector("input.check").checked = Boolean(state.checked[c.key]);
+  card.querySelectorAll(".flagged").forEach(span => {
+    span.hidden = Boolean(state.answers[c.key][span.dataset.question]);
   });
 }
-COVERS.forEach(refreshFlags);
-document.querySelectorAll("input[type=radio]").forEach(input => {
-  const answers = state.answers[input.dataset.cover];
-  if (answers[input.dataset.question] === input.value) input.checked = true;
-  input.addEventListener("change", () => {
-    state.answers[input.dataset.cover][input.dataset.question] = input.value;
-    persist(key, state);
-    say("");
-    input.closest("fieldset").classList.remove("missing");
-    refreshFlags(COVERS.find(c => c.key === input.dataset.cover));
+COVERS.forEach(c => {
+  const card = article(c);
+  card.querySelectorAll("input[type=radio]").forEach(input => {
+    input.addEventListener("change", () => {
+      state.answers[c.key][input.dataset.question] = input.value;
+      persist(key, state);
+      if (keeping) say("");
+      input.closest("fieldset").classList.remove("missing");
+      paint(c);
+    });
   });
-});
-document.querySelectorAll("input.check").forEach(box => {
-  const cover = COVERS.find(c => c.key === box.dataset.cover);
-  box.checked = Boolean(state.checked[cover.key]);
+  const box = card.querySelector("input.check");
   box.addEventListener("change", () => {
-    const article = box.closest("article");
-    if (box.checked && !complete(cover)) {
+    if (box.checked && !complete(c)) {
       box.checked = false;
-      markMissing(article);
-      article.querySelector(".note").textContent =
+      markMissing(card);
+      card.querySelector(".note").textContent =
         "Answer every question before checking this cover.";
       return;
     }
-    article.querySelector(".note").textContent = "";
-    state.checked[cover.key] = box.checked;
+    card.querySelector(".note").textContent = "";
+    state.checked[c.key] = box.checked;
     persist(key, state);
-    say("");
+    if (keeping) say("");
     show();
   });
+  paint(c);
 });
 document.getElementById("next").addEventListener("click", () => {
-  const index = COVERS.findIndex(c => !state.checked[c.key]);
-  if (index < 0) { say("Every cover is checked. Press Save answers."); return; }
-  const article = document.getElementById("cover-" + (index + 1));
-  const open = markMissing(article);
-  article.scrollIntoView();
-  (open ? open.querySelector("input") : article.querySelector("input.check")).focus();
+  const c = COVERS.find(c => !state.checked[c.key]);
+  if (!c) { say("Every cover is checked. Press Save answers."); return; }
+  const card = article(c);
+  const open = markMissing(card);
+  card.scrollIntoView();
+  (open ? open.querySelector("input") : card.querySelector("input.check")).focus();
 });
 document.getElementById("save").addEventListener("click", () => {
   const answers = {};
@@ -1590,16 +1693,36 @@ document.getElementById("save").addEventListener("click", () => {
     answers[c.case][c.reference] = Object.assign({}, state.answers[c.key]);
   });
   download("cover-answers.json", {schema_version: SCHEMA, pack_code: PACK, answers});
-  say("Saved cover-answers.json to your downloads.");
+  say("Saved to your downloads.");
+});
+loader(answers => {
+  COVERS.forEach(c => {
+    const given = answers[c.case] && answers[c.case][c.reference];
+    if (!given || typeof given !== "object") return;
+    const values = {};
+    QUESTIONS.forEach(q => { if (typeof given[q] === "string") values[q] = given[q]; });
+    state.answers[c.key] = values;
+    state.checked[c.key] = complete(c);
+    paint(c);
+  });
+  persist(key, state);
+  show();
 });
 show();
 """
 
-_DESCRIPTION_SCRIPT = """
+_DESCRIPTION_SCRIPT = r"""
 const key = "qualifier-descriptions-" + PACK;
 const state = load(key) || {};
 const total = CASES.length;
-const wordy = /[\\p{L}\\p{N}]/u;
+const wordy = /[\p{L}\p{N}]/u;
+const dashes = new RegExp(DASHES, "gu");
+// Mirrors normalise_text: the import refuses what this would let through.
+function fold(text) {
+  const value = Array.from(text.normalize("NFKC").toUpperCase().toLowerCase(),
+    ch => QUOTES[ch] || ch).join("");
+  return value.replace(dashes, "-").replace(/\s+/g, " ").trim();
+}
 function entry(name) {
   state[name] = state[name] || {disposition: null, remove: [], keep: []};
   return state[name];
@@ -1627,62 +1750,85 @@ function draw(article) {
       ul.appendChild(li);
     });
   });
+  article.querySelectorAll("input[type=radio]").forEach(input => {
+    input.checked = answer.disposition === input.value;
+  });
 }
+const holder = node => (node.nodeType === 3 ? node.parentElement : node)
+  .closest("p.text");
 function selected(article) {
   const selection = window.getSelection();
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+    return {note: "Select words in this description first."};
+  }
   const range = selection.getRangeAt(0);
-  const holder = node => (node.nodeType === 3 ? node.parentElement : node)
-    .closest("p.text");
   const paragraph = holder(range.startContainer);
-  if (!paragraph || paragraph !== holder(range.endContainer)
-      || !article.contains(paragraph)) return null;
+  const end = holder(range.endContainer);
+  if (!paragraph || !end || !article.contains(paragraph) || !article.contains(end)) {
+    return {note: "Select words in this description first."};
+  }
+  if (paragraph !== end) return {note: "Select words within one source."};
   const text = paragraph.textContent;
   const before = document.createRange();
   before.setStart(paragraph, 0);
   before.setEnd(range.startContainer, range.startOffset);
   let start = before.toString().length;
-  let end = start + range.toString().length;
+  let stop = start + range.toString().length;
   while (start > 0 && wordy.test(text[start - 1]) && wordy.test(text[start])) start--;
-  while (end < text.length && wordy.test(text[end]) && wordy.test(text[end - 1])) end++;
-  return text.slice(start, end).replace(/\\s+/g, " ").trim();
+  while (stop < text.length && wordy.test(text[stop]) && wordy.test(text[stop - 1])) {
+    stop++;
+  }
+  return {term: text.slice(start, stop).replace(/\s+/g, " ").trim()};
+}
+function add(article, list) {
+  const answer = entry(article.dataset.case);
+  const note = article.querySelector(".note");
+  const picked = selected(article);
+  if (!picked.term) { note.textContent = picked.note; return; }
+  const term = picked.term;
+  if (term.length < MIN_TERM || term.length > MAX_TERM) {
+    note.textContent = "Select between 2 and 200 characters."; return;
+  }
+  const other = list === "remove" ? "keep" : "remove";
+  const same = value => fold(value) === fold(term);
+  answer[other] = answer[other].filter(value => !same(value));
+  if (!answer[list].some(same)) {
+    if (answer[list].length >= MAX_TERMS) {
+      note.textContent = "Each list holds at most 20 entries."; return;
+    }
+    answer[list].push(term);
+  }
+  note.textContent = "";
+  window.getSelection().removeAllRanges();
+  persist(key, state); draw(article);
 }
 document.querySelectorAll("article").forEach(article => {
   const answer = entry(article.dataset.case);
-  const note = article.querySelector(".note");
   article.querySelectorAll("button[data-add]").forEach(button => {
     button.addEventListener("mousedown", event => event.preventDefault());
-    button.addEventListener("click", () => {
-      const term = selected(article);
-      const list = button.dataset.add;
-      const other = list === "remove" ? "keep" : "remove";
-      if (!term) { note.textContent = "Select words in this description first."; return; }
-      if (term.length < MIN_TERM || term.length > MAX_TERM) {
-        note.textContent = "Select between 2 and 200 characters."; return;
-      }
-      const same = value => value.toLowerCase() === term.toLowerCase();
-      answer[other] = answer[other].filter(value => !same(value));
-      if (!answer[list].some(same)) {
-        if (answer[list].length >= MAX_TERMS) {
-          note.textContent = "Each list holds at most 20 entries."; return;
-        }
-        answer[list].push(term);
-      }
-      note.textContent = "";
-      window.getSelection().removeAllRanges();
-      persist(key, state); draw(article);
-    });
+    button.addEventListener("click", () => add(article, button.dataset.add));
   });
   article.querySelectorAll("input[type=radio]").forEach(input => {
-    if (answer.disposition === input.value) input.checked = true;
     input.addEventListener("change", () => {
       answer.disposition = input.value;
-      note.textContent = "";
+      article.querySelector(".note").textContent = "";
       input.closest("fieldset").classList.remove("missing");
-      persist(key, state); say(""); show();
+      persist(key, state); if (keeping) say(""); show();
     });
   });
   draw(article);
+});
+document.addEventListener("keydown", event => {
+  const list = {g: "remove", s: "keep"}[event.key.toLowerCase()];
+  if (!list || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.target.closest && event.target.closest("input, textarea")) return;
+  const selection = window.getSelection();
+  const node = selection && selection.anchorNode;
+  const article = node && (node.nodeType === 3 ? node.parentElement : node)
+    .closest("article");
+  if (!article) return;
+  event.preventDefault();
+  add(article, list);
 });
 document.getElementById("next").addEventListener("click", () => {
   const index = CASES.findIndex(name => !entry(name).disposition);
@@ -1701,7 +1847,21 @@ document.getElementById("save").addEventListener("click", () => {
   });
   download("description-answers.json", {schema_version: SCHEMA, pack_code: PACK,
     answers});
-  say("Saved description-answers.json to your downloads.");
+  say("Saved to your downloads.");
+});
+loader(answers => {
+  const terms = value => Array.isArray(value)
+    ? value.filter(term => typeof term === "string") : [];
+  CASES.forEach(name => {
+    const given = answers[name];
+    if (!given || typeof given !== "object") return;
+    state[name] = {
+      disposition: DISPOSITIONS.includes(given.disposition) ? given.disposition : null,
+      remove: terms(given.remove), keep: terms(given.keep)};
+  });
+  persist(key, state);
+  document.querySelectorAll("article").forEach(draw);
+  show();
 });
 show();
 """
@@ -1725,14 +1885,26 @@ def _page(title: str, intro: str, progress_button: str, body: str, script: str) 
         '<span id="progress" aria-live="polite"></span>'
         f'<button type="button" id="next">{html.escape(progress_button)}</button>'
         '<button type="button" id="save">Save answers</button>'
+        '<button type="button" id="load">Load answers file</button>'
+        '<input type="file" id="load-file" accept=".json,application/json" hidden>'
         '<span id="saved" aria-live="polite"></span></div>'
         f"{intro}</header><main>{body}</main>"
-        f"<script>{script}</script></body></html>"
+        f"<script>const NOT_KEEPING={json.dumps(NOT_KEEPING)};{script}</script>"
+        "</body></html>"
     )
 
 
-def render_cover_sheet(pack_code: str, section: CoverSection) -> str:
-    """A self-contained page: no network, no model values, answers stay local."""
+_KEEPING = '<span id="keeping">Your answers save in this browser as you go.</span>'
+
+
+def render_cover_sheet(
+    pack_code: str, section: CoverSection, sizes: Mapping[str, tuple[int, int]]
+) -> str:
+    """A self-contained page: no network, no model values, answers stay local.
+
+    `sizes` holds each preview's pixel size, so a card keeps its height while
+    its image loads and a jump to a cover lands on the cover.
+    """
     covers: list[dict[str, Any]] = []
     articles: list[str] = []
     for case in section.cases:
@@ -1742,18 +1914,21 @@ def render_cover_sheet(pack_code: str, section: CoverSection) -> str:
         ):
             number = len(covers) + 1
             carried = section.prefill.get(name, {}).get(reference, {})
-            cover_key = f"{name}/{reference}"
             covers.append(
                 {
                     "case": name,
-                    "key": cover_key,
+                    "key": f"{name}/{reference}",
+                    "number": number,
                     "prefill": carried.get("values", {}),
                     "reference": reference,
                 }
             )
             articles.append(
                 _cover_article(
-                    number, cover_key, image["sha256"], carried.get("flagged", [])
+                    number,
+                    image["sha256"],
+                    sizes.get(image["sha256"]),
+                    carried.get("flagged", []),
                 )
             )
     script = (
@@ -1764,26 +1939,26 @@ def render_cover_sheet(pack_code: str, section: CoverSection) -> str:
     )
     intro = (
         "<p>Answer from the image alone. Answers from your earlier flags are filled "
-        "in. Your answers save in this browser as you go.</p>"
+        f"in. {_KEEPING}</p>"
     )
     return _page(
         "Check cover answers", intro, "Next unchecked", "".join(articles), script
     )
 
 
-def _cover_article(number: int, cover_key: str, digest: str, flagged: list[str]) -> str:
-    quoted = html.escape(cover_key, quote=True)
+def _cover_article(
+    number: int, digest: str, size: tuple[int, int] | None, flagged: list[str]
+) -> str:
     fieldsets = []
     for name in QUESTIONS:
         legend, option_labels = QUESTION_LABELS[name]
         choices = "".join(
             f'<label><input type="radio" name="{name}-{number}" value="{value}" '
-            f'data-cover="{quoted}" data-question="{name}">'
-            f"<span>{html.escape(text)}</span></label>"
+            f'data-question="{name}"><span>{html.escape(text)}</span></label>'
             for value, text in zip(REVISED_VALUES[name], option_labels, strict=True)
         )
         flag = (
-            f'<span class="flagged" data-flag="{quoted}|{name}">Flagged earlier</span>'
+            f'<span class="flagged" data-question="{name}">Flagged earlier</span>'
             if name in flagged
             else ""
         )
@@ -1791,15 +1966,16 @@ def _cover_article(number: int, cover_key: str, digest: str, flagged: list[str])
             f"<fieldset><legend>{html.escape(legend)}{flag}</legend>{choices}</fieldset>"
         )
     image = f"../previews/{digest}.png"
+    dimensions = "" if size is None else f' width="{size[0]}" height="{size[1]}"'
     return (
         f'<article class="cover" id="cover-{number}"><figure>'
         f'<a href="{image}" target="_blank">'
-        f'<img src="{image}" alt="Cover {number}" loading="lazy"></a>'
-        f"<figcaption>Cover {number}</figcaption>"
-        f'<label class="checked"><input type="checkbox" class="check" '
-        f'data-cover="{quoted}"><span>Checked</span></label>'
-        f'<p class="note" aria-live="polite"></p></figure>'
-        f"<div>{''.join(fieldsets)}</div></article>"
+        f'<img src="{image}" alt="Cover {number}"{dimensions} loading="lazy"></a>'
+        f"<figcaption>Cover {number}</figcaption></figure>"
+        f'<div><div class="questions">{"".join(fieldsets)}</div>'
+        '<div class="done"><label class="checked"><input type="checkbox" '
+        'class="check"><span>Checked</span></label>'
+        '<p class="note" aria-live="polite"></p></div></div></article>'
     )
 
 
@@ -1819,6 +1995,10 @@ def cleanup_line(preferences: DescriptionPreferences) -> str:
         chosen[0] if len(chosen) == 1 else ", ".join(chosen[:-1]) + " and " + chosen[-1]
     )
     return f"Cleanup: remove {words}"
+
+
+# The quote and dash folding `normalise_text` applies, for the sheet's copy.
+_QUOTE_MAP = {chr(code): mapped for code, mapped in _QUOTES.items()}
 
 
 def render_description_sheet(pack_code: str, section: DescriptionSection) -> str:
@@ -1855,13 +2035,16 @@ def render_description_sheet(pack_code: str, section: DescriptionSection) -> str
         f"const PACK={json.dumps(pack_code)};const SCHEMA="
         f"{json.dumps(DESCRIPTION_SHEET_SCHEMA)};"
         f"const CASES={_script_json(list(section.cases))};"
+        f"const DISPOSITIONS={_script_json(list(DISPOSITIONS))};"
+        f"const QUOTES={_script_json(_QUOTE_MAP)};"
+        f"const DASHES={json.dumps(_DASHES.pattern)};"
         f"const MIN_TERM={MIN_TERM_CHARACTERS};const MAX_TERM={MAX_TERM_CHARACTERS};"
         f"const MAX_TERMS={MAX_TERMS};{_STORE_SCRIPT}{_DESCRIPTION_SCRIPT}"
     )
     intro = (
-        "<p>Select words in a description and press Must go or Must stay. Your "
-        f"answers save in this browser as you go.</p><p>"
-        f"{html.escape(cleanup_line(section.preferences))}</p>"
+        "<p>Select words in a description and press Must go or Must stay. The G and "
+        f"S keys do the same. {_KEEPING}</p>"
+        f"<p>{html.escape(cleanup_line(section.preferences))}</p>"
     )
     return _page("Mark descriptions", intro, "Next unmarked", "".join(articles), script)
 
@@ -1880,10 +2063,16 @@ def label_covers(pack: Path) -> Path:
     section = read_cover_section(pack)
     if section is None:
         raise PackRefused("This pack has no cover cases. Run pack covers first.")
+    sizes = {}
+    for case in section.cases:
+        for image in case["images"]:
+            payload = _read_preview(pack / "previews", image["sha256"])
+            if payload is not None:
+                sizes[image["sha256"]] = validate_cover_preview(payload)
     return _write_sheet(
         pack,
         "covers.html",
-        render_cover_sheet(_pack_code(pack, "cover/cases.json"), section),
+        render_cover_sheet(_pack_code(pack, "cover/cases.json"), section, sizes),
     )
 
 
