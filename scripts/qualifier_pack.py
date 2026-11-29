@@ -1568,7 +1568,6 @@ function say(text) { document.getElementById("saved").textContent = text; }
 function notKeeping() {
   keeping = false;
   document.getElementById("keeping").textContent = NOT_KEEPING;
-  say(NOT_KEEPING);
 }
 const store = (() => {
   try { localStorage.setItem("probe", "1"); localStorage.removeItem("probe");
@@ -1603,7 +1602,8 @@ function loader(apply) {
       try { value = JSON.parse(reader.result); } catch (error) {}
       if (!value || value.schema_version !== SCHEMA || !value.answers
           || typeof value.answers !== "object") {
-        say("That file is not an answers file from this sheet."); return;
+        say("That file is not an answers file from this sheet. Choose one "
+          + "that Save answers downloaded here."); return;
       }
       if (value.pack_code !== PACK) {
         say("These answers belong to another pack. Load the file saved from "
@@ -1611,7 +1611,7 @@ function loader(apply) {
         return;
       }
       apply(value.answers);
-      say(keeping ? "Loaded the answers in " + file.name + "." : NOT_KEEPING);
+      say("Loaded the answers in " + file.name + ".");
     };
     reader.readAsText(file);
   });

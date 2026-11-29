@@ -594,6 +594,10 @@ def test_cover_sheet_is_offline_and_prefilled(pack: Path) -> None:
     assert '<span id="keeping">Your answers save in this browser' in page
     assert qp.NOT_KEEPING in page
     assert 'id="load-file"' in page and 'type="file"' in page
+    # The storage warning shows once, in its own line; a load still reports.
+    assert "say(NOT_KEEPING)" not in page and ": NOT_KEEPING" not in page
+    assert 'say("Loaded the answers in " + file.name + ".")' in page
+    assert "Choose one " in page and "that Save answers downloaded here." in page
 
 
 def test_description_sheet_is_offline_and_escapes_text(pack: Path) -> None:
