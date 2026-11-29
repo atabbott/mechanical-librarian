@@ -397,11 +397,14 @@ class ChargeTransport(httpx.BaseTransport):
         delegate: httpx.BaseTransport,
         *,
         paid: bool,
-        deadline_seconds: float = _CHAT_DEADLINE_SECONDS,
+        deadline_seconds: float | None = None,
     ) -> None:
         self._delegate = delegate
         self._paid = paid
-        self._deadline_seconds = deadline_seconds
+        # The adapter's 30-second default unless a caller needs longer.
+        self._deadline_seconds = (
+            _CHAT_DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
+        )
         self.posted = False
         self.charge: Decimal | None = None
 
