@@ -2690,7 +2690,8 @@ it('names the service a pasted key is for, with OpenRouter’s data use under it
   expect(screen.queryByRole('radio')).toBeNull()
   const hint = document.querySelector<HTMLElement>('#setup-reviewer-key-hint')
   const caveat = screen.getByText('Cover previews are sent to the selected provider.')
-  expect(key.getAttribute('aria-describedby')).toContain('setup-reviewer-key-hint')
+  // The caveat describes the key field only while it is shown (empty key here).
+  expect(key).toHaveAttribute('aria-describedby', 'setup-reviewer-key-hint')
   expect(hint).toHaveTextContent("Paste a key to see which service it's for.")
   expect(caveat).not.toBeVisible()
   for (const [value, words, routed] of [
@@ -2711,7 +2712,13 @@ it('names the service a pasted key is for, with OpenRouter’s data use under it
     expect(hint).toHaveTextContent(words)
     if (routed) expect(caveat).toBeVisible()
     else expect(caveat).not.toBeVisible()
+    expect(key).toHaveAttribute(
+      'aria-describedby',
+      routed ? 'setup-reviewer-key-hint setup-reviewer-key-caveat' : 'setup-reviewer-key-hint',
+    )
   }
+  fireEvent.input(key, { target: { value: '' } })
+  expect(key).toHaveAttribute('aria-describedby', 'setup-reviewer-key-hint')
   // Check key leads until a key is saved.
   expect(check).toHaveClass('primary')
   expect(screen.getByRole('button', { name: 'Continue' })).not.toHaveClass('primary')

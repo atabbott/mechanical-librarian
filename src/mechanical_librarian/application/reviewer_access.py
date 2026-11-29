@@ -474,6 +474,15 @@ class ReviewerAccessOperations:
         if not self.revision_is_current(revision):
             raise ReviewerAccessApplicationError("access_changed")
 
+    @staticmethod
+    def _require_expected(
+        document: ReviewerAccessDocument, expected_revision: int
+    ) -> None:
+        """Refuse a stale tab before its key is sent anywhere; the write
+        still refuses a revision that changes during the check."""
+        if document.revision != expected_revision:
+            raise ReviewerAccessApplicationError("access_changed")
+
     def read(self) -> ReviewerAccessView:
         return self._view()
 
@@ -662,6 +671,7 @@ class ReviewerAccessOperations:
         if not credential(api_key):
             raise ReviewerAccessApplicationError("reviewer_access_invalid")
         document, _key = self._snapshot()
+        self._require_expected(document, expected_revision)
         task, model = next(
             (
                 (name, selection.model)
@@ -901,6 +911,7 @@ class ReviewerAccessOperations:
         api_key = api_key or keys.get(engine, "")
         if not credential(api_key):
             raise ReviewerAccessApplicationError("reviewer_access_invalid")
+        self._require_expected(document, expected_revision)
         checked: ModelFamily = _SETUP_FAMILIES[engine]
         for lab in (_lab(getattr(document, name)) for name in reversed(_TASKS)):
             if lab is not None and lab.engine == engine:
@@ -958,14 +969,15 @@ class ReviewerAccessOperations:
         """Setup's one key: recognise its service from the prefix, check it,
         then point all four tasks at that service's presets in one write.
 
-        A key no prefix names is refused before any network call; nothing
-        is written on any refusal."""
+        A key no prefix names is refused before any network call, and so is
+        a stale revision; nothing is written on any refusal."""
         engine = recognised_engine(api_key)
         if engine is None:
             raise ReviewerAccessApplicationError("key_unrecognised")
         if not credential(api_key):
             raise ReviewerAccessApplicationError("reviewer_access_invalid")
         document, _keys = self._keys()
+        self._require_expected(document, expected_revision)
         if engine == "openrouter":
             update = self._probe_setup_openrouter(api_key)
         else:

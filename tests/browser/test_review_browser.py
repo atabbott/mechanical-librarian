@@ -5305,7 +5305,9 @@ def test_configured_cover_reviewer_keeps_failed_advice_retryable() -> None:
                     == 0
                 )
                 page.goto(f"{origin}/settings?group=reviewer")
-                cover_model = page.get_by_role("combobox", name="Cover reviewer model")
+                cover_model = page.get_by_role(
+                    "combobox", name="Model for Cover reviewer"
+                )
                 expect(cover_model).to_have_value("openrouter")
                 expect(cover_model).not_to_have_attribute("aria-disabled", "true")
                 with page.expect_response(
@@ -11312,7 +11314,9 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                         "Changes here apply at once and are not part of Save settings."
                     )
                 ).to_be_visible()
-                cover_task = page.get_by_role("combobox", name="Cover reviewer model")
+                cover_task = page.get_by_role(
+                    "combobox", name="Model for Cover reviewer"
+                )
                 task_metrics = cover_task.evaluate(
                     "element => element.getBoundingClientRect().toJSON()"
                 )
@@ -12365,7 +12369,7 @@ def test_description_unavailable_inputs_and_explicit_metadata_recovery(state):
                     )
                 )
                 adviser_model = page.get_by_role(
-                    "combobox", name="Description adviser model", exact=True
+                    "combobox", name="Model for Description adviser", exact=True
                 )
                 expect(adviser_model).to_have_value("openrouter")
                 if state == "no_alternatives":

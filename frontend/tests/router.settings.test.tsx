@@ -138,12 +138,10 @@ const findReviewerRow = async (name: string) => {
   await screen.findByRole('heading', { level: 4, name })
   return reviewerRow(name)
 }
-// A task's model select. The taste profile's OpenRouter picker shares its name.
+// A task's model select, named for its row.
 const taskSelect = (task: string) => {
-  const select = screen
-    .getAllByRole('combobox', { name: `${task} model` })
-    .find((node): node is HTMLSelectElement => node instanceof HTMLSelectElement)
-  if (!select) throw new Error(`the ${task} select is required`)
+  const select = screen.getByRole('combobox', { name: `Model for ${task}` })
+  if (!(select instanceof HTMLSelectElement)) throw new Error(`the ${task} select is required`)
   return select
 }
 const openRouterKeyed: ReviewerAccessView = { ...reviewerView, openrouter_key_configured: true }
@@ -1253,6 +1251,8 @@ describe('owner settings route', () => {
     expect(await row.findByText('Key saved')).toBeVisible()
     expect(row.queryByLabelText('Anthropic API key')).toBeNull()
     expect(row.getByRole('button', { name: 'Replace key' })).toBeVisible()
+    // A saved key takes focus to its row's Replace key.
+    await waitFor(() => expect(row.getByRole('button', { name: 'Replace key' })).toHaveFocus())
     expect(row.getByRole('button', { name: 'Remove' })).toBeVisible()
     const select = taskSelect('Cover reviewer')
     await waitFor(() => expect(select).not.toHaveAttribute('aria-disabled'))
@@ -1339,6 +1339,8 @@ describe('owner settings route', () => {
     const row = within(await findReviewerRow('Anthropic'))
     await user.click(row.getByRole('button', { name: 'Replace key' }))
     expect(row.getByLabelText('Anthropic API key')).toHaveValue('')
+    // Replace key takes focus to the new key's field.
+    await waitFor(() => expect(row.getByLabelText('Anthropic API key')).toHaveFocus())
     await user.click(row.getByRole('button', { name: 'Keep current key' }))
     await waitFor(() => expect(row.getByRole('button', { name: 'Replace key' })).toHaveFocus())
     expect(http.configureLab).not.toHaveBeenCalled()
@@ -1352,6 +1354,8 @@ describe('owner settings route', () => {
         api_key: 'sk-ant-replacement',
       }),
     )
+    // The replaced key takes focus back to Replace key.
+    await waitFor(() => expect(row.getByRole('button', { name: 'Replace key' })).toHaveFocus())
   })
 
   it('removes a key only after a confirm that names the tasks it turns off', async () => {
@@ -1391,6 +1395,72 @@ describe('owner settings route', () => {
     await user.click(row.getByRole('button', { name: 'Confirm remove Anthropic key' }))
     await waitFor(() => expect(http.clearLab).toHaveBeenCalledWith('anthropic', 3))
     expect(await row.findByText('No key')).toBeVisible()
+    // A removed key takes focus to the row's key field.
+    await waitFor(() => expect(row.getByLabelText('Anthropic API key')).toHaveFocus())
+  })
+
+  it('names the service in the description of each repeated key button', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => openRouterKeyed)
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: false, openai: true, openrouter: true } }),
+    )
+    renderRoute('/settings?group=reviewer', http)
+
+    const anthropic = within(await findReviewerRow('Anthropic'))
+    expect(anthropic.getByRole('button', { name: 'Check and save' })).toHaveAccessibleDescription(
+      'Anthropic',
+    )
+    for (const service of ['OpenAI', 'OpenRouter']) {
+      const row = within(reviewerRow(service))
+      expect(row.getByRole('button', { name: 'Replace key' })).toHaveAccessibleDescription(service)
+      expect(row.getByRole('button', { name: 'Remove' })).toHaveAccessibleDescription(service)
+    }
+    await user.click(within(reviewerRow('OpenAI')).getByRole('button', { name: 'Replace key' }))
+    expect(
+      within(reviewerRow('OpenAI')).getByRole('button', { name: 'Check and save' }),
+    ).toHaveAccessibleDescription('OpenAI')
+  })
+
+  it('gives every field in the panel its own name with every task on OpenRouter model', async () => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => openRouterKeyed)
+    renderRoute('/settings?group=reviewer', http)
+
+    await findReviewerRow('Suggestions')
+    for (const task of ['Cover reviewer', 'Description adviser', 'Taste profile', 'Suggestions']) {
+      const select = taskSelect(task)
+      await waitFor(() => expect(select).not.toHaveAttribute('aria-disabled'))
+      fireEvent.change(select, { target: { value: 'openrouter' } })
+      expect(select).toHaveValue('openrouter')
+    }
+    const panel = screen
+      .getByRole('heading', { level: 3, name: 'Services' })
+      .closest<HTMLElement>('.settings-reviewer')
+    if (!panel) throw new Error('the Reviewer panel is required')
+    const named: string[] = []
+    for (const role of ['textbox', 'combobox', 'listbox', 'checkbox', 'radio', 'spinbutton']) {
+      within(panel).queryAllByRole(role, {
+        name: (name) => {
+          named.push(name)
+          return true
+        },
+      })
+    }
+    expect(named).toEqual(
+      expect.arrayContaining([
+        'Model for Cover reviewer',
+        'Model for Description adviser',
+        'Model for Taste profile',
+        'Model for Suggestions',
+        'Cover model',
+        'Taste profile model',
+      ]),
+    )
+    expect(named.filter((name, index) => named.indexOf(name) !== index)).toEqual([])
   })
 
   it('writes a model choice at once with the saved key and shows its pinned model and prices', async () => {
@@ -3261,14 +3331,9 @@ describe('taste profile model (#1372)', () => {
       fireEvent.change(taskSelect('Taste profile'), { target: { value: 'openrouter' } })
     return row
   }
-  // The OpenRouter picker, which shares the task select's name.
-  const picker = (row: HTMLElement) => {
-    const found = within(row)
-      .getAllByRole('combobox', { name: 'Taste profile model' })
-      .find((node) => !(node instanceof HTMLSelectElement))
-    if (!found) throw new Error('the taste profile model picker is required')
-    return found
-  }
+  // The taste profile's OpenRouter picker.
+  const picker = (row: HTMLElement) =>
+    within(row).getByRole('combobox', { name: 'Taste profile model' })
 
   it('discloses what the model receives, the limit and no selection', async () => {
     const http = createHttp()

@@ -5414,11 +5414,11 @@ def test_settings_reviewer_services_and_tasks_fit_a_phone() -> None:
             lambda route: route.fulfill(json=labs),
         )
         page.goto("https://react-platform.invalid/settings?group=reviewer")
-        description = page.get_by_role("combobox", name="Description adviser model")
+        description = page.get_by_role("combobox", name="Model for Description adviser")
         expect(description).not_to_have_attribute("aria-disabled", "true")
-        expect(page.get_by_role("combobox", name="Cover reviewer model")).to_have_value(
-            "gpt_luna"
-        )
+        expect(
+            page.get_by_role("combobox", name="Model for Cover reviewer")
+        ).to_have_value("gpt_luna")
         description.select_option("openrouter")
         expect(
             page.get_by_role(

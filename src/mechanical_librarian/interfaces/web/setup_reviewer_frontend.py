@@ -90,12 +90,13 @@ const renderReviewer=async()=>{
   caveat.className='muted hint';
   caveat.id='setup-reviewer-key-caveat';
   caveat.textContent=access.data_use_caveat;
-  key.dataset.hint=`${hint.id} ${caveat.id}`;
-  key.setAttribute('aria-describedby',key.dataset.hint);
+  // The key field is described by the caveat only while it is shown.
   const showHint=()=>{
     const value=key.value.trim();
     hint.textContent=keyHint(value);
-    caveat.hidden=keyService(value)!=='openrouter'
+    caveat.hidden=keyService(value)!=='openrouter';
+    key.dataset.hint=caveat.hidden?hint.id:`${hint.id} ${caveat.id}`;
+    describe(key,key.getAttribute('aria-invalid')==='true')
   };
   key.addEventListener('input',showHint);
   showHint();

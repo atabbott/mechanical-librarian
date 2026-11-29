@@ -318,10 +318,13 @@ def test_a_lab_choice_replaces_an_openrouter_one_and_its_prices() -> None:
     assert view.keys_configured.openrouter is True
 
 
-def test_lab_rejection_precedence_is_body_credential_key_check_then_revision() -> None:
-    """As OpenRouter's write: an invalid body or credential builds no
-    adapter, a failed key check writes nothing, and a stale revision is the
-    store's refusal after a passing check (ADR-0109 s5)."""
+def test_lab_rejection_precedence_is_body_credential_revision_check_then_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An invalid body or credential builds no adapter; a stale revision is
+    refused before the key is checked, so a stale tab sends no key, even a
+    bad one; a failed key check writes nothing; and a revision that changes
+    during the check is the store's refusal at write (ADR-0109 s5, #2056)."""
     operations, calls, _keys = _lab_operations()
     for engine, family, task in (
         ("anthropic", "gpt_luna", "cover_observation"),
@@ -342,9 +345,15 @@ def test_lab_rejection_precedence_is_body_credential_key_check_then_revision() -
             operations.configure_lab("openai", 7, key, "gpt_luna", "cover_observation")
         assert refused.value.code == "reviewer_access_invalid"
     assert calls == []
-    failing, failing_calls, _ = _lab_operations("invalid_key")
+    failing, failing_calls, failing_keys = _lab_operations("invalid_key")
+    # Stale and a bad key: the stale refusal, with no adapter built.
     with pytest.raises(ReviewerAccessApplicationError) as refused:
         failing.configure_lab("openai", 7, "lab-key", "gpt_luna", "cover_observation")
+    assert refused.value.code == "access_changed"
+    assert failing_calls == []
+    assert failing_keys == []
+    with pytest.raises(ReviewerAccessApplicationError) as refused:
+        failing.configure_lab("openai", 1, "lab-key", "gpt_luna", "cover_observation")
     assert refused.value.code == "invalid_key"
     assert [call[0] for call in failing_calls] == ["check", "close"]
     assert failing._repository.snapshot() == (
@@ -362,12 +371,32 @@ def test_lab_rejection_precedence_is_body_credential_key_check_then_revision() -
                 "anthropic", 1, "lab-key", "claude_opus", "cover_observation"
             )
         assert refused.value.code == public
+    # A stale tab's key-only write is refused before any check too.
+    with pytest.raises(ReviewerAccessApplicationError) as refused:
+        operations.configure_lab("openai", 7, "lab-key")
+    assert refused.value.code == "access_changed"
+    assert calls == []
+    _race_during_check(monkeypatch, operations)
     with pytest.raises(ReviewerAccessStoreError, match="stale"):
         operations.configure_lab(
-            "openai", 7, "lab-key", "gpt_luna", "cover_observation"
+            "openai", 1, "lab-key", "gpt_luna", "cover_observation"
         )
     assert [call[0] for call in calls] == ["check", "close"]
     assert operations._repository.snapshot()[1] == {}
+
+
+def _race_during_check(
+    monkeypatch: pytest.MonkeyPatch, operations: ReviewerAccessOperations
+) -> None:
+    """Another tab clears a lab while the key check runs, so the revision
+    changes between the snapshot and the write."""
+    check = operations._check_lab
+
+    def check_then_change(*args: Any) -> None:
+        check(*args)
+        operations.clear_lab("anthropic", operations.read_labs().revision)
+
+    monkeypatch.setattr(operations, "_check_lab", check_then_change)
 
 
 def test_clearing_a_lab_forgets_its_key_and_turns_off_only_its_tasks() -> None:
@@ -1490,10 +1519,21 @@ def test_setup_with_an_openrouter_key_probes_three_presets_then_writes_once() ->
     assert access.judge_metadata is not None
 
 
-def test_setup_refusals_write_nothing_and_a_stale_revision_is_last() -> None:
-    failing, calls, _keys = _lab_operations("invalid_key")
+def test_setup_refusals_write_nothing_and_a_stale_tab_sends_no_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refusal order: body, key_unrecognised, credential, a stale revision
+    before any key check or probe, the check or probe, then a revision that
+    changed during the check at write (#2056). Nothing is written."""
+    failing, calls, keys = _lab_operations("invalid_key")
+    # Stale and a bad key: the stale refusal, with no adapter built.
     with pytest.raises(ReviewerAccessApplicationError) as refused:
         failing.configure_setup(expected_revision=9, api_key="sk-ant-synthetic")
+    assert refused.value.code == "access_changed"
+    assert calls == []
+    assert keys == []
+    with pytest.raises(ReviewerAccessApplicationError) as refused:
+        failing.configure_setup(expected_revision=1, api_key="sk-ant-synthetic")
     assert refused.value.code == "invalid_key"
     assert [call[0] for call in calls] == ["check", "close"]
     assert failing._repository.snapshot()[0].revision == 1
@@ -1501,9 +1541,16 @@ def test_setup_refusals_write_nothing_and_a_stale_revision_is_last() -> None:
         with pytest.raises(ReviewerAccessApplicationError) as refused:
             failing.configure_setup(expected_revision=1, api_key=key)
         assert refused.value.code == "reviewer_access_invalid"
-    operations, _calls, _keys = _lab_operations()
+    stale_router, stale_router_calls = _operations(openrouter_fail=True)
+    with pytest.raises(ReviewerAccessApplicationError) as refused:
+        stale_router.configure_setup(expected_revision=9, api_key="sk-or-synthetic")
+    assert refused.value.code == "access_changed"
+    assert stale_router_calls == []
+    operations, lab_calls, _keys = _lab_operations()
+    _race_during_check(monkeypatch, operations)
     with pytest.raises(ReviewerAccessStoreError, match="stale"):
-        operations.configure_setup(expected_revision=9, api_key="sk-ant-synthetic")
+        operations.configure_setup(expected_revision=1, api_key="sk-ant-synthetic")
+    assert [call[0] for call in lab_calls] == ["check", "close"]
     assert operations._repository.snapshot()[1] == {}
     router, router_calls = _operations(openrouter_fail=False)
 
@@ -1583,6 +1630,23 @@ def test_an_openrouter_cover_choice_reuses_the_saved_key() -> None:
     assert key == "new-key"
     assert document.cover_observation == view.mapping
     assert document.cover_metadata is not None
+
+
+def test_a_stale_openrouter_key_replace_probes_nothing() -> None:
+    """A stale tab's key-only OpenRouter write is refused before the probe,
+    so no key is sent, even a bad one; nothing is written (#2056)."""
+    for fail in (False, True):
+        operations, calls = _operations(openrouter_fail=fail)
+        with pytest.raises(ReviewerAccessApplicationError) as refused:
+            operations.configure_openrouter(
+                expected_revision=9, api_key="router-key", model=None
+            )
+        assert refused.value.code == "access_changed"
+        assert calls == []
+        assert _openrouter_snapshot(operations._repository) == (
+            ReviewerAccessDocument(schema_version=REVIEWER_ACCESS_SCHEMA, revision=1),
+            None,
+        )
 
 
 def test_the_labs_view_recommends_only_measured_families() -> None:

@@ -22,7 +22,7 @@ import {
 } from '../reviewerAccess'
 import type { ReviewerAccessController, ReviewerService, TaskChoice } from '../reviewerAccess'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 const services: readonly ReviewerService[] = ['anthropic', 'openai', 'openrouter']
 const labs: readonly LabEngine[] = ['anthropic', 'openai']
@@ -97,6 +97,21 @@ function ServiceRow({
   const [confirmRemove, setConfirmRemove] = useState(false)
   const replaceTrigger = useRef<HTMLButtonElement>(null)
   const removeTrigger = useRef<HTMLButtonElement>(null)
+  const keyField = useRef<HTMLInputElement>(null)
+  // Where focus goes once the row has rendered its next state: the key field
+  // after Replace key or a removal, Replace key after a save or a kept key.
+  const focusNext = useRef<'key' | 'replace' | null>(null)
+  useEffect(() => {
+    const target =
+      focusNext.current === 'key'
+        ? keyField.current
+        : focusNext.current === 'replace'
+          ? replaceTrigger.current
+          : null
+    if (!target) return
+    focusNext.current = null
+    target.focus()
+  })
   const locked = mutation.isPending || !inSync
   const ours =
     mutation.variables !== undefined &&
@@ -105,12 +120,14 @@ function ServiceRow({
   const checking = ours && mutation.isPending && mutation.variables.kind === 'key'
   const removed = tasksOn(view, labView, service).map((task) => reviewerTaskNames[task])
   const id = `reviewer-${service}-key`
+  const nameId = `reviewer-${service}-name`
   const save = () => {
     if (locked || key === '') return
     mutation.mutate(
       { kind: 'key', service, key },
       {
         onSuccess: () => {
+          focusNext.current = 'replace'
           setKey('')
           setReplacing(false)
         },
@@ -120,7 +137,7 @@ function ServiceRow({
   return (
     <div className="settings-field-row settings-reviewer-service">
       <div>
-        <h4>{name}</h4>
+        <h4 id={nameId}>{name}</h4>
         <p>{saved ? 'Key saved' : 'No key'}</p>
         {service === 'openrouter' ? null : <p>{familyLists[service]}</p>}
       </div>
@@ -129,6 +146,7 @@ function ServiceRow({
           <>
             <label htmlFor={id}>{name} API key</label>
             <input
+              ref={keyField}
               id={id}
               type="password"
               autoComplete="new-password"
@@ -140,6 +158,7 @@ function ServiceRow({
               type="button"
               disabled={key === ''}
               aria-disabled={locked || undefined}
+              aria-describedby={nameId}
               onClick={save}
             >
               {checking ? 'Checking key…' : 'Check and save'}
@@ -148,9 +167,9 @@ function ServiceRow({
               <button
                 type="button"
                 onClick={() => {
+                  focusNext.current = 'replace'
                   setReplacing(false)
                   setKey('')
-                  window.setTimeout(() => replaceTrigger.current?.focus(), 0)
                 }}
               >
                 Keep current key
@@ -172,7 +191,12 @@ function ServiceRow({
                 if (!locked)
                   mutation.mutate(
                     { kind: 'remove', service },
-                    { onSuccess: () => setConfirmRemove(false) },
+                    {
+                      onSuccess: () => {
+                        focusNext.current = 'key'
+                        setConfirmRemove(false)
+                      },
+                    },
                   )
               }}
             >
@@ -194,8 +218,11 @@ function ServiceRow({
               ref={replaceTrigger}
               type="button"
               aria-disabled={locked || undefined}
+              aria-describedby={nameId}
               onClick={() => {
-                if (!locked) setReplacing(true)
+                if (locked) return
+                focusNext.current = 'key'
+                setReplacing(true)
               }}
             >
               Replace key
@@ -204,6 +231,7 @@ function ServiceRow({
               ref={removeTrigger}
               type="button"
               aria-disabled={locked || undefined}
+              aria-describedby={nameId}
               onClick={() => {
                 if (!locked) setConfirmRemove(true)
               }}
@@ -367,7 +395,7 @@ function TaskRow({
         <label htmlFor={id}>Model</label>
         <select
           id={id}
-          aria-label={`${name} model`}
+          aria-label={`Model for ${name}`}
           value={choice}
           aria-disabled={locked || undefined}
           onChange={(event) => {
