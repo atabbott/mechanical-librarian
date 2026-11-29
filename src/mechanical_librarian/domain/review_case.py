@@ -496,7 +496,7 @@ class ReviewCase:
         relationships = cast(
             "dict[str, object]", proposal_set.to_data()["relationships"]
         )
-        data = cls._data(
+        return cls._identified(
             proposal_set.proposal_set_id,
             report.report_id,
             report.target.to_data(),
@@ -506,21 +506,31 @@ class ReviewCase:
             relationships,
             proposal_set.to_json(),
         )
-        identity = (
-            "review_case_"
-            + hashlib.sha256(_canonical(data).encode("utf-8")).hexdigest()
-        )
-        return cls(
-            identity,
-            proposal_set.proposal_set_id,
-            report.report_id,
-            report.target.to_data(),
-            report.target.fingerprint,
-            report.file.identity,
+
+    @classmethod
+    def _identified(
+        cls,
+        proposal_set_id: str,
+        report_id: str,
+        target: dict[str, object],
+        target_fingerprint: str,
+        file_identity: str,
+        results: tuple[dict[str, object], ...],
+        relationships: dict[str, object],
+        proposal_document: str,
+    ) -> Self:
+        """Build the case under the identity its own document derives."""
+        fields = (
+            proposal_set_id,
+            report_id,
+            target,
+            target_fingerprint,
+            file_identity,
             results,
             relationships,
-            proposal_set.to_json(),
+            proposal_document,
         )
+        return cls(_case_identity(cls._data(*fields)), *fields)
 
     @staticmethod
     def _data(
@@ -547,10 +557,7 @@ class ReviewCase:
         }
 
     def _expected_id(self) -> str:
-        return (
-            "review_case_"
-            + hashlib.sha256(_canonical(self.to_data()).encode("utf-8")).hexdigest()
-        )
+        return _case_identity(self.to_data())
 
     @property
     def target(self) -> dict[str, object]:
@@ -677,7 +684,7 @@ class ReviewCase:
         # per argument line, so the suppression is per argument rather than per
         # call. `target` and `target_fingerprint` need none: the equality check
         # above narrows them.
-        data = cls._data(
+        return cls._identified(
             raw["proposal_set_id"],  # type: ignore[arg-type]
             raw["report_id"],  # type: ignore[arg-type]
             raw["target"],
@@ -687,21 +694,10 @@ class ReviewCase:
             raw["relationships"],  # type: ignore[arg-type]
             raw["proposal_document"],  # type: ignore[arg-type]
         )
-        identity = (
-            "review_case_"
-            + hashlib.sha256(_canonical(data).encode("utf-8")).hexdigest()
-        )
-        return cls(
-            identity,
-            raw["proposal_set_id"],  # type: ignore[arg-type]
-            raw["report_id"],  # type: ignore[arg-type]
-            raw["target"],
-            raw["target_fingerprint"],
-            raw["file_identity"],  # type: ignore[arg-type]
-            results,  # type: ignore[arg-type]
-            raw["relationships"],  # type: ignore[arg-type]
-            raw["proposal_document"],  # type: ignore[arg-type]
-        )
+
+
+def _case_identity(data: dict[str, object]) -> str:
+    return "review_case_" + hashlib.sha256(_canonical(data).encode("utf-8")).hexdigest()
 
 
 def level_offer_document(
