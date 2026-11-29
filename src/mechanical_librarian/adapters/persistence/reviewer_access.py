@@ -16,12 +16,25 @@ from mechanical_librarian.application.reviewer_access import (
 )
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
-    OpenRouterTaskSelection,
     ReviewerAccessDocument,
+    ReviewerEngine,
 )
 from mechanical_librarian.domain.validation import credential
 
-_OPENROUTER_SECRET = "openrouter.api_key"
+# Each engine's one write-only key (ADR-0109 s5).
+_SECRET_FIELDS: dict[ReviewerEngine, str] = {
+    "anthropic": "anthropic.api_key",
+    "openai": "openai.api_key",
+    "openrouter": "openrouter.api_key",
+}
+_ENGINES_BY_FIELD = {field: engine for engine, field in _SECRET_FIELDS.items()}
+_TASKS = (
+    "cover_observation",
+    "description_rewrite",
+    "cover_taste_build",
+    "cover_taste_judge",
+)
+ReviewerKeys = dict[ReviewerEngine, str]
 
 
 class ReviewerAccessStoreError(ReviewerAccessRepositoryError):
@@ -29,22 +42,24 @@ class ReviewerAccessStoreError(ReviewerAccessRepositoryError):
 
 
 class ReviewerAccessStore(ConnectionScoped):
-    """One current document plus one write-only OpenRouter secret."""
+    """One current document plus one write-only key per engine."""
 
     def __init__(
         self, connection: sqlite3.Connection, lock: RLock | None = None
     ) -> None:
         super().__init__(connection, serialization_lock=lock)
 
-    def read(self) -> tuple[ReviewerAccessDocument, bool]:
-        def read() -> tuple[ReviewerAccessDocument, bool]:
-            document, key = self._snapshot()
-            return document, key is not None
+    def read(self) -> tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]:
+        """The document and which engines have a key, never a key itself."""
+
+        def read() -> tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]:
+            document, keys = self._snapshot()
+            return document, frozenset(keys)
 
         return self._serialized(read)
 
-    def snapshot(self) -> tuple[ReviewerAccessDocument, str | None]:
-        """Capture selection and its required secret in one SQLite read boundary."""
+    def snapshot(self) -> tuple[ReviewerAccessDocument, ReviewerKeys]:
+        """Capture the document and every key in one SQLite read boundary."""
 
         return self._serialized(self._snapshot)
 
@@ -68,53 +83,44 @@ class ReviewerAccessStore(ConnectionScoped):
 
         return self._serialized(check)
 
-    def openrouter_key(self) -> str:
-        """Snapshot the write-only key without holding the store lock afterwards."""
-
-        def snapshot() -> str:
-            try:
-                return self._openrouter_key()
-            except sqlite3.Error as error:
-                raise ReviewerAccessStoreError(
-                    "reviewer access is unavailable"
-                ) from error
-
-        return self._serialized(snapshot)
-
-    def _openrouter_key(self) -> str:
-        rows = self._secret_rows()
-        if (
-            len(rows) != 1
-            or rows[0][0] != _OPENROUTER_SECRET
-            or type(rows[0][1]) is not str
-            or not credential(rows[0][1])
-        ):
-            raise ReviewerAccessStoreError("reviewer access is unavailable")
-        return rows[0][1]
-
     def replace(
         self,
         document: ReviewerAccessDocument,
         expected_revision: int,
-        openrouter_key: str | None = None,
-        clear_openrouter_key: bool = False,
-    ) -> tuple[ReviewerAccessDocument, bool]:
+        secret: tuple[ReviewerEngine, str] | None = None,
+        clear: ReviewerEngine | None = None,
+    ) -> tuple[ReviewerAccessDocument, frozenset[ReviewerEngine]]:
+        """Write the next document, at most one engine's key saved or
+        cleared with it; a cleared engine runs no task afterwards."""
         if (
             type(expected_revision) is not int
             or document.revision != expected_revision + 1
-            or type(clear_openrouter_key) is not bool
             or (
-                openrouter_key is not None
-                and (type(openrouter_key) is not str or not credential(openrouter_key))
+                secret is not None
+                and (
+                    type(secret) is not tuple
+                    or len(secret) != 2
+                    or secret[0] not in _SECRET_FIELDS
+                    or type(secret[1]) is not str
+                    or not credential(secret[1])
+                )
             )
-            or (openrouter_key is not None and clear_openrouter_key)
+            or (clear is not None and clear not in _SECRET_FIELDS)
+            or (secret is not None and clear is not None)
+            or (
+                clear is not None
+                and any(
+                    getattr(getattr(document, task), "engine", None) == clear
+                    for task in _TASKS
+                )
+            )
         ):
             raise ReviewerAccessStoreError("reviewer access is invalid")
 
         transaction = self._transaction("replace_reviewer_access")
         try:
             transaction.begin()
-            current, _ = self._read()
+            current, _ = self._snapshot()
             if current.revision != expected_revision:
                 raise ReviewerAccessStoreError("reviewer access is stale")
             cursor = self._connection.execute(
@@ -138,26 +144,26 @@ class ReviewerAccessStore(ConnectionScoped):
                     "INSERT INTO reviewer_access(singleton,revision,document) VALUES(1,?,?)",
                     (document.revision, _canonical_json(document.model_dump())),
                 )
-            if clear_openrouter_key:
+            if clear is not None:
                 self._connection.execute(
                     "DELETE FROM reviewer_access_secrets WHERE field_id=?",
-                    (_OPENROUTER_SECRET,),
+                    (_SECRET_FIELDS[clear],),
                 )
-            elif openrouter_key is not None:
+            elif secret is not None:
                 self._connection.execute(
                     "INSERT INTO reviewer_access_secrets(field_id,value) VALUES(?,?) "
                     "ON CONFLICT(field_id) DO UPDATE SET value=excluded.value",
-                    (_OPENROUTER_SECRET, openrouter_key),
+                    (_SECRET_FIELDS[secret[0]], secret[1]),
                 )
-            # A stored Codex description selection is off, so only an
-            # OpenRouter one, before or after, asks for preparation (#2056).
-            if isinstance(
-                current.description_rewrite, OpenRouterTaskSelection
-            ) or isinstance(document.description_rewrite, OpenRouterTaskSelection):
+            # A description selection, before or after, asks for preparation.
+            if (
+                current.description_rewrite is not None
+                or document.description_rewrite is not None
+            ):
                 request_description_preparation(self._connection, int(time.time()))
-            configured = self._configured()
+            _, keys = self._snapshot()
             transaction.commit()
-            return document, configured
+            return document, frozenset(keys)
         except ReviewerAccessStoreError:
             transaction.rollback()
             raise
@@ -168,12 +174,8 @@ class ReviewerAccessStore(ConnectionScoped):
             transaction.rollback()
             raise error from None
 
-    def _read(self) -> tuple[ReviewerAccessDocument, bool]:
-        document, key = self._snapshot()
-        return document, key is not None
-
-    def _snapshot(self) -> tuple[ReviewerAccessDocument, str | None]:
-        """Read document and every secret row from one SQLite snapshot statement."""
+    def _snapshot(self) -> tuple[ReviewerAccessDocument, ReviewerKeys]:
+        """Read the document and every key row from one SQLite statement."""
         try:
             rows = self._connection.execute(
                 "SELECT r.revision,r.document,s.field_id,s.value,"
@@ -190,20 +192,29 @@ class ReviewerAccessStore(ConnectionScoped):
             secret_rows = [(row[2], row[3]) for row in rows if row[2] is not None]
             if type(reviewer_rows) is not int or reviewer_rows not in {0, 1}:
                 raise ReviewerAccessStoreError("reviewer access is unavailable")
+            keys: ReviewerKeys = {}
+            for field_id, key in secret_rows:
+                engine = (
+                    _ENGINES_BY_FIELD.get(field_id) if type(field_id) is str else None
+                )
+                if (
+                    engine is None
+                    or engine in keys
+                    or type(key) is not str
+                    or not credential(key)
+                ):
+                    raise ReviewerAccessStoreError("reviewer access is unavailable")
+                keys[engine] = key
             if revision is None and payload is None:
-                if reviewer_rows != 0 or secret_rows:
+                if reviewer_rows != 0 or keys:
                     raise ReviewerAccessStoreError("reviewer access is unavailable")
                 return (
                     ReviewerAccessDocument(
                         schema_version=REVIEWER_ACCESS_SCHEMA, revision=1
                     ),
-                    None,
+                    keys,
                 )
-            if (
-                type(revision) is not int
-                or type(payload) is not str
-                or len(secret_rows) > 1
-            ):
+            if type(revision) is not int or type(payload) is not str:
                 raise ReviewerAccessStoreError("reviewer access is unavailable")
             document = ReviewerAccessDocument.model_validate_json(payload)
             if (
@@ -211,38 +222,11 @@ class ReviewerAccessStore(ConnectionScoped):
                 or _canonical_json(document.model_dump()) != payload
             ):
                 raise ReviewerAccessStoreError("reviewer access is unavailable")
-            if not secret_rows:
-                return document, None
-            field_id, key = secret_rows[0]
-            if (
-                field_id != _OPENROUTER_SECRET
-                or type(key) is not str
-                or not credential(key)
-            ):
-                raise ReviewerAccessStoreError("reviewer access is unavailable")
-            return document, key
+            return document, keys
         except (sqlite3.Error, ValueError) as error:
             if isinstance(error, ReviewerAccessStoreError):
                 raise
             raise ReviewerAccessStoreError("reviewer access is unavailable") from error
 
-    def _configured(self) -> bool:
-        rows = self._secret_rows()
-        if len(rows) > 1 or (
-            rows
-            and (
-                rows[0][0] != _OPENROUTER_SECRET
-                or type(rows[0][1]) is not str
-                or not credential(rows[0][1])
-            )
-        ):
-            raise ReviewerAccessStoreError("reviewer access is unavailable")
-        return len(rows) == 1
 
-    def _secret_rows(self) -> list[tuple[object, object]]:
-        return self._connection.execute(
-            "SELECT field_id,value FROM reviewer_access_secrets ORDER BY field_id"
-        ).fetchall()
-
-
-__all__ = ["ReviewerAccessStore", "ReviewerAccessStoreError"]
+__all__ = ["ReviewerAccessStore", "ReviewerAccessStoreError", "ReviewerKeys"]

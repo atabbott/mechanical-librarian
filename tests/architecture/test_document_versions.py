@@ -12,7 +12,10 @@ browser fixtures move only when an API response version does.
 The guard keeps it that way: no other Python string literal under `src/`,
 `scripts/` or `tests/` may spell a pinned label. Docstrings and comments are
 prose and are not scanned. Older or next versions (refusal tests, predecessor
-fixtures) are not current and are not pinned. Data fixtures (JSON, SQL) and the
+fixtures) are not current and are not pinned. A ledger migration step
+(`ledger_migrations.py`) spells the labels of the format it writes as frozen
+literals: it never reads this build's constants, so it keeps its meaning after
+the next bump (ADR-0108). Data fixtures (JSON, SQL) and the
 browser's wire fixtures are not Python and keep their literals: the wire
 fixtures are compared with the real server, so a response version move shows
 there too.
@@ -114,6 +117,16 @@ PINS: tuple[tuple[str, str, str], ...] = (
         "reviewer-access-view-v8",
     ),
     (
+        "mechanical_librarian.application.reviewer_access",
+        "REVIEWER_LAB_ACCESS_VIEW_SCHEMA",
+        "reviewer-lab-access-view-v1",
+    ),
+    (
+        "mechanical_librarian.application.reviewer_model_families",
+        "REVIEWER_MODEL_FAMILIES_SCHEMA",
+        "reviewer-model-families-v1",
+    ),
+    (
         "mechanical_librarian.application.review_web",
         "REVIEW_CASE_DETAIL_SCHEMA",
         "review-case-detail-v17",
@@ -201,7 +214,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.reviewer_access",
         "REVIEWER_ACCESS_SCHEMA",
-        "reviewer-access-v6",
+        "reviewer-access-v7",
     ),
     (
         "mechanical_librarian.application.cover_packet_semantics",
@@ -418,10 +431,13 @@ def test_no_other_python_string_spells_a_current_version() -> None:
         + r")(?![0-9A-Za-z_])"
     )
     this = Path(__file__).resolve()
+    frozen = (
+        ROOT / "src/mechanical_librarian/adapters/persistence/ledger_migrations.py"
+    ).resolve()
     found: list[str] = []
     for top in ("src", "scripts", "tests"):
         for path in sorted((ROOT / top).rglob("*.py")):
-            if path.resolve() == this:
+            if path.resolve() in {this, frozen}:
                 continue
             text = path.read_text(encoding="utf-8")
             if not pattern.search(text):

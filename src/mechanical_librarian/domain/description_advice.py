@@ -221,7 +221,8 @@ class DescriptionAdviceCandidate(_Closed):
     schema_digest: Digest
     preferences_digest: Digest
     profile_digest: Digest
-    engine: Literal["codex", "openrouter"]
+    # Ledger history keeps advice Codex wrote before it was removed (ADR-0109).
+    engine: Literal["codex", "anthropic", "openai", "openrouter"]
     model: Annotated[StrictStr, Field(min_length=1, max_length=256)]
     access_revision: Annotated[int, Field(strict=True, ge=1)]
     output: DescriptionAdviceOutput

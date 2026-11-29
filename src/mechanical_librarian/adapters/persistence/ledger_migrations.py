@@ -23,10 +23,12 @@ resolution it was granted under.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.application.metadata_report import MetadataReportError
 
 LedgerObject = tuple[str, str, str, str | None]  # type, name, owning table, sql
@@ -58,8 +60,117 @@ class LedgerMigration:
     created: frozenset[tuple[str, str]] = frozenset()
 
 
+# --- Format 1 -> 2: reviewer-access-v7 (ADR-0109 s7, #2097) -------------------
+# Each format's reviewer access tables, frozen as stored: a step never reads
+# this build's DDL or document model, so it keeps its meaning when they move.
+_V1_REVIEWER_ACCESS_SQL = "CREATE TABLE reviewer_access (singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision>=1),document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 262144 AND json_extract(document,'$.schema_version')='reviewer-access-v6'))"
+_V1_REVIEWER_ACCESS_SECRETS_SQL = "CREATE TABLE reviewer_access_secrets (field_id TEXT PRIMARY KEY NOT NULL CHECK(field_id='openrouter.api_key'),value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB)) BETWEEN 1 AND 2048))"
+V2_REVIEWER_ACCESS_SQL = "CREATE TABLE reviewer_access (singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision>=1),document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 262144 AND json_extract(document,'$.schema_version')='reviewer-access-v7'))"
+V2_REVIEWER_ACCESS_SECRETS_SQL = "CREATE TABLE reviewer_access_secrets (field_id TEXT PRIMARY KEY NOT NULL CHECK(field_id IN ('anthropic.api_key','openai.api_key','openrouter.api_key')),value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB)) BETWEEN 1 AND 2048))"
+_V6_KEYS = frozenset(
+    {
+        "schema_version",
+        "revision",
+        "cover_observation",
+        "description_rewrite",
+        "description_metadata",
+        "cover_metadata",
+        "cover_taste_build",
+        "taste_metadata",
+        "cover_taste_judge",
+        "judge_metadata",
+    }
+)
+_V6_TASKS = (
+    "cover_observation",
+    "description_rewrite",
+    "cover_taste_build",
+    "cover_taste_judge",
+)
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate key")
+    return value
+
+
+def _reviewer_access_v7(revision: object, document: object) -> tuple[int, str]:
+    """The v7 document for one stored v6 row: each Codex task off, every
+    OpenRouter selection and all metadata kept, the next revision. Plain
+    dict edits over the exact v6 shape; any other shape is refused."""
+    if type(revision) is not int or type(document) is not str:
+        raise ValueError("not a reviewer-access-v6 row")
+    value = json.loads(document, object_pairs_hook=_no_duplicate_keys)
+    if (
+        type(value) is not dict
+        or value.keys() != _V6_KEYS
+        or value["schema_version"] != "reviewer-access-v6"
+        or type(value["revision"]) is not int
+        or value["revision"] != revision
+        or _canonical_json(value) != document
+    ):
+        raise ValueError("not a reviewer-access-v6 row")
+    for task in _V6_TASKS:
+        selection = value[task]
+        if selection == {"engine": "codex"}:
+            value[task] = None
+        elif selection is not None and (
+            type(selection) is not dict
+            or selection.keys() != {"engine", "model"}
+            or selection["engine"] != "openrouter"
+            or type(selection["model"]) is not str
+        ):
+            raise ValueError("not a reviewer-access-v6 row")
+    value["schema_version"] = "reviewer-access-v7"
+    value["revision"] = revision + 1
+    return revision + 1, _canonical_json(value)
+
+
+def _migrate_reviewer_access_v7(connection: sqlite3.Connection) -> None:
+    """Recreate both reviewer access tables from the frozen format-2 DDL
+    (dropped and created, never renamed, so the stored SQL is the DDL's own
+    text), with the one document upgraded and every key kept as it was."""
+    rows = connection.execute(
+        "SELECT singleton,revision,document FROM reviewer_access"
+    ).fetchall()
+    secrets = connection.execute(
+        "SELECT field_id,value FROM reviewer_access_secrets ORDER BY field_id"
+    ).fetchall()
+    upgraded = [(singleton, *_reviewer_access_v7(*row)) for singleton, *row in rows]
+    connection.execute("DROP TABLE reviewer_access_secrets")
+    connection.execute("DROP TABLE reviewer_access")
+    connection.execute(V2_REVIEWER_ACCESS_SQL)
+    connection.execute(V2_REVIEWER_ACCESS_SECRETS_SQL)
+    connection.executemany(
+        "INSERT INTO reviewer_access(singleton,revision,document) VALUES(?,?,?)",
+        upgraded,
+    )
+    connection.executemany(
+        "INSERT INTO reviewer_access_secrets(field_id,value) VALUES(?,?)", secrets
+    )
+
+
 # This build's chain, in order of `source`.
-LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = ()
+LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
+    LedgerMigration(
+        1,
+        _migrate_reviewer_access_v7,
+        replaced=(
+            ("table", "reviewer_access", "reviewer_access", _V1_REVIEWER_ACCESS_SQL),
+            (
+                "table",
+                "reviewer_access_secrets",
+                "reviewer_access_secrets",
+                _V1_REVIEWER_ACCESS_SECRETS_SQL,
+            ),
+        ),
+        created=frozenset(
+            {("table", "reviewer_access"), ("table", "reviewer_access_secrets")}
+        ),
+    ),
+)
 
 
 def steps_from(version: int, current: int) -> tuple[LedgerMigration, ...] | None:
@@ -163,6 +274,8 @@ def migrate_ledger(connection: sqlite3.Connection, version: int, current: int) -
 
 __all__ = [
     "LEDGER_MIGRATIONS",
+    "V2_REVIEWER_ACCESS_SECRETS_SQL",
+    "V2_REVIEWER_ACCESS_SQL",
     "LedgerMigration",
     "LedgerObject",
     "ledger_objects_at",
