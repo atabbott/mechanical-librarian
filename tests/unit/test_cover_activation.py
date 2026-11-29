@@ -202,7 +202,7 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
             database_authority=repository.authority,
             provider_recovery=recovery,
         )
-        with patch.object(composition, "run_cover_packet_reviewer") as dispatch:
+        with patch.object(composition, "OpenRouterReviewer") as dispatch:
             pipeline = _run_qualified_cover_pipeline(
                 repository, root, report, proposal, supervisor
             )
@@ -678,7 +678,7 @@ def test_an_automatic_cover_selection_writes_only_in_the_automatic_posture(
             ),
         )
         try:
-            with patch.object(composition, "run_cover_packet_reviewer"):
+            with patch.object(composition, "OpenRouterReviewer"):
                 pipeline = _run_qualified_cover_pipeline(
                     repository, root, report, proposal, supervisor
                 )
@@ -744,7 +744,7 @@ def test_an_automatic_cover_selection_writes_only_in_the_automatic_posture(
                 assert transition.state != "completed"
                 with pytest.raises(MetadataReportError):
                     repository.activate_qualified_automatic(now)
-                with patch.object(composition, "run_cover_packet_reviewer"):
+                with patch.object(composition, "OpenRouterReviewer"):
                     for _ in range(64):
                         if not pipeline.run_next(1):
                             break

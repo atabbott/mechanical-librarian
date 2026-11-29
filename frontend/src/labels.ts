@@ -660,20 +660,11 @@ export const coverReviewerLabel = (model: string) =>
   coverReviewerNames[model] ? `${coverReviewerNames[model]} (${model})` : model
 
 // A reviewer's state, inside `Advisory availability: …` (#1286).
+// `validating` is the page's own word while a key is being checked.
 export const reviewerStateLabels = {
-  ready: 'ready to sign in',
   configured: 'configured',
-  starting: 'starting',
-  issued: 'sign-in code issued',
-  waiting: 'waiting for you to sign in',
   validating: 'checking',
   usable: 'ready to use',
-  expired: 'sign-in expired',
-  cancelled: 'sign-in cancelled',
-  failed: 'failed',
-  interrupted: 'interrupted',
-  host_unsupported: 'not supported on this host',
-  not_provisioned: 'not set up on this host',
   unconfigured: 'not configured',
   invalid_key: 'API key refused',
   quota_exhausted: 'quota used up',
@@ -686,7 +677,7 @@ export const reviewerStateLabels = {
   timed_out: 'timed out',
   data_policy_refused: 'refused by data policy',
   image_limit_exceeded: 'too many images',
-} satisfies Record<ReviewerState, string>
+} satisfies Record<ReviewerState | 'validating', string>
 // What a configured reviewer's failure asks the owner to change, wherever the
 // failure is shown: reviewer access in Settings and a failed cover review.
 export const reviewerFailureCopy = {

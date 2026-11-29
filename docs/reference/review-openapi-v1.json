@@ -205,42 +205,6 @@
         "title": "AuthoredDescriptionDecision",
         "type": "object"
       },
-      "CodexDescriptionDisclosure": {
-        "additionalProperties": false,
-        "properties": {
-          "model": {
-            "minLength": 1,
-            "title": "Model",
-            "type": "string"
-          },
-          "profile_sha256": {
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Profile Sha256",
-            "type": "string"
-          }
-        },
-        "required": [
-          "model",
-          "profile_sha256"
-        ],
-        "title": "CodexDescriptionDisclosure",
-        "type": "object"
-      },
-      "CodexTaskSelection": {
-        "additionalProperties": false,
-        "properties": {
-          "engine": {
-            "const": "codex",
-            "title": "Engine",
-            "type": "string"
-          }
-        },
-        "required": [
-          "engine"
-        ],
-        "title": "CodexTaskSelection",
-        "type": "object"
-      },
       "CoverModelMetadata": {
         "additionalProperties": false,
         "description": "Observed catalogue prices for exactly the saved cover model.",
@@ -1322,9 +1286,6 @@
             "title": "Candidates",
             "type": "array"
           },
-          "codex": {
-            "$ref": "#/components/schemas/ReviewerEngineStatus"
-          },
           "cost_evidence": {
             "$ref": "#/components/schemas/ReviewerCostView"
           },
@@ -1356,27 +1317,12 @@
           "description_mapping": {
             "anyOf": [
               {
-                "discriminator": {
-                  "mapping": {
-                    "codex": "#/components/schemas/CodexTaskSelection",
-                    "openrouter": "#/components/schemas/OpenRouterTaskSelection"
-                  },
-                  "propertyName": "engine"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/CodexTaskSelection"
-                  },
-                  {
-                    "$ref": "#/components/schemas/OpenRouterTaskSelection"
-                  }
-                ]
+                "$ref": "#/components/schemas/OpenRouterTaskSelection"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Description Mapping"
+            ]
           },
           "description_metadata": {
             "anyOf": [
@@ -1403,27 +1349,12 @@
           "judge_mapping": {
             "anyOf": [
               {
-                "discriminator": {
-                  "mapping": {
-                    "codex": "#/components/schemas/CodexTaskSelection",
-                    "openrouter": "#/components/schemas/OpenRouterTaskSelection"
-                  },
-                  "propertyName": "engine"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/CodexTaskSelection"
-                  },
-                  {
-                    "$ref": "#/components/schemas/OpenRouterTaskSelection"
-                  }
-                ]
+                "$ref": "#/components/schemas/OpenRouterTaskSelection"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Judge Mapping"
+            ]
           },
           "judge_metadata": {
             "anyOf": [
@@ -1449,27 +1380,12 @@
           "mapping": {
             "anyOf": [
               {
-                "discriminator": {
-                  "mapping": {
-                    "codex": "#/components/schemas/CodexTaskSelection",
-                    "openrouter": "#/components/schemas/OpenRouterTaskSelection"
-                  },
-                  "propertyName": "engine"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/CodexTaskSelection"
-                  },
-                  {
-                    "$ref": "#/components/schemas/OpenRouterTaskSelection"
-                  }
-                ]
+                "$ref": "#/components/schemas/OpenRouterTaskSelection"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Mapping"
+            ]
           },
           "openrouter": {
             "$ref": "#/components/schemas/ReviewerEngineStatus"
@@ -1494,8 +1410,8 @@
             "type": "integer"
           },
           "schema_version": {
-            "const": "reviewer-access-view-v7",
-            "default": "reviewer-access-view-v7",
+            "const": "reviewer-access-view-v8",
+            "default": "reviewer-access-view-v8",
             "title": "Schema Version",
             "type": "string"
           },
@@ -1509,27 +1425,12 @@
           "taste_mapping": {
             "anyOf": [
               {
-                "discriminator": {
-                  "mapping": {
-                    "codex": "#/components/schemas/CodexTaskSelection",
-                    "openrouter": "#/components/schemas/OpenRouterTaskSelection"
-                  },
-                  "propertyName": "engine"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/CodexTaskSelection"
-                  },
-                  {
-                    "$ref": "#/components/schemas/OpenRouterTaskSelection"
-                  }
-                ]
+                "$ref": "#/components/schemas/OpenRouterTaskSelection"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Taste Mapping"
+            ]
           },
           "taste_metadata": {
             "anyOf": [
@@ -1557,7 +1458,6 @@
           "revision",
           "mapping",
           "openrouter_key_configured",
-          "codex",
           "openrouter"
         ],
         "title": "ReviewerAccessView",
@@ -1672,24 +1572,9 @@
         "additionalProperties": false,
         "properties": {
           "engine": {
-            "enum": [
-              "codex",
-              "openrouter"
-            ],
+            "const": "openrouter",
             "title": "Engine",
             "type": "string"
-          },
-          "host_headroom_bytes": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Host Headroom Bytes"
           },
           "model": {
             "anyOf": [
@@ -1706,17 +1591,6 @@
             "anyOf": [
               {
                 "enum": [
-                  "profile_not_provisioned",
-                  "profile_unreadable",
-                  "profile_contract_mismatch",
-                  "host_evidence_unavailable",
-                  "cgroup_limit_below_1_gib",
-                  "headroom_below_1_gib",
-                  "permission_or_profile",
-                  "permission_or_process",
-                  "protocol_or_process",
-                  "restart_interrupted",
-                  "sandbox_unavailable",
                   "not_selected",
                   "invalid_key",
                   "quota_exhausted",
@@ -1740,18 +1614,7 @@
           },
           "state": {
             "enum": [
-              "not_provisioned",
-              "ready",
-              "starting",
-              "issued",
-              "waiting",
-              "validating",
               "usable",
-              "expired",
-              "cancelled",
-              "failed",
-              "interrupted",
-              "host_unsupported",
               "unconfigured",
               "configured",
               "invalid_key",
@@ -4153,104 +4016,6 @@
           "source"
         ],
         "title": "_ChoiceEvidence",
-        "type": "object"
-      },
-      "_CodexDeviceAuthResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "expires_in_seconds": {
-            "anyOf": [
-              {
-                "const": 900,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expires In Seconds"
-          },
-          "failure": {
-            "anyOf": [
-              {
-                "enum": [
-                  "permission_or_profile",
-                  "permission_or_process",
-                  "protocol_or_process",
-                  "restart_interrupted",
-                  "sandbox_unavailable"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Failure"
-          },
-          "state": {
-            "enum": [
-              "ready",
-              "configured",
-              "starting",
-              "issued",
-              "waiting",
-              "validating",
-              "usable",
-              "expired",
-              "cancelled",
-              "failed",
-              "interrupted"
-            ],
-            "title": "State",
-            "type": "string"
-          },
-          "user_code": {
-            "anyOf": [
-              {
-                "pattern": "^[A-Z0-9]{4,8}-[A-Z0-9]{4,8}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "User Code"
-          },
-          "verification_url": {
-            "anyOf": [
-              {
-                "const": "https://auth.openai.com/codex/device",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Verification Url"
-          }
-        },
-        "required": [
-          "state"
-        ],
-        "title": "_CodexDeviceAuthResponse",
-        "type": "object"
-      },
-      "_CodexDeviceStartResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "access": {
-            "$ref": "#/components/schemas/ReviewerAccessView"
-          },
-          "device": {
-            "$ref": "#/components/schemas/_CodexDeviceAuthResponse"
-          }
-        },
-        "required": [
-          "access",
-          "device"
-        ],
-        "title": "_CodexDeviceStartResponse",
         "type": "object"
       },
       "_ConfirmedDecision": {
@@ -13941,16 +13706,8 @@
         "additionalProperties": false,
         "properties": {
           "engine": {
-            "anyOf": [
-              {
-                "const": "codex",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Engine"
+            "title": "Engine",
+            "type": "null"
           },
           "expected_revision": {
             "minimum": 1.0,
@@ -23397,577 +23154,6 @@
           }
         ],
         "summary": "Reviewer Access"
-      }
-    },
-    "/api/v1/reviewer-access/codex": {
-      "delete": {
-        "operationId": "clear_codex_api_v1_reviewer_access_codex_delete",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "x-csrf-token",
-            "required": true,
-            "schema": {
-              "title": "X-Csrf-Token",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Exact identity of the installed authenticated browser build.",
-            "in": "header",
-            "name": "x-ml-build-identity",
-            "required": true,
-            "schema": {
-              "pattern": "^[0-9a-f]{64}$",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/_ReviewerRevisionRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ReviewerAccessView"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Content Too Large"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "OwnerSession": []
-          }
-        ],
-        "summary": "Clear Codex"
-      }
-    },
-    "/api/v1/reviewer-access/codex/device": {
-      "get": {
-        "operationId": "codex_device_status_api_v1_reviewer_access_codex_device_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_CodexDeviceAuthResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "OwnerSession": []
-          }
-        ],
-        "summary": "Codex Device Status"
-      },
-      "post": {
-        "operationId": "start_codex_device_api_v1_reviewer_access_codex_device_post",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "x-csrf-token",
-            "required": true,
-            "schema": {
-              "title": "X-Csrf-Token",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Exact identity of the installed authenticated browser build.",
-            "in": "header",
-            "name": "x-ml-build-identity",
-            "required": true,
-            "schema": {
-              "pattern": "^[0-9a-f]{64}$",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/_ReviewerRevisionRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_CodexDeviceStartResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Content Too Large"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "OwnerSession": []
-          }
-        ],
-        "summary": "Start Codex Device"
-      }
-    },
-    "/api/v1/reviewer-access/codex/device/cancel": {
-      "post": {
-        "operationId": "cancel_codex_device_api_v1_reviewer_access_codex_device_cancel_post",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "x-csrf-token",
-            "required": true,
-            "schema": {
-              "title": "X-Csrf-Token",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Exact identity of the installed authenticated browser build.",
-            "in": "header",
-            "name": "x-ml-build-identity",
-            "required": true,
-            "schema": {
-              "pattern": "^[0-9a-f]{64}$",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_CodexDeviceAuthResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Content Too Large"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "OwnerSession": []
-          }
-        ],
-        "summary": "Cancel Codex Device"
-      }
-    },
-    "/api/v1/reviewer-access/codex/recheck": {
-      "post": {
-        "operationId": "recheck_codex_api_v1_reviewer_access_codex_recheck_post",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "x-csrf-token",
-            "required": true,
-            "schema": {
-              "title": "X-Csrf-Token",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Exact identity of the installed authenticated browser build.",
-            "in": "header",
-            "name": "x-ml-build-identity",
-            "required": true,
-            "schema": {
-              "pattern": "^[0-9a-f]{64}$",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_CodexDeviceAuthResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Content Too Large"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "OwnerSession": []
-          }
-        ],
-        "summary": "Recheck Codex"
-      }
-    },
-    "/api/v1/reviewer-access/description-model/contained": {
-      "post": {
-        "operationId": "describe_contained_description_api_v1_reviewer_access_description_model_contained_post",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "x-csrf-token",
-            "required": true,
-            "schema": {
-              "title": "X-Csrf-Token",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Exact identity of the installed authenticated browser build.",
-            "in": "header",
-            "name": "x-ml-build-identity",
-            "required": true,
-            "schema": {
-              "pattern": "^[0-9a-f]{64}$",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CodexDescriptionDisclosure"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/_ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "OwnerSession": []
-          }
-        ],
-        "summary": "Describe Contained Description"
       }
     },
     "/api/v1/reviewer-access/description-model/test": {

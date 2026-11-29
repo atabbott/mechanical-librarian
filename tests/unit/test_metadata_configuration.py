@@ -1135,6 +1135,23 @@ def test_book_matching_admits_each_closed_level(level: str) -> None:
     assert loaded.review.work_identity is WorkIdentityLevel(level)
 
 
+@pytest.mark.parametrize("value", [None, "/synthetic/contained-reviewer.json"])
+def test_a_leftover_cover_reviewer_profile_file_loads_and_changes_nothing(
+    value: str | None,
+) -> None:
+    """The field Codex read (#2056) is still accepted and has no effect."""
+    plain = load_configuration_document(
+        json.dumps(_review_with_work_identity()).encode()
+    )
+    leftover = load_configuration_document(
+        json.dumps(
+            _review_with_work_identity(cover_reviewer_profile_file=value)
+        ).encode()
+    )
+    assert leftover == plain
+    assert not hasattr(leftover.review, "cover_reviewer_profile_file")
+
+
 def test_book_matching_defaults_to_confirmed_matches_only() -> None:
     loaded = load_configuration_document(
         json.dumps(_review_with_work_identity()).encode()

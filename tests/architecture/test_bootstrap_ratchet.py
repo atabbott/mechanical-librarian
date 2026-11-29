@@ -62,7 +62,8 @@ ENTRY_POINTS = {
     "probe_shim.py": 70,
     # 107 since #2040 wired regenerate-derived, its upgrade notice and the
     # question check into the container entry point (owner raised, 2026-11-26).
-    "container.py": 107,
+    # 98 since #2056 stopped creating the reviewer directory.
+    "container.py": 98,
     "container_health.py": 110,
 }
 CEILING = {
@@ -109,13 +110,9 @@ CEILING = {
     # catalogue open: one constructor, one import and one keyword argument.
     # 3503 since #2033 closes the pipeline's two private stores when its
     # composition fails: one ExitStack around the body and the re-wraps
-    # its indent forced (owner's instruction, 2026-11-24).
-    "composition.py": 3503,
-    # 142 since #1372 PR 1c's run_taste_build_reviewer, the taste build's
-    # counterpart of run_description_reviewer; PR 4 renamed it
-    # run_taste_reviewer, which takes a build or a judgement: 146 for the
-    # judge request's import and the union parameter.
-    "contained_reviewer.py": 146,
+    # its indent forced (owner's instruction, 2026-11-24). 3276 since #2056
+    # removed Codex: its sign-in manager, lease, bindings and runners.
+    "composition.py": 3276,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -126,10 +123,9 @@ DEF_COUNT = {
     # sign-out refusal, _OfflineSessionStore.end_other_review_sessions
     # (2026-11-15); 116 since #1477's _compose_owner_search, a one-call
     # constructor; 118 since #1372 PR 4's _compose_cover_taste_judge and
-    # _open_cover_taste_repository, one-call constructors.
-    "composition.py": 118,
-    # 7 since PR 1c's taste reviewer and its dispatch recorder.
-    "contained_reviewer.py": 7,
+    # _open_cover_taste_repository, one-call constructors. 103 since #2056
+    # removed the Codex bindings, runners and lease.
+    "composition.py": 103,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
 # stage's own net change; raised only on the owner's instruction.
@@ -147,7 +143,8 @@ RESIDUAL: dict[str, int | None] = {
     # swaps it in; it calls compose_store_runtime_generation, so it stays here.
     # 121 since #1385 gave it the live owner verifier its generations share.
     # 123 since #1477 gave it the owner search limits its generations share.
-    _C + "_StoreRuntimeActivation": 123,
+    # 119 since #2056 removed its Codex sign-in manager.
+    _C + "_StoreRuntimeActivation": 119,
     # Builds each configured library's Audiobookshelf target, capability
     # observer and guarded application from adapters: construction only.
     _C + "compose_continuous_guarded_application": 97,
@@ -181,7 +178,8 @@ RESIDUAL: dict[str, int | None] = {
     # run_batch also checks its manifest against configuration and catalogue.
     _C + "run_catalogue": 70,
     _C + "run_batch": 125,
-    _C + "run_cover_review": 105,
+    # 102 since #2056 stopped closing a Codex reviewer it no longer opens.
+    _C + "run_cover_review": 102,
     # Build the whole store and setup runtimes from adapters (wiring kept by
     # A-U4); a feature split of composition is A-U6, deferred to stage 7.
     # 247 since #1372 passed the taste build service to the review application.
@@ -189,21 +187,16 @@ RESIDUAL: dict[str, int | None] = {
     # 256 since #1336 passed the write plan's export reader to it.
     # 266 since #1477 built the pacers once for the pipeline and the owner
     # search, and passed the owner search to it. 267 since #1477 passed it the
-    # activation's owner search limits.
-    _C + "compose_store_runtime_generation": 267,
-    _C + "_compose_setup_runtime_generation": 145,
+    # activation's owner search limits. 262 since #2056 removed Codex.
+    _C + "compose_store_runtime_generation": 262,
+    # 136 since #2056 removed the setup generation's Codex sign-in.
+    _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file-authority branch still duplicates
     # compose_store_runtime_generation: the residual A-U4 kept.
     # 360 since #1372 passed the taste build service to the review application.
     # 363 since #1336 passed the write plan's export reader to it.
     # 373 since #1477 built the pacers once and passed the owner search to it.
     _C + "run_review_server": 373,
-    # Constructs the Codex device-auth manager, which tests replace on
-    # composition, and the reviewer access around it.
-    # 168 since #1372 passed the taste profile daily limit; 182 since PR 1c
-    # bound the Codex taste build as description advice is bound; 186 since
-    # PR 4 passed the judge's daily limit and let the binding run a judgement.
-    _C + "_compose_reviewer_access": 186,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments.

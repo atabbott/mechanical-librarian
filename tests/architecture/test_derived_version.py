@@ -126,10 +126,6 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
             "scripts.qualify_container_lifecycle",
             "CONTAINER_LIFECYCLE_EVIDENCE_SCHEMA",
         ),
-        (
-            "scripts.workbench_contained_reviewer",
-            "CONTAINED_REVIEWER_WORKBENCH_RESULT_SCHEMA",
-        ),
     }
 )
 

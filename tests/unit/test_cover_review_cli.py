@@ -274,7 +274,8 @@ def test_provider_recovery_uses_one_explicit_owner_reviewer_authority() -> None:
     assert compose_pipeline.call_args.args[4] is reviewer_access
     supervisor.recover_provider_once.assert_called_once_with()
     supervisor.stop.assert_called_once_with()
-    reviewer_access.close.assert_called_once_with()
+    # Reviewer access holds no process or lease to release (#2056).
+    assert reviewer_access.mock_calls == []
     repository.close.assert_called_once_with()
 
 
@@ -471,7 +472,8 @@ def _run(repository: Mock, application: Mock, *arguments: object) -> object:
             _CASE,
             *arguments,
         )
-    reviewer_access.close.assert_called_once_with()
+    # Reviewer access holds no process or lease to release (#2056).
+    assert reviewer_access.mock_calls == []
     return result
 
 

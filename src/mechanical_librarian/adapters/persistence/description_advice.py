@@ -869,15 +869,19 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             raise
 
     def _task_configured(self) -> bool:
-        from mechanical_librarian.domain.reviewer_access import ReviewerAccessDocument
+        """Only an OpenRouter selection configures the task: a stored Codex
+        selection is off wherever it is read (#2056)."""
+        from mechanical_librarian.domain.reviewer_access import (
+            OpenRouterTaskSelection,
+            ReviewerAccessDocument,
+        )
 
         row = self._connection.execute(
             "SELECT document FROM reviewer_access WHERE singleton=1"
         ).fetchone()
-        return (
-            row is not None
-            and ReviewerAccessDocument.model_validate_json(row[0]).description_rewrite
-            is not None
+        return row is not None and isinstance(
+            ReviewerAccessDocument.model_validate_json(row[0]).description_rewrite,
+            OpenRouterTaskSelection,
         )
 
     @local_operation

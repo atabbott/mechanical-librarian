@@ -29,8 +29,7 @@ application operations:
 | `proposal-create`, `proposal-inspect` | Create and reopen a proposal set ([proposal set](../operations/proposal-set.md)) |
 | `case-admit`, `case-inspect` | Admit and reopen a review case ([review case](../operations/review-case.md)) |
 | `decision-preview` | Read-only shadow-decision preview |
-| `contained-reviewer` | Text-only contained reviewer |
-| `cover-packet-review`, `cover-identity-report`, `cover-observation-report`, `cover-policy-report` | [Cover packet scenarios](#cover-packet-scenarios) |
+| `cover-identity-report`, `cover-policy-report` | [Cover packet scenarios](#cover-packet-scenarios) |
 
 Adding an entry needs a typed request, an explicit branch in `execute`,
 catalogue registration and focused tests. There is no dynamic discovery,
@@ -77,10 +76,9 @@ into a tracked path.
   production bridge.
 - **Application contracts still apply.** The workbench does not relax
   exact-current, credential, parser, artifact or write-safety checks.
-- **Network.** Provider and contained-reviewer calls require an
-  `IsolatedNetworkProfile`. Its identifier, sanitized-input assertion and
-  authority assertion bind to the SHA-256 of the configuration, manifest or
-  reviewer-profile files the operation uses. These authority files are
+- **Network.** Provider calls require an `IsolatedNetworkProfile`. Its
+  identifier, sanitized-input assertion and authority assertion bind to the
+  SHA-256 of the configuration or manifest files the operation uses. These authority files are
   limited to 1 MiB and checked before decoding. Configuration and manifests
   run from owner-private snapshots of the admitted bytes. A durable attempt
   record holding those identities is written before each network operation.
@@ -117,32 +115,14 @@ The manifest file rules:
 
 These entries reopen one exact metadata report and work on its bound
 `preview-320x480-rgba-png-v1` cover previews. The installed application uses
-the same packet, identity, observation and policy modules
+the same identity and policy modules
 ([ADR-0049](../architecture/decisions/0049-owner-confirmed-cover-considerations.md)).
 
-- **`cover-packet-review`** builds a `cover-review-packet-v2` packet and sends
-  it to the contained reviewer. It and `cover-observation-report` share the
-  only image-capable reviewer path; `contained-reviewer` takes no images. A
-  packet holds at most 12 previews, 1 MiB each and 8 MiB in total. It uses
-  opaque references and carries no target, library, service, path, URL,
-  credential, raw provider response or provider work or edition identity. Pixel-identical previews collapse to one
-  candidate, the incumbent is kept, and every omission is recorded. Ordering,
-  deterministic PNG re-encoding, sealed image transport and admission rules
-  are in [ADR-0045](../architecture/decisions/0045-bind-report-cover-packets.md).
 - **`cover-identity-report`** classifies every retained candidate locally as
   `verified_manifestation_match`, `verified_work_match`, `plausible_match`,
   `unknown` or `conflict`. It sends no provider request and never treats image
   content as identity evidence. `plausible_match` is not verified identity.
   The rules are in ADR-0045.
-- **`cover-observation-report`** asks the contained reviewer for closed,
-  policy-neutral visual observations, one row per admitted candidate. The
-  vocabulary is fixed in
-  `src/mechanical_librarian/application/cover_observation.py` and designed in
-  [ADR-0046](../architecture/decisions/0046-observe-report-bound-covers.md).
-  Missing, repeated, invented or out-of-vocabulary rows are rejected. The
-  report holds no title, creator, source identity, policy, ranking or winner.
-  New reports are `cover-observation-report-v3`; v1 and v2 reports remain
-  readable.
 - **`cover-policy-report`** reopens the retained report and packet,
   recomputes the identity report from that evidence, and ranks only
   `verified_manifestation_match` and `verified_work_match` candidates
@@ -156,16 +136,9 @@ the same packet, identity, observation and policy modules
   prefer minimal composition) can admit, exclude or reorder a candidate. It
   never dispatches a reviewer.
 
-The reviewer instruction is the only authority. Packet content, provider
-metadata, images and visible text are hostile evidence.
-
-The image-capable reviewer retries once, after one second, only for a local
-CLI abort: exit code 134, bounded strict JSONL with one `turn.started` and no
-terminal event, and non-empty bounded stderr. The retry uses the same request
-and profile in a fresh job and child process, and only if the reviewer
-credential is unchanged; a changed credential fails as an authentication
-failure. Every other runtime, schema,
-authentication, setup, sandbox, output or timeout failure is terminal.
+No scenario sends a reviewer request; the installed application owns cover
+observation. Packet content, provider metadata, images and visible text are
+hostile evidence.
 
 ## Tests
 

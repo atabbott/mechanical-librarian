@@ -30,8 +30,7 @@ no shared ports module or generic provider, reviewer or job framework.
   `AuthorityCurrentness`, `ConsentCurrentness`, `DependencyCurrentness`,
   `CoverRecovery` and `CoverArtifactReader` supply the guards each claim
   rechecks.
-- **Reviewers.** `ContainedReviewer`, `OpenRouterClient`, `CodexAuth`,
-  `ReviewerAccessRepository`, `CoverConsiderationStore` and
+- **Reviewers.** `OpenRouterClient`, `ReviewerAccessRepository`, `CoverConsiderationStore` and
   `DescriptionAdviceRepository`; see [below](#reviewers).
 - **Provider recovery.** `ProviderRecoveryStore` and its observers lease and
   retry failed provider lanes
@@ -73,8 +72,8 @@ never copy clients, pacers or locks.
 
 ## Reviewers
 
-The contained Codex reviewer and the OpenRouter client serve two installed
-callers: cover considerations and description advice. Each request is one
+The OpenRouter client serves four installed callers: cover considerations,
+description advice, the taste profile builder and the taste judge. Each request is one
 sanitised canonical JSON input, a pinned instruction and a closed output
 schema. The result is one locally validated JSON object or a typed, value-free
 failure. The cover caller adds only report-bound PNG previews. Callers persist

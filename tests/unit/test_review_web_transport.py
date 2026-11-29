@@ -2447,7 +2447,6 @@ def test_confirm_automatic_read_back_failure_is_uncertain_not_refused(
             "/api/v1/reviewer-access/selection",
             {"engine": None, "expected_revision": 1},
         ),
-        ("delete", "/api/v1/reviewer-access/codex", {"expected_revision": 1}),
     ),
 )
 def test_closed_admission_on_reviewer_routes_is_a_structured_unavailability(
@@ -2464,7 +2463,7 @@ def test_closed_admission_on_reviewer_routes_is_a_structured_unavailability(
     )
 
     access = Mock(spec=ReviewerAccessOperations)
-    for name in ("read", "configure_openrouter", "select_none", "clear_codex"):
+    for name in ("read", "configure_openrouter", "select_none"):
         getattr(access, name).side_effect = ReviewApplicationError("unavailable")
     web.client.close()
     web.client = TestClient(
@@ -2522,29 +2521,15 @@ class _SavedKeyOpenRouter:
 def _real_reviewer_access_client(
     web: ReviewWebContext[FakeReviewRepository],
     root: Path,
-    passive_status: Mock,
 ) -> tuple[TestClient, object, object]:
     """Serve real reviewer access over a real store; 500s are answered, not raised."""
     from mechanical_librarian.application.reviewer_access import (
         ReviewerAccessOperations,
     )
-    from mechanical_librarian.application.reviewer_contracts import (
-        ReviewerProvisioningStatus,
-    )
-    from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
 
     repository = open_repository(root / "reviewer.sqlite", cross_thread=True)
     store = repository.reviewer_access_store()
-    access = ReviewerAccessOperations(
-        store,
-        codex_auth=Mock(passive_status=passive_status),
-        codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-            True, None, model="gpt-5.6-sol"
-        ),
-        codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-        codex_binding=Mock(),
-        openrouter_factory=_SavedKeyOpenRouter,
-    )
+    access = ReviewerAccessOperations(store, openrouter_factory=_SavedKeyOpenRouter)
     web.client.close()
     web.client = TestClient(
         create_transport_test_app(
@@ -2565,43 +2550,27 @@ def _real_reviewer_access_client(
     return web.client, store, repository
 
 
-@pytest.mark.parametrize(
-    "failure",
-    ("view_validation", "codex_status_value_error"),
-    ids=["view_validation", "codex_status_value_error"],
-)
 def test_committed_openrouter_key_with_a_failed_view_is_a_server_error(
     web: ReviewWebContext[FakeReviewRepository],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    failure: str,
 ) -> None:
-    from mechanical_librarian.adapters.reviewers.codex_device_auth import (
-        CodexDeviceAuthState,
-    )
     from mechanical_librarian.application import reviewer_access as module
 
-    passive_status = Mock(return_value=CodexDeviceAuthState("ready"))
-    client, store, repository = _real_reviewer_access_client(
-        web, tmp_path, passive_status
-    )
+    client, store, repository = _real_reviewer_access_client(web, tmp_path)
     try:
         login = web.login()
         headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
-        # Both faults fire only after `replace` committed the key: the view's
-        # own status construction, and a plain `ValueError` from the passive
-        # Codex status read the view makes.
-        if failure == "view_validation":
-            real_status = module.ReviewerEngineStatus
+        # The fault fires only after `replace` committed the key: the view's
+        # own status construction.
+        real_status = module.ReviewerEngineStatus
 
-            def status(**fields: object) -> object:
-                if fields.get("state") == "usable":
-                    return real_status.model_validate({**fields, "engine": "unknown"})
-                return real_status(**fields)
+        def status(**fields: object) -> object:
+            if fields.get("state") == "usable":
+                return real_status.model_validate({**fields, "engine": "unknown"})
+            return real_status(**fields)
 
-            monkeypatch.setattr(module, "ReviewerEngineStatus", status)
-        else:
-            passive_status.side_effect = ValueError("embedded null character")
+        monkeypatch.setattr(module, "ReviewerEngineStatus", status)
 
         refused = client.put(
             "/api/v1/reviewer-access/openrouter",
@@ -2628,6 +2597,49 @@ def test_committed_openrouter_key_with_a_failed_view_is_a_server_error(
         assert (document.revision, key) == (2, "synthetic-key")
         assert document.cover_observation is not None
         assert document.cover_observation.model == "a/b"
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    "task",
+    ("cover_observation", "description_rewrite", "cover_taste_build"),
+)
+def test_a_codex_selection_is_refused_before_any_write(
+    web: ReviewWebContext[FakeReviewRepository], tmp_path: Path, task: str
+) -> None:
+    """Codex is no longer a reviewer: the selection accepts only no reviewer,
+    so a Codex choice is refused and nothing is written (#2056 A1)."""
+    client, store, repository = _real_reviewer_access_client(web, tmp_path)
+    try:
+        login = web.login()
+        headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
+        before = store.snapshot()
+
+        refused = client.put(
+            "/api/v1/reviewer-access/selection",
+            headers=headers,
+            json={"engine": "codex", "expected_revision": 1, "task": task},
+        )
+
+        assert refused.status_code == 422, refused.text
+        assert store.snapshot() == before
+        for method, path in (
+            ("post", "/api/v1/reviewer-access/codex/device"),
+            ("post", "/api/v1/reviewer-access/codex/recheck"),
+            ("delete", "/api/v1/reviewer-access/codex"),
+            ("post", "/api/v1/reviewer-access/description-model/contained"),
+        ):
+            gone = client.request(method, path, headers=headers, json={})
+            assert gone.status_code in {404, 405}, (method, path)
+        assert store.snapshot() == before
+        accepted = client.put(
+            "/api/v1/reviewer-access/selection",
+            headers=headers,
+            json={"engine": None, "expected_revision": 1, "task": task},
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert store.snapshot()[0].revision == 2
     finally:
         repository.close()
 
@@ -2959,10 +2971,6 @@ _REVIEWER_MUTATIONS = (
     ("put", "/api/v1/reviewer-access/openrouter"),
     ("delete", "/api/v1/reviewer-access/openrouter"),
     ("put", "/api/v1/reviewer-access/selection"),
-    ("post", "/api/v1/reviewer-access/codex/device"),
-    ("post", "/api/v1/reviewer-access/codex/recheck"),
-    ("post", "/api/v1/reviewer-access/codex/device/cancel"),
-    ("delete", "/api/v1/reviewer-access/codex"),
 )
 
 
@@ -3334,7 +3342,6 @@ def test_openapi_is_deterministic_and_secret_free(
         if operation.get("security") == [{"OwnerSession": []}]
     }
     assert protected_operations == {
-        ("post", "/api/v1/reviewer-access/description-model/contained"),
         ("post", "/api/v1/reviewer-access/description-model/test"),
         ("post", "/api/v1/reviewer-access/taste-model/test"),
         ("post", "/api/v1/reviewer-access/judge-model/test"),
@@ -3342,11 +3349,6 @@ def test_openapi_is_deterministic_and_secret_free(
         ("post", "/api/v1/review-cases/{review_case_id}/description-advice/selection"),
         ("get", "/api/v1/appearance"),
         ("get", "/api/v1/reviewer-access"),
-        ("delete", "/api/v1/reviewer-access/codex"),
-        ("get", "/api/v1/reviewer-access/codex/device"),
-        ("post", "/api/v1/reviewer-access/codex/device"),
-        ("post", "/api/v1/reviewer-access/codex/device/cancel"),
-        ("post", "/api/v1/reviewer-access/codex/recheck"),
         ("delete", "/api/v1/reviewer-access/openrouter"),
         ("put", "/api/v1/reviewer-access/openrouter"),
         ("post", "/api/v1/reviewer-access/openrouter/refresh"),

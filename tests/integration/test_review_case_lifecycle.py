@@ -1955,7 +1955,6 @@ def test_owner_confirmed_unknown_cover_lifecycle(
 def test_exact_cover_reviewer_configuration_http_persistence_and_selection_drift(
     tmp_path, model
 ):
-    from unittest.mock import Mock
 
     import httpx
 
@@ -1974,11 +1973,6 @@ def test_exact_cover_reviewer_configuration_http_persistence_and_selection_drift
     from mechanical_librarian.application.reviewer_access import (
         ReviewerAccessOperations,
     )
-    from mechanical_librarian.application.reviewer_contracts import (
-        CodexDeviceAuthState,
-        ReviewerProvisioningStatus,
-    )
-    from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
     from tests.support.cover_producers import _qualified_cover_report
 
     report, proposals = _qualified_cover_report(tmp_path)
@@ -2049,14 +2043,6 @@ def test_exact_cover_reviewer_configuration_http_persistence_and_selection_drift
     def bind(repo):
         access = ReviewerAccessOperations(
             repo.reviewer_access_store(),
-            codex_auth=Mock(
-                passive_status=Mock(return_value=CodexDeviceAuthState("ready"))
-            ),
-            codex_provisioning=lambda _: ReviewerProvisioningStatus(
-                False, "profile_not_provisioned"
-            ),
-            codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-            codex_binding=Mock(),
             openrouter_factory=lambda key, selected: OpenRouterReviewer(
                 key, selected, transport=httpx.MockTransport(http)
             ),
@@ -2087,7 +2073,6 @@ def test_exact_cover_reviewer_configuration_http_persistence_and_selection_drift
     assert first["reviewer_status"] == "completed"
     assert first["reviewer_model"] == model
     assert len(chats) == 1
-    access.close()
     repository.close()
     repository = open_repository(database, create=False)
     access, service = bind(repository)
@@ -2100,5 +2085,4 @@ def test_exact_cover_reviewer_configuration_http_persistence_and_selection_drift
     evidence = service.observe(request)
     with pytest.raises(CoverConsiderationError, match="stale|changed"):
         service.ensure(case_id, report.to_json(), proposal, reviewer_evidence=evidence)
-    access.close()
     repository.close()

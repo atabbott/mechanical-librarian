@@ -277,18 +277,10 @@ const useCanRetryReviewer = () => {
     retry: false,
   })
   const mapping = access.isSuccess ? access.data.mapping : null
-  const currentReviewer = mapping && access.isSuccess ? access.data[mapping.engine] : null
+  const currentReviewer = mapping && access.isSuccess ? access.data.openrouter : null
   return (
     currentReviewer !== null &&
-    [
-      'ready',
-      'configured',
-      'usable',
-      'failed',
-      'interrupted',
-      'unreachable',
-      'malformed_response',
-    ].includes(currentReviewer.state)
+    ['configured', 'usable', 'unreachable', 'malformed_response'].includes(currentReviewer.state)
   )
 }
 // A contradiction says why the cover cannot be chosen, ahead of the matched

@@ -37,7 +37,7 @@ ordinary application reads never run it. Settings shows the published results
 ```
 
 The inventory binds each report, packet, image and description projection. It
-makes no network request and starts no contained reviewer.
+makes no network request.
 
 - One cover request is one report's packet, which may hold several images. The
   producer's candidate limit and omissions are kept; images are not truncated.
@@ -88,12 +88,6 @@ threshold at most target.
   public rows, even when the failure is on the last attempt; the manifest
   records the option. Without it, other failures (a charged parse failure or a
   contained failure) are recorded and the run continues.
-- For contained covers, pass `--codex-model` and `--contained-profile` instead
-  of an OpenRouter cover model. These use the signed-in plan allowance and
-  produce no monetary row. The supported profile keeps the reviewer's single
-  local-abort retry ([contributor workbench](contributor-workbench.md#cover-packet-scenarios)),
-  recorded in private `attempt_evidence`. A contained run grants no process,
-  credential, tool or model authority beyond the selected profile.
 
 ## Output
 

@@ -383,6 +383,39 @@ def test_reviewer_transition_rejects_independent_connection_clear(
     assert setup.read().revision == state.revision
 
 
+def test_a_stored_codex_cover_selection_cannot_configure_the_reviewer_step(
+    tmp_path: Path,
+) -> None:
+    """A Codex choice saved before Codex was removed is off, so it cannot
+    finish the reviewer step as configured (#2056 A3)."""
+    from mechanical_librarian.domain.reviewer_access import CodexTaskSelection
+
+    database = tmp_path / "setup.db"
+    connection = sqlite3.connect(database, isolation_level=None)
+    _create_schema(connection)
+    setup = SetupStateStore(connection)
+    state = _reviewer_ready(setup)
+    reviewer = ReviewerAccessStore(connection).replace(
+        ReviewerAccessDocument(
+            schema_version=REVIEWER_ACCESS_SCHEMA,
+            revision=2,
+            cover_observation=CodexTaskSelection(engine="codex"),
+        ),
+        1,
+        openrouter_key="reusable-secret",
+    )[0]
+
+    with pytest.raises(SetupStateError):
+        setup.transition_reviewer(
+            _reviewer_successor(state, "configured"),
+            state.revision,
+            reviewer.revision,
+            "configured",
+        )
+    assert setup.read().revision == state.revision
+    assert ReviewerAccessStore(connection).snapshot() == (reviewer, "reusable-secret")
+
+
 def test_stale_skip_changes_neither_authority_and_preserves_key(tmp_path: Path) -> None:
     database = tmp_path / "setup.db"
     first = sqlite3.connect(database, isolation_level=None)

@@ -111,7 +111,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.reviewer_access",
         "REVIEWER_ACCESS_VIEW_SCHEMA",
-        "reviewer-access-view-v7",
+        "reviewer-access-view-v8",
     ),
     (
         "mechanical_librarian.application.review_web",
@@ -361,11 +361,6 @@ PINS: tuple[tuple[str, str, str], ...] = (
         "scripts.qualify_container_lifecycle",
         "CONTAINER_LIFECYCLE_EVIDENCE_SCHEMA",
         "container-lifecycle-evidence-v6",
-    ),
-    (
-        "scripts.workbench_contained_reviewer",
-        "CONTAINED_REVIEWER_WORKBENCH_RESULT_SCHEMA",
-        "contained-reviewer-workbench-result-v2",
     ),
 )
 

@@ -153,14 +153,12 @@ const deletion = (id: string, from: Case, pointer: string) =>
 
 // ---- Accept rows: captures with a browser mapper -----------------------------
 
-const [codexCleared, openRouterCleared, openRouterRefresh] = [
-  'delete-reviewer-access-codex',
+const [openRouterCleared, openRouterRefresh] = [
   'delete-reviewer-access-openrouter',
   'post-reviewer-access-openrouter-refresh',
   'put-reviewer-access-openrouter',
   'put-reviewer-access-selection',
-].map((name) => server('ReviewerAccess', name)) as [Case, Case, Case]
-const codexDevice = server('ReviewerAccess', 'post-reviewer-access-codex-device')
+].map((name) => server('ReviewerAccess', name)) as [Case, Case]
 const modelTest = server('ReviewerAccess', 'post-reviewer-access-description-model-test')
 const attentionCapture = server('Attention', 'get-attention')
 const policyState = server('Policy', 'get-metadata-policy-state')
@@ -263,17 +261,6 @@ builder('Settings', 'settings.file', SETTINGS, () => settingsFixtures.view('file
 
 // ---- Accept rows: presence and tolerance variants (inline, Q11) --------------
 
-const issued = variant(
-  'codex-device.issued',
-  codexDevice,
-  replacing('/device', {
-    state: 'issued',
-    verification_url: 'https://auth.openai.com/codex/device',
-    user_code: 'ABCD-EFGH',
-    expires_in_seconds: 900,
-    failure: null,
-  }),
-)
 const describedByOpenRouter = variant('refresh.description-openrouter', openRouterRefresh, (doc) =>
   replacing('/description_mapping', {
     engine: 'openrouter',
@@ -424,35 +411,40 @@ const libraryWithWork = builder('Library', 'library.work', LIBRARY, () =>
 // http.ts; their cases stay, and both sides must still reject (stage-3 Q6).
 const PRESENCE_SITES: readonly (readonly [string, Family, string, Case, string])[] = [
   [
-    'ReviewApiClient.startCodexDevice:1517',
+    'reviewerStatus:2020',
     'ReviewerAccess',
-    '_CodexDeviceStartResponse',
-    issued,
-    '',
+    'ReviewerEngineStatus',
+    openRouterCleared,
+    '/openrouter',
   ],
-  ['reviewerStatus:2020', 'ReviewerAccess', 'ReviewerEngineStatus', codexCleared, '/codex'],
   ['mapDescriptionMetadata:2067', 'ReviewerAccess', 'DescriptionModelMetadata', modelTest, ''],
-  ['mapCostEvidence:2111', 'ReviewerAccess', 'ReviewerCostView', codexCleared, '/cost_evidence'],
+  [
+    'mapCostEvidence:2111',
+    'ReviewerAccess',
+    'ReviewerCostView',
+    openRouterCleared,
+    '/cost_evidence',
+  ],
   [
     'mapCostEvidence:2123',
     'ReviewerAccess',
     'MeasuredRun',
-    codexCleared,
+    openRouterCleared,
     '/cost_evidence/models/0/measured_run',
   ],
   [
     'mapCostEvidence:2130',
     'ReviewerAccess',
     'ReviewerCostEstimate',
-    codexCleared,
+    openRouterCleared,
     '/cost_evidence/models/0',
   ],
-  ['mapReviewerAccess:2179', 'ReviewerAccess', 'ReviewerAccessView', codexCleared, ''],
+  ['mapReviewerAccess:2179', 'ReviewerAccess', 'ReviewerAccessView', openRouterCleared, ''],
   [
     'mapReviewerAccess:2207',
     'ReviewerAccess',
     'OpenRouterRecommendation',
-    codexCleared,
+    openRouterCleared,
     '/candidates/0',
   ],
   [
@@ -470,20 +462,12 @@ const PRESENCE_SITES: readonly (readonly [string, Family, string, Case, string])
     '/cover_metadata',
   ],
   [
-    'mapReviewerAccess:2279',
-    'ReviewerAccess',
-    'CodexTaskSelection',
-    openRouterCleared,
-    '/description_mapping',
-  ],
-  [
     'mapReviewerAccess:2281',
     'ReviewerAccess',
     'OpenRouterTaskSelection',
     describedByOpenRouter,
     '/description_mapping',
   ],
-  ['mapCodexDevice:2292', 'ReviewerAccess', '_CodexDeviceAuthResponse', issued, '/device'],
   [
     'mapSettings:2389',
     'Settings',
@@ -917,30 +901,6 @@ const CROSS_FIELD: readonly (readonly [string, Case, string, unknown, string, st
     'reject:invalid_preparation_passage_total',
   ],
   [
-    'check:reviewerStatus.codex-reason',
-    codexCleared,
-    '/codex/reason',
-    'profile_not_provisioned',
-    'reviewerStatus http.ts:2193-2199: the codex state fixes which reasons it may carry; cross-field',
-    'reject:mutation_outcome_unknown:invariant@invalid_reviewer_access_response',
-  ],
-  [
-    'check:reviewerStatus.codex-model-presence',
-    codexCleared,
-    '/codex/model',
-    null,
-    'reviewerStatus http.ts:2191: the codex model is null exactly when not_provisioned; cross-field',
-    'reject:mutation_outcome_unknown:invariant@invalid_reviewer_access_response',
-  ],
-  [
-    'check:reviewerStatus.codex-model',
-    codexCleared,
-    '/codex/model',
-    'provider/model',
-    'reviewerStatus http.ts:2191 (codexModel :2184): a codex model matches ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$; ReviewerEngineStatus.model is shared with the openrouter statuses, whose provider/model values are valid, so only a codex-specific status type could carry this pattern',
-    'reject:mutation_outcome_unknown:invariant@invalid_reviewer_access_response',
-  ],
-  [
     'check:mapReviewerAccess.cover-model',
     openRouterRefresh,
     '/cover_metadata/model',
@@ -1209,8 +1169,6 @@ const RUNNERS: Readonly<Record<string, (c: Case) => unknown>> = {
   'DELETE /api/v1/reviewer-access/openrouter': (c) => client(c).clearOpenRouter(1),
   'POST /api/v1/reviewer-access/openrouter/refresh': (c) => client(c).refreshOpenRouter(),
   'PUT /api/v1/reviewer-access/selection': (c) => client(c).selectReviewer(null, 1),
-  'DELETE /api/v1/reviewer-access/codex': (c) => client(c).clearCodex(1),
-  'POST /api/v1/reviewer-access/codex/device': (c) => client(c).startCodexDevice(1),
   'POST /api/v1/reviewer-access/description-model/test': (c) =>
     client(c).testDescriptionModel({ expected_revision: 1, api_key: '', model: 'example/text' }),
   'GET /api/v1/attention': (c) => client(c).getAttention({}),

@@ -152,45 +152,6 @@ use synthetic credentials, disposable databases and loopback HTTPS.
 - **Hypothesis** generates bounded in-memory parser and configuration test
   cases.
 
-## Contained-reviewer image artifacts
-
-The supported image includes Codex and its paired Bubblewrap from the exact
-`@openai/codex` 0.147.0 platform package. The Docker build supports `amd64`
-and `arm64` only, downloads the tarball without lifecycle scripts, verifies its
-SHA-256 before extraction, and checks the native Codex version. Node, npm and
-the package's other resources stay out of the runtime image.
-
-| Target | Registry version | Tarball SHA-256 |
-| --- | --- | --- |
-| `linux/amd64` | `0.147.0-linux-x64` | `c969740cf8297e4c31905cd551efeb2c99af5080c12c236bdf825598b250139a` |
-| `linux/arm64` | `0.147.0-linux-arm64` | `4d09bf000597768dfa070b0e7c612f0fc258ac7fab364e570104ea625f918546` |
-
-| Retained file | Licence | SHA-256 |
-| --- | --- | --- |
-| Codex licence, tag `rust-v0.147.0` | Apache-2.0 | `d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc` |
-| Bubblewrap 0.11.2 `COPYING` | LGPL-2.0-or-later | `b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c` |
-| Source archive of Codex commit `be6e8eac029b183056b7e4402879f15d2c85f61b`, including the Bubblewrap sources and build recipe | | `f0513d22bd932c53dd4eb267cc30d24b75c6dd6a72865178f092fb8913b9d6f1` |
-
-The image's checksum manifest covers all of these. They get only the
-authority in
-[ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md).
-
-The supported Compose file loads `config/seccomp/contained-reviewer.json`,
-derived from the Moby `profiles/seccomp` `seccomp/v0.2.3` default profile. Its
-added rules are described in [the seccomp notice](../../config/seccomp/README.md).
-
-| File | SHA-256 |
-| --- | --- |
-| Upstream Moby profile | `536529b665dd0972c37bfb569f5d4ac8a53592e7b00752bc39ff063ca9864c74` |
-| Checked-in derivative | `04151878f5bb17b00d216d552f8b8a8bc3683549517193e4f8d6501f1e7530ff` |
-| Moby Profiles licence (Apache-2.0), kept beside it | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
-
-No runtime updater owns these artifacts. Renovate lists a new `@openai/codex`
-release on its Dependency Dashboard for approval and never proposes or merges
-one by itself, because it cannot refresh the checksums. Change them through
-tracked work that updates the Dockerfile, these tables and the licence files
-together.
-
 ## Vendored typeface
 
 The review workspace ships Inter's variable latin and latin-ext faces under
@@ -277,16 +238,13 @@ The Mend-hosted Renovate GitHub App proposes updates within
   refuse a partial update. Playwright has its own group too (below).
 - **Auto-merge.** Every managed update class, including lockfile maintenance,
   requests squash auto-merge, except any major update, a new Python minor, a
-  replacement, Playwright, FFmpeg or Codex. Those need Dependency Dashboard
+  replacement, Playwright or FFmpeg. Those need Dependency Dashboard
   approval and do not auto-merge.
-- **FFmpeg and Codex.** The image builds FFmpeg from a source release and
-  installs one Codex platform package, each checked against a SHA-256 in the
-  `Dockerfile` that Renovate cannot compute. Renovate watches both versions so
-  a security release appears on the Dependency Dashboard. An approved pull
-  request moves only `FFMPEG_VERSION`, or the native `codex-cli` version check,
-  so it fails until the rest is updated by hand: the FFmpeg checksum, or
-  Codex's other version strings, tarball checksums and
-  [artifact tables](#contained-reviewer-image-artifacts).
+- **FFmpeg.** The image builds FFmpeg from a source release checked against a
+  SHA-256 in the `Dockerfile` that Renovate cannot compute. Renovate watches
+  its version so a security release appears on the Dependency Dashboard. An
+  approved pull request moves only `FFMPEG_VERSION`, so it fails until the
+  checksum is updated by hand.
 - **Playwright.** A Playwright update brings a newer Chromium, so it gets its
   own pull request and waits for approval. Approve it when someone can look
   into a browser-test failure: 1.64.1 failed the direct-route document count
@@ -298,7 +256,7 @@ says what an auto-merge must still pass, and
 Renovate pull requests carry no closing issue.
 
 New or replacement dependencies, compatibility-policy changes, the Python
-range, and moving the FFmpeg and contained-reviewer bundles are manual tracked
+range, and moving the FFmpeg bundle are manual tracked
 work.
 Renovate publishes no releases.
 

@@ -86,11 +86,6 @@ _TASTE_SCHEMA: Final[dict[str, object]] = {
     "type": "object",
 }
 TASTE_OUTPUT_SCHEMA: Final = canonical_json(_TASTE_SCHEMA)
-# The same schema for the contained Codex engine, whose structured-output
-# subset requires the root to name its draft (#1372 C3).
-TASTE_CODEX_OUTPUT_SCHEMA: Final = canonical_json(
-    {"$schema": "https://json-schema.org/draft/2020-12/schema", **_TASTE_SCHEMA}
-)
 
 _REFERENCE = re.compile(r"^taste_image_[0-9a-f]{64}$")
 _GROUP = re.compile(r"^[A-Z]$")
@@ -315,7 +310,6 @@ class TasteChargeUnknownError(RuntimeError):
 __all__ = [
     "COVER_TASTE_BUILD_PACKET_SCHEMA",
     "TASTE_INSTRUCTION",
-    "TASTE_CODEX_OUTPUT_SCHEMA",
     "TASTE_INSTRUCTION_SHA256",
     "TASTE_OUTPUT_SCHEMA",
     "TASTE_OUTPUT_TOKENS",

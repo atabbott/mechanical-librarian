@@ -97,9 +97,8 @@ Background work runs as threads in the same process:
 
 Untrusted bytes are handled in short-lived child processes with fixed resource
 limits: the EPUB inspector, the audio probe and its interpreter, the cover
-image decoder and the sandboxed Codex reviewer. A child receives descriptors
-and bounded inputs only; the Codex reviewer also gets its own read-only
-sign-in credential. The parent keeps every target and provider credential,
+image decoder. A child receives descriptors and bounded inputs only. The
+parent keeps every target and provider credential,
 network connection, persistence and currentness decision
 ([ADR-0011](decisions/0011-isolated-epub-inspector.md),
 [ADR-0063](decisions/0063-isolated-audiobook-inspector.md)).

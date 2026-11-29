@@ -15,9 +15,7 @@ from fastapi.testclient import TestClient
 
 import mechanical_librarian
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
-from mechanical_librarian.adapters.reviewers.codex_device_auth import (
-    CodexDeviceAuthState,
-)
+from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccountStatus
 from mechanical_librarian.application.configuration import (
     AUDIOBOOK_DISPATCH_ADAPTERS,
     EBOOK_DISPATCH_ADAPTERS,
@@ -28,10 +26,6 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
     ReviewerAccessRepositoryError,
 )
-from mechanical_librarian.application.reviewer_contracts import (
-    ReviewerProvisioningStatus,
-)
-from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
 from mechanical_librarian.application.setup_connection import SetupConnectionError
 from mechanical_librarian.application.setup_journey import SetupJourneyOperation
 from mechanical_librarian.domain.owner_settings import PROVIDER_LABELS
@@ -76,10 +70,6 @@ SETUP_JS = re.sub(r"\n *", "", SHIPPED_SETUP_JS)
         (
             ReviewerAccessApplicationError("access_changed"),
             (409, "reviewer_access_stale"),
-        ),
-        (
-            ReviewerAccessApplicationError("credential_clear_failed"),
-            (503, "credential_clear_failed"),
         ),
         (ReviewerAccessApplicationError("unreachable"), (503, "unreachable")),
         (ReviewerAccessApplicationError("timed_out"), (503, "timed_out")),
@@ -129,18 +119,7 @@ def test_setup_generation_serializes_reviewer_local_operations(
 ) -> None:
     repository = open_repository(tmp_path / "review.sqlite", cross_thread=True)
     store = repository.reviewer_access_store()
-    reviewer = ReviewerAccessOperations(
-        store,
-        codex_auth=Mock(
-            passive_status=Mock(return_value=CodexDeviceAuthState("ready"))
-        ),
-        codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-            True, None, model="gpt-5.6-sol"
-        ),
-        codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-        codex_binding=Mock(),
-        openrouter_factory=Mock(),
-    )
+    reviewer = ReviewerAccessOperations(store, openrouter_factory=Mock())
     _client(reviewer)
     entered = Event()
     release = Event()
@@ -208,41 +187,53 @@ def test_setup_external_reviewer_observation_allows_commit_and_refuses_stale_vie
     release = Event()
     errors: list[BaseException] = []
 
-    def host() -> ReviewerHostStatus:
-        if current_thread().name == "held-reviewer-observation":
-            assert not repository._connection.in_transaction
-            entered.set()
-            assert release.wait(timeout=5)
-        return ReviewerHostStatus(True, None, 2 * 1024**3)
+    class _HeldOpenRouter:
+        """An OpenRouter client whose probe holds while a check is running."""
+
+        def __init__(self, _key: str, model: str) -> None:
+            self._model = model
+
+        def probe(self) -> OpenRouterAccountStatus:
+            if current_thread().name == "held-reviewer-observation":
+                assert not repository._connection.in_transaction
+                entered.set()
+                assert release.wait(timeout=5)
+            return OpenRouterAccountStatus(
+                tier="paid",
+                model=self._model,
+                input_modalities=("text", "image"),
+                output_modalities=("text",),
+                structured_outputs=True,
+                observed_at=1,
+            )
+
+        def close(self) -> None:
+            return None
 
     reviewer = ReviewerAccessOperations(
         store,
-        codex_auth=Mock(
-            passive_status=Mock(return_value=CodexDeviceAuthState("ready"))
-        ),
-        codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-            True, None, model="gpt-5.6-sol"
-        ),
-        codex_host=host,
-        codex_binding=Mock(),
-        openrouter_factory=Mock(),
+        openrouter_factory=lambda key, model: cast(Any, _HeldOpenRouter(key, model)),
     )
     _client(reviewer)
+    configured = reviewer.configure_openrouter(
+        expected_revision=1, api_key="synthetic-key", model="example/vision"
+    )
+    assert configured.revision == 2
 
-    def read() -> None:
+    def refresh() -> None:
         try:
-            reviewer.read()
+            reviewer.refresh_openrouter()
         except BaseException as error:
             errors.append(error)
 
-    worker = Thread(target=read, name="held-reviewer-observation")
+    worker = Thread(target=refresh, name="held-reviewer-observation")
     try:
         worker.start()
         assert entered.wait(timeout=5)
-        assert reviewer.select_none(expected_revision=1).revision == 2
+        assert reviewer.select_none(expected_revision=2).revision == 3
         with pytest.raises(ReviewerAccessRepositoryError, match="stale"):
-            reviewer.select_none(expected_revision=1)
-        assert store.snapshot()[0].revision == 2
+            reviewer.select_none(expected_revision=2)
+        assert store.snapshot()[0].revision == 3
         release.set()
         worker.join(timeout=5)
         assert not worker.is_alive()
@@ -744,7 +735,8 @@ def test_every_unsafe_setup_route_is_bounded_before_parsing_or_authentication() 
         if isinstance(route, APIRoute)
         for method in (route.methods or set()) - {"GET", "HEAD", "OPTIONS"}
     )
-    assert ("POST", "/api/setup/reviewer/codex/recheck") in unsafe
+    assert ("POST", "/api/setup/reviewer/selection") in unsafe
+    assert not any("codex" in path for _method, path in unsafe)
     for method, path in unsafe:
         response = client.request(
             method,
@@ -754,6 +746,37 @@ def test_every_unsafe_setup_route_is_bounded_before_parsing_or_authentication() 
         )
         assert response.status_code == 413, (method, path)
         assert response.json()["error"]["code"] == "body_too_large"
+
+
+def test_setup_refuses_a_codex_selection_before_any_write() -> None:
+    """Setup offers no Codex: the selection accepts only no reviewer, so a
+    Codex choice is refused before reviewer access is touched (#2056 A1)."""
+    reviewer_access = Mock(spec=ReviewerAccessOperations)
+    client, _state, _connection = _client(reviewer_access)
+    login = _claim(client)
+    headers = {
+        "cookie": _session_cookie(login),
+        "origin": "https://setup.invalid",
+        "x-csrf-token": login.json()["csrf_token"],
+    }
+    for task in ("cover_observation", "description_rewrite"):
+        response = client.post(
+            "/api/setup/reviewer/selection",
+            json={"expected_revision": 1, "task": task, "engine": "codex"},
+            headers=headers,
+        )
+        assert response.status_code == 422
+    for path in (
+        "/api/setup/reviewer/codex/start",
+        "/api/setup/reviewer/codex/recheck",
+        "/api/setup/reviewer/codex/cancel",
+    ):
+        assert client.post(path, json={}, headers=headers).status_code == 404
+    # Only the setup app's own serialization was attached; nothing was read,
+    # selected or written.
+    assert [call[0] for call in reviewer_access.method_calls] == [
+        "attach_serialization"
+    ]
 
 
 def test_oversized_setup_login_does_not_consume_the_login_throttle() -> None:
@@ -1686,17 +1709,9 @@ def test_setup_library_step_uses_audiobookshelf_book_kind_without_owner_choice()
     )
     assert "label.className='mount-state'" in SETUP_JS
     assert "mountCopy" not in SETUP_JS
-    assert (
-        "const codexState=hostBlocked?access.codex:"
-        "(codexTerminal||access.codex)" in SETUP_JS
-    )
-    assert "codexTerminal=device;await render()" in SETUP_JS
-    assert "Check existing sign-in" not in SETUP_JS
-    assert "button('Sign in with ChatGPT')" in SETUP_JS
-    # A blocked host shows only its remedy: no sign-in, and nothing to cancel.
-    assert "}else if(!blocked){" in SETUP_JS
-    assert "blockedCancel" not in SETUP_JS
-    assert "/api/setup/reviewer/codex/recheck" in SETUP_JS
+    # Codex is no longer offered (ADR-0109): no sign-in and no Codex route.
+    assert "codex" not in SETUP_JS.lower()
+    assert "Sign in with ChatGPT" not in SETUP_JS
     assert "reviewer_access_stale:'Reviewer settings changed elsewhere." in SETUP_JS
     assert "invalid_key:'OpenRouter rejected this key." in SETUP_JS
 
@@ -1949,32 +1964,6 @@ def test_setup_pending_buttons_dim_their_colours_not_their_focus_outline() -> No
     assert ".primary{background:" not in SETUP_CSS.replace(
         ".primary{--primary-fill", ""
     )
-
-
-def test_setup_reviewer_codex_buttons_say_what_they_are_doing() -> None:
-    """The reviewer step's Codex buttons are spoken while they work (#1698)."""
-    assert (
-        "use.setAttribute('aria-disabled','true');announce('Selecting Codex…');"
-        in SETUP_JS
-    )
-    assert (
-        "signIn.setAttribute('aria-disabled','true');announce('Starting sign-in…');"
-        in SETUP_JS
-    )
-    assert (
-        "cancel.setAttribute('aria-disabled','true');announce('Cancelling sign-in…');"
-        in SETUP_JS
-    )
-    # After a cancel the redrawn card's own line is spoken, so it stays true
-    # if the sign-in finished first.
-    assert (
-        "await render();const status=main.querySelector('[data-codex-status]');"
-        "announce(status?.textContent||'');" in SETUP_JS
-    )
-    assert "line.dataset.codexStatus='';" in SETUP_JS
-    # Focus is on Cancel after a press, so the device code is spoken there.
-    assert "if(focus)announce(`${lead.textContent} ${device.user_code}`)" in SETUP_JS
-    assert "await render();announce('Codex selected.')" in SETUP_JS
 
 
 def test_setup_enables_cross_document_motion_only_for_the_workspace_handoff() -> None:

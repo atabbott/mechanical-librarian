@@ -1420,11 +1420,6 @@ class ReviewApplication:
                 failures.append(error)
         if not browse_drained:
             failures.append(ReviewApplicationError("unavailable"))
-        if browse_drained and self._reviewer_access is not None:
-            try:
-                self._reviewer_access.close()
-            except Exception as error:
-                failures.append(error)
         if failures:
             first, *later = failures
             for failure in later:

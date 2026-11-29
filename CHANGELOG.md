@@ -214,9 +214,11 @@ brackets are GitHub issues.
 - Choosing the description adviser, or a description it finishes, no longer
   fails with "review preparation producer changed during active work" when an
   earlier scan of the library ran under different settings (#2080).
-- A refused Codex sandbox's `reviewer_sandbox_check` log line now says whether
-  Bubblewrap was refused a new namespace (`bwrap_namespace`) or a mount inside
-  one (`bwrap_mount`), as Docker's default AppArmor profile does (#2056).
+- Codex is gone. Cover review, description advice, taste profiles and
+  suggestions use an OpenRouter model or none; a task that used Codex is off
+  until you choose an OpenRouter model for it in Settings. The image no longer
+  carries Codex or Bubblewrap, Compose uses Docker's default seccomp profile,
+  and `/data/reviewer` is unused and may be deleted (#2056).
 - A maintainer-run model qualifier scores a candidate reviewer model on a
   private case pack against your frozen answers, task by task, beside today's
   recommended model. A preflight prints the requests and the most the run can

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Callable
 from importlib.resources import files
 from threading import RLock
@@ -12,17 +10,12 @@ from typing import (
     Final,
     Literal,
     Protocol,
-    TypeVar,
     cast,
     runtime_checkable,
 )
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
-from mechanical_librarian.application.contained_reviewer_contract import (
-    ContainedReviewerError,
-)
-from mechanical_librarian.application.cover_observation import Reviewer
 from mechanical_librarian.application.cover_taste_contract import (
     AdmittedTasteBuildRequest,
     TasteBuildReply,
@@ -32,13 +25,10 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
     TasteJudgeReply,
 )
 from mechanical_librarian.application.reviewer_contracts import (
-    CodexDeviceAuthState,
-    DeviceAuthStatus,
     OpenRouterAccountStatus,
     OpenRouterPublicFailure,
     OpenRouterReviewerError,
     ReviewerDispatch,
-    ReviewerProvisioningStatus,
     ReviewerStatus,
     ReviewerStatusReason,
     openrouter_cover_profile,
@@ -46,10 +36,8 @@ from mechanical_librarian.application.reviewer_contracts import (
     openrouter_taste_judge_profile,
     openrouter_taste_profile,
 )
-from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
 from mechanical_librarian.domain.reviewer_access import (
     _OPENROUTER_MODEL_ID,
-    CodexTaskSelection,
     CoverModelMetadata,
     DescriptionModelMetadata,
     OpenRouterTaskSelection,
@@ -65,37 +53,18 @@ from mechanical_librarian.domain.reviewer_cost import (
 )
 from mechanical_librarian.domain.validation import credential
 
-ReviewerAccessViewSchemaVersion = Literal["reviewer-access-view-v7"]
+ReviewerAccessViewSchemaVersion = Literal["reviewer-access-view-v8"]
 REVIEWER_ACCESS_VIEW_SCHEMA: Final[ReviewerAccessViewSchemaVersion] = (
-    "reviewer-access-view-v7"
+    "reviewer-access-view-v8"
 )
 # The measured default for taste profile builds (#1372 R5).
 TASTE_RECOMMENDED_MODEL: Final = "anthropic/claude-sonnet-5.5"
 
-# Device-auth flow states that a Codex projection reports verbatim instead of
-# the installed credential's status. The selected and passive branches and
-# ``codex_status`` share this one set.
-_CODEX_FLOW_STATES: frozenset[DeviceAuthStatus] = frozenset(
-    {
-        "starting",
-        "issued",
-        "waiting",
-        "validating",
-        "usable",
-        "expired",
-        "cancelled",
-        "failed",
-        "interrupted",
-    }
-)
 ReviewerAccessFailure = Literal[
-    "not_provisioned",
     "not_configured",
-    "host_unsupported",
     "credential_unavailable",
     "access_changed",
     OpenRouterPublicFailure,
-    "credential_clear_failed",
     "reviewer_access_invalid",
 ]
 
@@ -133,26 +102,6 @@ class ReviewerAccessRepository(Protocol):
     ) -> tuple[ReviewerAccessDocument, bool]: ...
 
     def openrouter_key(self) -> str: ...
-
-
-class CodexAuth(Protocol):
-    def activate_lease(self) -> None: ...
-
-    def start(self) -> CodexDeviceAuthState: ...
-
-    def passive_status(self) -> CodexDeviceAuthState: ...
-
-    def status(self) -> CodexDeviceAuthState: ...
-
-    def cancel(self) -> CodexDeviceAuthState: ...
-
-    def clear(self) -> CodexDeviceAuthState: ...
-
-    def current_credential_status(self) -> CodexDeviceAuthState: ...
-
-    def recheck_credential_status(self) -> CodexDeviceAuthState: ...
-
-    def close(self) -> None: ...
 
 
 class OpenRouterClient(Protocol):
@@ -198,56 +147,6 @@ class TasteJudgeClient(Protocol):
     def close(self) -> None: ...
 
 
-# Runs one admitted build or judgement on the contained engine and returns
-# its result document, already checked against the request's schema.
-TasteRunner = Callable[
-    [bytes, AdmittedTasteBuildRequest | AdmittedTasteJudgeRequest], str
-]
-
-
-class _CodexTasteClient:
-    """One contained taste build or judgement, bound to the profile it was
-    admitted with.
-
-    Codex reports no per-request cost, so a reply counts as usage reported.
-    A result that fails the request's schema is a reply with no result
-    (`invalid_output`); every other failure raises, so the request ends
-    `unavailable` without stopping the day (#1372 C6).
-    """
-
-    def __init__(self, profile: bytes, runner: TasteRunner) -> None:
-        self._profile = profile
-        self._runner = runner
-
-    def _document(
-        self,
-        profile: bytes,
-        request: AdmittedTasteBuildRequest | AdmittedTasteJudgeRequest,
-    ) -> str | None:
-        if profile != self._profile:
-            raise ReviewerAccessApplicationError("access_changed")
-        try:
-            return self._runner(profile, request)
-        except ContainedReviewerError as error:
-            if error.code == "malformed_output":
-                return None
-            raise
-
-    def run_taste_build(
-        self, profile: bytes, request: AdmittedTasteBuildRequest
-    ) -> TasteBuildReply:
-        document = self._document(profile, request)
-        return TasteBuildReply(None if document is None else json.loads(document), True)
-
-    def run_taste_judge(
-        self, profile: bytes, request: AdmittedTasteJudgeRequest
-    ) -> TasteJudgeReply:
-        return TasteJudgeReply(self._document(profile, request), True)
-
-    def close(self) -> None:
-        """The contained engine holds nothing between builds."""
-
-
 class _Closed(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -258,20 +157,12 @@ class _Closed(BaseModel):
 _OpenRouterModel = Annotated[StrictStr, Field(pattern=_OPENROUTER_MODEL_ID.pattern)]
 
 
-class CodexDescriptionDisclosure(_Closed):
-    model: StrictStr = Field(min_length=1)
-    profile_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class ReviewerEngineStatus(_Closed):
-    engine: ReviewerEngine
+    engine: Literal["openrouter"]
     state: ReviewerStatus
     reason: ReviewerStatusReason | None = None
-    # Not tightened: the codex and openrouter slots need different grammars,
-    # so the pattern is a slot coupling the schema cannot state (ADR-0091, X43).
     model: StrictStr | None = None
     tier: Literal["free", "paid"] | None = None
-    host_headroom_bytes: Annotated[StrictInt, Field(ge=0)] | None = None
 
 
 class OpenRouterRecommendation(_Closed):
@@ -309,15 +200,16 @@ class ReviewerAccessView(_Closed):
     schema_version: ReviewerAccessViewSchemaVersion = REVIEWER_ACCESS_VIEW_SCHEMA
     cost_evidence: ReviewerCostView = Field(default_factory=_cost_evidence)
     revision: StrictInt
-    mapping: ReviewerTaskSelection | None
-    description_mapping: ReviewerTaskSelection | None = None
+    # A stored Codex selection reads as no selection (ADR-0109).
+    mapping: OpenRouterTaskSelection | None
+    description_mapping: OpenRouterTaskSelection | None = None
     description_metadata: DescriptionModelMetadata | None = None
     cover_metadata: CoverModelMetadata | None = None
-    taste_mapping: ReviewerTaskSelection | None = None
+    taste_mapping: OpenRouterTaskSelection | None = None
     taste_metadata: CoverModelMetadata | None = None
     taste_daily_requests: Annotated[StrictInt, Field(ge=1, le=100)] = 8
     taste_recommendations: tuple[_OpenRouterModel, ...] = (TASTE_RECOMMENDED_MODEL,)
-    judge_mapping: ReviewerTaskSelection | None = None
+    judge_mapping: OpenRouterTaskSelection | None = None
     judge_metadata: CoverModelMetadata | None = None
     judge_daily_requests: Annotated[StrictInt, Field(ge=1, le=50_000)] = 5_000
     # The measured judge (#1372 issue contract Q4, settled R5): the cover
@@ -325,7 +217,6 @@ class ReviewerAccessView(_Closed):
     judge_recommendations: tuple[_OpenRouterModel, ...] = ("openai/gpt-6-luna",)
     description: ReviewerEngineStatus | None = None
     openrouter_key_configured: StrictBool
-    codex: ReviewerEngineStatus
     openrouter: ReviewerEngineStatus
     recommendations: tuple[_OpenRouterModel, ...] = ("openai/gpt-6-luna",)
     candidates: tuple[OpenRouterRecommendation, ...] = (
@@ -348,10 +239,14 @@ class ReviewerAccessView(_Closed):
 
 
 OpenRouterFactory = Callable[[str, str], OpenRouterClient]
-CodexBinding = Callable[[], tuple[str, bytes, Reviewer]]
-CodexIdentity = Callable[[], tuple[str, bytes]]
-CodexTasteBinding = Callable[[], tuple[str, bytes, TasteRunner]]
-_Runner = TypeVar("_Runner")
+
+
+def _openrouter(
+    selection: ReviewerTaskSelection | None,
+) -> OpenRouterTaskSelection | None:
+    """A task's selection as this build runs it: a stored Codex selection,
+    whose engine is gone, is off (ADR-0109)."""
+    return selection if isinstance(selection, OpenRouterTaskSelection) else None
 
 
 class ReviewerAccessOperations:
@@ -361,14 +256,7 @@ class ReviewerAccessOperations:
         self,
         repository: ReviewerAccessRepository,
         *,
-        codex_auth: CodexAuth,
-        codex_host: Callable[[], ReviewerHostStatus],
-        codex_provisioning: Callable[[bool], ReviewerProvisioningStatus],
-        codex_identity: CodexIdentity | None = None,
-        codex_binding: CodexBinding,
         openrouter_factory: OpenRouterFactory,
-        codex_description_binding: CodexBinding | None = None,
-        codex_taste_binding: CodexTasteBinding | None = None,
         taste_daily_requests: int = 8,
         judge_daily_requests: int = 5_000,
     ) -> None:
@@ -377,23 +265,8 @@ class ReviewerAccessOperations:
         self._command_lock = RLock()
         self._changed: Callable[[], None] = lambda: None
         self._repository = repository
-        self._codex_auth = codex_auth
-        self._codex_host = codex_host
-        self._codex_provisioning = codex_provisioning
-        self._codex_binding = codex_binding
-        self._codex_description_binding = codex_description_binding
-        self._codex_taste_binding = codex_taste_binding
-        self._codex_identity = codex_identity or (lambda: self._codex_binding()[:2])
         self._openrouter_factory = openrouter_factory
         self._serialized: Callable[[Callable[[], object]], object] = lambda call: call()
-
-    def _admit_codex(self) -> ReviewerHostStatus:
-        if not self._codex_provisioning(True).available:
-            raise ReviewerAccessApplicationError("not_provisioned")
-        host = self._codex_host()
-        if not host.available:
-            raise ReviewerAccessApplicationError("host_unsupported")
-        return host
 
     def attach_changes(self, changed: Callable[[], None]) -> None:
         self._changed = changed
@@ -414,9 +287,6 @@ class ReviewerAccessOperations:
         self, serialized: Callable[[Callable[[], object]], object]
     ) -> None:
         self._serialized = serialized
-
-    def activate_codex_lease(self) -> None:
-        self._codex_auth.activate_lease()
 
     def _replace_document(
         self,
@@ -462,8 +332,8 @@ class ReviewerAccessOperations:
     ) -> ReviewerAccessView:
         document, key = self._snapshot()
         configured = key is not None
-        selection = getattr(document, task)
-        if not configured or not isinstance(selection, OpenRouterTaskSelection):
+        selection = _openrouter(getattr(document, task))
+        if not configured or selection is None:
             return self._view(document=document, configured=configured)
         assert key is not None
         committed = False
@@ -546,7 +416,6 @@ class ReviewerAccessOperations:
         document: ReviewerAccessDocument | None = None,
         configured: bool | None = None,
         openrouter: ReviewerEngineStatus | None = None,
-        codex: ReviewerEngineStatus | None = None,
         description: ReviewerEngineStatus | None = None,
         committed: bool = False,
     ) -> ReviewerAccessView:
@@ -560,77 +429,12 @@ class ReviewerAccessOperations:
         if document is None or configured is None:
             document, key = self._snapshot()
             configured = key is not None
-        selection = document.cover_observation
-        provisioning = self._codex_provisioning(False)
-        if not provisioning.available:
-            codex_status = ReviewerEngineStatus(
-                engine="codex", state="not_provisioned", reason=provisioning.reason
-            )
-        elif codex is not None:
-            codex_status = codex
-        elif any(
-            isinstance(task, CodexTaskSelection)
-            for task in (
-                selection,
-                document.description_rewrite,
-                document.cover_taste_build,
-                document.cover_taste_judge,
-            )
-        ):
-            host = self._codex_host()
-            flow = self._codex_auth.status()
-            credential = (
-                flow
-                if flow.state in _CODEX_FLOW_STATES
-                else self._codex_auth.current_credential_status()
-            )
-            codex_status = ReviewerEngineStatus(
-                engine="codex",
-                state=("host_unsupported" if not host.available else credential.state),
-                reason=host.reason if not host.available else credential.failure,
-                host_headroom_bytes=host.headroom_bytes,
-            )
-        else:
-            # Generic access reads remain engine-neutral and cannot initialize
-            # CODEX_HOME, parse the contained profile, or inspect credentials.
-            # They report only an existing flow's recorded state and failure.
-            host = self._codex_host()
-            flow = self._codex_auth.passive_status()
-            codex_status = ReviewerEngineStatus(
-                engine="codex",
-                state=(
-                    "host_unsupported"
-                    if not host.available
-                    else flow.state
-                    if flow.state in _CODEX_FLOW_STATES
-                    else "ready"
-                ),
-                reason=(
-                    host.reason
-                    if not host.available
-                    else flow.failure
-                    if flow.state in _CODEX_FLOW_STATES
-                    else None
-                ),
-                host_headroom_bytes=host.headroom_bytes,
-            )
-        if (
-            codex_status.state == "failed"
-            and codex_status.reason == "sandbox_unavailable"
-        ):
-            # The memory host check passed, but the sandbox itself was refused
-            # on the owner's last attempt (#2011). Held per process only.
-            codex_status = codex_status.model_copy(update={"state": "host_unsupported"})
-        if provisioning.available:
-            codex_status = codex_status.model_copy(update={"model": provisioning.model})
+        selection = _openrouter(document.cover_observation)
+        described = _openrouter(document.description_rewrite)
         openrouter_status = openrouter or ReviewerEngineStatus(
             engine="openrouter", state="unconfigured"
         )
-        if (
-            openrouter is None
-            and configured
-            and isinstance(selection, OpenRouterTaskSelection)
-        ):
+        if openrouter is None and configured and selection is not None:
             openrouter_status = ReviewerEngineStatus(
                 engine="openrouter", state="configured", model=selection.model
             )
@@ -643,21 +447,19 @@ class ReviewerAccessOperations:
         return ReviewerAccessView(
             revision=document.revision,
             mapping=selection,
-            description_mapping=document.description_rewrite,
+            description_mapping=described,
             description_metadata=document.description_metadata,
             cover_metadata=document.cover_metadata,
-            taste_mapping=document.cover_taste_build,
+            taste_mapping=_openrouter(document.cover_taste_build),
             taste_metadata=document.taste_metadata,
             taste_daily_requests=self._taste_daily_requests,
-            judge_mapping=document.cover_taste_judge,
+            judge_mapping=_openrouter(document.cover_taste_judge),
             judge_metadata=document.judge_metadata,
             judge_daily_requests=self._judge_daily_requests,
             description=(
                 description
                 or (
-                    codex_status
-                    if isinstance(document.description_rewrite, CodexTaskSelection)
-                    else ReviewerEngineStatus(
+                    ReviewerEngineStatus(
                         engine="openrouter",
                         state=(
                             "unconfigured"
@@ -671,14 +473,13 @@ class ReviewerAccessOperations:
                             if configured and document.description_metadata is None
                             else None
                         ),
-                        model=document.description_rewrite.model,
+                        model=described.model,
                     )
-                    if isinstance(document.description_rewrite, OpenRouterTaskSelection)
+                    if described is not None
                     else None
                 )
             ),
             openrouter_key_configured=configured,
-            codex=codex_status,
             openrouter=openrouter_status,
         )
 
@@ -693,23 +494,6 @@ class ReviewerAccessOperations:
         return self._configure_openrouter(
             expected_revision=expected_revision, api_key=api_key, model=model, task=task
         )
-
-    def describe_contained_description(self) -> CodexDescriptionDisclosure:
-        """Explicitly inspect the contained task identity without dispatch or selection."""
-
-        def describe() -> CodexDescriptionDisclosure:
-            self._admit_codex()
-            try:
-                model, profile = self._codex_identity()
-            except ReviewerAccessApplicationError:
-                raise
-            except Exception:
-                raise ReviewerAccessApplicationError("model_unavailable") from None
-            return CodexDescriptionDisclosure(
-                model=model, profile_sha256=hashlib.sha256(profile).hexdigest()
-            )
-
-        return describe()
 
     def test_description_model(
         self, api_key: str, model: str
@@ -775,23 +559,10 @@ class ReviewerAccessOperations:
     def _current_taste_model(
         self, task: Literal["cover_taste_build", "cover_taste_judge"]
     ) -> str | None:
-        """The task's selected model, without any transport or process.
-
-        OpenRouter needs its key saved. Codex needs its profile provisioned, a
-        host that can run it and its sign-in usable, each read as the access
-        view reads it, so a lapsed sign-in or host schedules no request.
-        """
+        """The task's selected model, without any transport: OpenRouter needs
+        its key saved."""
         document, key = self._snapshot()
-        selection = getattr(document, task)
-        if isinstance(selection, CodexTaskSelection):
-            try:
-                model, _profile = self._codex_identity()
-                if not self._codex_host().available:
-                    return None
-                credential = self.codex_status()
-            except (OSError, RuntimeError):
-                return None
-            return model if credential.state in {"usable", "configured"} else None
+        selection = _openrouter(getattr(document, task))
         return None if selection is None or key is None else selection.model
 
     def open_taste_build(self) -> tuple[str, bytes, TasteBuildClient]:
@@ -810,14 +581,9 @@ class ReviewerAccessOperations:
         self, task: Literal["cover_taste_build", "cover_taste_judge"]
     ) -> tuple[ReviewerEngine, str, bytes, object]:
         document, key = self._snapshot()
-        selection = getattr(document, task)
+        selection = _openrouter(getattr(document, task))
         if selection is None:
             raise ReviewerAccessApplicationError("not_configured")
-        if isinstance(selection, CodexTaskSelection):
-            model, profile, runner = self._bind_codex(
-                document.revision, self._codex_taste_binding
-            )
-            return "codex", model, profile, _CodexTasteClient(profile, runner)
         if key is None:
             raise ReviewerAccessApplicationError("credential_unavailable")
         try:
@@ -919,36 +685,6 @@ class ReviewerAccessOperations:
             committed=True,
         )
 
-    def select_codex(
-        self, *, expected_revision: int, task: ReviewerTask = "cover_observation"
-    ) -> ReviewerAccessView:
-        return self._select_codex(expected_revision=expected_revision, task=task)
-
-    def _select_codex(
-        self, *, expected_revision: int, task: ReviewerTask = "cover_observation"
-    ) -> ReviewerAccessView:
-        host = self._admit_codex()
-        with self._command_lock:
-            credential = self._codex_auth.recheck_credential_status()
-            if credential.state != "usable":
-                raise ReviewerAccessApplicationError("credential_unavailable")
-            self._admit_codex()
-            document, configured = self._replace_selection(
-                expected_revision,
-                CodexTaskSelection(engine="codex"),
-                task,
-            )
-        return self._view(
-            document=document,
-            configured=configured,
-            codex=ReviewerEngineStatus(
-                engine="codex",
-                state="usable",
-                host_headroom_bytes=host.headroom_bytes,
-            ),
-            committed=True,
-        )
-
     def select_none(
         self, *, expected_revision: int, task: ReviewerTask = "cover_observation"
     ) -> ReviewerAccessView:
@@ -995,102 +731,6 @@ class ReviewerAccessOperations:
         self._notify_changed()
         return self._view(document=document, configured=configured, committed=True)
 
-    def start_codex(
-        self, *, expected_revision: int
-    ) -> tuple[ReviewerAccessView, CodexDeviceAuthState]:
-        with self._command_lock:
-            document, key = self._snapshot()
-            configured = key is not None
-            if document.revision != expected_revision:
-                raise ReviewerAccessApplicationError("access_changed")
-            self._admit_codex()
-            flow = self._codex_auth.passive_status()
-            if flow.state == "failed" and flow.failure == "sandbox_unavailable":
-                # The refusal holds until restart, so no start would run:
-                # refuse before clearing any Codex selection (#2011).
-                raise ReviewerAccessApplicationError("host_unsupported")
-            committed = any(
-                isinstance(task, CodexTaskSelection)
-                for task in (
-                    document.cover_observation,
-                    document.description_rewrite,
-                    document.cover_taste_build,
-                    document.cover_taste_judge,
-                )
-            )
-            if committed:
-                document, configured = self._clear_codex_selections(
-                    document, expected_revision
-                )
-            device = self._codex_auth.start()
-        return (
-            self._view(document=document, configured=configured, committed=committed),
-            device,
-        )
-
-    def codex_status(self) -> CodexDeviceAuthState:
-        def status() -> CodexDeviceAuthState:
-            flow = self._codex_auth.status()
-            if flow.state in _CODEX_FLOW_STATES:
-                return flow
-            return self._codex_auth.current_credential_status()
-
-        return status()
-
-    def recheck_codex(self) -> CodexDeviceAuthState:
-        """Explicitly validate the installed credential unless a flow owns it."""
-
-        def recheck() -> CodexDeviceAuthState:
-            self._admit_codex()
-            return self._codex_auth.recheck_credential_status()
-
-        return recheck()
-
-    def cancel_codex(self) -> CodexDeviceAuthState:
-        with self._command_lock:
-            return self._codex_auth.cancel()
-
-    def clear_codex(self, *, expected_revision: int) -> ReviewerAccessView:
-        with self._command_lock:
-            document, _key = self._snapshot()
-            if document.revision != expected_revision:
-                raise ReviewerAccessApplicationError("access_changed")
-            try:
-                self._codex_auth.clear()
-            except Exception:
-                raise ReviewerAccessApplicationError(
-                    "credential_clear_failed"
-                ) from None
-            document, configured = self._clear_codex_selections(
-                document, expected_revision
-            )
-        return self._view(document=document, configured=configured, committed=True)
-
-    def _clear_codex_selections(
-        self, document: ReviewerAccessDocument, expected_revision: int
-    ) -> tuple[ReviewerAccessDocument, bool]:
-        replacement = ReviewerAccessDocument.model_validate(
-            {
-                **document.model_dump(),
-                "revision": expected_revision + 1,
-                "cover_observation": None
-                if isinstance(document.cover_observation, CodexTaskSelection)
-                else document.cover_observation,
-                "description_rewrite": None
-                if isinstance(document.description_rewrite, CodexTaskSelection)
-                else document.description_rewrite,
-                "cover_taste_build": None
-                if isinstance(document.cover_taste_build, CodexTaskSelection)
-                else document.cover_taste_build,
-                "cover_taste_judge": None
-                if isinstance(document.cover_taste_judge, CodexTaskSelection)
-                else document.cover_taste_judge,
-            }
-        )
-        result = self._replace_document(replacement, expected_revision)
-        self._notify_changed()
-        return result
-
     def dispatch_cover_observation(self) -> ReviewerDispatch:
         return self._dispatch_cover_observation()
 
@@ -1098,19 +738,9 @@ class ReviewerAccessOperations:
         self, task: ReviewerTask = "cover_observation"
     ) -> ReviewerDispatch:
         document, key = self._snapshot()
-        selection = getattr(document, task)
+        selection = _openrouter(getattr(document, task))
         if selection is None:
             raise ReviewerAccessApplicationError("not_configured")
-        if isinstance(selection, CodexTaskSelection):
-            bound_model, bound_profile, runner = self._bind_codex(
-                document.revision,
-                self._codex_binding
-                if task == "cover_observation"
-                else self._codex_description_binding,
-            )
-            return ReviewerDispatch(
-                document.revision, "codex", bound_model, bound_profile, runner
-            )
         identity = (
             document.revision,
             "openrouter",
@@ -1139,40 +769,6 @@ class ReviewerAccessOperations:
             raise ReviewerAccessApplicationError("access_changed", identity)
         return dispatch
 
-    def _bind_codex(
-        self,
-        revision: int,
-        binding: Callable[[], tuple[str, bytes, _Runner]] | None,
-    ) -> tuple[str, bytes, _Runner]:
-        """Admit the contained engine and bind the identity this revision reads."""
-        self._admit_codex()
-        try:
-            model, profile = self._codex_identity()
-        except ReviewerAccessApplicationError:
-            raise
-        except Exception:
-            raise ReviewerAccessApplicationError("credential_unavailable") from None
-        identity = (revision, "codex", model, profile)
-        if not self._codex_host().available:
-            raise ReviewerAccessApplicationError("host_unsupported", identity)
-        if self._codex_auth.recheck_credential_status().state != "usable":
-            raise ReviewerAccessApplicationError("credential_unavailable", identity)
-        try:
-            if binding is None:
-                raise RuntimeError("task binding unavailable")
-            bound_model, bound_profile, runner = binding()
-        except ReviewerAccessApplicationError:
-            raise
-        except Exception:
-            raise ReviewerAccessApplicationError(
-                "credential_unavailable", identity
-            ) from None
-        if (bound_model, bound_profile) != (model, profile):
-            raise ReviewerAccessApplicationError("access_changed", identity)
-        if not self._repository.revision_is_current(revision):
-            raise ReviewerAccessApplicationError("access_changed", identity)
-        return bound_model, bound_profile, runner
-
     def dispatch_description_rewrite(self) -> ReviewerDispatch:
         return self._dispatch_cover_observation("description_rewrite")
 
@@ -1192,16 +788,9 @@ class ReviewerAccessOperations:
         task: ReviewerTask = "cover_observation",
     ) -> tuple[int, str, str, bytes] | None:
         document, _key = self._snapshot()
-        selection = getattr(document, task)
+        selection = _openrouter(getattr(document, task))
         if selection is None:
             return None
-        if isinstance(selection, CodexTaskSelection):
-            try:
-                model, profile = self._codex_identity()
-            except RuntimeError:
-                return None
-            self._require_revision(document.revision)
-            return document.revision, "codex", model, profile
         self._require_revision(document.revision)
         return (
             document.revision,
@@ -1219,10 +808,6 @@ class ReviewerAccessOperations:
             "bool",
             self._serialized(lambda: self._repository.revision_is_current(revision)),
         )
-
-    def close(self) -> None:
-        with self._command_lock:
-            self._codex_auth.close()
 
     def _replace_selection(
         self,
@@ -1343,7 +928,6 @@ __all__ = [
     "ReviewerEngineStatus",
     "OpenRouterRecommendation",
     "TasteJudgeClient",
-    "TasteRunner",
 ]
 
 

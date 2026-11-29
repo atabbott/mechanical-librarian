@@ -32,6 +32,7 @@ from mechanical_librarian.adapters.persistence.transactions import ConnectionSco
 from mechanical_librarian.domain.owner_settings import OwnerSettingsError, SettingsView
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
+    OpenRouterTaskSelection,
     ReviewerAccessDocument,
 )
 from mechanical_librarian.domain.setup_state import (
@@ -289,8 +290,11 @@ class SetupStateStore(ConnectionScoped):
                 reviewer = ReviewerAccessDocument.model_validate_json(row[1])
                 if reviewer.revision != row[0]:
                     raise SetupStateError("setup state is unavailable")
+            # A stored Codex selection is off, so only OpenRouter configures
+            # the reviewer (ADR-0109).
             if reviewer.revision != reviewer_revision or (
-                outcome == "configured" and reviewer.cover_observation is None
+                outcome == "configured"
+                and not isinstance(reviewer.cover_observation, OpenRouterTaskSelection)
             ):
                 raise SetupStateError("setup state is stale")
             if (

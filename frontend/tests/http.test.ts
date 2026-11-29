@@ -134,11 +134,6 @@ const readReviewerAccess = (document: unknown) =>
     csrf,
     fetch: vi.fn<typeof fetch>(async () => Response.json(document)),
   }).getReviewerAccess()
-const readCodexDevice = (document: unknown) =>
-  new ReviewApiClient({
-    csrf,
-    fetch: vi.fn<typeof fetch>(async () => Response.json(document)),
-  }).getCodexDevice()
 // The activity family is decoded centrally too (#1691).
 const answeringActivity = (document: unknown) =>
   new ReviewApiClient({
@@ -194,7 +189,7 @@ const uncertain = (failure: string) => {
 }
 
 const reviewerAccessPayload = (overrides: Record<string, unknown> = {}) => ({
-  schema_version: 'reviewer-access-view-v7',
+  schema_version: 'reviewer-access-view-v8',
   taste_mapping: null,
   taste_metadata: null,
   taste_daily_requests: 8,
@@ -211,21 +206,12 @@ const reviewerAccessPayload = (overrides: Record<string, unknown> = {}) => ({
   description_metadata: null,
   description: null,
   openrouter_key_configured: false,
-  codex: {
-    engine: 'codex',
-    state: 'ready',
-    reason: null,
-    model: 'gpt-5.6-sol',
-    tier: null,
-    host_headroom_bytes: 2_147_483_648,
-  },
   openrouter: {
     engine: 'openrouter',
     state: 'unconfigured',
     reason: null,
     model: null,
     tier: null,
-    host_headroom_bytes: null,
   },
   recommendations: [],
   candidates: [],
@@ -239,49 +225,11 @@ const reviewerAccessPayload = (overrides: Record<string, unknown> = {}) => ({
 const unnamed = (code: string) => ({ status: 502, code })
 
 describe('reviewer access transport vocabulary', () => {
-  it('admits a sandbox the host refused as host_unsupported or failed', async () => {
-    for (const state of ['host_unsupported', 'failed'] as const) {
-      const codex = { ...reviewerAccessPayload().codex, state, reason: 'sandbox_unavailable' }
-      expect((await readReviewerAccess(reviewerAccessPayload({ codex }))).codex).toMatchObject({
-        state,
-        reason: 'sandbox_unavailable',
-      })
-    }
-  })
-
-  it.each(['profile_not_provisioned', 'profile_unreadable', 'profile_contract_mismatch'])(
-    'admits provisioning reason %s only in its exact state',
-    async (reason) => {
-      const codex = {
-        ...reviewerAccessPayload().codex,
-        state: 'not_provisioned',
-        reason,
-        model: null,
-        host_headroom_bytes: null,
-      }
-      expect((await readReviewerAccess(reviewerAccessPayload({ codex }))).codex.reason).toBe(reason)
-      for (const invalid of [
-        { ...codex, state: 'ready' },
-        { ...codex, model: 'gpt-5.6-sol' },
-        { ...codex, reason: 'host_evidence_unavailable' },
-      ]) {
-        await expect(
-          readReviewerAccess(reviewerAccessPayload({ codex: invalid })),
-        ).rejects.toMatchObject(unnamed('invalid_reviewer_access_response'))
-      }
-    },
-  )
-  it('rejects the prior view and malformed contained model grammar', async () => {
-    await expect(
-      readReviewerAccess(reviewerAccessPayload({ schema_version: 'reviewer-access-view-v1' })),
-    ).rejects.toMatchObject(refused('const@/schema_version'))
-    for (const model of [null, '', 'model\nsecret', 'provider/model', 'x'.repeat(129)]) {
+  it('rejects the prior views', async () => {
+    for (const schema_version of ['reviewer-access-view-v1', 'reviewer-access-view-v7'])
       await expect(
-        readReviewerAccess(
-          reviewerAccessPayload({ codex: { ...reviewerAccessPayload().codex, model } }),
-        ),
-      ).rejects.toMatchObject(unnamed('invalid_reviewer_access_response'))
-    }
+        readReviewerAccess(reviewerAccessPayload({ schema_version })),
+      ).rejects.toMatchObject(refused('const@/schema_version'))
   })
 
   it.each(['openai/gpt-6-luna'])('preserves the exact cover recommendation %s', async (model) => {
@@ -312,24 +260,22 @@ describe('reviewer access transport vocabulary', () => {
           reason: state,
           model: 'provider/model',
           tier: null,
-          host_headroom_bytes: null,
         },
       }),
     )
     expect(mapped.openrouter).toMatchObject({ state, reason: state })
   })
 
-  it('rejects a cross-engine reason with the named slot check', async () => {
+  it('rejects a refusal state carrying another reason with the named slot check', async () => {
     await expect(
       readReviewerAccess(
         reviewerAccessPayload({
-          codex: {
-            engine: 'codex',
-            state: 'failed',
-            reason: 'invalid_key',
-            model: 'gpt-5.6-sol',
+          openrouter: {
+            engine: 'openrouter',
+            state: 'invalid_key',
+            reason: 'rate_limited',
+            model: 'provider/model',
             tier: null,
-            host_headroom_bytes: 1,
           },
         }),
       ),
@@ -337,33 +283,23 @@ describe('reviewer access transport vocabulary', () => {
   })
 
   // Each answer is schema-valid and fails one named slot check only
-  // (ADR-0091 X40-X42 and the description slot) (#1690).
-  const codexReady = reviewerAccessPayload().codex
+  // (ADR-0091 X42 and the description slot) (#1690).
   const openRouterIdle = reviewerAccessPayload().openrouter
+  const namedIdle = { ...openRouterIdle, model: 'provider/model' }
   it.each([
     [
-      'X40: a codex slot carrying an openrouter status',
-      { codex: { ...codexReady, engine: 'openrouter' } },
+      'X42: an unconfigured openrouter slot with a tier',
+      { openrouter: { ...openRouterIdle, tier: 'free' } },
       'invalid_reviewer_access_response',
     ],
     [
-      'X41: a codex slot in an openrouter-only state',
-      { codex: { ...codexReady, state: 'unconfigured' } },
+      'an unconfigured openrouter slot naming a model',
+      { openrouter: namedIdle },
       'invalid_reviewer_access_response',
     ],
     [
-      'X42: a codex slot with a tier',
-      { codex: { ...codexReady, tier: 'free' } },
-      'invalid_reviewer_access_response',
-    ],
-    [
-      'X42: an openrouter slot with host headroom',
-      { openrouter: { ...openRouterIdle, host_headroom_bytes: 1 } },
-      'invalid_reviewer_access_response',
-    ],
-    [
-      'the description slot: a codex status in an openrouter-only state',
-      { description: { ...codexReady, state: 'unconfigured' } },
+      'the description slot: an unconfigured status naming a model',
+      { description: namedIdle },
       'invalid_description_reviewer',
     ],
   ])('refuses %s with its named check', async (_label, overrides, code) => {
@@ -377,9 +313,7 @@ describe('reviewer access transport vocabulary', () => {
       csrf,
       buildIdentity: 'c'.repeat(64),
       fetch: vi.fn<typeof fetch>(async () =>
-        Response.json(
-          reviewerAccessPayload({ description: { ...codexReady, state: 'unconfigured' } }),
-        ),
+        Response.json(reviewerAccessPayload({ description: namedIdle })),
       ),
     })
       .selectReviewer(null, 3, undefined, 'description_rewrite')
@@ -414,22 +348,21 @@ describe('reviewer access transport vocabulary', () => {
     ],
     [
       'extra mapping field',
-      { mapping: { engine: 'codex', model: 'invented' } },
-      'unknown_key@/mapping/model',
+      { mapping: { engine: 'openrouter', model: 'provider/model', invented: true } },
+      'unknown_key@/mapping/invented',
+    ],
+    // View v8 carries no Codex slot, selection or headroom (#2056).
+    ['codex mapping', { mapping: { engine: 'codex' } }, 'required@/mapping/model'],
+    ['codex slot', { codex: { ...openRouterIdle, engine: 'codex' } }, 'unknown_key@/codex'],
+    [
+      'codex engine in the openrouter slot',
+      { openrouter: { ...openRouterIdle, engine: 'codex' } },
+      'const@/openrouter/engine',
     ],
     [
-      'non-integer headroom',
-      {
-        codex: { ...reviewerAccessPayload().codex, host_headroom_bytes: '1' },
-      },
-      'type@/codex/host_headroom_bytes',
-    ],
-    [
-      'negative headroom',
-      {
-        codex: { ...reviewerAccessPayload().codex, host_headroom_bytes: -1 },
-      },
-      'min@/codex/host_headroom_bytes',
+      'host headroom',
+      { openrouter: { ...openRouterIdle, host_headroom_bytes: null } },
+      'unknown_key@/openrouter/host_headroom_bytes',
     ],
     [
       'unknown openrouter tier',
@@ -440,7 +373,6 @@ describe('reviewer access transport vocabulary', () => {
           reason: null,
           model: 'provider/model',
           tier: 'trial',
-          host_headroom_bytes: null,
         },
       },
       'enum@/openrouter/tier',
@@ -475,26 +407,6 @@ describe('reviewer access transport vocabulary', () => {
     await expect(readReviewerAccess(reviewerAccessPayload(overrides))).rejects.toMatchObject(
       refused(failure),
     )
-  })
-
-  it.each([
-    'permission_or_profile',
-    'permission_or_process',
-    'protocol_or_process',
-    'restart_interrupted',
-    'sandbox_unavailable',
-  ] as const)('preserves the closed device failure %s', async (failure) => {
-    expect(
-      (
-        await readCodexDevice({
-          state: failure === 'restart_interrupted' ? 'interrupted' : 'failed',
-          verification_url: null,
-          user_code: null,
-          expires_in_seconds: null,
-          failure,
-        })
-      ).failure,
-    ).toBe(failure)
   })
 
   it('admits an unavailable description request price and keeps the other prices required', async () => {
@@ -538,36 +450,6 @@ describe('reviewer access transport vocabulary', () => {
         readReviewerAccess(reviewerAccessPayload({ description_metadata: invalid })),
       ).rejects.toMatchObject(failure)
     }
-  })
-
-  it('accepts only the fixed issued prompt shape', async () => {
-    const issued = {
-      state: 'issued',
-      verification_url: 'https://auth.openai.com/codex/device',
-      user_code: 'ABCD-1234',
-      expires_in_seconds: 900,
-      failure: null,
-    }
-    expect((await readCodexDevice(issued)).state).toBe('issued')
-    expect((await readCodexDevice({ ...issued, user_code: 'ABCD-EFGHJ' })).user_code).toBe(
-      'ABCD-EFGHJ',
-    )
-    for (const user_code of ['Bearer secret', 'ABC-1234', 'ABCD-123456789']) {
-      await expect(readCodexDevice({ ...issued, user_code })).rejects.toMatchObject(
-        refused('pattern@/user_code'),
-      )
-    }
-    await expect(readCodexDevice({ ...issued, invented: true })).rejects.toMatchObject(
-      refused('unknown_key@/invented'),
-    )
-    // The prompt belongs to issued and waiting only (X47).
-    for (const invalid of [
-      { ...issued, user_code: null },
-      { ...issued, state: 'ready' },
-    ])
-      await expect(readCodexDevice(invalid)).rejects.toMatchObject(
-        unnamed('invalid_codex_device_response'),
-      )
   })
 })
 
@@ -3955,6 +3837,45 @@ it('maps an actual persisted authored description separately from provider alter
   expect(description.descriptionAdvice?.current).toBe(true)
 })
 
+// Codex is no longer a reviewer, but advice it wrote stays in the record and
+// still reads, in a case and in its history (#2056).
+it('reads description advice and history that Codex wrote', async () => {
+  const { default: payload } = await import('./descriptionAdviceFixture.json')
+  const written = structuredClone(payload) as unknown as {
+    fields: { destination: string; description_advice?: Record<string, unknown> | null }[]
+  }
+  const field = written.fields.find((item) => item.destination === 'description')
+  const advice = field?.description_advice as
+    (Record<string, unknown> & { candidate: Record<string, unknown> }) | undefined
+  if (!advice) throw new Error('description fixture requires its advice')
+  Object.assign(advice, { engine: 'codex', model: 'gpt-5.6-sol' })
+  Object.assign(advice.candidate, { engine: 'codex', model: 'gpt-5.6-sol' })
+  const mapped = (await readCase(written)).fields.find((item) => item.destination === 'description')
+  expect(mapped?.descriptionAdvice).toMatchObject({
+    engine: 'codex',
+    model: 'gpt-5.6-sol',
+    candidate: { engine: 'codex', model: 'gpt-5.6-sol' },
+  })
+  const recorded = {
+    schema_version: 'description-advice-history-v1',
+    kind: 'description_advice_recorded',
+    review_case_id: 'case-1',
+    occurred_at: 10,
+    state: 'succeeded',
+    engine: 'codex',
+    model: 'gpt-5.6-sol',
+    candidate: advice.candidate,
+    decision: null,
+  }
+  const [item] = (await readHistory(caseHistory({ items: [recorded] }))).items
+  expect(item).toMatchObject({
+    category: 'description',
+    engine: 'codex',
+    model: 'gpt-5.6-sol',
+    candidate: { engine: 'codex' },
+  })
+})
+
 it('sends an ordinary chooser authored command only to the bound authored selection endpoint', async () => {
   const { default: payload } = await import('./descriptionAdviceFixture.json')
   const field = (await readCase(payload)).fields.find((item) => item.destination === 'description')
@@ -4973,12 +4894,6 @@ describe('central response decoding (#1685)', () => {
       '/cost_evidence',
     ],
     [
-      'GET /api/v1/reviewer-access/codex/device',
-      (client: ReviewApiClient) => client.getCodexDevice(),
-      { verification_url: null, user_code: null, expires_in_seconds: null, failure: null },
-      '/state',
-    ],
-    [
       'GET /api/v1/activity',
       (client: ReviewApiClient) =>
         client.getActivity({ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }),
@@ -5587,13 +5502,6 @@ describe('reviewer-access write decoding (#1690)', () => {
       fetch: vi.fn<typeof fetch>(async () => Response.json(body)),
     })
   const access = reviewerAccessPayload()
-  const device = {
-    state: 'issued',
-    verification_url: 'https://auth.openai.com/codex/device',
-    user_code: 'ABCD-1234',
-    expires_in_seconds: 900,
-    failure: null,
-  }
   const metadata = {
     model: 'example/text',
     observed_at: 1,
@@ -5619,45 +5527,12 @@ describe('reviewer-access write decoding (#1690)', () => {
       access,
     ],
     ['PUT /api/v1/reviewer-access/selection', (client) => client.selectReviewer(null, 3), access],
-    ['DELETE /api/v1/reviewer-access/codex', (client) => client.clearCodex(3), access],
-    [
-      'POST /api/v1/reviewer-access/codex/device',
-      (client) => client.startCodexDevice(3),
-      { access, device },
-    ],
-    [
-      'POST /api/v1/reviewer-access/codex/device/cancel',
-      (client) => client.cancelCodexDevice(),
-      {
-        ...device,
-        state: 'cancelled',
-        verification_url: null,
-        user_code: null,
-        expires_in_seconds: null,
-      },
-    ],
-    [
-      'POST /api/v1/reviewer-access/codex/recheck',
-      (client) => client.recheckCodex(),
-      {
-        ...device,
-        state: 'usable',
-        verification_url: null,
-        user_code: null,
-        expires_in_seconds: null,
-      },
-    ],
-    // The test and the disclosure write nothing, but they are not marked as
-    // writing nothing, so they read as uncertain too (stage-3 Q4).
+    // The test writes nothing, but it is not marked as writing nothing, so it
+    // reads as uncertain too (stage-3 Q4).
     [
       'POST /api/v1/reviewer-access/description-model/test',
       (client) => client.testDescriptionModel(openRouter),
       metadata,
-    ],
-    [
-      'POST /api/v1/reviewer-access/description-model/contained',
-      (client) => client.describeContainedDescription(),
-      { model: 'contained-model', profile_sha256: 'a'.repeat(64) },
     ],
   ]
 
@@ -5682,26 +5557,13 @@ describe('reviewer-access write decoding (#1690)', () => {
     },
   )
 
-  // The contained disclosure's model and profile digest were a plain Error
-  // (S81, S82); they are the decoder's now.
-  it.each([
-    [{ model: '', profile_sha256: 'a'.repeat(64) }, 'min_length@/model'],
-    [{ model: 'contained-model', profile_sha256: 'A'.repeat(64) }, 'pattern@/profile_sha256'],
-    [{ model: 'contained-model' }, 'required@/profile_sha256'],
-  ])('reports a contained disclosure %o as uncertain', async (body, failure) => {
-    await expect(answering(body).describeContainedDescription()).rejects.toMatchObject({
-      ...uncertain(failure),
-      operation: 'POST /api/v1/reviewer-access/description-model/contained',
-    })
-  })
-
   // A named check failed on a committing answer, or on the test, is uncertain
   // with the check's code (stage-3 Q12).
   it.each([
     [
-      'DELETE /api/v1/reviewer-access/codex',
-      (client: ReviewApiClient) => client.clearCodex(3),
-      reviewerAccessPayload({ codex: { ...access.codex, model: null } }),
+      'DELETE /api/v1/reviewer-access/openrouter',
+      (client: ReviewApiClient) => client.clearOpenRouter(3),
+      reviewerAccessPayload({ openrouter: { ...access.openrouter, model: 'provider/model' } }),
       'invalid_reviewer_access_response',
     ],
     [
@@ -5731,18 +5593,6 @@ describe('reviewer-access write decoding (#1690)', () => {
         },
       }),
       'invalid_cost_evidence',
-    ],
-    [
-      'POST /api/v1/reviewer-access/codex/device',
-      (client: ReviewApiClient) => client.startCodexDevice(3),
-      { access, device: { ...device, user_code: null } },
-      'invalid_codex_device_response',
-    ],
-    [
-      'POST /api/v1/reviewer-access/codex/recheck',
-      (client: ReviewApiClient) => client.recheckCodex(),
-      { ...device, state: 'ready' },
-      'invalid_codex_device_response',
     ],
     [
       'POST /api/v1/reviewer-access/description-model/test',
@@ -6264,9 +6114,9 @@ describe('answer types of read and mutate (#1730)', () => {
       RequestAnswer<'GET', `/api/v1/review-cases/${string}/x/evidence`>
     >().toEqualTypeOf<Unrouted>()
     expectTypeOf<RequestAnswer<'GET', '/api/v1/review-cases/'>>().toEqualTypeOf<Unrouted>()
-    // A hole fills only a parameter, never a named segment such as `device`.
+    // A hole fills only a parameter, never a named segment such as `refresh`.
     expectTypeOf<
-      RequestAnswer<'GET', `/api/v1/reviewer-access/codex/${string}`>
+      RequestAnswer<'GET', `/api/v1/reviewer-access/openrouter/${string}`>
     >().toEqualTypeOf<Unrouted>()
     expectTypeOf<Unrouted>().not.toExtend<Answer<'_CaseDetailResponse'>>()
     expectTypeOf<'/api/v1/settings'>().toExtend<RoutablePath<'GET'>>()
@@ -7112,19 +6962,15 @@ describe('taste profile decoder (#1372)', () => {
     await expect(
       readReviewerAccess({ ...value, taste_metadata: { ...metadata, image_price: 'NaN' } }),
     ).rejects.toMatchObject({ status: 502, code: 'invalid_cover_metadata' })
-    // Codex writes taste profiles too, and has no prices (#1372 C1).
-    const codex = reviewerAccessPayload({ taste_mapping: { engine: 'codex' } })
-    expect((await readReviewerAccess(codex)).taste_mapping).toEqual({ engine: 'codex' })
-    await expect(readReviewerAccess({ ...codex, taste_metadata: metadata })).rejects.toMatchObject({
+    // Prices without a saved model are refused too.
+    await expect(readReviewerAccess({ ...value, taste_mapping: null })).rejects.toMatchObject({
       status: 502,
       code: 'invalid_taste_metadata',
     })
+    // A Codex taste choice is no longer a view value (#2056).
     await expect(
-      readReviewerAccess({
-        ...codex,
-        taste_mapping: { engine: 'codex', model: 'gpt-5.6-sol' },
-      }),
-    ).rejects.toBeInstanceOf(Error)
+      readReviewerAccess(reviewerAccessPayload({ taste_mapping: { engine: 'codex' } })),
+    ).rejects.toMatchObject({ status: 502, code: 'invalid_response' })
   })
 
   it('binds judge prices to the saved suggestion model (#1372 PR 4)', async () => {
@@ -7147,12 +6993,13 @@ describe('taste profile decoder (#1372)', () => {
         judge_mapping: { engine: 'openrouter', model: 'example/other' },
       }),
     ).rejects.toMatchObject({ status: 502, code: 'invalid_taste_metadata' })
-    const codex = reviewerAccessPayload({ judge_mapping: { engine: 'codex' } })
-    expect((await readReviewerAccess(codex)).judge_mapping).toEqual({ engine: 'codex' })
-    await expect(readReviewerAccess({ ...codex, judge_metadata: metadata })).rejects.toMatchObject({
+    await expect(readReviewerAccess({ ...value, judge_mapping: null })).rejects.toMatchObject({
       status: 502,
       code: 'invalid_taste_metadata',
     })
+    await expect(
+      readReviewerAccess(reviewerAccessPayload({ judge_mapping: { engine: 'codex' } })),
+    ).rejects.toMatchObject({ status: 502, code: 'invalid_response' })
   })
 
   it('refuses a reviewer-access answer without the judge members', async () => {

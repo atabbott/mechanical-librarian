@@ -31,7 +31,6 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
     ReviewerAccessRepositoryError,
 )
-from mechanical_librarian.application.reviewer_contracts import CodexDeviceAuthState
 from mechanical_librarian.application.setup_connection import SetupConnectionError
 from mechanical_librarian.application.setup_journey import (
     SetupJourneyError,
@@ -88,8 +87,6 @@ _SETUP_BODY_LIMITS = {
     "/api/setup/reviewer": 2_048,
     "/api/setup/reviewer/openrouter": 16_384,
     "/api/setup/reviewer/selection": 2_048,
-    "/api/setup/reviewer/codex/device": 2_048,
-    "/api/setup/reviewer/codex/device/cancel": 2_048,
     "/api/setup/change": 16_384,
     "/api/setup/kick-off": 16_384,
 }
@@ -222,7 +219,8 @@ class _ReviewerRevisionRequest(BaseModel):
 
 class _ReviewerSelectionRequest(_ReviewerRevisionRequest):
     task: Literal["cover_observation", "description_rewrite"] = "cover_observation"
-    engine: Literal["codex"] | None
+    # Only turning the reviewer off is chosen here (ADR-0109).
+    engine: None
 
 
 class _OpenRouterWriteRequest(_ReviewerRevisionRequest):
@@ -806,75 +804,9 @@ def create_setup_app(
             authorize_mutation(ml_session, x_csrf_token, origin)
             operations = reviewer_authority()
             try:
-                if request.engine == "codex":
-                    return operations.select_codex(
-                        expected_revision=request.expected_revision
-                    )
                 return operations.select_none(
                     expected_revision=request.expected_revision
                 )
-            except (
-                ReviewerAccessApplicationError,
-                ReviewerAccessRepositoryError,
-            ) as error:
-                raise reviewer_problem(error) from None
-
-        @app.post("/api/setup/reviewer/codex/device")
-        def start_codex_device(
-            request: _ReviewerRevisionRequest,
-            ml_session: str | None = Cookie(default=None),
-            x_csrf_token: str | None = Header(default=None),
-            origin: str | None = Header(default=None),
-        ) -> object:
-            authorize_mutation(ml_session, x_csrf_token, origin)
-            try:
-                access, device = reviewer_authority().start_codex(
-                    expected_revision=request.expected_revision
-                )
-                return {"access": access, "device": device}
-            except (
-                ReviewerAccessApplicationError,
-                ReviewerAccessRepositoryError,
-            ) as error:
-                raise reviewer_problem(error) from None
-
-        @app.get("/api/setup/reviewer/codex/device")
-        def codex_device_status(
-            ml_session: str | None = Cookie(default=None),
-        ) -> CodexDeviceAuthState:
-            authorize_read(ml_session)
-            try:
-                return reviewer_authority().codex_status()
-            except (
-                ReviewerAccessApplicationError,
-                ReviewerAccessRepositoryError,
-            ) as error:
-                raise reviewer_problem(error) from None
-
-        @app.post("/api/setup/reviewer/codex/recheck")
-        def recheck_codex(
-            ml_session: str | None = Cookie(default=None),
-            x_csrf_token: str | None = Header(default=None),
-            origin: str | None = Header(default=None),
-        ) -> CodexDeviceAuthState:
-            authorize_mutation(ml_session, x_csrf_token, origin)
-            try:
-                return reviewer_authority().recheck_codex()
-            except (
-                ReviewerAccessApplicationError,
-                ReviewerAccessRepositoryError,
-            ) as error:
-                raise reviewer_problem(error) from None
-
-        @app.post("/api/setup/reviewer/codex/device/cancel")
-        def cancel_codex_device(
-            ml_session: str | None = Cookie(default=None),
-            x_csrf_token: str | None = Header(default=None),
-            origin: str | None = Header(default=None),
-        ) -> CodexDeviceAuthState:
-            authorize_mutation(ml_session, x_csrf_token, origin)
-            try:
-                return reviewer_authority().cancel_codex()
             except (
                 ReviewerAccessApplicationError,
                 ReviewerAccessRepositoryError,
