@@ -120,9 +120,10 @@ from mechanical_librarian.domain.work_identity import (
 if TYPE_CHECKING:
     from mechanical_librarian.domain.owner_link import OwnerLinkLookup
 
-# v84: a dramatised audiobook's record is a performance claim and its authors
-# are compared without a producer suffix (#1880).
-REPORT_SCHEMA = "metadata-report-v84"
+# v85: an Open Library cover source takes the record's first listed cover id,
+# where v84 took its smallest, so a v84 report cannot be read as current
+# (#1757).
+REPORT_SCHEMA = "metadata-report-v85"
 COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v6"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.

@@ -61,6 +61,9 @@ brackets are GitHub issues.
   authors in their stored order and another names the same people in another
   order, or two sources each reorder them, Authors is kept instead of asking
   you to choose between two identical values (#2074).
+- **Derived regeneration required.** Open Library covers now offer the cover
+  Open Library lists first on the record, which is the one it shows, instead
+  of the record's oldest (#1757).
 - A field Automatic decided says "You can change it here." only where the field
   offers a choice or a value of your own, as your own decisions already do
   (#2034).

@@ -556,15 +556,15 @@ API marks an offered cover from the matched book with `match_reason`
 changes only the wording. A work cover still pending keeps the gallery
 incomplete.
 
-Open Library serves its older covers from the Internet Archive. Its cover
-request follows only that fixed two-redirect route (the boundary is in
-[security](../architecture/provider-egress.md#provider-cover-admission)), and an
+An Open Library cover request follows only the fixed two-redirect route to
+the Internet Archive, which serves its older covers (the boundary is in
+[security](../architecture/provider-egress.md#provider-cover-admission)); an
 off-route redirect is `unsafe_remote`. Every cover source carries
 `final_host`: for a retrieved Open Library cover, the closed host family that
-served it (`covers.openlibrary.org`, `archive.org` or `us.archive.org`), and
-null for every other source. A `-1` in an Open Library cover list is its "no
-cover" marker and is ignored. Any other entry that is not a cover id still
-makes the list `rejected`.
+served it (`covers.openlibrary.org`, `archive.org` or `us.archive.org`),
+otherwise null. An Open Library cover list ignores `-1` "no cover" markers and
+takes the first id, the cover Open Library shows (#1757); any other non-id
+entry, or a repeated id, makes it `rejected`.
 
 An Audiobookshelf cover source whose bytes the decoder refused carries
 `original_digest`, the SHA-256 of those bytes, and so does a `retained` source
