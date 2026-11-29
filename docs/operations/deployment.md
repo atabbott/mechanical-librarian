@@ -359,8 +359,12 @@ Never replace the profile with `seccomp=unconfined` or add `SYS_ADMIN`. If the
 engine refuses user namespaces, Codex is unavailable and everything else keeps
 working. After a sign-in meets a refused sandbox, setup and Settings say that
 Codex could not start its sandbox, and the container log's
-`reviewer_sandbox_check` line names the check that failed. Restart the service
-after fixing the host. Until then Codex stays unavailable.
+`reviewer_sandbox_check` line names the check that failed, and its `stderr`
+names the layer that refused: `bwrap_namespace` when the kernel or engine
+refuses user namespaces, `bwrap_mount` when a security module refuses
+Bubblewrap's mounts. Docker's default AppArmor profile on Debian, Ubuntu and
+TrueNAS hosts does the latter, and the image does not yet run under it (#2056).
+Restart the service after fixing the host. Until then Codex stays unavailable.
 
 On start the entrypoint creates only the private `/data/reviewer`,
 `/data/reviewer/auth` and `/data/reviewer/jobs` directories, and refuses unsafe
