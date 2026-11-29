@@ -217,6 +217,11 @@ brackets are GitHub issues.
 - A refused Codex sandbox's `reviewer_sandbox_check` log line now says whether
   Bubblewrap was refused a new namespace (`bwrap_namespace`) or a mount inside
   one (`bwrap_mount`), as Docker's default AppArmor profile does (#2056).
+- A maintainer-run model qualifier scores a candidate reviewer model on a
+  private case pack against your frozen answers, task by task, beside today's
+  recommended model. A preflight prints the requests and the most the run can
+  cost before anything is sent, and the run stops under a spending cap
+  (ADR-0110, #2092, #2094).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 
