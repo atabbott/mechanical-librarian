@@ -27,7 +27,6 @@ from tests.support.cover_selections import ALL_COVER_POINTERS
 from tests.support.description_advice import (
     DESCRIPTION_KEY,
     DESCRIPTION_MODEL,
-    UNUSED_CODEX,
     DescriptionOpenRouter,
     _guarded_application,
     _prepared,
@@ -1063,7 +1062,6 @@ def test_second_preparation_worker_observes_running_attempt_without_lock_or_disp
 
             other_access = ReviewerAccessOperations(
                 second.reviewer_access_store(),
-                **UNUSED_CODEX,
                 openrouter_factory=lambda _key, model: DescriptionOpenRouter(
                     model, unexpected_dispatch
                 ),
@@ -1473,9 +1471,7 @@ def test_primary_and_independent_activity_bind_passive_profile_after_reopen(
             "passive identity must not touch auth, access serialization, or transport"
         )
 
-    monkeypatch.setattr(composition, "CodexDeviceAuthManager", forbidden)
     monkeypatch.setattr(composition, "OpenRouterReviewer", forbidden)
-    monkeypatch.setattr(composition, "run_description_reviewer", forbidden)
     assert configuration.review is not None
     access = composition._compose_reviewer_access(repository, configuration.review)
     import threading
@@ -1525,7 +1521,6 @@ def test_primary_and_independent_activity_bind_passive_profile_after_reopen(
             pool.submit(independent).result(timeout=5)
     assert store.read(binding.review_case_id)["current"] is True
     access.attach_serialization(lambda call: call())
-    access.close()
     repository.close()
 
 
@@ -1864,7 +1859,6 @@ def test_coalesced_successor_continues_through_real_projection(
         )
         access = ReviewerAccessOperations(
             access_repository.reviewer_access_store(),
-            **UNUSED_CODEX,
             openrouter_factory=lambda _key, model: DescriptionOpenRouter(
                 model,
                 lambda *_: pytest.fail("continuation dispatched again"),
@@ -2107,10 +2101,9 @@ def test_composed_openrouter_description_uses_exact_text_model_without_fallback(
     )
 
     def forbidden(*_args, **_kwargs):
-        pytest.fail("OpenRouter description must not use contained or cover dispatch")
+        pytest.fail("OpenRouter description must not use the cover dispatch")
 
-    monkeypatch.setattr(composition, "run_description_reviewer", forbidden)
-    monkeypatch.setattr(composition, "run_cover_packet_reviewer", forbidden)
+    monkeypatch.setattr(OpenRouterReviewer, "run", forbidden)
     review = _pipeline_configuration().review
     assert review is not None
     access = composition._compose_reviewer_access(repository, review)
@@ -2148,7 +2141,6 @@ def test_composed_openrouter_description_uses_exact_text_model_without_fallback(
             ).candidate_id
             == candidate.candidate_id
         )
-    access.close()
     repository.close()
 
 
@@ -2481,7 +2473,6 @@ def test_worker_attempt_and_owner_gate_waiting_for_sqlite_complete_without_inver
         local.bind_identity(passive)
         access = ReviewerAccessOperations(
             own.reviewer_access_store(),
-            **UNUSED_CODEX,
             openrouter_factory=original_access._openrouter_factory,
         )
 
@@ -2752,7 +2743,7 @@ def test_automatic_history_values_survive_authored_selection_reversal_and_reopen
                 "image_limit_exceeded",
             )
         ],
-        ("access", "host_unsupported", "unavailable"),
+        ("access", "not_configured", "unavailable"),
         ("unexpected", "private failure canary", "unavailable"),
     ],
 )

@@ -1,13 +1,13 @@
-"""Narrow source-workbench port for one contained reviewer invocation."""
+"""Reviewer request and result contracts: the bounded request each engine
+receives and the closed result document it must return."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, Protocol, get_args
+from typing import Literal, get_args
 
 from mechanical_librarian.application.cover_packet_semantics import (
     MAX_COVER_PREVIEW_BYTES as MAX_IMAGE_BYTES,
@@ -15,18 +15,9 @@ from mechanical_librarian.application.cover_packet_semantics import (
 from mechanical_librarian.application.cover_packet_semantics import (
     bind_cover_packet,
 )
-from mechanical_librarian.domain.cover_taste import TASTE_MAX_IMAGES
 
 MAX_INPUT_BYTES = 1_048_576
 MAX_SCHEMA_BYTES = 65_536
-COVER_MEMORY_BYTES = 1_073_741_824
-COVER_PROCESS_LIMIT = 32
-# Descriptors the reviewer's broker and Bubblewrap may hold: 64 of their own
-# plus one for each sealed image passed in, so a 100-preview taste build
-# carries every image and an image-free request stays at 64 (#1372).
-REVIEWER_DESCRIPTOR_LIMIT = 64
-MAX_REVIEWER_DESCRIPTOR_LIMIT = REVIEWER_DESCRIPTOR_LIMIT + TASTE_MAX_IMAGES
-COVER_MODEL = "gpt-5.6-sol"
 # The reasons a cover consideration may report for an unavailable reviewer:
 # the browser's two resource limits. A stale model is not one. No production
 # path reports it (a profile that breaks any cover limit is refused whole as
@@ -79,61 +70,6 @@ class ContainedReviewerError(RuntimeError):
         self.count = count
         self.digest = digest
         super().__init__(code)
-
-
-@dataclass(frozen=True, slots=True)
-class ContainedReviewerIdentity:
-    executable_sha256: str
-    executable_version: str
-    sandbox_sha256: str
-    sandbox_version: str
-    model: str
-    reasoning: str
-    timeout_seconds: int
-    output_bytes: int
-    memory_bytes: int
-    process_limit: int
-    file_bytes: int
-
-    def __post_init__(self) -> None:
-        if (
-            any(
-                re.fullmatch(r"[0-9a-f]{64}", value) is None
-                for value in (self.executable_sha256, self.sandbox_sha256)
-            )
-            or any(
-                type(value) is not str or not value or len(value.encode("utf-8")) > 256
-                for value in (
-                    self.executable_version,
-                    self.sandbox_version,
-                    self.model,
-                    self.reasoning,
-                )
-            )
-            or type(self.timeout_seconds) is not int
-            or not 1 <= self.timeout_seconds <= 600
-            or type(self.output_bytes) is not int
-            or not 2 <= self.output_bytes <= 1_048_576
-            or type(self.memory_bytes) is not int
-            or not 16_777_216 <= self.memory_bytes <= 8_589_934_592
-            or type(self.process_limit) is not int
-            or not 1 <= self.process_limit <= 64
-            or type(self.file_bytes) is not int
-            or not 2 <= self.file_bytes <= 1_048_576
-            or self.output_bytes > self.file_bytes
-        ):
-            raise ContainedReviewerError("profile")
-
-
-def cover_profile_contract_mismatch(identity: ContainedReviewerIdentity) -> str | None:
-    """Return the fixed public reason for one stale cover-resource limit."""
-    if identity.model != COVER_MODEL:
-        return f"profile contract requires model={COVER_MODEL}"
-    if identity.memory_bytes != COVER_MEMORY_BYTES:
-        return f"profile contract requires memory_bytes={COVER_MEMORY_BYTES}"
-    if identity.process_limit != COVER_PROCESS_LIMIT:
-        return f"profile contract requires process_limit={COVER_PROCESS_LIMIT}"
-    return None
 
 
 def is_cover_profile_contract_reason(value: str | None) -> bool:
@@ -287,7 +223,6 @@ def admit_cover_review_request(
 class ContainedReviewResult:
     document: str
     digest: str
-    attempts: tuple["ContainedReviewerAttempt", ...] = ()
 
     def __post_init__(self) -> None:
         try:
@@ -297,46 +232,10 @@ class ContainedReviewResult:
                 or canonical_json(value) != self.document
                 or hashlib.sha256(self.document.encode("utf-8")).hexdigest()
                 != self.digest
-                or type(self.attempts) is not tuple
-                or len(self.attempts) > 2
-                or any(
-                    type(attempt) is not ContainedReviewerAttempt
-                    for attempt in self.attempts
-                )
             ):
                 raise ValueError
         except (json.JSONDecodeError, RecursionError, TypeError, ValueError) as error:
             raise ContainedReviewerError("malformed_output") from error
-
-
-@dataclass(frozen=True, slots=True)
-class ContainedReviewerAttempt:
-    dispatched: bool
-    failure_code: str | None = None
-    diagnostic_bytes: int | None = None
-    diagnostic_sha256: str | None = None
-
-    def __post_init__(self) -> None:
-        detailed = (self.failure_code, self.diagnostic_bytes, self.diagnostic_sha256)
-        if self.dispatched is not True or (
-            detailed != (None, None, None)
-            and (
-                self.failure_code not in ContainedReviewerError._CODES
-                or type(self.diagnostic_bytes) is not int
-                or not 1 <= self.diagnostic_bytes <= 2_147_483_647
-                or type(self.diagnostic_sha256) is not str
-                or _DIGEST.fullmatch(self.diagnostic_sha256) is None
-            )
-        ):
-            raise ValueError("invalid contained-reviewer attempt")
-
-
-class ContainedReviewer(Protocol):
-    def run(
-        self,
-        request: ContainedReviewRequest,
-        dispatched: Callable[[int, int, str], None],
-    ) -> ContainedReviewResult: ...
 
 
 def unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -355,10 +254,7 @@ def _reject_json_constant(value: str) -> object:
 __all__ = [
     "ContainedReviewRequest",
     "ContainedReviewResult",
-    "ContainedReviewer",
-    "ContainedReviewerAttempt",
     "ContainedReviewerError",
-    "ContainedReviewerIdentity",
     "CoverUnavailableReason",
     "admit_cover_review_request",
     "canonical_json",

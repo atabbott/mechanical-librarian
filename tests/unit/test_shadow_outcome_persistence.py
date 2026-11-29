@@ -54,9 +54,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _COVER_UNRESOLVED_OUTCOME_SQL,
     _CURRENT_COVER_ATTENTION_AUTHORITY_SQL,
 )
-from mechanical_librarian.adapters.reviewers.contained_reviewer import (
-    cover_reviewer_profile_contract_mismatch,
-)
+from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccountStatus
 from mechanical_librarian.application import cover_policy as cover_policy_module
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.configuration import (
@@ -65,7 +63,6 @@ from mechanical_librarian.application.configuration import (
     ReviewWebConfiguration,
     TargetConnectionConfiguration,
 )
-from mechanical_librarian.application.contained_reviewer_contract import COVER_MODEL
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
@@ -99,11 +96,6 @@ from mechanical_librarian.application.review_web import (
     RecordHumanDecision,
 )
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
-from mechanical_librarian.application.reviewer_contracts import (
-    CodexDeviceAuthState,
-    ReviewerProvisioningStatus,
-)
-from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
@@ -177,11 +169,6 @@ from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
 )
 from mechanical_librarian.domain.review_case import ReviewCase, ReviewTransition
-from mechanical_librarian.domain.reviewer_access import (
-    REVIEWER_ACCESS_SCHEMA,
-    CodexTaskSelection,
-    ReviewerAccessDocument,
-)
 from mechanical_librarian.domain.rich_metadata_preview import (
     RichMetadataPreviewError,
     compile_rich_metadata_preview,
@@ -259,22 +246,32 @@ from tests.unit.test_rich_metadata_preview import (
 )
 from tests.unit.test_series_work_applicability import _isbn_series_report
 
+# The OpenRouter vision model a synthetic cover reviewer runs on, and the key
+# its selection is saved with.
+_COVER_REVIEWER_MODEL = "synthetic/cover-reviewer"
+_COVER_REVIEWER_KEY = "synthetic-openrouter-key-0000"
 
-class _UsableCodexAuth:
-    def activate_lease(self) -> None:
-        return None
 
-    def _usable(self) -> CodexDeviceAuthState:
-        return CodexDeviceAuthState("usable")
+class _CoverOpenRouter:
+    """An OpenRouter client that reports a vision model and answers each cover
+    request with ``runner``."""
 
-    start = status = passive_status = current_credential_status = _usable
-    recheck_credential_status = _usable
+    def __init__(self, model: str, runner) -> None:
+        self._model = model
+        self._runner = runner
 
-    def cancel(self) -> CodexDeviceAuthState:
-        return CodexDeviceAuthState("cancelled")
+    def probe(self) -> OpenRouterAccountStatus:
+        return OpenRouterAccountStatus(
+            tier="paid",
+            model=self._model,
+            input_modalities=("text", "image"),
+            output_modalities=("text",),
+            structured_outputs=True,
+            observed_at=1,
+        )
 
-    def clear(self) -> CodexDeviceAuthState:
-        return CodexDeviceAuthState("ready")
+    def run(self, profile, instruction, packet, schema, images) -> str:
+        return self._runner(profile, instruction, packet, schema, images)
 
     def close(self) -> None:
         return None
@@ -292,50 +289,28 @@ def _measured_record(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _test_reviewer_access(
-    repository, review: ReviewWebConfiguration | None = None
+    repository, runner=None, model: str = _COVER_REVIEWER_MODEL
 ) -> ReviewerAccessOperations:
-    selected_review = review or _pipeline_configuration().review
-    assert selected_review is not None
-    if selected_review.cover_reviewer_profile_file is None:
-        return composition._compose_reviewer_access(repository, selected_review)
-    store = repository.reviewer_access_store()
-    document, _configured = store.read()
-    if document.cover_observation is None:
-        store.replace(
-            ReviewerAccessDocument(
-                schema_version=REVIEWER_ACCESS_SCHEMA,
-                revision=document.revision + 1,
-                cover_observation=CodexTaskSelection(engine="codex"),
-            ),
-            document.revision,
+    """The composed reviewer access, or, given ``runner``, one with OpenRouter
+    selected for cover review whose requests ``runner`` answers."""
+    if runner is None:
+        return composition._compose_reviewer_access(
+            repository, _pipeline_configuration().review
         )
-
-    def identity() -> tuple[str, bytes]:
-        payload = composition.read_required_contained_reviewer_profile(
-            Path(selected_review.cover_reviewer_profile_file)
-        )
-        mismatch = cover_reviewer_profile_contract_mismatch(payload)
-        if mismatch is not None:
-            raise RuntimeError(mismatch)
-        return COVER_MODEL, payload
-
-    def binding():
-        model, payload = identity()
-        return model, payload, composition.run_cover_packet_reviewer
-
-    return ReviewerAccessOperations(
-        store,
-        codex_auth=_UsableCodexAuth(),
-        codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-            True, None, model="gpt-5.6-sol"
-        ),
-        codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-        codex_identity=identity,
-        codex_binding=binding,
-        openrouter_factory=lambda _key, _model: (_ for _ in ()).throw(
-            AssertionError("OpenRouter is not selected")
+    access = ReviewerAccessOperations(
+        repository.reviewer_access_store(),
+        openrouter_factory=lambda _key, selected: cast(
+            Any, _CoverOpenRouter(selected, runner)
         ),
     )
+    view = access.read()
+    if view.mapping is None or view.mapping.model != model:
+        access.configure_openrouter(
+            expected_revision=view.revision,
+            api_key=_COVER_REVIEWER_KEY,
+            model=model,
+        )
+    return access
 
 
 def _case(repository):
@@ -705,9 +680,7 @@ def _preview_automatic_profile() -> MetadataPolicyProfile:
     )
 
 
-def _pipeline_configuration(
-    *, cover_reviewer_profile_file: str | None = None
-) -> ApplicationConfiguration:
+def _pipeline_configuration() -> ApplicationConfiguration:
     return ApplicationConfiguration(
         (
             TargetConnectionConfiguration(
@@ -722,7 +695,6 @@ def _pipeline_configuration(
             "/run/owner-password",
             tls_certificate_file="/synthetic/review.crt",
             tls_private_key_file="/synthetic/review.key",
-            cover_reviewer_profile_file=cover_reviewer_profile_file,
         ),
     )
 
@@ -3950,135 +3922,114 @@ def test_composed_projection_prepares_one_qualified_cover_advice_before_f22() ->
             calls.append(args)
             return _cover_observer_result(*args)
 
-        with (
-            patch.object(
-                composition,
-                "read_required_contained_reviewer_profile",
-                return_value=b"synthetic-profile",
-            ),
-            patch(
-                "tests.unit.test_shadow_outcome_persistence.cover_reviewer_profile_contract_mismatch",
-                return_value=None,
-            ),
-            patch.object(
-                composition, "run_cover_packet_reviewer", side_effect=reviewer
-            ),
-        ):
-            supervisor = composition.create_review_pipeline(
-                _pipeline_configuration(
-                    cover_reviewer_profile_file="/run/synthetic-profile"
-                ),
-                database,
-                root / "catalogue.sqlite",
-                root / "artifacts",
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/synthetic-profile"
-                    ).review,
-                ),
-                database_authority=repository.authority,
-                provider_recovery=recovery,
-            )
+        supervisor = composition.create_review_pipeline(
+            _pipeline_configuration(),
+            database,
+            root / "catalogue.sqlite",
+            root / "artifacts",
+            _test_reviewer_access(repository, reviewer),
+            database_authority=repository.authority,
+            provider_recovery=recovery,
+        )
 
-            def extract(bound, action, claim_next):
-                bound.publish(
-                    report,
-                    lambda: True,
-                    after_publication=lambda current, published: (
-                        current.complete_review_extraction_publication(
-                            action, published.report_id, 10, 0, None, claim_next, None
-                        )
-                    ),
-                )
-                return report.report_id, True
-
-            def project(bound, action):
-                assert (0,) == bound._connection.execute(
-                    "SELECT count(*) FROM current_review_packages"
-                ).fetchone()
-                document = bound.current_cover_consideration_document(
-                    action.review_case_id or ""
-                )
-                assert document is not None
-                assert document is not None
-                assert "completed" == json.loads(document)["reviewer_status"]
-                outcome = bound.persist_shadow_outcome(
-                    action.review_case_id or "", 10, staged_action=action
-                )
-                return "stale" if outcome == "stale" else "complete"
-
-            pipeline = ReviewPreparationPipeline(
-                repository_factory=lambda: open_repository(
-                    database, authority=repository.authority
+        def extract(bound, action, claim_next):
+            bound.publish(
+                report,
+                lambda: True,
+                after_publication=lambda current, published: (
+                    current.complete_review_extraction_publication(
+                        action, published.report_id, 10, 0, None, claim_next, None
+                    )
                 ),
-                libraries=(("primary", "ebooks", "lib-1", "f" * 64),),
-                discover=lambda *_: (
-                    1,
-                    report.file.content_digest,
-                    (
-                        CatalogueEntry(
-                            "primary",
-                            "ebooks",
-                            "lib-1",
-                            "item-1",
-                            1,
-                            "Synthetic cover",
-                            (),
-                            True,
-                            False,
-                            "singular-supported",
-                            report.file.identity,
-                            "/item-1.epub",
-                            "epub",
-                            "books",
-                        ),
-                    ),
-                ),
-                extract=extract,
-                providers=lambda *_: (),
-                propose=lambda bound, _: (
-                    bound.publish_proposal(proposal),
-                    proposal.proposal_set_id,
-                )[1],
-                admit=lambda bound, _: (
-                    lambda value: (value["status"], value.get("review_case_id"))
-                )(json.loads(bound.admit_review_case(proposal))),
-                project=project,
-                before_projection=supervisor._pipeline._before_projection,
-                after_advance=supervisor._pipeline._after_advance,
-                clock=lambda: 10,
             )
-            pipeline.request("primary", "ebooks")
-            advanced = [pipeline.run_next(1) for _ in range(6)]
-            assert [True, True, True, True, True, False] == advanced, (
-                repository._connection.execute(
-                    "SELECT stage,state,failure_code FROM review_preparation_work"
-                ).fetchone()
-            )
-            case_id = repository._connection.execute(
-                "SELECT review_case_id FROM current_review_packages"
-            ).fetchone()[0]
-            first = repository.current_cover_consideration_document(case_id)
-            assert first is not None
-            assert (1,) == repository._connection.execute(
+            return report.report_id, True
+
+        def project(bound, action):
+            assert (0,) == bound._connection.execute(
                 "SELECT count(*) FROM current_review_packages"
             ).fetchone()
-            assert (1,) == repository._connection.execute(
-                "SELECT count(*) FROM provider_recovery_outbox"
-            ).fetchone()
-            assert "completed" == json.loads(first)["reviewer_status"]
-            assert 1 == len(calls)
-            assert not pipeline.run_next(1)
-            assert first == repository.current_cover_consideration_document(case_id)
-            assert 1 == len(calls)
-            assert (
-                0
-                == repository._connection.execute(
-                    "SELECT count(*) FROM field_effects"
-                ).fetchone()[0]
+            document = bound.current_cover_consideration_document(
+                action.review_case_id or ""
             )
-            supervisor.stop()
+            assert document is not None
+            assert document is not None
+            assert "completed" == json.loads(document)["reviewer_status"]
+            outcome = bound.persist_shadow_outcome(
+                action.review_case_id or "", 10, staged_action=action
+            )
+            return "stale" if outcome == "stale" else "complete"
+
+        pipeline = ReviewPreparationPipeline(
+            repository_factory=lambda: open_repository(
+                database, authority=repository.authority
+            ),
+            libraries=(("primary", "ebooks", "lib-1", "f" * 64),),
+            discover=lambda *_: (
+                1,
+                report.file.content_digest,
+                (
+                    CatalogueEntry(
+                        "primary",
+                        "ebooks",
+                        "lib-1",
+                        "item-1",
+                        1,
+                        "Synthetic cover",
+                        (),
+                        True,
+                        False,
+                        "singular-supported",
+                        report.file.identity,
+                        "/item-1.epub",
+                        "epub",
+                        "books",
+                    ),
+                ),
+            ),
+            extract=extract,
+            providers=lambda *_: (),
+            propose=lambda bound, _: (
+                bound.publish_proposal(proposal),
+                proposal.proposal_set_id,
+            )[1],
+            admit=lambda bound, _: (
+                lambda value: (value["status"], value.get("review_case_id"))
+            )(json.loads(bound.admit_review_case(proposal))),
+            project=project,
+            before_projection=supervisor._pipeline._before_projection,
+            after_advance=supervisor._pipeline._after_advance,
+            clock=lambda: 10,
+        )
+        pipeline.request("primary", "ebooks")
+        advanced = [pipeline.run_next(1) for _ in range(6)]
+        assert [True, True, True, True, True, False] == advanced, (
+            repository._connection.execute(
+                "SELECT stage,state,failure_code FROM review_preparation_work"
+            ).fetchone()
+        )
+        case_id = repository._connection.execute(
+            "SELECT review_case_id FROM current_review_packages"
+        ).fetchone()[0]
+        first = repository.current_cover_consideration_document(case_id)
+        assert first is not None
+        assert (1,) == repository._connection.execute(
+            "SELECT count(*) FROM current_review_packages"
+        ).fetchone()
+        assert (1,) == repository._connection.execute(
+            "SELECT count(*) FROM provider_recovery_outbox"
+        ).fetchone()
+        assert "completed" == json.loads(first)["reviewer_status"]
+        assert 1 == len(calls)
+        assert not pipeline.run_next(1)
+        assert first == repository.current_cover_consideration_document(case_id)
+        assert 1 == len(calls)
+        assert (
+            0
+            == repository._connection.execute(
+                "SELECT count(*) FROM field_effects"
+            ).fetchone()[0]
+        )
+        supervisor.stop()
         repository.close()
 
 
@@ -4113,7 +4064,7 @@ def test_composed_projection_without_reviewer_persists_unavailable_before_f22(
             patch.object(
                 recovery, "cover_fetching", wraps=recovery.cover_fetching
             ) as cover_fetching,
-            patch.object(composition, "run_cover_packet_reviewer") as dispatch,
+            patch.object(composition, "OpenRouterReviewer") as dispatch,
         ):
             pipeline = _run_qualified_cover_pipeline(
                 repository, root, report, proposal, supervisor
@@ -4198,7 +4149,7 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
             database_authority=repository.authority,
             provider_recovery=recovery,
         )
-        with patch.object(composition, "run_cover_packet_reviewer") as dispatch:
+        with patch.object(composition, "OpenRouterReviewer") as dispatch:
             pipeline = _run_qualified_cover_pipeline(
                 repository, root, report, proposal, supervisor
             )
@@ -4665,8 +4616,6 @@ def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         database = root / "reports.sqlite"
-        profile_reader = None
-        profile_contract = None
         repository = open_repository(database)
         report, _ = _qualified_cover_report(root, incumbent_size=(200, 300))
         options = dict(DEFAULT_OPTIONS)
@@ -4700,7 +4649,7 @@ def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
             provider_recovery=recovery,
         )
         try:
-            with patch.object(composition, "run_cover_packet_reviewer") as dispatch:
+            with patch.object(composition, "OpenRouterReviewer") as dispatch:
                 pipeline = _run_qualified_cover_pipeline(
                     repository, root, report, proposal, supervisor
                 )
@@ -4745,7 +4694,7 @@ def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
                 resolved.resolved_id,
                 human_review_destinations(resolved),
             )
-            with patch.object(composition, "run_cover_packet_reviewer") as dispatch:
+            with patch.object(composition, "OpenRouterReviewer") as dispatch:
                 pipeline = _run_qualified_cover_pipeline(
                     repository,
                     root,
@@ -4811,22 +4760,10 @@ def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
                     CoverPolicy(avoid_promotional_text=True)
                 )
             elif authority_change == "replay":
-                profile_reader = patch.object(
-                    composition,
-                    "read_required_contained_reviewer_profile",
-                    return_value=b"profile-1",
-                )
-                profile_contract = patch(
-                    "tests.unit.test_shadow_outcome_persistence.cover_reviewer_profile_contract_mismatch",
-                    return_value=None,
-                )
-                profile_reader.start()
-                profile_contract.start()
-                replay_configuration = _pipeline_configuration(
-                    cover_reviewer_profile_file="/run/synthetic-profile"
-                )
+                # Choosing a cover reviewer changes the replay identity.
+                replay_configuration = _pipeline_configuration()
                 reviewer_access = _test_reviewer_access(
-                    repository, replay_configuration.review
+                    repository, _cover_observer_result
                 )
                 cover_considerations = composition._compose_cover_considerations(
                     repository,
@@ -5072,10 +5009,6 @@ def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
         finally:
             supervisor.stop()
             repository.close()
-            if profile_contract is not None:
-                profile_contract.stop()
-            if profile_reader is not None:
-                profile_reader.stop()
 
 
 def test_live_cover_fetching_currentness_drives_attention_without_lock_inversion(
@@ -5329,7 +5262,7 @@ def test_later_cover_case_supersedes_automatic_only_with_a_measured_replacement(
             database_authority=repository.authority,
             provider_recovery=recovery,
         )
-        with patch.object(composition, "run_cover_packet_reviewer") as dispatch:
+        with patch.object(composition, "OpenRouterReviewer") as dispatch:
             pipeline = _run_qualified_cover_pipeline(
                 repository, root, first_report, first_proposal, supervisor
             )
@@ -5574,98 +5507,6 @@ def test_cover_automatic_admission_abstains_before_unready_authority() -> None:
         repository.close()
 
 
-def test_composed_projection_reports_selected_profile_refusal_before_dispatch() -> None:
-    with tempfile.TemporaryDirectory() as temporary:
-        root = Path(temporary)
-        profile = root / "profile.json"
-        profile.write_text(
-            json.dumps(
-                {
-                    "auth_store_path": str(root / "auth"),
-                    "codex": {
-                        "path": str(root / "codex"),
-                        "sha256": "a" * 64,
-                        "version": "1",
-                    },
-                    "job_root_path": str(root / "jobs"),
-                    "limits": {
-                        "file_bytes": 131_072,
-                        "memory_bytes": 536_870_912,
-                        "output_bytes": 65_536,
-                        "processes": 32,
-                        "timeout_seconds": 30,
-                    },
-                    "model": COVER_MODEL,
-                    "reasoning": "medium",
-                    "sandbox": {
-                        "path": str(root / "sandbox"),
-                        "sha256": "b" * 64,
-                        "version": "1",
-                    },
-                    "schema_version": "contained-reviewer-profile-v1",
-                },
-                separators=(",", ":"),
-                sort_keys=True,
-            ),
-            encoding="utf-8",
-        )
-        profile.chmod(0o600)
-        database = root / "reports.sqlite"
-        repository = open_repository(database)
-        report, proposal = _qualified_cover_report(root)
-        recovery = composition.SQLiteProviderRecoveryStore.open(
-            root / "provider-recovery.sqlite"
-        )
-        supervisor = composition.create_review_pipeline(
-            _pipeline_configuration(cover_reviewer_profile_file=str(profile)),
-            database,
-            root / "catalogue.sqlite",
-            root / "artifacts",
-            _test_reviewer_access(
-                repository,
-                _pipeline_configuration(
-                    cover_reviewer_profile_file=str(profile)
-                ).review,
-            ),
-            database_authority=repository.authority,
-            provider_recovery=recovery,
-        )
-        with patch.object(composition, "run_cover_packet_reviewer") as dispatch:
-            pipeline = _run_qualified_cover_pipeline(
-                repository, root, report, proposal, supervisor
-            )
-            assert [True, True, True, True, True, False] == [
-                pipeline.run_next(1) for _ in range(6)
-            ]
-        case_id = repository._connection.execute(
-            "SELECT review_case_id FROM current_review_packages"
-        ).fetchone()[0]
-        document = repository.current_cover_consideration_document(case_id)
-        assert document is not None
-        value = json.loads(document)
-        assert value["reviewer_status"] == "unavailable"
-        assert value["reviewer_failure"] == {
-            "attempts": [],
-            "code": "credential_unavailable",
-        }
-        projected = composition._compose_cover_considerations(
-            repository,
-            root / "artifacts",
-            _pipeline_configuration(cover_reviewer_profile_file=str(profile)).review,
-            _test_reviewer_access(
-                repository,
-                _pipeline_configuration(
-                    cover_reviewer_profile_file=str(profile)
-                ).review,
-            ),
-        ).current(case_id)
-        assert projected is not None
-        assert projected["reviewer_status"] == "unavailable"
-        dispatch.assert_not_called()
-        supervisor.stop()
-        repository.close()
-
-
 @pytest.mark.parametrize(
     "reviewer",
     (
@@ -5692,40 +5533,21 @@ def test_composed_projection_contains_reviewer_failures_before_f22(reviewer) -> 
             calls.append(args)
             return reviewer(*args)
 
-        with (
-            patch.object(
-                composition,
-                "read_required_contained_reviewer_profile",
-                return_value=b"profile",
-            ),
-            patch(
-                "tests.unit.test_shadow_outcome_persistence.cover_reviewer_profile_contract_mismatch",
-                return_value=None,
-            ),
-            patch.object(
-                composition, "run_cover_packet_reviewer", side_effect=dispatch
-            ),
-        ):
-            supervisor = composition.create_review_pipeline(
-                _pipeline_configuration(cover_reviewer_profile_file="/run/profile"),
-                database,
-                root / "catalogue.sqlite",
-                root / "artifacts",
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/profile"
-                    ).review,
-                ),
-                database_authority=repository.authority,
-                provider_recovery=recovery,
-            )
-            pipeline = _run_qualified_cover_pipeline(
-                repository, root, report, proposal, supervisor
-            )
-            assert [True, True, True, True, True, False] == [
-                pipeline.run_next(1) for _ in range(6)
-            ]
+        supervisor = composition.create_review_pipeline(
+            _pipeline_configuration(),
+            database,
+            root / "catalogue.sqlite",
+            root / "artifacts",
+            _test_reviewer_access(repository, dispatch),
+            database_authority=repository.authority,
+            provider_recovery=recovery,
+        )
+        pipeline = _run_qualified_cover_pipeline(
+            repository, root, report, proposal, supervisor
+        )
+        assert [True, True, True, True, True, False] == [
+            pipeline.run_next(1) for _ in range(6)
+        ]
         case_id = repository._connection.execute(
             "SELECT review_case_id FROM current_review_packages"
         ).fetchone()[0]
@@ -5733,31 +5555,13 @@ def test_composed_projection_contains_reviewer_failures_before_f22(reviewer) -> 
         assert document is not None
         assert "failed" == json.loads(document)["reviewer_status"]
         assert 1 == len(calls)
-        with (
-            patch.object(
-                composition,
-                "read_required_contained_reviewer_profile",
-                return_value=b"profile",
-            ),
-            patch(
-                "tests.unit.test_shadow_outcome_persistence.cover_reviewer_profile_contract_mismatch",
-                return_value=None,
-            ),
-        ):
-            considerations = composition._compose_cover_considerations(
-                repository,
-                root / "artifacts",
-                _pipeline_configuration(
-                    cover_reviewer_profile_file="/run/profile"
-                ).review,
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/profile"
-                    ).review,
-                ),
-            )
-            _assert_manual_cover_surface(repository, case_id, considerations, "failed")
+        considerations = composition._compose_cover_considerations(
+            repository,
+            root / "artifacts",
+            _pipeline_configuration().review,
+            _test_reviewer_access(repository, dispatch),
+        )
+        _assert_manual_cover_surface(repository, case_id, considerations, "failed")
         assert (1,) == repository._connection.execute(
             "SELECT count(*) FROM provider_recovery_outbox"
         ).fetchone()
@@ -5783,37 +5587,20 @@ def test_composed_projection_stale_after_observation_does_not_publish() -> None:
             repository._connection.commit()
             return _cover_observer_result(*_args)
 
-        with (
-            patch.object(
-                composition,
-                "read_required_contained_reviewer_profile",
-                return_value=b"profile",
-            ),
-            patch(
-                "tests.unit.test_shadow_outcome_persistence.cover_reviewer_profile_contract_mismatch",
-                return_value=None,
-            ),
-            patch.object(composition, "run_cover_packet_reviewer", side_effect=drift),
-        ):
-            supervisor = composition.create_review_pipeline(
-                _pipeline_configuration(cover_reviewer_profile_file="/run/profile"),
-                database,
-                root / "catalogue.sqlite",
-                root / "artifacts",
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/profile"
-                    ).review,
-                ),
-                database_authority=repository.authority,
-                provider_recovery=recovery,
-            )
-            pipeline = _run_qualified_cover_pipeline(
-                repository, root, report, proposal, supervisor
-            )
-            assert [True, True, True, True] == [pipeline.run_next(1) for _ in range(4)]
-            assert pipeline.run_next(1)
+        supervisor = composition.create_review_pipeline(
+            _pipeline_configuration(),
+            database,
+            root / "catalogue.sqlite",
+            root / "artifacts",
+            _test_reviewer_access(repository, drift),
+            database_authority=repository.authority,
+            provider_recovery=recovery,
+        )
+        pipeline = _run_qualified_cover_pipeline(
+            repository, root, report, proposal, supervisor
+        )
+        assert [True, True, True, True] == [pipeline.run_next(1) for _ in range(4)]
+        assert pipeline.run_next(1)
         assert ("queued", "stale") == repository._connection.execute(
             "SELECT state,failure_code FROM review_preparation_work "
             "WHERE stage='projection'"
@@ -5940,7 +5727,7 @@ def test_composed_projection_records_a_broken_factory_without_cover_effects() ->
         repository.close()
 
 
-def test_composed_cover_replay_reuses_exact_binding_and_profile_change_supersedes_once() -> (
+def test_composed_cover_replay_reuses_exact_binding_and_model_change_supersedes_once() -> (
     None
 ):
     with tempfile.TemporaryDirectory() as temporary:
@@ -5952,78 +5739,43 @@ def test_composed_cover_replay_reuses_exact_binding_and_profile_change_supersede
             root / "provider-recovery.sqlite"
         )
         calls: list[object] = []
-        profile_payload = [b"profile-1"]
 
         def reviewer(*args):
             calls.append(args)
             return _cover_observer_result(*args)
 
-        with (
-            patch.object(
-                composition,
-                "read_required_contained_reviewer_profile",
-                side_effect=lambda _path: profile_payload[0],
-            ),
-            patch(
-                "tests.unit.test_shadow_outcome_persistence.cover_reviewer_profile_contract_mismatch",
-                return_value=None,
-            ),
-            patch.object(
-                composition, "run_cover_packet_reviewer", side_effect=reviewer
-            ),
-        ):
-            supervisor = composition.create_review_pipeline(
-                _pipeline_configuration(cover_reviewer_profile_file="/run/profile-1"),
-                database,
-                root / "catalogue.sqlite",
-                root / "artifacts",
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/profile-1"
-                    ).review,
-                ),
-                database_authority=repository.authority,
-                provider_recovery=recovery,
-            )
-            pipeline = _run_qualified_cover_pipeline(
-                repository, root, report, proposal, supervisor
-            )
-            assert [True, True, True, True, True, False] == [
-                pipeline.run_next(1) for _ in range(6)
-            ]
-            case_id = repository._connection.execute(
-                "SELECT review_case_id FROM current_review_packages"
-            ).fetchone()[0]
-            first = repository.current_cover_consideration_document(case_id)
-            cover_proposal_id = json.loads(first)["proposal_id"]
-            replay = composition._compose_cover_considerations(
-                repository,
-                root / "artifacts",
-                _pipeline_configuration(
-                    cover_reviewer_profile_file="/run/profile-1"
-                ).review,
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/profile-1"
-                    ).review,
-                ),
-            ).ensure(case_id, report.to_json(), {"proposal_id": cover_proposal_id})
-            profile_payload[0] = b"profile-2"
-            successor = composition._compose_cover_considerations(
-                repository,
-                root / "artifacts",
-                _pipeline_configuration(
-                    cover_reviewer_profile_file="/run/profile-2"
-                ).review,
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/profile-2"
-                    ).review,
-                ),
-            ).ensure(case_id, report.to_json(), {"proposal_id": cover_proposal_id})
+        supervisor = composition.create_review_pipeline(
+            _pipeline_configuration(),
+            database,
+            root / "catalogue.sqlite",
+            root / "artifacts",
+            _test_reviewer_access(repository, reviewer),
+            database_authority=repository.authority,
+            provider_recovery=recovery,
+        )
+        pipeline = _run_qualified_cover_pipeline(
+            repository, root, report, proposal, supervisor
+        )
+        assert [True, True, True, True, True, False] == [
+            pipeline.run_next(1) for _ in range(6)
+        ]
+        case_id = repository._connection.execute(
+            "SELECT review_case_id FROM current_review_packages"
+        ).fetchone()[0]
+        first = repository.current_cover_consideration_document(case_id)
+        cover_proposal_id = json.loads(first)["proposal_id"]
+        replay = composition._compose_cover_considerations(
+            repository,
+            root / "artifacts",
+            _pipeline_configuration().review,
+            _test_reviewer_access(repository, reviewer),
+        ).ensure(case_id, report.to_json(), {"proposal_id": cover_proposal_id})
+        successor = composition._compose_cover_considerations(
+            repository,
+            root / "artifacts",
+            _pipeline_configuration().review,
+            _test_reviewer_access(repository, reviewer, "synthetic/cover-reviewer-2"),
+        ).ensure(case_id, report.to_json(), {"proposal_id": cover_proposal_id})
         assert 2 == len(calls)
         assert json.loads(first)["consideration_id"] == replay["consideration_id"]
         assert json.loads(first)["consideration_id"] == successor["supersedes_id"]
@@ -6046,7 +5798,7 @@ def test_composed_projection_without_cover_skips_advice_and_completes_f22() -> N
             root / "provider-recovery.sqlite"
         )
         supervisor = composition.create_review_pipeline(
-            _pipeline_configuration(cover_reviewer_profile_file="/run/profile"),
+            _pipeline_configuration(),
             database,
             root / "catalogue.sqlite",
             root / "artifacts",

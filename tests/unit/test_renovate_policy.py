@@ -91,12 +91,12 @@ def test_only_majors_replacements_compatibility_python_lines_playwright_and_hand
         },
         {
             "description": (
-                "List new FFmpeg and Codex releases on the dependency dashboard; "
+                "List new FFmpeg releases on the dependency dashboard; "
                 "approval opens a pull request whose Dockerfile checksums are "
                 "refreshed by hand"
             ),
             "matchManagers": ["custom.regex"],
-            "matchDepNames": ["ffmpeg", "@openai/codex"],
+            "matchDepNames": ["ffmpeg"],
             "automerge": False,
             "dependencyDashboardApproval": True,
         },
@@ -243,7 +243,7 @@ def test_every_runtime_pin_is_looked_up_where_its_image_pin_is() -> None:
 @pytest.mark.parametrize(
     "tool,manifest_pattern,docker_count",
     [
-        ("node", r'^\s+node-version: "(\d+\.\d+\.\d+)"$', 2),
+        ("node", r'^\s+node-version: "(\d+\.\d+\.\d+)"$', 1),
         ("python", r'^\s+python-version: "(\d+\.\d+\.\d+)"$', 2),
         ("uv", r'^\s+version: "(\d+\.\d+\.\d+)"$', 1),
     ],
@@ -309,10 +309,9 @@ def _matches(manager: dict[str, object], path: str) -> list[re.Match[str]]:
     return list(re.finditer(pattern.replace("(?<", "(?P<"), (ROOT / path).read_text()))
 
 
-def test_custom_managers_are_exactly_the_osv_ffmpeg_and_codex_pins() -> None:
+def test_custom_managers_are_exactly_the_osv_and_ffmpeg_pins() -> None:
     assert CONFIG["ignorePresets"] == ["customManagers:tsconfigNodeVersions"]
     assert sorted(m["depNameTemplate"] for m in CONFIG["customManagers"]) == [
-        "@openai/codex",
         "ffmpeg",
         "ghcr.io/google/osv-scanner",
     ]
@@ -338,16 +337,13 @@ def test_osv_custom_manager_is_narrow_and_digest_bound() -> None:
 
 @pytest.mark.parametrize(
     ("dep_name", "datasource", "version_source"),
-    (
-        ("ffmpeg", "github-tags", r"ARG FFMPEG_VERSION=([0-9.]+)\n"),
-        ("@openai/codex", "npm", r'"codex-cli ([0-9.]+)"'),
-    ),
-    ids=("ffmpeg", "codex"),
+    (("ffmpeg", "github-tags", r"ARG FFMPEG_VERSION=([0-9.]+)\n"),),
+    ids=("ffmpeg",),
 )
 def test_hand_checksummed_image_pins_are_each_watched_once(
     dep_name: str, datasource: str, version_source: str
 ) -> None:
-    """New FFmpeg and Codex releases reach the dashboard (security review, 1.0)."""
+    """New FFmpeg releases reach the dashboard (security review, 1.0)."""
     manager = _custom_manager(dep_name)
     assert manager["managerFilePatterns"] == ["/^Dockerfile$/"]
     assert manager["datasourceTemplate"] == datasource

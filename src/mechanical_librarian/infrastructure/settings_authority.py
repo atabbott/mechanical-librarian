@@ -38,8 +38,6 @@ from mechanical_librarian.infrastructure.configuration import (
 ReviewBootstrapSchemaVersion = Literal["review-bootstrap-v2"]
 REVIEW_BOOTSTRAP_SCHEMA: Final[ReviewBootstrapSchemaVersion] = "review-bootstrap-v2"
 
-DEFAULT_REVIEWER_PROFILE = "/opt/mechanical-librarian/reviewer/profile.json"
-
 _Configuration = TypeVar("_Configuration")
 
 
@@ -68,6 +66,8 @@ class ReviewBootstrap(_Closed):
         Field(max_length=16),
     ] = []
     mounts: Annotated[list[BootstrapMount], Field(max_length=32)] = []
+    # Accepted so an earlier bootstrap still loads; nothing reads it since
+    # Codex was removed (ADR-0109), and the owner may delete it.
     cover_reviewer_profile_file: (
         Annotated[StrictStr, Field(min_length=1, max_length=1024)] | None
     ) = None
@@ -118,11 +118,6 @@ def store_runtime_configuration(
         library_polling_interval_seconds=document.server.library_polling_interval_seconds,
         graceful_shutdown_seconds=document.server.graceful_shutdown_seconds,
         diagnostic_timings_enabled=document.server.diagnostic_timings_enabled,
-        # The deployment owns the executable profile; application state owns
-        # whether Codex is selected for any task.
-        cover_reviewer_profile_file=(
-            bootstrap.cover_reviewer_profile_file or DEFAULT_REVIEWER_PROFILE
-        ),
         cover_avoid_promotional_text=document.cover_preferences.avoid_promotional_text,
         cover_avoid_tie_in_branding=document.cover_preferences.avoid_tie_in_branding,
         cover_prefer_minimal_composition=document.cover_preferences.prefer_minimal_composition,

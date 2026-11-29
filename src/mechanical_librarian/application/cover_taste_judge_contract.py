@@ -60,8 +60,8 @@ TASTE_JUDGE_INSTRUCTION: Final = (
 TASTE_JUDGE_INSTRUCTION_SHA256: Final = hashlib.sha256(
     TASTE_JUDGE_INSTRUCTION.encode("utf-8")
 ).hexdigest()
-# One schema both engines accept: Codex's structured-output subset has no
-# numeric bounds or uniqueness, so admission checks those (J4).
+# The schema states no numeric bounds or uniqueness, so admission checks
+# those (J4).
 _JUDGE_SCHEMA: Final[dict[str, object]] = {
     "additionalProperties": False,
     "properties": {
@@ -79,9 +79,6 @@ _JUDGE_SCHEMA: Final[dict[str, object]] = {
     "type": "object",
 }
 TASTE_JUDGE_OUTPUT_SCHEMA: Final = canonical_json(_JUDGE_SCHEMA)
-TASTE_JUDGE_CODEX_OUTPUT_SCHEMA: Final = canonical_json(
-    {"$schema": "https://json-schema.org/draft/2020-12/schema", **_JUDGE_SCHEMA}
-)
 TASTE_JUDGE_SCHEMA_SHA256: Final = hashlib.sha256(
     TASTE_JUDGE_OUTPUT_SCHEMA.encode("utf-8")
 ).hexdigest()
@@ -420,7 +417,6 @@ def taste_verdict_document(
 
 __all__ = [
     "COVER_TASTE_JUDGE_PACKET_SCHEMA",
-    "TASTE_JUDGE_CODEX_OUTPUT_SCHEMA",
     "TASTE_JUDGE_INSTRUCTION",
     "TASTE_JUDGE_INSTRUCTION_SHA256",
     "TASTE_JUDGE_OUTPUT_SCHEMA",

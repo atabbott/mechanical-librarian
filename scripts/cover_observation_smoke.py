@@ -89,7 +89,6 @@ from mechanical_librarian.application.reviewer_contracts import (
     openrouter_cover_profile,
 )
 from mechanical_librarian.domain.reviewer_access import (
-    CodexTaskSelection,
     OpenRouterTaskSelection,
 )
 
@@ -263,8 +262,8 @@ def _read_only_connection(path: Path) -> sqlite3.Connection:
     return connection
 
 
-def reviewer_access(database: Path) -> tuple[str | None, bool, str | None]:
-    """Return the saved OpenRouter cover model, whether Codex is saved, the key."""
+def reviewer_access(database: Path) -> tuple[str | None, str | None]:
+    """Return the saved OpenRouter cover model and the key."""
     connection = _read_only_connection(database)
     try:
         document, key = ReviewerAccessStore(connection).snapshot()
@@ -277,7 +276,7 @@ def reviewer_access(database: Path) -> tuple[str | None, bool, str | None]:
         connection.close()
     selection = document.cover_observation
     model = selection.model if isinstance(selection, OpenRouterTaskSelection) else None
-    return model, isinstance(selection, CodexTaskSelection), key
+    return model, key
 
 
 def load_population(database: Path, artifacts: Path, limit: int) -> Population:
@@ -475,13 +474,8 @@ def build_plan(
     model: str | None,
     transport: TransportFactory,
 ) -> tuple[Plan, str]:
-    saved_model, codex_saved, key = reviewer_access(database)
+    saved_model, key = reviewer_access(database)
     if model is None:
-        if codex_saved:
-            raise SmokeRefused(
-                "The saved cover reviewer uses Codex. Pass --model with an "
-                "OpenRouter model to smoke it."
-            )
         if saved_model is None:
             raise SmokeRefused(
                 "No cover reviewer is saved in this copy. Pass --model with an "

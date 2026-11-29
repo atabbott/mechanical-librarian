@@ -1551,11 +1551,6 @@ def test_preparation_dependencies_outlive_all_accepted_reads(
     )
     app._close_activity_projection = tracked("activity", app._close_activity_projection)
     monkeypatch.setattr(
-        fixture.reviewer_access,
-        "close",
-        tracked("reviewer", fixture.reviewer_access.close),
-    )
-    monkeypatch.setattr(
         fixture.repository, "close", tracked("owner", fixture.repository.close)
     )
     if lane_failure:
@@ -1641,7 +1636,7 @@ def test_preparation_dependencies_outlive_all_accepted_reads(
         app._field_application = None
         monkeypatch.setattr(preparation, "wait_for_drain", original_wait)
         app.stop()
-        assert closed == ["activity", "recovery", "observation", "reviewer", "owner"]
+        assert closed == ["activity", "recovery", "observation", "owner"]
         assert not preparation._observation_open
         assert preparation._pipeline._observation_repository is None
         assert admission._closed

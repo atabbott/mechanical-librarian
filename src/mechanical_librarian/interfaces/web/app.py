@@ -115,16 +115,12 @@ from mechanical_librarian.application.review_web import (
     ReviewWebError,
 )
 from mechanical_librarian.application.reviewer_access import (
-    CodexDescriptionDisclosure,
     ReviewerAccessApplicationError,
     ReviewerAccessOperations,
     ReviewerAccessRepositoryError,
     ReviewerAccessView,
 )
 from mechanical_librarian.application.reviewer_contracts import (
-    CodexDeviceAuthState,
-    DeviceAuthFailure,
-    DeviceAuthStatus,
     OpenRouterPublicFailure,
 )
 from mechanical_librarian.application.write_plan import PLAN_SOURCE_LABELS
@@ -591,28 +587,15 @@ _ReviewerTaskName = Literal[
 
 class _ReviewerSelectionRequest(_ReviewerRevisionRequest):
     task: _ReviewerTaskName = "cover_observation"
-    engine: Literal["codex"] | None
+    # Turning a task off is the only selection made here; OpenRouter is chosen
+    # with its key and model through its own route (ADR-0109).
+    engine: None
 
 
 class _OpenRouterWriteRequest(_ReviewerRevisionRequest):
     task: _ReviewerTaskName = "cover_observation"
     api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
     model: OpenRouterModelId
-
-
-class _CodexDeviceAuthResponse(_ClosedModel):
-    state: DeviceAuthStatus
-    verification_url: Literal["https://auth.openai.com/codex/device"] | None = None
-    user_code: StrictStr | None = Field(
-        default=None, pattern=r"^[A-Z0-9]{4,8}-[A-Z0-9]{4,8}$"
-    )
-    expires_in_seconds: Literal[900] | None = None
-    failure: DeviceAuthFailure | None = None
-
-
-class _CodexDeviceStartResponse(_ClosedModel):
-    access: ReviewerAccessView
-    device: _CodexDeviceAuthResponse
 
 
 class _SeriesValue(_ClosedModel):
@@ -3710,10 +3693,6 @@ _BODY_PATH_LIMITS = {
     # surrogate pairs, plus its version, number and framing (#1372 PR 2).
     "/api/v1/covers/taste/rules": 8_192,
     "/api/v1/reviewer-access/selection": DEFAULT_BODY_LIMIT_BYTES,
-    "/api/v1/reviewer-access/codex/device": DEFAULT_BODY_LIMIT_BYTES,
-    "/api/v1/reviewer-access/codex/recheck": DEFAULT_BODY_LIMIT_BYTES,
-    "/api/v1/reviewer-access/codex/device/cancel": DEFAULT_BODY_LIMIT_BYTES,
-    "/api/v1/reviewer-access/codex": DEFAULT_BODY_LIMIT_BYTES,
     # Three maximum passwords may each expand sixfold under JSON escaping.
     "/api/v1/session/password": 3 * 1_024 * 6 + 128,
     # A work's address, a title and four authors of 512 code points each,
@@ -4154,7 +4133,7 @@ def reviewer_failure_response(error: Exception) -> tuple[int, str]:
     if isinstance(error, ReviewerAccessApplicationError):
         if error.code == "access_changed":
             return 409, "reviewer_access_stale"
-        if error.code in {"credential_clear_failed", "unreachable", "timed_out"}:
+        if error.code in {"unreachable", "timed_out"}:
             return 503, error.code
         return 422, error.code
     return 422, "reviewer_access_invalid"
@@ -4212,23 +4191,6 @@ def _register_reviewer_access_routes(
         _require_session(application, ml_session, x_csrf_token)
         try:
             return authority().refresh_openrouter(task)
-        except _REVIEWER_FAILURES as error:
-            raise problem(error) from None
-
-    @app.post(
-        "/api/v1/reviewer-access/description-model/contained",
-        response_model=CodexDescriptionDisclosure,
-        responses={
-            status: {"model": _ErrorResponse} for status in (401, 403, 409, 422, 503)
-        },
-    )
-    def describe_contained_description(
-        ml_session: str = Depends(authenticated_session_cookie),
-        x_csrf_token: str = Header(),
-    ) -> CodexDescriptionDisclosure:
-        _require_session(application, ml_session, x_csrf_token)
-        try:
-            return authority().describe_contained_description()
         except _REVIEWER_FAILURES as error:
             raise problem(error) from None
 
@@ -4316,110 +4278,9 @@ def _register_reviewer_access_routes(
     ) -> ReviewerAccessView:
         _require_session(application, ml_session, x_csrf_token)
         try:
-            operations = authority()
-            if request.engine == "codex":
-                return operations.select_codex(
-                    expected_revision=request.expected_revision, task=request.task
-                )
-            return operations.select_none(
+            return authority().select_none(
                 expected_revision=request.expected_revision, task=request.task
             )
-        except _REVIEWER_FAILURES as error:
-            raise problem(error) from None
-
-    @app.post(
-        "/api/v1/reviewer-access/codex/device",
-        response_model=_CodexDeviceStartResponse,
-        responses={
-            status: {"model": _ErrorResponse}
-            for status in (401, 403, 409, 413, 422, 503)
-        },
-    )
-    def start_codex_device(
-        request: _ReviewerRevisionRequest,
-        ml_session: str = Depends(authenticated_session_cookie),
-        x_csrf_token: str = Header(),
-    ) -> _CodexDeviceStartResponse:
-        _require_session(application, ml_session, x_csrf_token)
-        try:
-            access, device = authority().start_codex(
-                expected_revision=request.expected_revision
-            )
-            return _CodexDeviceStartResponse(
-                access=access,
-                device=_CodexDeviceAuthResponse.model_validate(
-                    device, from_attributes=True
-                ),
-            )
-        except _REVIEWER_FAILURES as error:
-            raise problem(error) from None
-
-    @app.get(
-        "/api/v1/reviewer-access/codex/device",
-        response_model=_CodexDeviceAuthResponse,
-        responses={status: {"model": _ErrorResponse} for status in (401, 503)},
-    )
-    def codex_device_status(
-        ml_session: str = Depends(authenticated_session_cookie),
-    ) -> CodexDeviceAuthState:
-        _require_session(application, ml_session)
-        try:
-            return authority().codex_status()
-        except _REVIEWER_FAILURES as error:
-            raise problem(error) from None
-
-    @app.post(
-        "/api/v1/reviewer-access/codex/recheck",
-        response_model=_CodexDeviceAuthResponse,
-        responses={
-            status: {"model": _ErrorResponse}
-            for status in (401, 403, 409, 413, 422, 503)
-        },
-    )
-    def recheck_codex(
-        ml_session: str = Depends(authenticated_session_cookie),
-        x_csrf_token: str = Header(),
-    ) -> CodexDeviceAuthState:
-        _require_session(application, ml_session, x_csrf_token)
-        try:
-            return authority().recheck_codex()
-        except _REVIEWER_FAILURES as error:
-            raise problem(error) from None
-
-    @app.post(
-        "/api/v1/reviewer-access/codex/device/cancel",
-        response_model=_CodexDeviceAuthResponse,
-        responses={
-            status: {"model": _ErrorResponse}
-            for status in (401, 403, 409, 413, 422, 503)
-        },
-    )
-    def cancel_codex_device(
-        ml_session: str = Depends(authenticated_session_cookie),
-        x_csrf_token: str = Header(),
-    ) -> CodexDeviceAuthState:
-        _require_session(application, ml_session, x_csrf_token)
-        try:
-            return authority().cancel_codex()
-        except _REVIEWER_FAILURES as error:
-            raise problem(error) from None
-
-    @app.delete(
-        "/api/v1/reviewer-access/codex",
-        response_model=ReviewerAccessView,
-        responses={
-            status: {"model": _ErrorResponse}
-            for status in (401, 403, 409, 413, 422, 503)
-        },
-    )
-    def clear_codex(
-        request: _ReviewerRevisionRequest,
-        ml_session: str = Depends(authenticated_session_cookie),
-        x_csrf_token: str = Header(),
-    ) -> ReviewerAccessView:
-        _require_session(application, ml_session, x_csrf_token)
-        try:
-            return authority().clear_codex(expected_revision=request.expected_revision)
         except _REVIEWER_FAILURES as error:
             raise problem(error) from None
 

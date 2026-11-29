@@ -10,14 +10,6 @@
         "tier": "free"
       }
     ],
-    "codex": {
-      "engine": "codex",
-      "host_headroom_bytes": 2147483648,
-      "model": "gpt-5.6-sol",
-      "reason": null,
-      "state": "usable",
-      "tier": null
-    },
     "cost_evidence": {
       "models": [
         {
@@ -66,12 +58,9 @@
     "judge_mapping": null,
     "judge_metadata": null,
     "judge_recommendations": ["openai/gpt-6-luna"],
-    "mapping": {
-      "engine": "codex"
-    },
+    "mapping": null,
     "openrouter": {
       "engine": "openrouter",
-      "host_headroom_bytes": null,
       "model": null,
       "reason": null,
       "state": "unconfigured",
@@ -80,7 +69,7 @@
     "openrouter_key_configured": false,
     "recommendations": ["openai/gpt-6-luna"],
     "revision": 6,
-    "schema_version": "reviewer-access-view-v7",
+    "schema_version": "reviewer-access-view-v8",
     "taste_daily_requests": 8,
     "taste_mapping": null,
     "taste_metadata": null,

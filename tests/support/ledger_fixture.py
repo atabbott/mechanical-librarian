@@ -39,8 +39,7 @@ import uuid
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import cast
 from unittest.mock import patch
 
 from mechanical_librarian.adapters.persistence import cover_taste as cover_taste_store
@@ -76,10 +75,7 @@ from mechanical_librarian.application.reviewer_access import (
     OpenRouterFactory,
     ReviewerAccessOperations,
 )
-from mechanical_librarian.application.reviewer_contracts import (
-    ReviewerProvisioningStatus,
-    openrouter_profile,
-)
+from mechanical_librarian.application.reviewer_contracts import openrouter_profile
 from mechanical_librarian.domain.cover_taste import TASTE_FIRST_BUILD_DECISIONS
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceBinding,
@@ -290,25 +286,13 @@ class _TasteBuilder:
         return None
 
 
-def _unused(*_args: object) -> object:
-    raise AssertionError("the taste build uses OpenRouter only")
-
-
 def _build_taste_profile(
     repository: SQLiteMetadataReportRepository, covers: Path
 ) -> None:
     """Select OpenRouter for the taste build and run it through the real
     service over the owner's cover choices."""
-    unused = cast(Any, _unused)
     access = ReviewerAccessOperations(
         repository.reviewer_access_store(),
-        codex_auth=cast(Any, SimpleNamespace()),
-        codex_host=unused,
-        # This container provisions no contained reviewer.
-        codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-            False, "profile_not_provisioned"
-        ),
-        codex_binding=unused,
         openrouter_factory=cast(OpenRouterFactory, _TasteBuilder),
     )
     access.test_taste_model(_REVIEWER_KEY, "example/vision")

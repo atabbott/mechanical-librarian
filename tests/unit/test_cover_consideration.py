@@ -1684,18 +1684,18 @@ def test_base_produced_observation_is_refused_and_current_semantics_create_one_s
 
 
 @pytest.mark.parametrize(
-    ("engine", "code", "exposed"),
+    ("kind", "code", "exposed"),
     (
         ("openrouter", "timed_out", "timed_out"),
         ("openrouter", "data_policy_refused", "data_policy_refused"),
         ("openrouter", "image_limit_exceeded", "image_limit_exceeded"),
         ("openrouter", "response_too_large", "response_too_large"),
         ("openrouter", "transport", None),
-        ("codex", "timeout", None),
+        ("untyped", "timeout", None),
     ),
 )
 def test_chat_time_reviewer_failure_exposes_only_a_closed_code(
-    case: _Case, engine: str, code: str, exposed: str | None
+    case: _Case, kind: str, code: str, exposed: str | None
 ) -> None:
     from mechanical_librarian.application.reviewer_contracts import (
         OpenRouterReviewerError,
@@ -1705,13 +1705,14 @@ def test_chat_time_reviewer_failure_exposes_only_a_closed_code(
     profile = b"reviewer-profile"
 
     def reviewer(*_args: object) -> str:
-        if engine == "openrouter":
+        if kind == "openrouter":
             raise OpenRouterReviewerError(cast("OpenRouterFailure", code))
         error = RuntimeError("private reviewer canary")
         error.code = code
         raise error
 
-    model = "example/vision" if engine == "openrouter" else "gpt-5.6-sol"
+    engine = "openrouter"
+    model = "example/vision"
     service = CoverConsiderationService(
         case.store,
         read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],

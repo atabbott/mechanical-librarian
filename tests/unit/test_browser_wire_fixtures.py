@@ -55,11 +55,7 @@ from mechanical_librarian.application.cover_taste_build import CoverTasteBuildSe
 from mechanical_librarian.application.description_advice import DescriptionAdviceService
 from mechanical_librarian.application.review_pipeline import ReviewPipelineError
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
-from mechanical_librarian.application.reviewer_contracts import (
-    ReviewerProvisioningStatus,
-    openrouter_profile,
-)
-from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
+from mechanical_librarian.application.reviewer_contracts import openrouter_profile
 from mechanical_librarian.domain.cover_taste import TasteProfile
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceBinding,
@@ -83,12 +79,11 @@ from tests.unit.review_app_fixture import (
     create_transport_test_app,
 )
 from tests.unit.test_identifier_import_web import identifier_web
-from tests.unit.test_reviewer_access_application import _Auth, _OpenRouter
+from tests.unit.test_reviewer_access_application import _OpenRouter
 
 FIXTURES = Path("frontend/tests")
 WIRE = FIXTURES / "wire"
 ORIGIN = "https://review.test"
-IDENTITY = ("gpt-5.6-sol", b"synthetic-contained-profile")
 NOW = 1_000
 WRITE = os.environ.get("ML_WRITE_WIRE_FIXTURES") == "1"
 PRETTIER = "frontend/node_modules/.bin/prettier"
@@ -101,7 +96,7 @@ def _runner(
     schema: bytes,
     _images: tuple[tuple[str, str, bytes], ...],
 ) -> str:
-    """The contained reviewer's answer: the authored synthetic description."""
+    """The reviewer's answer: the authored synthetic description."""
     request = ContainedReviewRequest(
         instruction.decode(), inputs.decode(), schema.decode()
     )
@@ -216,14 +211,6 @@ def _access(repository: SQLiteMetadataReportRepository) -> ReviewerAccessOperati
     """Reviewer access as `_prepared` binds it, with a fake OpenRouter."""
     return ReviewerAccessOperations(
         repository.reviewer_access_store(),
-        codex_auth=_Auth("usable"),
-        codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-            True, None, model=IDENTITY[0]
-        ),
-        codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-        codex_identity=lambda: IDENTITY,
-        codex_binding=lambda: (*IDENTITY, _runner),
-        codex_description_binding=lambda: (*IDENTITY, _runner),
         openrouter_factory=lambda key, model: _WireOpenRouter(key, model, []),
     )
 
@@ -400,8 +387,11 @@ def test_description_advice_detail_retry_and_reviewer_access(tmp_path) -> None:
         revision = lambda: live.client.get("/api/v1/reviewer-access").json()[  # noqa: E731
             "revision"
         ]
-        key = {"api_key": "synthetic-key", "model": "example/vision"}
-        reviewer: tuple[tuple[str, str, str, dict[str, str] | None], ...] = (
+        key: dict[str, str | None] = {
+            "api_key": "synthetic-key",
+            "model": "example/vision",
+        }
+        reviewer: tuple[tuple[str, str, str, dict[str, str | None] | None], ...] = (
             ("put-reviewer-access-openrouter", "PUT", "openrouter", key),
             (
                 "post-reviewer-access-openrouter-refresh",
@@ -416,9 +406,7 @@ def test_description_advice_detail_retry_and_reviewer_access(tmp_path) -> None:
                 {**key, "task": "description_rewrite"},
             ),
             ("delete-reviewer-access-openrouter", "DELETE", "openrouter", {}),
-            ("put-reviewer-access-selection", "PUT", "selection", {"engine": "codex"}),
-            ("post-reviewer-access-codex-device", "POST", "codex/device", {}),
-            ("delete-reviewer-access-codex", "DELETE", "codex", {}),
+            ("put-reviewer-access-selection", "PUT", "selection", {"engine": None}),
         )
         for slug, method, suffix, body in reviewer:
             payload = (

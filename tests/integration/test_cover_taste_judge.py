@@ -1,4 +1,4 @@
-"""The taste judge end to end, on either engine (#1372 PR 4, A11, A12).
+"""The taste judge end to end, on OpenRouter (#1372 PR 4, A11, A12).
 
 Fields are prepared by the real producers, the engine is selected through
 the real reviewer access operations, and the profile's second version is an
@@ -21,7 +21,6 @@ import pytest
 from mechanical_librarian.adapters.operational_evidence import SupportBundle
 from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccountStatus
 from mechanical_librarian.application.contained_reviewer_contract import (
-    ContainedReviewerError,
     canonical_json,
 )
 from mechanical_librarian.application.cover_taste_build import CoverTasteBuildService
@@ -36,10 +35,6 @@ from mechanical_librarian.application.reviewer_access import (
     OpenRouterFactory,
     ReviewerAccessOperations,
 )
-from mechanical_librarian.application.reviewer_contracts import (
-    ReviewerProvisioningStatus,
-)
-from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
 from mechanical_librarian.domain.cover_taste import (
     COVER_TASTE_PROFILE_SCHEMA,
     TASTE_JUDGE_SETTLE_SECONDS,
@@ -48,16 +43,10 @@ from tests.integration.test_cover_taste_build import _Built, _client
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
 from tests.unit.test_cover_taste_judge import WORKS, _Library, _library
 from tests.unit.test_cover_taste_suggestions import _choose
-from tests.unit.test_reviewer_access_application import _Auth
 
 MODEL = "example/vision"
 NOW = 30 * 86_400
-CODEX = ("gpt-5.6-sol", b"synthetic-contained-profile")
 SENTINEL = "Drawn to JUDGEQUILL painted art."
-
-
-def _never(*_args: object) -> str:
-    raise AssertionError("cover review and description advice never run here")
 
 
 def _answer(request: AdmittedTasteJudgeRequest) -> str:
@@ -176,7 +165,6 @@ def _first_version(library: _Library, rule: str) -> None:
 def _judged(
     root: Path,
     *,
-    codex: Callable[[bytes, object], str] | None = None,
     rule: str = "Calm colour.",
 ) -> Iterator[_Judged]:
     library = _library(
@@ -193,27 +181,17 @@ def _judged(
 
     access = ReviewerAccessOperations(
         library.repository.reviewer_access_store(),
-        codex_auth=_Auth("usable"),
-        codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(True, None),
-        codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-        codex_identity=lambda: CODEX,
-        codex_binding=lambda: (*CODEX, _never),
-        codex_description_binding=lambda: (*CODEX, _never),
-        codex_taste_binding=lambda: (*CODEX, codex or _never),
         openrouter_factory=cast("OpenRouterFactory", factory),
     )
     try:
         revision = access.read().revision
-        if codex is not None:
-            access.select_codex(expected_revision=revision, task="cover_taste_judge")
-        else:
-            access.test_taste_model("synthetic-key", MODEL, "cover_taste_judge")
-            access.configure_openrouter(
-                expected_revision=revision,
-                api_key="synthetic-key",
-                model=MODEL,
-                task="cover_taste_judge",
-            )
+        access.test_taste_model("synthetic-key", MODEL, "cover_taste_judge")
+        access.configure_openrouter(
+            expected_revision=revision,
+            api_key="synthetic-key",
+            model=MODEL,
+            task="cover_taste_judge",
+        )
         clients.clear()
         _first_version(library, rule)
         clock = [NOW]
@@ -379,38 +357,8 @@ def test_a_suggestion_is_listed_shown_confirmed_and_learned_from(
         ] == [(reference, False)]
 
 
-def test_the_judge_runs_on_codex_with_the_contained_model(tmp_path: Path) -> None:
-    runs: list[object] = []
-
-    def codex(_profile: bytes, request: object) -> str:
-        runs.append(request)
-        return _answer(cast(AdmittedTasteJudgeRequest, request))
-
-    with _judged(tmp_path, codex=codex) as judged:
-        judged.run(NOW)
-        assert len(runs) == 3
-        assert all(type(run) is AdmittedTasteJudgeRequest for run in runs)
-        assert {
-            (verdict["engine"], verdict["model"]) for verdict in _verdicts(judged)
-        } == {("codex", CODEX[0])}
-        assert judged.clients == []
-
-
-def test_a_codex_failure_and_a_refused_verdict_store_nothing(tmp_path: Path) -> None:
-    def codex(_profile: bytes, _request: object) -> str:
-        raise ContainedReviewerError("timeout")
-
-    with _judged(tmp_path, codex=codex) as judged:
-        judged.run(NOW)
-        assert _verdicts(judged) == []
-        assert judged.rows("SELECT state,failure FROM cover_taste_judgements") == [
-            ("failed", "unavailable")
-        ]
-        assert judged.rows("SELECT requests,stopped FROM reviewer_task_requests") == [
-            (1, None)
-        ]
-    (tmp_path / "refused").mkdir(mode=0o700)
-    with _judged(tmp_path / "refused") as judged:
+def test_a_refused_verdict_stores_nothing(tmp_path: Path) -> None:
+    with _judged(tmp_path) as judged:
         # Never one of the references sent: refused, never repaired.
         judged.clients.append(_JudgeOpenRouter("k", MODEL))
         judged.clients[0].answer = lambda _request: canonical_json(

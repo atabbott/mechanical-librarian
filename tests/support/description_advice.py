@@ -19,10 +19,8 @@ from mechanical_librarian.application.description_advice import DescriptionAdvic
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterAccountStatus,
-    ReviewerProvisioningStatus,
     openrouter_profile,
 )
-from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
 from mechanical_librarian.domain import description_advice as description_advice_domain
 from mechanical_librarian.domain.description_advice import (
     DESCRIPTION_INSTRUCTION,
@@ -51,24 +49,11 @@ from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.proposal_evidence import _claim, _target_work_candidate
 from tests.support.proposal_evidence import _report as _proposal_report
-from tests.unit.test_reviewer_access_application import _Auth
 
 # The OpenRouter model the synthetic description adviser runs on, and the key
 # its selection is saved with.
 DESCRIPTION_MODEL = "openai/gpt-5.6-sol"
 DESCRIPTION_KEY = "synthetic-openrouter-key-0000"
-
-
-# The contained reviewer's arguments, for a test that runs only OpenRouter:
-# nothing is provisioned, so selecting or running it is refused.
-UNUSED_CODEX: dict = {
-    "codex_auth": _Auth("ready"),
-    "codex_provisioning": lambda _refresh: ReviewerProvisioningStatus(
-        False, "profile_not_provisioned"
-    ),
-    "codex_host": lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-    "codex_binding": lambda: pytest.fail("unexpected contained reviewer"),
-}
 
 
 class DescriptionOpenRouter:
@@ -119,7 +104,6 @@ def select_openrouter_description(
     requests ``runner`` answers; the store binds the composed identity."""
     access = ReviewerAccessOperations(
         repository.reviewer_access_store(),
-        **UNUSED_CODEX,
         openrouter_factory=lambda _key, selected: DescriptionOpenRouter(
             selected, runner
         ),
@@ -376,41 +360,6 @@ def _guarded_application(repository, root, authority):
         FakePreclaimHook(),
     )
     return application, target
-
-
-def _contained_profile(root: Path) -> Path:
-    """A valid passive profile whose executable paths must never be opened."""
-    profile = root / "description-profile.json"
-    profile.write_text(
-        canonical_json(
-            {
-                "auth_store_path": str(root / "auth"),
-                "codex": {
-                    "path": str(root / "missing-codex"),
-                    "sha256": "a" * 64,
-                    "version": "codex 1",
-                },
-                "job_root_path": str(root / "jobs"),
-                "limits": {
-                    "file_bytes": 131072,
-                    "memory_bytes": 1073741824,
-                    "output_bytes": 65536,
-                    "processes": 32,
-                    "timeout_seconds": 30,
-                },
-                "model": "gpt-5.6-sol",
-                "reasoning": "medium",
-                "sandbox": {
-                    "path": str(root / "missing-bwrap"),
-                    "sha256": "b" * 64,
-                    "version": "bubblewrap 1",
-                },
-                "schema_version": "contained-reviewer-profile-v1",
-            }
-        )
-    )
-    profile.chmod(0o600)
-    return profile
 
 
 # The score digest a synthetic qualification record carries (ADR-0099).

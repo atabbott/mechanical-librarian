@@ -196,7 +196,7 @@ def _prepared(
         provider_recovery=recovery,
     )
     try:
-        with patch.object(composition, "run_cover_packet_reviewer") as dispatch:
+        with patch.object(composition, "OpenRouterReviewer") as dispatch:
             pipeline = _run_qualified_cover_pipeline(
                 repository, root, report, proposal, supervisor, first_boot=first_boot
             )
@@ -489,7 +489,7 @@ def test_a_current_covers_save_prepares_each_cover_again(
         reference = CoverPolicy(current_protection="proposals_only").reference
         try:
             assert supervisor._pipeline._cover_policy_reference == reference
-            with patch.object(composition, "run_cover_packet_reviewer"):
+            with patch.object(composition, "OpenRouterReviewer"):
                 pipeline = _run_qualified_cover_pipeline(
                     repository,
                     tmp_path,

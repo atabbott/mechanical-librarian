@@ -681,40 +681,16 @@ def render_score(document: dict[str, object]) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Adviser:
-    """The chosen description adviser: its engine, its model where known, and
-    the identity check `sample` binds to the store."""
+    """The chosen description adviser: its engine and model."""
 
     engine: str
-    model: str | None
-    profile: tuple[str, str] | None
+    model: str
 
 
-def _adviser(copy: _Copy, access: ReviewerAccessDocument) -> Adviser:
+def _adviser(access: ReviewerAccessDocument) -> Adviser:
     selection = access.description_rewrite
-    assert selection is not None
-    if isinstance(selection, OpenRouterTaskSelection):
-        model = selection.model
-        return Adviser(
-            "openrouter",
-            model,
-            (model, hashlib.sha256(openrouter_profile(model)).hexdigest()),
-        )
-    codex = sorted(
-        (
-            candidate
-            for candidate in copy.candidates.values()
-            if candidate.engine == "codex"
-        ),
-        key=lambda candidate: (candidate.created_at, candidate.candidate_id),
-    )
-    current = [
-        candidate for candidate in codex if candidate.access_revision == access.revision
-    ]
-    return Adviser(
-        "codex",
-        codex[-1].model if codex else None,
-        (current[-1].model, current[-1].profile_digest) if current else None,
-    )
+    assert isinstance(selection, OpenRouterTaskSelection)
+    return Adviser("openrouter", selection.model)
 
 
 def _refuse_sample(copy: _Copy, reader: SQLiteMetadataReportRepository) -> Adviser:
@@ -735,17 +711,20 @@ def _refuse_sample(copy: _Copy, reader: SQLiteMetadataReportRepository) -> Advis
         "SELECT document FROM reviewer_access WHERE singleton=1"
     ).fetchone()
     access = None if row is None else ReviewerAccessDocument.model_validate_json(row[0])
-    if access is None or access.description_rewrite is None:
+    # A saved Codex adviser no longer runs, so it is no adviser (ADR-0109).
+    if access is None or not isinstance(
+        access.description_rewrite, OpenRouterTaskSelection
+    ):
         raise SystemExit(_NO_ADVISER)
     store = reader.description_advice_store()
     if store.current_settings().automatic_application:
         raise SystemExit(_AUTOMATIC_ON if _saved(copy) else _AUTOMATIC_ON_IN_FILE)
-    adviser = _adviser(copy, access)
+    adviser = _adviser(access)
 
     def identity(engine: str, model: str | None) -> tuple[str, str] | None:
         if engine == "openrouter" and model is not None:
             return model, hashlib.sha256(openrouter_profile(model)).hexdigest()
-        return adviser.profile if engine == "codex" else None
+        return None
 
     store.bind_identity(identity)
     return adviser
@@ -843,19 +822,18 @@ def read_sample(copy: _Copy, reader: SQLiteMetadataReportRepository) -> Sample:
         sample.counts[bucket] += 1
         if bucket in {"replaces", "fills"}:
             sample.links.append((case_id, bucket))
-    if adviser.model is not None:
-        preferences = reader.description_advice_store().current_settings().cleanup()
-        group = labels.groups.get(
-            (
-                adviser.engine,
-                adviser.model,
-                CHECKOUT_INSTRUCTION_SHA256,
-                CHECKOUT_SCHEMA_SHA256,
-                description_digest(preferences.model_dump()),
-            )
+    preferences = reader.description_advice_store().current_settings().cleanup()
+    group = labels.groups.get(
+        (
+            adviser.engine,
+            adviser.model,
+            CHECKOUT_INSTRUCTION_SHA256,
+            CHECKOUT_SCHEMA_SHA256,
+            description_digest(preferences.model_dump()),
         )
-        if group is not None:
-            sample.right, sample.labels = group.right, group.labels
+    )
+    if group is not None:
+        sample.right, sample.labels = group.right, group.labels
     return sample
 
 
@@ -866,9 +844,7 @@ def render_sample(sample: Sample, origin: str, limit: int | None) -> str:
     lower = _lower(sample.right, sample.labels)
     met = sample.labels > 0 and lower is not None and lower >= LOWER_LIMIT
     lines = [
-        f"Description adviser: {_ENGINES[adviser.engine]}."
-        if adviser.model is None
-        else f"Description adviser: {_ENGINES[adviser.engine]}, {adviser.model}.",
+        f"Description adviser: {_ENGINES[adviser.engine]}, {adviser.model}.",
         f"To decide: {len(sample.links)}, {counts['replaces']} replacing a "
         f"description and {counts['fills']} filling an empty one.",
         f"Already decided: {counts['decided']}.",
