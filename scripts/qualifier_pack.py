@@ -1191,8 +1191,9 @@ def _expected_cover_files(pack: Path, section: CoverSection) -> tuple[list[str],
     )
     if missing:
         raise PackRefused(
-            f"{missing} cover cases have no answers yet. Finish the sheet, import "
-            "the answers, then seal."
+            f"{counted(missing, 'cover case')} "
+            f"{'has' if missing == 1 else 'have'} no answers yet. Finish the sheet, "
+            "import the answers, then seal."
         )
     previews: list[str] = []
     images = 0
@@ -1237,7 +1238,8 @@ def _expected_description_files(pack: Path, section: DescriptionSection) -> None
     missing = len(section.cases) - len(stored)
     if missing:
         raise PackRefused(
-            f"{missing} description cases have no answers yet. Finish the sheet, "
+            f"{counted(missing, 'description case')} "
+            f"{'has' if missing == 1 else 'have'} no answers yet. Finish the sheet, "
             "import the answers, then seal."
         )
 
@@ -1312,8 +1314,9 @@ def _expected_taste_files(pack: Path) -> tuple[list[str], int, int]:
     missing = [case for case in held_out if case["case"] not in stored]
     if missing:
         raise PackRefused(
-            f"{len(missing)} held-out picks have no answers. Build the taste cases "
-            "again."
+            f"{counted(len(missing), 'held-out pick')} "
+            f"{'has' if len(missing) == 1 else 'have'} no answers. Build the taste "
+            "cases again."
         )
     previews = [
         image["sha256"]
@@ -1436,12 +1439,19 @@ def verify(pack: Path) -> dict[str, Any]:
     return cast("dict[str, Any]", document)
 
 
+def counted(count: int, one: str, many: str | None = None) -> str:
+    """A count and its noun, singular for one: "1 calibration pick"."""
+    return f"{count:,} {one if count == 1 else (many or one + 's')}"
+
+
 def pack_line(document: Mapping[str, Any]) -> str:
     counts = document["counts"]
     return (
-        f"Pack: {counts['cover_cases']} cover cases, {counts['description_cases']} "
-        f"description cases, {counts['calibration']} calibration picks and "
-        f"{counts['held_out']} held-out picks. Digest {document['pack_sha256'][:12]}."
+        f"Pack: {counted(counts['cover_cases'], 'cover case')}, "
+        f"{counted(counts['description_cases'], 'description case')}, "
+        f"{counted(counts['calibration'], 'calibration pick')} and "
+        f"{counted(counts['held_out'], 'held-out pick')}. "
+        f"Digest {document['pack_sha256'][:12]}."
     )
 
 
