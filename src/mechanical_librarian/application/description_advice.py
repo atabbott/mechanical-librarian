@@ -115,6 +115,31 @@ class DescriptionPreparationRepository(Protocol):
     def description_advice_store(self) -> DescriptionAdviceStore: ...
 
 
+def admit_description_reply(
+    request: ContainedReviewRequest, document: object
+) -> DescriptionAdviceOutput:
+    """Admit a description adviser's reply to `request`, or refuse it.
+
+    The reply must be a canonical JSON envelope of at most 65,536 bytes that
+    names this request's digest beside its result. A refusal raises
+    `ValueError` (a pydantic `ValidationError` among them) or
+    `ContainedReviewerError`.
+    """
+    if type(document) is not str or len(document.encode("utf-8")) > 65536:
+        raise ValueError("description result too large")
+    result = ContainedReviewResult(
+        document, hashlib.sha256(document.encode("utf-8")).hexdigest()
+    )
+    envelope = json.loads(result.document)
+    if (
+        type(envelope) is not dict
+        or set(envelope) != {"request_sha256", "result"}
+        or envelope["request_sha256"] != request.digest
+    ):
+        raise ValueError("description result binding mismatch")
+    return DescriptionAdviceOutput.model_validate(envelope["result"])
+
+
 class DescriptionAdviceService:
     def __init__(
         self,
@@ -212,19 +237,7 @@ class DescriptionAdviceService:
             finally:
                 dispatch.close()
             failure = "invalid_output"
-            if type(document) is not str or len(document.encode("utf-8")) > 65536:
-                raise ValueError("description result too large")
-            result = ContainedReviewResult(
-                document, hashlib.sha256(document.encode("utf-8")).hexdigest()
-            )
-            envelope = json.loads(result.document)
-            if (
-                type(envelope) is not dict
-                or set(envelope) != {"request_sha256", "result"}
-                or envelope["request_sha256"] != request.digest
-            ):
-                raise ValueError("description result binding mismatch")
-            output = DescriptionAdviceOutput.model_validate(envelope["result"])
+            output = admit_description_reply(request, document)
             candidate = DescriptionAdviceCandidate.create(
                 attempt_id=attempt_id,
                 request_identity=request_identity,
