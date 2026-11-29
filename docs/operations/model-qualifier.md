@@ -157,7 +157,10 @@ uv run python scripts/model_qualifier.py preflight --pack PACK \
 
 The preflight makes only OpenRouter's free key and model checks. It prints the
 pack, the candidate, each task's reference, each model's prices, the requests
-per task, the most the run can cost and a confirmation code. The code covers
+per task, the most the run can cost and a confirmation code. Requests are
+counted by the model that answers them. If the most the run can cost is above
+the cap, the preflight says so: the run then stops early if its charges come
+near the cap. The code covers
 the pack, the models, their prices and every option, so a change to any of
 them needs a new preflight.
 
@@ -165,7 +168,8 @@ Each reference is read from the app: the recommended cover reviewer, taste
 builder and suggestion judge. No description model is recommended, so
 description advice is compared with the model the app's cost evidence
 measured. The reference judge also judges every taste profile, so profiles
-from both builders are judged the same way.
+from both builders are judged the same way. On taste profiles the candidate
+only builds profiles, so most of that task's requests go to the reference.
 
 ## 5. Run
 
@@ -173,12 +177,20 @@ Run the command the preflight printed, with `NEW_FOLDER` replaced by a folder
 that does not exist yet. Requests go one at a time, the candidate's and the
 reference's in turn, and both see byte-identical inputs. A full run is about
 1,300 requests, most of them taste picks, and takes one to two hours. It
-prints progress every 25 requests.
+prints progress every 25 requests. A full run with the default options costs
+about $3 at today's reference prices. The worst case the preflight prints is
+several times that, because it assumes every reply is as long as allowed.
 
-The run stops before any request that could pass the cap, when OpenRouter
-does not report a charge or reports more than the request's worst case, after
-five failures in a row, when you press Ctrl-C, and when a reply holds your
-key. It never retries. A request OpenRouter refuses (400, 401, 402, 403, 404
+The run stops:
+
+- before any request that could pass the cap
+- when OpenRouter does not report a charge, or reports more than the
+  request's worst case
+- after five failures in a row
+- when you press Ctrl-C
+- when a reply holds your key
+
+It never retries, and a stopped run cannot be resumed. A request OpenRouter refuses (400, 401, 402, 403, 404
 or 429) costs nothing. A reply the app refuses does not stop the run.
 
 `--reference-run RUN` reuses an earlier run's reference replies instead of
@@ -209,14 +221,16 @@ The run prints one line per task:
   every reply, and the score is at least the reference's. A tie passes.
 - Failed: the app refused a candidate reply, or the score is worse.
 - Incomplete: the run stopped, or a request got no answer, so the models
-  could not be compared.
+  could not be compared. The line says how many requests were answered. Put
+  right what the failures or stop line names, then run the preflight again
+  and start a new run.
 
 Both models are scored on the same cases:
 
 - Cover review counts field errors, so lower is better. A field is one
   cover's answer to one question you did not mark Can't tell. A model's
-  `unknown` on such a field is an error. With the current questions, the 8
-  that have a revised answer to compare are scored.
+  `unknown` on such a field is an error. With the current questions, 8 of
+  the 11 are scored: those with a revised answer to compare.
 - Description advice counts descriptions right: admitted, with the answer you
   expected (or Either), no Must go word, every Must stay word, and a Ready
   answer that meets the app's floor for writing without you.
@@ -226,7 +240,11 @@ Both models are scored on the same cases:
   Keeping the current cover, or abstaining, is right when you kept it.
 
 The difference line is candidate minus reference, with a 95% interval from
-10,000 paired resamples over cases. It is there for information. The verdict
+10,000 paired resamples over cases. For cover review it counts field errors,
+so a positive difference means the candidate made more errors. For
+description advice it counts descriptions right, and for taste it counts
+percentage points of picks matched, so a positive difference there means the
+candidate did better. It is there for information. The verdict
 is the plain comparison and sets no margin. With models of equal skill the
 candidate passes somewhat more than half the time, and at about 120 held-out
 picks a 4-point taste gap is inside the noise. The reference taste builder
@@ -234,8 +252,9 @@ and the taste design were chosen on these cases, which favours the reference
 slightly.
 
 A reference reply the app refuses counts as wrong for the reference and never
-fails the candidate. If a reference taste profile is refused, the tasks that
-judge under it are incomplete. `result.json` also holds each task's secondary
+fails the candidate. If a reference taste profile is refused, the reference
+judge's picks under it count as wrong for the reference, and suggestions is
+incomplete, because the candidate judge has no profile to work from. `result.json` also holds each task's secondary
 counts: errors by question, rare answers hit and missed, words removed and
 kept, switches and abstentions.
 
@@ -247,8 +266,12 @@ The failures line uses these codes:
 | `malformed_response` | The reply was not the JSON the request asked for. |
 | `response_too_large` | The reply was larger than the app accepts. |
 | `request_rejected` | The app refused to build the request. Nothing was sent. |
-| `invalid_key`, `quota_exhausted`, `rate_limited` | OpenRouter refused the key, the account is out of credit, or it wants you to slow down. |
-| `model_unavailable`, `model_text_only`, `data_policy_refused`, `image_limit_exceeded` | The model is not listed, cannot read images, is not allowed by your OpenRouter privacy settings, or takes fewer images. |
-| `transport`, `unreachable`, `timed_out` | The connection failed, or the answer did not arrive in time. |
+| `malformed_request`, `profile_mismatch` | The request did not match the model's settings in the app. Nothing was sent. Report it as a bug. |
+| `invalid_key` | OpenRouter refused the key. Check the key in your key file. |
+| `quota_exhausted` | The account is out of credit. Add credit to your OpenRouter account. |
+| `rate_limited` | OpenRouter is limiting requests. Wait a minute, then run the preflight again. |
+| `model_unavailable`, `data_policy_refused` | The model is not listed, or your OpenRouter privacy settings do not allow it. Check the model id, or allow the model in those settings. |
+| `model_text_only`, `image_limit_exceeded` | The model cannot read images, or takes fewer than the request holds. Leave cover, taste-profile and suggestions out of `--tasks`. |
+| `transport`, `unreachable`, `timed_out` | The connection failed, OpenRouter refused the request for a reason it did not explain (such as a 400), or the answer did not arrive in time. Try again later. |
 | `unknown_charge` | A taste request was sent, but its outcome and charge are unknown. |
 | `key_in_reply` | A reply held your key. It was not saved. Make a new key. |
