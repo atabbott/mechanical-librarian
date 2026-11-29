@@ -61,6 +61,15 @@ _ACTIVE_ELEMENT = """() => {
 _LOST_ACTIVATION_MILLISECONDS = 5_000
 
 
+def _wire_body(name: str) -> Any:
+    """A captured server answer the browser decoder accepts."""
+    path = Path(__file__).resolve().parents[2] / f"frontend/tests/wire/{name}.200.json"
+    return json.loads(path.read_text(encoding="utf-8"))["body"]
+
+
+_LABS_VIEW = _wire_body("get-reviewer-access-labs")
+
+
 def _asset_type(relative: str) -> str:
     """The review server's media type for one bundle asset."""
     return {"css": "text/css", "woff2": "font/woff2"}.get(
@@ -223,6 +232,15 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                             "judge_recommendations": ["openai/gpt-6-luna"],
                         }
                     ),
+                )
+                return
+            if path == "/api/v1/reviewer-access/labs" and route.request.method == "GET":
+                # No lab key and no task on a lab, at the OpenRouter view's
+                # revision, so the two reviewer views agree (#2056).
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({**_LABS_VIEW, "revision": 1}),
                 )
                 return
             if path == "/api/v1/appearance":
@@ -5347,6 +5365,88 @@ def test_preparation_popover_ends_above_the_finish_tray() -> None:
                     f"{where}: {name} {found}"
                 )
             page.keyboard.press("Escape")
+
+
+def test_settings_reviewer_services_and_tasks_fit_a_phone() -> None:
+    """Settings > Reviewer (#2056) keeps every row inside a 390 px phone at 100%
+    and 200% text, with lab keys saved, a model chosen, a task's OpenRouter
+    controls open and a Remove confirm open."""
+    # The OpenRouter view as the server answers it, with its key saved and no
+    # task on OpenRouter.
+    access = {
+        **_wire_body("put-reviewer-access-openrouter"),
+        "revision": 1,
+        "openrouter_key_configured": True,
+        "mapping": None,
+        "description_mapping": None,
+        "description_metadata": None,
+        "description": None,
+        "taste_mapping": None,
+        "taste_metadata": None,
+        "judge_mapping": None,
+        "judge_metadata": None,
+        "cover_metadata": None,
+    }
+    luna = {"engine": "openai", "family": "gpt_luna"}
+    labs = {
+        **_LABS_VIEW,
+        "revision": 1,
+        "keys_configured": {"anthropic": True, "openai": True, "openrouter": True},
+        "mappings": {
+            "cover_observation": luna,
+            "description_rewrite": None,
+            "cover_taste_build": {"engine": "anthropic", "family": "claude_sonnet"},
+            "cover_taste_judge": luna,
+        },
+    }
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 390, "height": 844}, locale="en-US")
+        _serve_cohort(page)
+        page.route(
+            "**/api/v1/reviewer-access",
+            lambda route: route.fulfill(json=access),
+        )
+        page.route(
+            "**/api/v1/reviewer-access/labs",
+            lambda route: route.fulfill(json=labs),
+        )
+        page.goto("https://react-platform.invalid/settings?group=reviewer")
+        description = page.get_by_role("combobox", name="Description adviser model")
+        expect(description).not_to_have_attribute("aria-disabled", "true")
+        expect(page.get_by_role("combobox", name="Cover reviewer model")).to_have_value(
+            "gpt_luna"
+        )
+        description.select_option("openrouter")
+        expect(
+            page.get_by_role(
+                "button", name="Use this OpenRouter model for descriptions"
+            )
+        ).to_be_visible()
+        anthropic = page.locator(".settings-field-row").filter(
+            has=page.get_by_role("heading", level=4, name="Anthropic", exact=True)
+        )
+        anthropic.get_by_role("button", name="Remove").click()
+        expect(
+            anthropic.get_by_text("Removing it turns off Taste profile.")
+        ).to_be_visible()
+        for size in ("", "200%"):
+            set_root_text(page, size)
+            page.evaluate(_TWO_FRAMES)
+            found = page.evaluate("""() => ({
+              scroll: document.documentElement.scrollWidth - innerWidth,
+              spills: [...document.querySelectorAll('.settings-reviewer .settings-field-row')]
+                .flatMap(row => {
+                  const edge = row.getBoundingClientRect().right;
+                  return [...row.querySelectorAll('*')]
+                    .filter(node => node.getBoundingClientRect().right > edge + 1)
+                    .map(node => node.tagName + ':' + (node.textContent || '').slice(0, 30));
+                }),
+            })""")
+            assert found["scroll"] <= 0 and found["spills"] == [], (size, found)
+        set_root_text(page, "")
 
 
 # The popover's text sizes, the Source lookups heading against its entries,

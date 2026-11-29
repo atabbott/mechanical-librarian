@@ -37,7 +37,6 @@ from mechanical_librarian.application.setup_journey import (
     SetupJourneyOperation,
 )
 from mechanical_librarian.domain.owner_settings import LibrarySettings, ProviderSettings
-from mechanical_librarian.domain.reviewer_access import OpenRouterModelId
 from mechanical_librarian.domain.setup_state import (
     SetupStateDocument,
     claim_token_matches,
@@ -85,7 +84,7 @@ _SETUP_BODY_LIMITS = {
     "/api/setup/libraries": 262_144,
     "/api/setup/mounts": 262_144,
     "/api/setup/reviewer": 2_048,
-    "/api/setup/reviewer/openrouter": 16_384,
+    "/api/setup/reviewer/key": 4_096,
     "/api/setup/reviewer/selection": 2_048,
     "/api/setup/change": 16_384,
     "/api/setup/kick-off": 16_384,
@@ -223,10 +222,9 @@ class _ReviewerSelectionRequest(_ReviewerRevisionRequest):
     engine: None
 
 
-class _OpenRouterWriteRequest(_ReviewerRevisionRequest):
-    task: Literal["cover_observation", "description_rewrite"] = "cover_observation"
+class _ReviewerKeyRequest(_ReviewerRevisionRequest):
+    # The service is recognised from the key, never named here.
     api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
-    model: OpenRouterModelId
 
 
 class _KickOffRequest(BaseModel):
@@ -772,25 +770,35 @@ def create_setup_app(
             status, code = reviewer_failure_response(error)
             return HTTPException(status, {"error": code})
 
-        @app.post("/api/setup/reviewer/openrouter")
-        def configure_openrouter(
-            request: _OpenRouterWriteRequest,
+        @app.get("/api/setup/reviewer-access/labs")
+        def reviewer_lab_access_state(
+            ml_session: str | None = Cookie(default=None),
+        ) -> object:
+            authorize_read(ml_session)
+            try:
+                return reviewer_authority().read_labs()
+            except (
+                ReviewerAccessRepositoryError,
+                ReviewerAccessApplicationError,
+            ) as error:
+                raise reviewer_problem(error) from None
+
+        @app.post("/api/setup/reviewer/key")
+        def configure_reviewer_key(
+            request: _ReviewerKeyRequest,
             ml_session: str | None = Cookie(default=None),
             x_csrf_token: str | None = Header(default=None),
             origin: str | None = Header(default=None),
         ) -> object:
             authorize_mutation(ml_session, x_csrf_token, origin)
             try:
-                return reviewer_authority().configure_openrouter(
+                return reviewer_authority().configure_setup(
                     expected_revision=request.expected_revision,
                     api_key=request.api_key.get_secret_value(),
-                    model=request.model,
-                    task=request.task,
                 )
             except (
                 ReviewerAccessApplicationError,
                 ReviewerAccessRepositoryError,
-                ValueError,
             ) as error:
                 raise reviewer_problem(error) from None
 
@@ -824,18 +832,18 @@ def create_setup_app(
             if reviewer_access is None:
                 raise HTTPException(409, {"error": "reviewer_unconfigured"})
             try:
-                current = reviewer_access.read()
+                revision, selected = reviewer_access.setup_reviewer_state()
             except (
                 ReviewerAccessRepositoryError,
                 ReviewerAccessApplicationError,
             ) as error:
                 raise reviewer_problem(error) from None
-            if request.outcome == "configured" and current.mapping is None:
+            if request.outcome == "configured" and not selected:
                 raise HTTPException(409, {"error": "reviewer_unconfigured"})
             try:
                 return state_response(
                     journey.reviewer(
-                        request.expected_revision, current.revision, request.outcome
+                        request.expected_revision, revision, request.outcome
                     )
                 )
             except SetupJourneyError as error:

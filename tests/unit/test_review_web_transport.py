@@ -2721,6 +2721,9 @@ def test_lab_routes_check_save_read_and_clear_each_labs_key(
                 "/api/v1/reviewer-access/openai",
                 {"family": "gpt_luna", "base_url": "https://example.test"},
             ),
+            # A family and a task go together or not at all.
+            ("/api/v1/reviewer-access/openai", {"family": "gpt_luna"}),
+            ("/api/v1/reviewer-access/anthropic", {"task": "cover_observation"}),
         ):
             refused = client.put(
                 path,
@@ -2742,6 +2745,7 @@ def test_lab_routes_check_save_read_and_clear_each_labs_key(
                 "api_key": "refused-key",
                 "expected_revision": 1,
                 "family": "gpt_luna",
+                "task": "cover_observation",
             },
         )
         assert failed.status_code == 422
@@ -2776,21 +2780,105 @@ def test_lab_routes_check_save_read_and_clear_each_labs_key(
                 "api_key": "other-key",
                 "expected_revision": 1,
                 "family": "claude_haiku",
+                "task": "cover_observation",
             },
         )
         assert stale.status_code == 409
         assert stale.json()["error"]["code"] == "reviewer_access_stale"
         assert store.snapshot()[1] == {"openai": "lab-key"}
+        # Replace key: no family or task, so only the key is checked, on the
+        # family a task already uses, and saved; every choice stays.
+        replaced = client.put(
+            "/api/v1/reviewer-access/openai",
+            headers=headers,
+            json={"api_key": "new-lab-key", "expected_revision": 2},
+        )
+        assert replaced.status_code == 200, replaced.text
+        assert "new-lab-key" not in replaced.text
+        assert _CheckedLab.checks[-1] == ("openai", "gpt-6.1-terra")
+        assert replaced.json()["mappings"]["description_rewrite"] == {
+            "engine": "openai",
+            "family": "gpt_terra",
+        }
+        assert store.snapshot()[1] == {"openai": "new-lab-key"}
+        # Check and save on a lab no task uses checks its setup family.
+        added = client.put(
+            "/api/v1/reviewer-access/anthropic",
+            headers=headers,
+            json={"api_key": "anthropic-key", "expected_revision": 3},
+        )
+        assert added.status_code == 200, added.text
+        assert _CheckedLab.checks[-1] == ("anthropic", "claude-sonnet-5-5")
+        assert added.json()["keys_configured"]["anthropic"] is True
+        assert added.json()["mappings"]["cover_observation"] is None
+        # Choosing a family for a task sends no key: the saved one is reused.
+        chosen = client.put(
+            "/api/v1/reviewer-access/anthropic",
+            headers=headers,
+            json={
+                "api_key": "",
+                "expected_revision": 4,
+                "family": "claude_opus",
+                "task": "cover_observation",
+            },
+        )
+        assert chosen.status_code == 200, chosen.text
+        assert _CheckedLab.checks[-1] == ("anthropic", "claude-opus-5-5")
+        assert store.snapshot()[1]["anthropic"] == "anthropic-key"
         cleared = client.request(
             "DELETE",
             "/api/v1/reviewer-access/openai",
             headers=headers,
-            json={"expected_revision": 2},
+            json={"expected_revision": 5},
         )
         assert cleared.status_code == 200, cleared.text
         assert cleared.json()["keys_configured"]["openai"] is False
         assert cleared.json()["mappings"]["description_rewrite"] is None
-        assert store.snapshot()[1] == {}
+        assert cleared.json()["mappings"]["cover_observation"] == {
+            "engine": "anthropic",
+            "family": "claude_opus",
+        }
+        assert store.snapshot()[1] == {"anthropic": "anthropic-key"}
+    finally:
+        repository.close()
+
+
+def test_openrouter_put_without_a_model_saves_only_the_key_and_reuses_it(
+    web: ReviewWebContext[FakeReviewRepository], tmp_path: Path
+) -> None:
+    """Check and save on the OpenRouter row sends a key and no model; a later
+    cover choice sends a model and no key, which reuses the saved one."""
+    client, store, repository = _real_reviewer_access_client(web, tmp_path)
+    try:
+        login = web.login()
+        headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
+        empty = client.put(
+            "/api/v1/reviewer-access/openrouter",
+            headers=headers,
+            json={"api_key": "", "expected_revision": 1},
+        )
+        assert empty.status_code == 422
+        assert empty.json()["error"]["code"] == "reviewer_access_invalid"
+        saved = client.put(
+            "/api/v1/reviewer-access/openrouter",
+            headers=headers,
+            json={"api_key": "openrouter-key", "expected_revision": 1},
+        )
+        assert saved.status_code == 200, saved.text
+        assert "openrouter-key" not in saved.text
+        assert saved.json()["openrouter_key_configured"] is True
+        assert saved.json()["mapping"] is None
+        chosen = client.put(
+            "/api/v1/reviewer-access/openrouter",
+            headers=headers,
+            json={"api_key": "", "expected_revision": 2, "model": "example/vision"},
+        )
+        assert chosen.status_code == 200, chosen.text
+        assert chosen.json()["mapping"] == {
+            "engine": "openrouter",
+            "model": "example/vision",
+        }
+        assert store.snapshot()[1] == {"openrouter": "openrouter-key"}
     finally:
         repository.close()
 

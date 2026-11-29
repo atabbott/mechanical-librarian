@@ -79,7 +79,7 @@ from tests.unit.review_app_fixture import (
     create_transport_test_app,
 )
 from tests.unit.test_identifier_import_web import identifier_web
-from tests.unit.test_reviewer_access_application import _OpenRouter
+from tests.unit.test_reviewer_access_application import _Lab, _OpenRouter
 
 FIXTURES = Path("frontend/tests")
 WIRE = FIXTURES / "wire"
@@ -212,6 +212,7 @@ def _access(repository: SQLiteMetadataReportRepository) -> ReviewerAccessOperati
     return ReviewerAccessOperations(
         repository.reviewer_access_store(),
         openrouter_factory=lambda key, model: _WireOpenRouter(key, model, []),
+        lab_factory=lambda engine, key, model: cast(Any, _Lab(engine, key, model, [])),
     )
 
 
@@ -407,6 +408,18 @@ def test_description_advice_detail_retry_and_reviewer_access(tmp_path) -> None:
             ),
             ("delete-reviewer-access-openrouter", "DELETE", "openrouter", {}),
             ("put-reviewer-access-selection", "PUT", "selection", {"engine": None}),
+            ("get-reviewer-access-labs", "GET", "labs", None),
+            (
+                "put-reviewer-access-anthropic",
+                "PUT",
+                "anthropic",
+                {
+                    "api_key": "synthetic-key",
+                    "family": "claude_sonnet",
+                    "task": "cover_taste_build",
+                },
+            ),
+            ("delete-reviewer-access-anthropic", "DELETE", "anthropic", {}),
         )
         for slug, method, suffix, body in reviewer:
             payload = (

@@ -9,12 +9,14 @@ import type {
   FieldState,
   MediaHealthKind,
   MediaKind,
+  ModelFamily,
   PreparationFailureStage,
   PreparationFailureStatus,
   ProviderQueryKind,
   ProviderStatus,
   ReviewerFailureCode,
   ReviewerState,
+  ReviewerTask,
   ScanState,
   PreviewDisposition,
   SuspensionReason,
@@ -658,6 +660,23 @@ const coverReviewerNames: Record<string, string> = {
 
 export const coverReviewerLabel = (model: string) =>
   coverReviewerNames[model] ? `${coverReviewerNames[model]} (${model})` : model
+
+// The pinned lab families by name (ADR-0109 s2), and each task by the name
+// Settings → Reviewer gives its row.
+export const modelFamilyLabels = {
+  claude_haiku: 'Claude Haiku',
+  claude_sonnet: 'Claude Sonnet',
+  claude_opus: 'Claude Opus',
+  gpt_luna: 'GPT Luna',
+  gpt_terra: 'GPT Terra',
+  gpt_sol: 'GPT Sol',
+} satisfies Record<ModelFamily, string>
+export const reviewerTaskNames = {
+  cover_observation: 'Cover reviewer',
+  description_rewrite: 'Description adviser',
+  cover_taste_build: 'Taste profile',
+  cover_taste_judge: 'Suggestions',
+} satisfies Record<ReviewerTask, string>
 
 // A reviewer's state, inside `Advisory availability: …` (#1286).
 // `validating` is the page's own word while a key is being checked.

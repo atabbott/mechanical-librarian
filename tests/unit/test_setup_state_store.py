@@ -383,11 +383,20 @@ def test_reviewer_transition_rejects_independent_connection_clear(
     assert setup.read().revision == state.revision
 
 
-def test_a_lab_cover_selection_does_not_configure_the_reviewer_step(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "task",
+    (
+        "cover_observation",
+        "description_rewrite",
+        "cover_taste_build",
+        "cover_taste_judge",
+    ),
+)
+def test_any_task_on_any_engine_configures_the_reviewer_step(
+    tmp_path: Path, task: str
 ) -> None:
-    """Setup's reviewer step saves an OpenRouter cover reviewer; a lab choice
-    made in Settings does not finish it as configured (ADR-0109)."""
+    """Setup's AI step finishes as configured when any of the four tasks has
+    a selection, a lab one included; with none it is refused (unit 4)."""
     from mechanical_librarian.domain.reviewer_access import AnthropicTaskSelection
 
     database = tmp_path / "setup.db"
@@ -395,29 +404,82 @@ def test_a_lab_cover_selection_does_not_configure_the_reviewer_step(
     _create_schema(connection)
     setup = SetupStateStore(connection)
     state = _reviewer_ready(setup)
+    with pytest.raises(SetupStateError):
+        setup.transition_reviewer(
+            _reviewer_successor(state, "configured"), state.revision, 1, "configured"
+        )
+    assert setup.read().revision == state.revision
     reviewer = ReviewerAccessStore(connection).replace(
-        ReviewerAccessDocument(
-            schema_version=REVIEWER_ACCESS_SCHEMA,
-            revision=2,
-            cover_observation=AnthropicTaskSelection(
-                engine="anthropic", family="claude_haiku"
-            ),
+        ReviewerAccessDocument.model_validate(
+            {
+                "schema_version": REVIEWER_ACCESS_SCHEMA,
+                "revision": 2,
+                task: AnthropicTaskSelection(engine="anthropic", family="claude_haiku"),
+            }
         ),
         1,
         secret=("anthropic", "reusable-secret"),
     )[0]
 
-    with pytest.raises(SetupStateError):
-        setup.transition_reviewer(
-            _reviewer_successor(state, "configured"),
-            state.revision,
-            reviewer.revision,
-            "configured",
-        )
-    assert setup.read().revision == state.revision
+    finished = setup.transition_reviewer(
+        _reviewer_successor(state, "configured"),
+        state.revision,
+        reviewer.revision,
+        "configured",
+    )
+    assert finished.reviewer_setup == "configured"
     assert ReviewerAccessStore(connection).snapshot() == (
         reviewer,
         {"anthropic": "reusable-secret"},
+    )
+
+
+def test_skip_turns_off_all_four_tasks_and_their_prices_but_keeps_keys(
+    tmp_path: Path,
+) -> None:
+    from mechanical_librarian.domain.reviewer_access import OpenAITaskSelection
+
+    database = tmp_path / "setup.db"
+    connection = sqlite3.connect(database, isolation_level=None)
+    _create_schema(connection)
+    setup = SetupStateStore(connection)
+    state = _reviewer_ready(setup)
+    store = ReviewerAccessStore(connection)
+    configured = _configured_reviewer(store)
+    metadata = DescriptionModelMetadata(
+        model="provider/model",
+        observed_at=1,
+        prompt_price="0",
+        completion_price="0",
+        request_price=None,
+    )
+    taste = configured.cover_metadata
+    reviewer = store.replace(
+        configured.model_copy(
+            update={
+                "revision": 3,
+                "description_rewrite": configured.cover_observation,
+                "description_metadata": metadata,
+                "cover_taste_build": configured.cover_observation,
+                "taste_metadata": taste,
+                "cover_taste_judge": OpenAITaskSelection(
+                    engine="openai", family="gpt_luna"
+                ),
+            }
+        ),
+        2,
+        secret=("openai", "lab-secret"),
+    )[0]
+
+    setup.transition_reviewer(
+        _reviewer_successor(state, "skipped"),
+        state.revision,
+        reviewer.revision,
+        "skipped",
+    )
+    assert store.snapshot() == (
+        ReviewerAccessDocument(schema_version=REVIEWER_ACCESS_SCHEMA, revision=4),
+        {"openrouter": "reusable-secret", "openai": "lab-secret"},
     )
 
 
@@ -1362,7 +1424,7 @@ def test_stale_write_changes_neither_document_nor_secrets() -> None:
 
 
 @pytest.mark.parametrize("request_price", ["0", None], ids=["known_fee", "absent_fee"])
-def test_direct_setup_skip_clears_saved_cover_prices(request_price):
+def test_direct_setup_skip_clears_saved_prices(request_price):
     connection = sqlite3.connect(":memory:", isolation_level=None)
     _create_schema(connection)
     setup = SetupStateStore(connection)
@@ -1398,8 +1460,9 @@ def test_direct_setup_skip_clears_saved_cover_prices(request_price):
     current, key = reviewer_store.snapshot()
     assert current.cover_observation is None
     assert current.cover_metadata is None
-    assert current.description_metadata == sibling
-    assert current.description_rewrite == configured.description_rewrite
+    # Skipping turns off every task, not only the cover reviewer (unit 4).
+    assert current.description_metadata is None
+    assert current.description_rewrite is None
     assert current.revision == configured.revision + 1
     assert key == {"openrouter": "reusable-secret"}
     connection.close()

@@ -7,6 +7,7 @@ import { ModelPicker } from './ModelPicker'
 import { refusalCopy, uncertainWriteOutcome } from '../api/http'
 import { invalidateForegroundQueries } from '../queryWork'
 import { reviewerStateLabels } from '../labels'
+import { labsKey } from '../reviewerAccess'
 import type { DescriptionModelMetadata, ReviewHttp, ReviewerAccessView } from '../api/http'
 
 // The description adviser's draft, its three commands and the latest failure,
@@ -17,7 +18,6 @@ const useDescriptionAdviser = (http: ReviewHttp, view: ReviewerAccessView) => {
   const [model, setModel] = useState(
     view.description_mapping?.engine === 'openrouter' ? view.description_mapping.model : '',
   )
-  const [key, setKey] = useState('')
   const [metadata, setMetadata] = useState<DescriptionModelMetadata | null>(null)
   // A selection or refresh may have been saved although it answered a failure,
   // and one refused as stale needs the current revision before Try again can
@@ -29,27 +29,26 @@ const useDescriptionAdviser = (http: ReviewHttp, view: ReviewerAccessView) => {
   const [latest, setLatest] = useState<'test' | 'selection' | 'refresh' | null>(null)
   const test = useMutation({
     mutationFn: () =>
-      http.testDescriptionModel({ expected_revision: view.revision, api_key: key, model }),
+      http.testDescriptionModel({ expected_revision: view.revision, api_key: '', model }),
     retry: false,
     onMutate: () => setLatest('test'),
     onSuccess: setMetadata,
   })
+  // The saved OpenRouter key is reused, so no key is sent.
   const selection = useMutation({
-    mutationFn: (engine: 'openrouter' | null) =>
-      engine === 'openrouter'
-        ? http.configureOpenRouter({
-            expected_revision: view.revision,
-            api_key: key,
-            model,
-            task: 'description_rewrite',
-          })
-        : http.selectReviewer(engine, view.revision, undefined, 'description_rewrite'),
+    mutationFn: () =>
+      http.configureOpenRouter({
+        expected_revision: view.revision,
+        api_key: '',
+        model,
+        task: 'description_rewrite',
+      }),
     retry: false,
     onMutate: () => setLatest('selection'),
     onSuccess: (saved) => {
-      setKey('')
       setMetadata(null)
       cache.setQueryData(['reviewer-access'], saved)
+      void cache.invalidateQueries({ queryKey: labsKey })
     },
     onError: reloadAfterFailedWrite,
   })
@@ -62,12 +61,7 @@ const useDescriptionAdviser = (http: ReviewHttp, view: ReviewerAccessView) => {
   })
   const error = latest === null ? null : { test, selection, refresh }[latest].error
   // The command the failure belongs to, so it renders under that button (#1663).
-  const failedAt =
-    latest === 'selection'
-      ? selection.variables === 'openrouter'
-        ? 'openrouter'
-        : 'without'
-      : latest
+  const failedAt = latest === 'selection' ? 'openrouter' : latest
   const failure =
     error === null
       ? null
@@ -83,8 +77,6 @@ const useDescriptionAdviser = (http: ReviewHttp, view: ReviewerAccessView) => {
   return {
     model,
     setModel,
-    key,
-    setKey,
     metadata,
     setMetadata,
     failureUnder,
@@ -95,57 +87,25 @@ const useDescriptionAdviser = (http: ReviewHttp, view: ReviewerAccessView) => {
   }
 }
 
-export const DescriptionReviewerSettings = ({
+// The description adviser's OpenRouter controls, under its task row when
+// OpenRouter model is chosen. `locked` holds every write while the panel's two
+// views disagree.
+export const DescriptionOpenRouterSettings = ({
   http,
   view,
+  locked,
 }: {
   http: ReviewHttp
   view: ReviewerAccessView
+  locked: boolean
 }) => {
   const adviser = useDescriptionAdviser(http, view)
-  const { failureUnder, busy, selection } = adviser
-  const selected = view.description_mapping
   return (
-    <section aria-labelledby="description-reviewer-heading">
-      <div className="settings-field-row">
-        <div>
-          <h3 id="description-reviewer-heading">Description adviser</h3>
-          <p>
-            Only the descriptions from your sources and your cleanup choices are sent. Titles, IDs,
-            file paths, keys and your decisions on books are not.
-          </p>
-        </div>
-        <div className="settings-field-control">
-          <p role="status">
-            {selected
-              ? `Selected: ${selected.model} on OpenRouter. Status: ${view.description === null ? 'unavailable' : reviewerStateLabels[view.description.state]}.`
-              : 'No description adviser selected.'}
-          </p>
-          <a href="/policy?section=curation#description-advice">Set description advice in Policy</a>
-          <p>
-            Advice is written to your library only with your write permission.{' '}
-            <a href="/activity">Review write permissions in Activity</a>.
-          </p>
-          {/* A pending command keeps focus: aria-disabled while it runs, natively
-              disabled only for a state the press did not cause (#1584, #1663). */}
-          <button
-            aria-disabled={busy || selected === null || undefined}
-            onClick={() => {
-              if (!busy && selected !== null) selection.mutate(null)
-            }}
-          >
-            Continue without description advice
-          </button>
-          {failureUnder('without')}
-          {selection.isSuccess ? <p role="status">Description adviser choice saved.</p> : null}
-        </div>
-      </div>
-      <DescriptionOpenRouterRow adviser={adviser} view={view} />
-    </section>
+    <DescriptionOpenRouterRow adviser={{ ...adviser, busy: adviser.busy || locked }} view={view} />
   )
 }
 
-// The OpenRouter row: model, shared key, test, disclosure and selection. Split
+// The OpenRouter row: model, test, status, disclosure and selection. Split
 // out of the section under the function-size rule, as the hook was (#1663).
 function DescriptionOpenRouterRow({
   adviser,
@@ -154,7 +114,7 @@ function DescriptionOpenRouterRow({
   adviser: ReturnType<typeof useDescriptionAdviser>
   view: ReviewerAccessView
 }) {
-  const { model, setModel, key, setKey, metadata, setMetadata } = adviser
+  const { model, setModel, metadata, setMetadata } = adviser
   const { failureUnder, busy, test, selection, refresh } = adviser
   const selected = view.description_mapping
   const disclosure =
@@ -164,16 +124,19 @@ function DescriptionOpenRouterRow({
         ? view.description_metadata
         : null
   return (
-    <div className="settings-field-row">
-      <div>
-        <h4>OpenRouter</h4>
-        <p>
-          Requests go to OpenRouter (https://openrouter.ai/api/v1) and only to the model below, with
-          no fallback to another provider. Mechanical Librarian does not check how providers keep or
-          train on what they receive.
+    <div className="settings-reviewer-openrouter">
+      <p>
+        Requests go to OpenRouter (https://openrouter.ai/api/v1) and only to the model below, with
+        no fallback to another provider. Mechanical Librarian does not check how providers keep or
+        train on what they receive.
+      </p>
+      {selected?.engine === 'openrouter' ? (
+        <p role="status">
+          Status:{' '}
+          {view.description === null ? 'unavailable' : reviewerStateLabels[view.description.state]}
         </p>
-      </div>
-      <div className="settings-field-control">
+      ) : null}
+      <div className="settings-reviewer-actions">
         <ModelPicker
           id="description-openrouter-model"
           label="Description model"
@@ -188,26 +151,8 @@ function DescriptionOpenRouterRow({
             test.reset()
           }}
         />
-        <label htmlFor="description-openrouter-key">Shared OpenRouter API key</label>
-        <input
-          id="description-openrouter-key"
-          type="password"
-          value={key}
-          disabled={busy}
-          aria-describedby="description-openrouter-key-help"
-          onChange={(event) => {
-            setKey(event.target.value)
-            setMetadata(null)
-            test.reset()
-          }}
-          autoComplete="new-password"
-        />
-        <small id="description-openrouter-key-help">
-          Leave blank to use the saved key. Every model on this page uses the same key, and
-          replacing it keeps every model choice.
-        </small>
         <button
-          disabled={(!key && !view.openrouter_key_configured) || !model}
+          disabled={!model}
           aria-disabled={busy || undefined}
           onClick={() => {
             if (!busy) test.mutate()
@@ -244,12 +189,13 @@ function DescriptionOpenRouterRow({
           disabled={metadata?.model !== model}
           aria-disabled={busy || undefined}
           onClick={() => {
-            if (!busy) selection.mutate('openrouter')
+            if (!busy) selection.mutate()
           }}
         >
           Use this OpenRouter model for descriptions
         </button>
         {failureUnder('openrouter')}
+        {selection.isSuccess ? <p role="status">Description adviser choice saved.</p> : null}
         {selected?.engine === 'openrouter' ? (
           <button
             aria-disabled={busy || undefined}

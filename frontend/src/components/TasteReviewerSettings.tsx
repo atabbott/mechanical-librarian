@@ -6,24 +6,16 @@ import { ModelPicker } from './ModelPicker'
 import { refusalCopy, uncertainWriteOutcome } from '../api/http'
 import type { CoverModelMetadata, ReviewHttp, ReviewerAccessView, TasteTask } from '../api/http'
 import { invalidateForegroundQueries } from '../queryWork'
+import { labsKey, tasteProfileKey } from '../reviewerAccess'
 
 // Settings → Reviewer › Taste profile and Suggestions (#1372): the OpenRouter
 // model that writes the owner's taste profile, and the one that compares each
-// work's covers with it. The reviewer access panel
-// renders one group per task with the view it has read; the groups differ
-// only in their words and the view members they read.
+// work's covers with it. The reviewer access panel renders these under each
+// task's row; the two differ only in their words and the view members they read.
 
 const copy = {
   cover_taste_build: {
     id: 'taste',
-    heading: 'Taste profile',
-    lead: 'A vision model writes your taste profile from the covers you chose and passed over.',
-    disclosure:
-      'The model receives those covers with their sizes and the book’s format, never its title or files.',
-    none: 'No taste profile model selected.',
-    without: 'Continue without a taste profile',
-    limit: (limit: string) =>
-      `Mechanical Librarian asks for at most ${limit} taste profiles a day.`,
     model: 'Taste profile model',
     recommended: 'Recommended. Measured for taste profiles.',
     test: 'Test taste profile model and prices',
@@ -33,19 +25,9 @@ const copy = {
     setup: 'Taste profile setup did not complete. Check the model and key, then try again.',
     lostSaved:
       'No answer came back. Check whether the taste profile model was saved before trying again.',
-    lostCleared:
-      'No answer came back. Check whether the taste profile model was cleared before trying again.',
-    notCleared: 'The taste profile model was not cleared. Try again.',
   },
   cover_taste_judge: {
     id: 'suggestion',
-    heading: 'Suggestions',
-    lead: 'A vision model compares each work’s covers with your taste profile and suggests a switch.',
-    disclosure:
-      'The model receives those covers with their sizes, the book’s format and your taste profile’s rules. It never receives the book’s title or files.',
-    none: 'No suggestion model selected.',
-    without: 'Continue without suggestions',
-    limit: (limit: string) => `Mechanical Librarian asks for at most ${limit} suggestions a day.`,
     model: 'Suggestion model',
     recommended: 'Recommended. Measured for suggestions.',
     test: 'Test suggestion model and prices',
@@ -55,9 +37,6 @@ const copy = {
     setup: 'Suggestion setup did not complete. Check the model and key, then try again.',
     lostSaved:
       'No answer came back. Check whether the suggestion model was saved before trying again.',
-    lostCleared:
-      'No answer came back. Check whether the suggestion model was cleared before trying again.',
-    notCleared: 'The suggestion model was not cleared. Try again.',
   },
 } satisfies Record<TasteTask, Record<string, unknown>>
 
@@ -67,31 +46,24 @@ const members = (view: ReviewerAccessView, task: TasteTask) =>
     ? {
         mapping: view.taste_mapping,
         metadata: view.taste_metadata,
-        limit: view.taste_daily_requests,
         recommendations: view.taste_recommendations,
       }
     : {
         mapping: view.judge_mapping,
         metadata: view.judge_metadata,
-        limit: view.judge_daily_requests,
         recommendations: view.judge_recommendations,
       }
 
 const prices = (metadata: CoverModelMetadata) =>
   `${metadata.prompt_price ?? 'Unavailable'} per input token, ${metadata.completion_price ?? 'Unavailable'} per output token, ${metadata.image_price ?? 'Unavailable'} per image, ${metadata.request_price ?? 'Unavailable'} per request.`
 
-// Covers → Taste profile reads whether a model is chosen, so a change here
-// makes its cached view stale.
-const tasteProfileKey = ['covers', 'taste'] as const
-
 const useTasteModel = (http: ReviewHttp, view: ReviewerAccessView, task: TasteTask) => {
   const cache = useQueryClient()
   const words = copy[task]
   const mapping = members(view, task).mapping
   const [model, setModel] = useState(mapping?.model ?? '')
-  const [key, setKey] = useState('')
   const [metadata, setMetadata] = useState<CoverModelMetadata | null>(null)
-  const [latest, setLatest] = useState<'test' | 'selection' | 'without' | null>(null)
+  const [latest, setLatest] = useState<'test' | 'selection' | null>(null)
   // A write that got no answer may have landed, and one refused as stale
   // needs the current revision before Try again can succeed: read both again.
   const rereadAfterFailedWrite = () =>
@@ -102,7 +74,7 @@ const useTasteModel = (http: ReviewHttp, view: ReviewerAccessView, task: TasteTa
   const test = useMutation({
     mutationFn: () =>
       http.testTasteModel(
-        { expected_revision: view.revision, api_key: key, model },
+        { expected_revision: view.revision, api_key: '', model },
         undefined,
         task,
       ),
@@ -112,112 +84,66 @@ const useTasteModel = (http: ReviewHttp, view: ReviewerAccessView, task: TasteTa
   })
   const selection = useMutation({
     mutationFn: () =>
+      // The saved OpenRouter key is reused, so no key is sent.
       http.configureOpenRouter({
         expected_revision: view.revision,
-        api_key: key,
+        api_key: '',
         model,
         task,
       }),
     retry: false,
     onMutate: () => setLatest('selection'),
     onSuccess: (saved) => {
-      setKey('')
       setMetadata(null)
       cache.setQueryData(['reviewer-access'], saved)
+      void cache.invalidateQueries({ queryKey: labsKey })
       void cache.invalidateQueries({ queryKey: tasteProfileKey })
     },
     onError: rereadAfterFailedWrite,
   })
-  // Continue without clears only this task (#1372 S11).
-  const without = useMutation({
-    mutationFn: () => http.selectReviewer(null, view.revision, undefined, task),
-    retry: false,
-    onMutate: () => setLatest('without'),
-    onSuccess: (saved) => {
-      setModel('')
-      setMetadata(null)
-      cache.setQueryData(['reviewer-access'], saved)
-      void cache.invalidateQueries({ queryKey: tasteProfileKey })
-    },
-    onError: rereadAfterFailedWrite,
-  })
-  const error = latest === null ? null : { test, selection, without }[latest].error
+  const error = latest === null ? null : { test, selection }[latest].error
   const failure =
     error === null
       ? null
-      : latest === 'without'
-        ? uncertainWriteOutcome(error)
-          ? words.lostCleared
-          : refusalCopy(error, words.notCleared)
-        : latest === 'selection' && uncertainWriteOutcome(error)
-          ? words.lostSaved
-          : refusalCopy(error, words.setup)
+      : latest === 'selection' && uncertainWriteOutcome(error)
+        ? words.lostSaved
+        : refusalCopy(error, words.setup)
   const failureUnder = (at: NonNullable<typeof latest>) =>
     failure !== null && latest === at ? <p role="alert">{failure}</p> : null
-  const busy = test.isPending || selection.isPending || without.isPending
+  const busy = test.isPending || selection.isPending
   return {
     task,
     model,
     setModel,
-    key,
-    setKey,
     metadata,
     setMetadata,
     test,
     selection,
-    without,
     latest,
     failureUnder,
     busy,
   }
 }
 
-export const TasteReviewerSettings = ({
+// A taste task's OpenRouter controls, under its task row when OpenRouter model
+// is chosen. `locked` holds every write while the panel's two views disagree.
+export const TasteOpenRouterSettings = ({
   http,
   view,
-  task = 'cover_taste_build',
+  task,
+  locked,
 }: {
   http: ReviewHttp
   view: ReviewerAccessView
-  task?: TasteTask
+  task: TasteTask
+  locked: boolean
 }) => {
   const taste = useTasteModel(http, view, task)
-  const { without, failureUnder, busy } = taste
-  const words = copy[task]
-  const { mapping: selected, limit } = members(view, task)
-  return (
-    <section aria-labelledby={`${words.id}-reviewer-heading`}>
-      <div className="settings-field-row">
-        <div>
-          <h3 id={`${words.id}-reviewer-heading`}>{words.heading}</h3>
-          <p>{words.lead}</p>
-          <p>{words.disclosure}</p>
-        </div>
-        <div className="settings-field-control">
-          <p role="status">
-            {selected === null ? words.none : `Selected: ${selected.model} on OpenRouter.`}
-          </p>
-          {/* Mirrors Continue without description advice: aria-disabled while
-              it runs, so a pending press keeps focus (#1584, #1663). */}
-          <button
-            aria-disabled={busy || selected === null || undefined}
-            onClick={() => {
-              if (!busy && selected !== null) without.mutate()
-            }}
-          >
-            {words.without}
-          </button>
-          {failureUnder('without')}
-          <p>{words.limit(limit.toLocaleString('en-GB'))}</p>
-        </div>
-      </div>
-      <TasteOpenRouterRow taste={taste} view={view} />
-    </section>
-  )
+  return <TasteOpenRouterRow taste={{ ...taste, busy: taste.busy || locked }} view={view} />
 }
 
-// The OpenRouter row: model, shared key, test, disclosure and selection, as
-// the description adviser's is.
+// The OpenRouter row: model, test, disclosure and selection, as the
+// description adviser's is.
 function TasteOpenRouterRow({
   taste,
   view,
@@ -225,7 +151,7 @@ function TasteOpenRouterRow({
   taste: ReturnType<typeof useTasteModel>
   view: ReviewerAccessView
 }) {
-  const { task, model, key, metadata, test, selection, latest, failureUnder, busy } = taste
+  const { task, model, metadata, test, selection, latest, failureUnder, busy } = taste
   const words = copy[task]
   const { metadata: savedMetadata, recommendations } = members(view, task)
   const id = `${words.id}-openrouter`
@@ -239,11 +165,8 @@ function TasteOpenRouterRow({
   const disclosure =
     metadata?.model === model ? metadata : savedMetadata?.model === model ? savedMetadata : null
   return (
-    <div className="settings-field-row">
-      <div>
-        <h4>OpenRouter</h4>
-      </div>
-      <div className="settings-field-control">
+    <div className="settings-reviewer-openrouter">
+      <div className="settings-reviewer-actions">
         <ModelPicker
           id={`${id}-model`}
           label={words.model}
@@ -259,26 +182,8 @@ function TasteOpenRouterRow({
             test.reset()
           }}
         />
-        <label htmlFor={`${id}-key`}>Shared OpenRouter API key</label>
-        <input
-          id={`${id}-key`}
-          type="password"
-          value={key}
-          disabled={busy}
-          aria-describedby={`${id}-key-help`}
-          onChange={(event) => {
-            taste.setKey(event.target.value)
-            taste.setMetadata(null)
-            test.reset()
-          }}
-          autoComplete="new-password"
-        />
-        <small id={`${id}-key-help`}>
-          Leave blank to use the saved key. Every model on this page uses the same key, and
-          replacing it keeps every model choice.
-        </small>
         <button
-          disabled={(!key && !view.openrouter_key_configured) || !model}
+          disabled={!model}
           aria-disabled={busy || undefined}
           onClick={() => {
             if (!busy) test.mutate()
@@ -315,7 +220,7 @@ function TasteOpenRouterRow({
           {words.use}
         </button>
         {failureUnder('selection')}
-        {/* Said only for the latest action: Continue without replaces it. */}
+        {/* Said only for the latest action. */}
         {saved ? (
           <p ref={savedLine} role="status" tabIndex={-1}>
             {words.saved}

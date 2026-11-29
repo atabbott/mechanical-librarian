@@ -596,24 +596,33 @@ class _ReviewerSelectionRequest(_ReviewerRevisionRequest):
     engine: None
 
 
-class _OpenRouterWriteRequest(_ReviewerRevisionRequest):
+class _OpenRouterModelRequest(_ReviewerRevisionRequest):
     task: _ReviewerTaskName = "cover_observation"
     api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
     model: OpenRouterModelId
 
 
-class _AnthropicWriteRequest(_ReviewerRevisionRequest):
+class _OpenRouterWriteRequest(_ReviewerRevisionRequest):
     task: _ReviewerTaskName = "cover_observation"
+    # Empty reuses the saved key; without a model only the key is saved.
+    api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
+    model: OpenRouterModelId | None = None
+
+
+# A lab write names a family and task together, or neither to save only the
+# key; the application refuses exactly one.
+class _AnthropicWriteRequest(_ReviewerRevisionRequest):
+    task: _ReviewerTaskName | None = None
     # Empty reuses the saved Anthropic key.
     api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
-    family: AnthropicFamily
+    family: AnthropicFamily | None = None
 
 
 class _OpenAIWriteRequest(_ReviewerRevisionRequest):
-    task: _ReviewerTaskName = "cover_observation"
+    task: _ReviewerTaskName | None = None
     # Empty reuses the saved OpenAI key.
     api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
-    family: OpenAIFamily
+    family: OpenAIFamily | None = None
 
 
 class _SeriesValue(_ClosedModel):
@@ -4224,7 +4233,7 @@ def _register_reviewer_access_routes(
         },
     )
     def test_description_model(
-        request: _OpenRouterWriteRequest,
+        request: _OpenRouterModelRequest,
         ml_session: str = Depends(authenticated_session_cookie),
         x_csrf_token: str = Header(),
     ) -> DescriptionModelMetadata:
@@ -5634,7 +5643,7 @@ def _register_taste_routes(
     """Covers → Taste profile and its two model tests in Settings (#1372)."""
 
     def test_model(
-        request: _OpenRouterWriteRequest,
+        request: _OpenRouterModelRequest,
         ml_session: str,
         x_csrf_token: str,
         task: Literal["cover_taste_build", "cover_taste_judge"],
@@ -5661,7 +5670,7 @@ def _register_taste_routes(
         responses=test_responses,
     )
     def test_taste_model(
-        request: _OpenRouterWriteRequest,
+        request: _OpenRouterModelRequest,
         ml_session: str = Depends(authenticated_session_cookie),
         x_csrf_token: str = Header(),
     ) -> CoverModelMetadata:
@@ -5673,7 +5682,7 @@ def _register_taste_routes(
         responses=test_responses,
     )
     def test_judge_model(
-        request: _OpenRouterWriteRequest,
+        request: _OpenRouterModelRequest,
         ml_session: str = Depends(authenticated_session_cookie),
         x_csrf_token: str = Header(),
     ) -> CoverModelMetadata:

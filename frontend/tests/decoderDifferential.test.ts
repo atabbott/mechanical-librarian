@@ -160,6 +160,9 @@ const [openRouterCleared, openRouterRefresh] = [
   'put-reviewer-access-selection',
 ].map((name) => server('ReviewerAccess', name)) as [Case, Case]
 const modelTest = server('ReviewerAccess', 'post-reviewer-access-description-model-test')
+server('ReviewerAccess', 'get-reviewer-access-labs')
+server('ReviewerAccess', 'put-reviewer-access-anthropic')
+server('ReviewerAccess', 'delete-reviewer-access-anthropic')
 const attentionCapture = server('Attention', 'get-attention')
 const policyState = server('Policy', 'get-metadata-policy-state')
 for (const name of [
@@ -1169,6 +1172,10 @@ const RUNNERS: Readonly<Record<string, (c: Case) => unknown>> = {
   'DELETE /api/v1/reviewer-access/openrouter': (c) => client(c).clearOpenRouter(1),
   'POST /api/v1/reviewer-access/openrouter/refresh': (c) => client(c).refreshOpenRouter(),
   'PUT /api/v1/reviewer-access/selection': (c) => client(c).selectReviewer(null, 1),
+  'GET /api/v1/reviewer-access/labs': (c) => client(c).getReviewerLabAccess(),
+  'PUT /api/v1/reviewer-access/anthropic': (c) =>
+    client(c).configureLab('anthropic', { expected_revision: 1, api_key: '' }),
+  'DELETE /api/v1/reviewer-access/anthropic': (c) => client(c).clearLab('anthropic', 1),
   'POST /api/v1/reviewer-access/description-model/test': (c) =>
     client(c).testDescriptionModel({ expected_revision: 1, api_key: '', model: 'example/text' }),
   'GET /api/v1/attention': (c) => client(c).getAttention({}),

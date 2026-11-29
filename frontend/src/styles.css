@@ -1565,6 +1565,13 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
 .settings-reviewer-facts dt { font-weight:650; }
 .settings-reviewer-facts dd { margin:.15rem 0 0; color:var(--soft); overflow-wrap:anywhere; }
 .settings-reviewer .settings-field-control { gap:.65rem; }
+.settings-reviewer-heading { padding:1rem 1.25rem .35rem; border-bottom:1px solid var(--line); }
+.settings-reviewer section + section .settings-reviewer-heading { padding-top:1.5rem; }
+.settings-reviewer .settings-field-control > p { margin:0; color:var(--soft); font-size:.75rem; line-height:1.45; overflow-wrap:anywhere; }
+.settings-reviewer .settings-field-control > p[role='alert'] { color:var(--danger); font-weight:650; }
+.settings-reviewer-openrouter { display:grid; gap:.65rem; min-width:0; margin-top:.25rem; padding-top:.75rem; border-top:1px solid var(--line); }
+.settings-reviewer-openrouter > p { margin:0; color:var(--soft); font-size:.75rem; line-height:1.45; overflow-wrap:anywhere; }
+@media (max-width:760px) { .settings-reviewer-heading { padding-inline:.85rem; } }
 
 .description-choice-content { padding:20px clamp(12px,3vw,24px) 0; }
 .description-value { max-width:68ch; min-width:0; }

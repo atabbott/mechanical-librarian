@@ -1363,11 +1363,8 @@ describe('shipped first-run setup script', () => {
     const changes: unknown[] = []
     const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
       const url = requestUrl(request)
-      if (url === '/api/setup/reviewer-access')
-        return response({
-          revision: 7,
-          mapping: { engine: 'openrouter', model: 'openai/gpt-6-luna' },
-        })
+      const reviewer = reviewerRead(url, labAccess(sonnetEverywhere))
+      if (reviewer) return reviewer
       if (url === '/api/setup/change' && init?.method === 'POST') {
         changes.push(jsonBody(init.body))
         return response({})
@@ -1417,15 +1414,15 @@ describe('shipped first-run setup script', () => {
       'Audiobookshelf address',
       'Libraries',
       'Metadata sources',
-      'Cover reviewer',
+      'AI advice',
     ])
     expect(summary).toHaveTextContent('https://books.invalid:8443')
     expect(summary).toHaveTextContent('Open Library')
     expect(summary).not.toHaveTextContent('Hardcover')
     expect(summary).toHaveTextContent('Reading Shelf: files found')
-    expect(summary).toHaveTextContent('GPT-6 Luna on OpenRouter')
-    // No credential and no filesystem path reaches the summary.
-    expect(summary.textContent).not.toContain('openai/gpt-6-luna')
+    expect(summary).toHaveTextContent('Claude Sonnet on Anthropic')
+    // No credential, model ID or filesystem path reaches the summary.
+    expect(summary.textContent).not.toContain('claude_sonnet')
     expect(summary.textContent).not.toMatch(/(^|\s)\/[A-Za-z]/u)
     // The write notice is said once, before Start.
     expect(
@@ -1442,7 +1439,7 @@ describe('shipped first-run setup script', () => {
       'Change Connect Audiobookshelf',
       'Change Choose libraries',
       'Change Choose metadata sources',
-      'Change Cover reviewer (optional)',
+      'Change AI advice (optional)',
     ])
     const summaryChanges = [...summary.querySelectorAll('.summary-change')]
     expect(summaryChanges).toHaveLength(4)
@@ -1450,7 +1447,7 @@ describe('shipped first-run setup script', () => {
       'Change the Audiobookshelf address',
       'Change the selected libraries',
       'Change the metadata sources',
-      'Change the cover reviewer',
+      'Change AI advice',
     ])
 
     fireEvent.click(screen.getByRole('button', { name: 'Change the selected libraries' }))
@@ -2195,10 +2192,9 @@ describe('shipped first-run setup script', () => {
     let step = 'providers'
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (request: RequestInfo | URL) =>
-        requestUrl(request) === '/api/setup/reviewer-access'
-          ? response(reviewerAccess())
-          : response(setupState(step)),
+      vi.fn(
+        async (request: RequestInfo | URL) =>
+          reviewerRead(requestUrl(request)) ?? response(setupState(step)),
       ),
     )
     runSetup()
@@ -2209,7 +2205,9 @@ describe('shipped first-run setup script', () => {
     resetSetupDocument()
     step = 'reviewer'
     runSetup()
-    links.push(await screen.findByRole('link', { name: 'Get a key' }))
+    await screen.findByText('Get a key')
+    for (const name of ['Anthropic', 'OpenAI', 'OpenRouter'])
+      links.push(screen.getByRole('link', { name, hidden: true }))
     for (const link of links) {
       expect(link).toHaveAttribute('target', '_blank')
       expect(link).toHaveAttribute('rel', 'noopener noreferrer')
@@ -2438,110 +2436,6 @@ describe('shipped first-run setup script', () => {
     },
   )
 
-  it('preselects the recommended OpenRouter model with its cost and hides the others behind Choose another model', async () => {
-    const fetch = vi.fn(async (request: RequestInfo | URL) => {
-      if (requestUrl(request) === '/api/setup/reviewer-access')
-        return response({
-          schema_version: 'reviewer-access-view-v8',
-          taste_mapping: null,
-          taste_metadata: null,
-          taste_daily_requests: 8,
-          taste_recommendations: ['anthropic/claude-sonnet-5.5'],
-          cover_metadata: null,
-          cost_evidence: {
-            models: [{ model: 'openai/gpt-6-luna', task: 'cover', per_1000_usd: '4.2' }],
-          },
-          revision: 3,
-          mapping: null,
-          openrouter_key_configured: false,
-          openrouter: {
-            engine: 'openrouter',
-            state: 'unconfigured',
-            reason: null,
-            model: null,
-            tier: null,
-          },
-          recommendations: ['openai/gpt-6-luna'],
-          candidates: [
-            {
-              model: 'dots-studio/dots-3-note-preview:free',
-              tier: 'free',
-              qualified: false,
-              evidence: 'catalogue_capability_only',
-              requests_per_minute: 20,
-              requests_per_day: '50 before $10 lifetime purchases; 1000 after',
-            },
-          ],
-          free_tier_caveat:
-            '20 requests/minute; 50 requests/day before $10 in lifetime purchases or 1000 after.',
-          data_use_caveat: 'Cover previews are sent to the selected provider.',
-        })
-      return response(
-        setupState('reviewer', {
-          completed_steps: ['claim', 'connect', 'libraries', 'mounts', 'providers'],
-        }),
-      )
-    })
-    vi.stubGlobal('fetch', fetch)
-    runSetup()
-
-    expect(await screen.findByText('GPT-6 Luna: about $4.20 per 1,000 works.')).toBeVisible()
-    expect(
-      screen.getByText(
-        'An AI model can look at cover images and tell you what it sees. It only advises, and you still choose. You can set this up later in Settings.',
-      ),
-    ).toBeVisible()
-    // The recommended model is chosen; the others and the Model ID wait.
-    const model = document.querySelector<HTMLInputElement>('input[name="reviewer-model"]')
-    if (!model) throw new Error('reviewer model field missing')
-    expect(model).toHaveValue('openai/gpt-6-luna')
-    expect(model).not.toBeVisible()
-    const toggle = screen.getByRole('button', { name: 'Choose another model' })
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByRole('button', { name: /^Use dots/u })).toBeNull()
-    fireEvent.click(toggle)
-    expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('textbox', { name: 'Model ID' })).toBe(model)
-    // Rates and data use are reference detail, folded until the owner opens them.
-    const limits = screen.getByText(
-      '20 requests/minute; 50 requests/day before $10 in lifetime purchases or 1000 after.',
-    )
-    const about = limits.closest('details')
-    if (!about) throw new Error('reviewer detail disclosure missing')
-    expect(about).not.toHaveAttribute('open')
-    expect(about.querySelector('summary')).toHaveTextContent('Prices and data use')
-    about.open = true
-    expect(limits).toBeVisible()
-    expect(screen.getByText('Check the key to see this model’s prices.')).toBeVisible()
-    expect(screen.getByText('One request per work, with every cover it compares.')).toBeVisible()
-    expect(screen.getByText('Cover previews are sent to the selected provider.')).toBeVisible()
-    const getKey = screen.getByRole('link', { name: 'Get a key' })
-    expect(getKey).toHaveAttribute('href', 'https://openrouter.ai/settings/keys')
-    expect(getKey).toHaveAttribute('rel', 'noopener noreferrer')
-    expect(getKey).toBeVisible()
-    // The link sits right beside the key field, outside its label (#1516).
-    const keyInput = screen.getByLabelText('OpenRouter API key')
-    expect(getKey.parentElement?.previousElementSibling).toBe(keyInput.closest('.field'))
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Use dots-studio/dots-3-note-preview:free (Free)' }),
-    )
-    expect(model).toHaveValue('dots-studio/dots-3-note-preview:free')
-    expect(model).toHaveFocus()
-    expect(
-      screen.getByText('dots-studio/dots-3-note-preview:free: cost not measured.'),
-    ).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Use GPT-6 Luna (Paid)' }))
-    expect(model).toHaveValue('openai/gpt-6-luna')
-    fireEvent.input(model, { target: { value: 'manual/vision-model' } })
-    expect(model).toHaveValue('manual/vision-model')
-    for (const gone of [
-      /Recommended advisory cover reviewer/u,
-      /Optional description advice/u,
-      /Current cover selection/u,
-    ])
-      expect(screen.queryByText(gone)).toBeNull()
-  })
-
   const startState = () =>
     setupState('kick_off', {
       completed_steps: ['claim', 'connect', 'libraries', 'mounts', 'providers', 'reviewer'],
@@ -2703,6 +2597,8 @@ const reviewerAccess = () => ({
   cost_evidence: { models: [] },
   revision: 3,
   mapping: null,
+  description_mapping: null,
+  judge_mapping: null,
   openrouter: {
     engine: 'openrouter',
     state: 'unconfigured',
@@ -2715,38 +2611,237 @@ const reviewerAccess = () => ({
   free_tier_caveat: 'Account limits apply.',
   data_use_caveat: 'Cover previews are sent to the selected provider.',
 })
+const reviewerTasks = [
+  'cover_observation',
+  'description_rewrite',
+  'cover_taste_build',
+  'cover_taste_judge',
+] as const
+// The direct labs view at the same revision: no key saved and no task on a
+// lab unless given.
+const labAccess = (mappings: Record<string, unknown> = {}) => ({
+  schema_version: 'reviewer-lab-access-view-v2',
+  revision: 3,
+  keys_configured: { anthropic: false, openai: false, openrouter: false },
+  mappings: Object.fromEntries(reviewerTasks.map((task) => [task, mappings[task] ?? null])),
+})
+const everyTask = (mapping: unknown) =>
+  Object.fromEntries(reviewerTasks.map((task) => [task, mapping]))
+const sonnetEverywhere = everyTask({ engine: 'anthropic', family: 'claude_sonnet' })
+const lunaEverywhere = everyTask({ engine: 'openai', family: 'gpt_luna' })
+const openRouterPreset = () => ({
+  ...reviewerAccess(),
+  mapping: { engine: 'openrouter', model: 'openai/gpt-6-luna' },
+  description_mapping: { engine: 'openrouter', model: 'openai/gpt-6-luna' },
+  taste_mapping: { engine: 'openrouter', model: 'anthropic/claude-sonnet-5.5' },
+  judge_mapping: { engine: 'openrouter', model: 'openai/gpt-6-luna' },
+})
+// Both reviewer reads the step makes, or null for any other request.
+const reviewerRead = (url: string, labs = labAccess(), access: object = reviewerAccess()) =>
+  url === '/api/setup/reviewer-access'
+    ? response(access)
+    : url === '/api/setup/reviewer-access/labs'
+      ? response(labs)
+      : null
 
-// The reviewer step is drawn once its access read answers.
+// The reviewer step is drawn once both its access reads answer.
 const reviewerReady = async () => {
-  await screen.findByRole('heading', { name: 'Cover reviewer (optional)' })
+  await screen.findByRole('heading', { name: 'AI advice (optional)' })
   await screen.findByRole('button', { name: 'Skip for now' })
 }
-// The OpenRouter check of a reviewer step with no reviewer chosen.
 const checkKeyReady = async () => {
   await reviewerReady()
-  return screen.getByRole('button', { name: 'Check key and use OpenRouter' })
+  return screen.getByRole('button', { name: 'Check key' })
 }
+const keyBox = () => screen.getByLabelText('API key from Anthropic, OpenAI or OpenRouter')
 
 // The reviewer step focuses its heading on the next animation frame. A test
 // presses a control only after that, as an owner would; otherwise, under load,
 // the frame can land after the press and take focus from the control.
 const reviewerStepSettled = () =>
-  waitFor(() =>
-    expect(screen.getByRole('heading', { name: 'Cover reviewer (optional)' })).toHaveFocus(),
+  waitFor(() => expect(screen.getByRole('heading', { name: 'AI advice (optional)' })).toHaveFocus())
+
+// A key typed into the box, ready for Check key.
+const typeKey = async (value = 'sk-or-synthetic') => {
+  const check = await checkKeyReady()
+  await reviewerStepSettled()
+  fireEvent.input(keyBox(), { target: { value } })
+  return check
+}
+const scrolled = (element: Element) =>
+  vi.mocked(Element.prototype.scrollIntoView).mock.contexts.includes(element)
+
+it('names the service a pasted key is for, with OpenRouter’s data use under its hint', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(
+    async (request) => reviewerRead(requestUrl(request)) ?? response(setupState('reviewer')),
   )
+  vi.stubGlobal('fetch', fetch)
+  runSetup()
+  const check = await checkKeyReady()
+  expect(
+    screen.getByText(
+      'An AI model can look at covers and descriptions and advise you. You still choose. You can set this up later in Settings.',
+    ),
+  ).toBeVisible()
+  // One plain key box: no model field, no service choice.
+  const key = keyBox()
+  expect(key).toHaveAttribute('type', 'password')
+  expect(screen.queryByRole('textbox')).toBeNull()
+  expect(screen.queryByRole('radio')).toBeNull()
+  const hint = document.querySelector<HTMLElement>('#setup-reviewer-key-hint')
+  const caveat = screen.getByText('Cover previews are sent to the selected provider.')
+  expect(key.getAttribute('aria-describedby')).toContain('setup-reviewer-key-hint')
+  expect(hint).toHaveTextContent("Paste a key to see which service it's for.")
+  expect(caveat).not.toBeVisible()
+  for (const [value, words, routed] of [
+    ['sk-ant-synthetic', 'Anthropic key. All four tasks will use Claude Sonnet.', false],
+    ['sk-proj-synthetic', 'OpenAI key. All four tasks will use GPT Luna.', false],
+    [
+      'sk-or-synthetic',
+      'OpenRouter key. Every task will use GPT-6 Luna, except Taste profile, which uses Claude Sonnet 5.5.',
+      true,
+    ],
+    [
+      'synthetic',
+      'Paste a key from Anthropic, OpenAI or OpenRouter. Their keys start with sk-.',
+      false,
+    ],
+  ] as const) {
+    fireEvent.input(key, { target: { value } })
+    expect(hint).toHaveTextContent(words)
+    if (routed) expect(caveat).toBeVisible()
+    else expect(caveat).not.toBeVisible()
+  }
+  // Check key leads until a key is saved.
+  expect(check).toHaveClass('primary')
+  expect(screen.getByRole('button', { name: 'Continue' })).not.toHaveClass('primary')
+  // The three key pages sit in a closed Get a key beside Check key.
+  const links = screen.getByText('Get a key').closest('details')
+  expect(links).not.toHaveAttribute('open')
+  expect(links?.previousElementSibling).toBe(check)
+  expect(
+    within(links as HTMLElement)
+      .getAllByRole('link', { hidden: true })
+      .map((link) => [link.textContent, link.getAttribute('href')]),
+  ).toEqual([
+    ['Anthropic', 'https://platform.claude.com/settings/keys'],
+    ['OpenAI', 'https://platform.openai.com/api-keys'],
+    ['OpenRouter', 'https://openrouter.ai/settings/keys'],
+  ])
+  expect(fetch.mock.calls.some(([request]) => requestUrl(request).includes('/reviewer/'))).toBe(
+    false,
+  )
+})
 
 it.each([
-  ['reviewer_unconfigured', 'The chosen reviewer is not ready any more'],
+  [
+    'sk-ant-synthetic',
+    () => labAccess(sonnetEverywhere),
+    reviewerAccess,
+    'Anthropic key saved. All four tasks use Claude Sonnet.',
+  ],
+  [
+    'sk-synthetic',
+    () => labAccess(lunaEverywhere),
+    reviewerAccess,
+    'OpenAI key saved. All four tasks use GPT Luna.',
+  ],
+  [
+    'sk-or-synthetic',
+    () => labAccess(),
+    openRouterPreset,
+    'OpenRouter key saved. Every task uses GPT-6 Luna, except Taste profile, which uses Claude Sonnet 5.5.',
+  ],
+] as const)(
+  'sends %s to the one key route, says what all four tasks use and moves focus to Continue',
+  async (value, savedLabs, savedAccess, line) => {
+    let saved = false
+    let advanced: unknown = null
+    const fetch = vi.fn<typeof globalThis.fetch>(async (request, init) => {
+      const url = requestUrl(request)
+      if (url === '/api/setup/reviewer/key') {
+        saved = true
+        return response(savedLabs())
+      }
+      if (url === '/api/setup/reviewer' && init?.method === 'POST') {
+        advanced = jsonBody(init.body)
+        return response(setupState('kick_off'))
+      }
+      return (
+        (saved ? reviewerRead(url, savedLabs(), savedAccess()) : reviewerRead(url)) ??
+        response(setupState('reviewer'))
+      )
+    })
+    vi.stubGlobal('fetch', fetch)
+    runSetup()
+    const check = await typeKey(value)
+    vi.mocked(Element.prototype.scrollIntoView).mockClear()
+    fireEvent.click(check)
+    expect(check).toHaveTextContent('Checking key…')
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus())
+    const posts = fetch.mock.calls.filter(
+      ([request]) => requestUrl(request) === '/api/setup/reviewer/key',
+    )
+    expect(posts).toHaveLength(1)
+    expect(posts[0]?.[1]?.method).toBe('POST')
+    expect(jsonBody(posts[0]?.[1]?.body)).toEqual({ expected_revision: 3, api_key: value })
+    const configured = within(
+      document.querySelector<HTMLElement>('#setup-main') ?? document.body,
+    ).getByText(line)
+    expect(configured).toHaveAttribute('role', 'status')
+    expect(screen.getByRole('button', { name: 'Continue' })).toHaveClass('primary')
+    expect(screen.getByRole('button', { name: 'Check key' })).not.toHaveClass('primary')
+    expect(keyBox()).toHaveValue('')
+    expect(document.querySelector('#setup-status')?.textContent).toBe(line)
+    expect(scrolled(configured)).toBe(true)
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(advanced).toEqual({ expected_revision: 3, outcome: 'configured' }))
+  },
+)
+
+it.each([
+  [
+    'an Anthropic preset',
+    () => labAccess(sonnetEverywhere),
+    reviewerAccess,
+    'Anthropic key saved.',
+  ],
+  [
+    'another choice',
+    () =>
+      labAccess({
+        cover_observation: { engine: 'openai', family: 'gpt_sol' },
+      }),
+    reviewerAccess,
+    'AI advice is set up. Change it in Settings after you start.',
+  ],
+] as const)('reopens the step with %s saved', async (_name, labs, access, line) => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof globalThis.fetch>(
+      async (request) =>
+        reviewerRead(requestUrl(request), labs(), access()) ?? response(setupState('reviewer')),
+    ),
+  )
+  runSetup()
+  await reviewerReady()
+  expect(document.querySelector('[data-reviewer-configured]')).toHaveTextContent(line)
+  expect(screen.getByRole('button', { name: 'Continue' })).toHaveClass('primary')
+  expect(screen.getByRole('button', { name: 'Check key' })).not.toHaveClass('primary')
+})
+
+it.each([
+  [
+    'reviewer_unconfigured',
+    'AI advice is not set up any more. Check a key again, or skip for now.',
+  ],
   ['unreachable', 'OpenRouter could not be reached'],
   ['timed_out', 'OpenRouter did not answer in time. Check network access, then retry.'],
-  [
-    'malformed_response',
-    'OpenRouter’s answer could not be read. Retry later, or choose another model.',
-  ],
-  [
-    'response_too_large',
-    'OpenRouter returned an answer too large to read. Retry later, or choose another model.',
-  ],
+  ['malformed_response', 'OpenRouter’s answer could not be read. Retry later.'],
+  ['response_too_large', 'OpenRouter returned an answer too large to read. Retry later.'],
 ])(
   'gives actionable reviewer recovery for %s without losing prior steps',
   async (code, message) => {
@@ -2754,16 +2849,11 @@ it.each([
       'fetch',
       vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
         if (init?.method === 'POST') return response({ error: code }, 422)
-        return response(
-          requestUrl(request).endsWith('/reviewer-access')
-            ? reviewerAccess()
-            : setupState('reviewer'),
-        )
+        return reviewerRead(requestUrl(request)) ?? response(setupState('reviewer'))
       }),
     )
     runSetup()
-    const start = await checkKeyReady()
-    await reviewerStepSettled()
+    const start = await typeKey()
     start.focus()
     fireEvent.click(start)
     const alert = await screen.findByRole('alert')
@@ -2777,7 +2867,13 @@ it.each([
 
 it.each([
   ['Skip for now', 503, 'unavailable', 'That step was not saved.', false],
-  ['Continue', 409, 'reviewer_unconfigured', 'The chosen reviewer is not ready any more', true],
+  [
+    'Continue',
+    409,
+    'reviewer_unconfigured',
+    'AI advice is not set up any more. Check a key again, or skip for now.',
+    true,
+  ],
 ] as const)(
   'places a failed %s under that button (#1664)',
   async (name, status, code, copy, mapped) => {
@@ -2787,12 +2883,10 @@ it.each([
         const url = requestUrl(request)
         if (url === '/api/setup/reviewer' && init?.method === 'POST')
           return response({ detail: { error: code } }, status)
-        if (url.endsWith('/reviewer-access'))
-          return response({
-            ...reviewerAccess(),
-            mapping: mapped ? { engine: 'openrouter', model: 'openai/gpt-6-luna' } : null,
-          })
-        return response(setupState('reviewer'))
+        return (
+          reviewerRead(url, labAccess(mapped ? sonnetEverywhere : {})) ??
+          response(setupState('reviewer'))
+        )
       }),
     )
     runSetup()
@@ -2812,8 +2906,11 @@ it.each([
     expect(alert.nextElementSibling).toBeNull()
     expect(pressed).toBeEnabled()
     expect(pressed).toHaveFocus()
-    if (mapped) expect(screen.getByText('Selected: GPT-6 Luna')).toBeVisible()
-    else expect(screen.getByRole('button', { name: 'Check key and use OpenRouter' })).toBeVisible()
+    if (mapped)
+      expect(
+        screen.getByText('Anthropic key saved. All four tasks use Claude Sonnet.'),
+      ).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Check key' })).toBeVisible()
   },
 )
 
@@ -2825,16 +2922,15 @@ it('keeps one alert when a failed key check is followed by a failed Skip for now
       if (url === '/api/setup/reviewer' && init?.method === 'POST')
         return response({ detail: { error: 'unavailable' } }, 503)
       if (init?.method === 'POST') return response({ error: 'unreachable' }, 422)
-      return response(url.endsWith('/reviewer-access') ? reviewerAccess() : setupState('reviewer'))
+      return reviewerRead(url) ?? response(setupState('reviewer'))
     }),
   )
   runSetup()
-  const start = await checkKeyReady()
-  await reviewerStepSettled()
+  const start = await typeKey('sk-ant-synthetic')
   start.focus()
   fireEvent.click(start)
   const first = await screen.findByRole('alert')
-  await waitFor(() => expect(first).toHaveTextContent('OpenRouter could not be reached'))
+  await waitFor(() => expect(first).toHaveTextContent('Anthropic could not be reached'))
   expect(first.previousElementSibling).toBe(start)
 
   const skip = screen.getByRole('button', { name: 'Skip for now' })
@@ -2848,21 +2944,18 @@ it('keeps one alert when a failed key check is followed by a failed Skip for now
   expect(alerts[0]?.previousElementSibling).toContainElement(skip)
 })
 
-it('asks for a choice when Continue is pressed with no reviewer chosen', async () => {
-  const fetch = vi.fn<typeof globalThis.fetch>(async (request) => {
-    const url = requestUrl(request)
-    if (url.endsWith('/reviewer-access')) return response(reviewerAccess())
-    return response(setupState('reviewer'))
-  })
+it('asks for a key when Continue is pressed with none saved', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(
+    async (request) => reviewerRead(requestUrl(request)) ?? response(setupState('reviewer')),
+  )
   vi.stubGlobal('fetch', fetch)
   runSetup()
   await reviewerReady()
   const next = screen.getByRole('button', { name: 'Continue' })
-  expect(next).toHaveClass('primary')
   fireEvent.click(next)
 
   const alert = await screen.findByRole('alert')
-  expect(alert).toHaveTextContent('Check a key and use OpenRouter, or skip for now.')
+  expect(alert).toHaveTextContent('Check a key, or skip for now.')
   expect(alert.previousElementSibling).toContainElement(next)
   expect(
     fetch.mock.calls.filter(
@@ -2875,8 +2968,8 @@ it('asks for a choice when Continue is pressed with no reviewer chosen', async (
 // drops focus to the page when the focused button becomes natively disabled. The
 // mechanism is proved instead: the pressed button stays enabled, is marked
 // aria-disabled, and a repeat press sends nothing (#1678).
-it('keeps Check key and use OpenRouter focused while it runs (#1678)', async () => {
-  const path = '/api/setup/reviewer/openrouter'
+it('keeps Check key focused while it runs (#1678)', async () => {
+  const path = '/api/setup/reviewer/key'
   let release: ((value: Response) => void) | undefined
   const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
     const url = requestUrl(request)
@@ -2884,8 +2977,7 @@ it('keeps Check key and use OpenRouter focused while it runs (#1678)', async () 
       return new Promise<Response>((resolve) => {
         release = resolve
       })
-    if (url === '/api/setup/reviewer-access') return response(reviewerAccess())
-    return response(setupState('reviewer'))
+    return reviewerRead(url) ?? response(setupState('reviewer'))
   })
   const posts = () =>
     fetch.mock.calls.filter(
@@ -2893,15 +2985,7 @@ it('keeps Check key and use OpenRouter focused while it runs (#1678)', async () 
     ).length
   vi.stubGlobal('fetch', fetch)
   runSetup()
-  const pressed = await screen.findByRole('button', { name: 'Check key and use OpenRouter' })
-  await reviewerStepSettled()
-  fireEvent.click(screen.getByRole('button', { name: 'Choose another model' }))
-  fireEvent.input(screen.getByRole('textbox', { name: 'Model ID' }), {
-    target: { value: 'provider/model' },
-  })
-  fireEvent.input(screen.getByLabelText('OpenRouter API key'), {
-    target: { value: 'synthetic-key' },
-  })
+  const pressed = await typeKey('sk-ant-synthetic')
   pressed.focus()
   fireEvent.click(pressed)
 
@@ -2914,15 +2998,16 @@ it('keeps Check key and use OpenRouter focused while it runs (#1678)', async () 
   release?.(response({ detail: { error: 'invalid_key' } }, 400))
   const alert = await screen.findByRole('alert')
   await waitFor(() =>
-    expect(alert).toHaveTextContent('OpenRouter rejected this key. Replace it and check it again.'),
+    expect(alert).toHaveTextContent('Anthropic rejected this key. Replace it and check it again.'),
   )
-  // A field refusal still focuses its field (#1618).
-  const key = screen.getByLabelText('OpenRouter API key')
+  // A field refusal focuses its field (#1618) and sits just above the button.
+  const key = keyBox()
   expect(key).toHaveFocus()
   expect(key).toHaveAttribute('aria-invalid', 'true')
   expect(alert.nextElementSibling).toBe(pressed)
   expect(pressed).not.toHaveAttribute('aria-disabled')
   expect(pressed).toBeEnabled()
+  expect(pressed).toHaveTextContent('Check key')
   expect(posts()).toBe(1)
 })
 
@@ -2965,20 +3050,20 @@ it.each([
   [
     'Skip for now',
     'reviewer',
-    'Cover reviewer (optional)',
+    'AI advice (optional)',
     '/api/setup/reviewer',
     503,
     'unavailable',
-    'Check key and use OpenRouter',
+    'Check key',
   ],
   [
     'Continue',
     'reviewer',
-    'Cover reviewer (optional)',
+    'AI advice (optional)',
     '/api/setup/reviewer',
     409,
     'reviewer_unconfigured',
-    'Change model or key',
+    'Check key',
   ],
   ['Start', 'kick_off', 'Start', '/api/setup/kick-off', 503, 'activation_failed', null],
 ] as const)(
@@ -2992,12 +3077,8 @@ it.each([
           release = resolve
         })
       if (url.startsWith('/api/setup/libraries?')) return response({ libraries: [discoveredShelf] })
-      if (url === '/api/setup/reviewer-access')
-        return response({
-          ...reviewerAccess(),
-          mapping:
-            name === 'Continue' ? { engine: 'openrouter', model: 'openai/gpt-6-luna' } : null,
-        })
+      const reviewer = reviewerRead(url, labAccess(name === 'Continue' ? sonnetEverywhere : {}))
+      if (reviewer) return reviewer
       return response(
         step === 'mounts'
           ? setupState('mounts', {
@@ -3042,354 +3123,44 @@ it.each([
   },
 )
 
-it('keeps validated reviewer prices visible before Continue and on reopen', async () => {
-  let saved = false
-  let advanced = false
-  const access = () => ({
-    ...reviewerAccess(),
-    mapping: saved ? { engine: 'openrouter', model: 'openai/gpt-6-luna' } : null,
-    cover_metadata: saved
-      ? {
-          model: 'openai/gpt-6-luna',
-          observed_at: 1700000000,
-          prompt_price: '0.000001',
-          completion_price: null,
-          image_price: '0',
-          request_price: '0',
-        }
-      : null,
-  })
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL) => {
-      const url = requestUrl(request)
-      if (url === '/api/setup/reviewer-access') return response(access())
-      if (url === '/api/setup/reviewer/openrouter') {
-        saved = true
-        return response(access())
-      }
-      if (url === '/api/setup/reviewer') advanced = true
-      return response(setupState('reviewer'))
-    }),
-  )
-  runSetup()
-  fireEvent.click(await screen.findByRole('button', { name: 'Choose another model' }))
-  fireEvent.input(screen.getByRole('textbox', { name: 'Model ID' }), {
-    target: { value: 'openai/gpt-6-luna' },
-  })
-  fireEvent.input(screen.getByLabelText('OpenRouter API key'), {
-    target: { value: 'synthetic-key' },
-  })
-  fireEvent.click(screen.getByRole('button', { name: 'Check key and use OpenRouter' }))
-  const rates =
-    'Prices in USD: 0.000001 per input token, Unavailable per output token, 0 per image, 0 per request.'
-  const prices = await screen.findByText(rates)
-  // The rates are reference detail, inside the closed Prices and data use.
-  const about = prices.closest('details')
-  if (!about) throw new Error('reviewer detail disclosure missing')
-  expect(about).not.toHaveAttribute('open')
-  about.open = true
-  expect(prices).toBeVisible()
-  // The chosen model's cost stays in view above the folded form.
-  const cost = screen.getByText('GPT-6 Luna: cost not measured.')
-  expect(cost).toBeVisible()
-  expect(cost.nextElementSibling).toBe(screen.getByRole('button', { name: 'Change model or key' }))
-  expect(
-    within(document.querySelector<HTMLElement>('#setup-main') ?? document.body).getByText(
-      'Selected: GPT-6 Luna',
-    ),
-  ).toBeVisible()
-  await waitFor(() =>
-    expect(document.querySelector('#setup-status')?.textContent).toBe('Selected: GPT-6 Luna'),
-  )
-  expect(advanced).toBe(false)
-  expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
-  resetSetupDocument()
-  runSetup()
-  expect(await screen.findByText(rates)).toBeInTheDocument()
-  // On reopen the card is drawn the same way: the line under its heading.
-  expect(screen.getByText('Selected: GPT-6 Luna').previousElementSibling).toBe(
-    screen.getByRole('heading', { name: 'OpenRouter' }),
-  )
-  expect(screen.getByRole('button', { name: 'Change model or key' })).toBeVisible()
-  fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-  await waitFor(() => expect(advanced).toBe(true))
-})
-
-it.each([
-  [
-    'invalid_key',
-    'OpenRouter API key',
-    'OpenRouter rejected this key. Replace it and check it again.',
-  ],
-  ['model_unavailable', 'Model ID', 'That model is unavailable. Choose another model.'],
-])(
-  'places a refused OpenRouter validation (%s) beside the submit button and keeps focus on its field',
-  async (code, fieldName, message) => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (request: RequestInfo | URL) => {
-        const url = requestUrl(request)
-        if (url === '/api/setup/reviewer-access') return response(reviewerAccess())
-        if (url === '/api/setup/reviewer/openrouter')
-          return response({ detail: { error: code } }, 422)
-        return response(setupState('reviewer'))
-      }),
-    )
-    runSetup()
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose another model' }))
-    fireEvent.input(screen.getByRole('textbox', { name: 'Model ID' }), {
-      target: { value: 'provider/model' },
-    })
-    fireEvent.input(screen.getByLabelText('OpenRouter API key'), {
-      target: { value: 'synthetic-key' },
-    })
-    const save = screen.getByRole('button', { name: 'Check key and use OpenRouter' })
-    fireEvent.click(save)
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent(message)
-    const keyField = screen.getByLabelText('OpenRouter API key')
-    // The alert sits between the key field (with its Get a key link) and the
-    // button that was pressed, not at the top of a form that runs far above a
-    // phone viewport.
-    const getKey = screen.getByRole('link', { name: 'Get a key' }).parentElement
-    expect(getKey?.previousElementSibling).toBe(keyField.closest('.field'))
-    expect(alert.previousElementSibling).toBe(getKey)
-    expect(alert.nextElementSibling).toBe(save)
-    const field = screen.getByLabelText(fieldName)
-    expect(field).toHaveFocus()
-    expect(document.activeElement).not.toBe(document.body)
-    expect(field).toHaveAttribute('aria-invalid', 'true')
-    expect(field.getAttribute('aria-describedby')).toContain('setup-error')
-    // What was typed stays for the next press (#2011).
-    expect(keyField).toHaveValue('synthetic-key')
-  },
-)
-
-// The reviewer step's OpenRouter card, with a model typed behind Choose another
-// model and a key, ready for Check key and use OpenRouter.
-const typeOpenRouter = async (model = 'provider/model') => {
-  await reviewerStepSettled()
-  fireEvent.click(screen.getByRole('button', { name: 'Choose another model' }))
-  fireEvent.input(screen.getByRole('textbox', { name: 'Model ID' }), { target: { value: model } })
-  fireEvent.input(screen.getByLabelText('OpenRouter API key'), {
-    target: { value: 'synthetic-key' },
-  })
-  return screen.getByRole('button', { name: 'Check key and use OpenRouter' })
-}
-const scrolled = (element: Element) =>
-  vi.mocked(Element.prototype.scrollIntoView).mock.contexts.includes(element)
-
-// OpenRouter as the chosen reviewer. The check's own answer says usable; a later
-// read of reviewer access says only configured, as the server does.
-const chosenOpenRouter = (saved: boolean, checked = false) => ({
-  ...reviewerAccess(),
-  mapping: saved ? { engine: 'openrouter', model: 'openai/gpt-6-luna' } : null,
-  openrouter: {
-    state: checked ? 'usable' : saved ? 'configured' : 'unconfigured',
-    model: saved ? 'openai/gpt-6-luna' : null,
-  },
-})
-
-it('folds the chosen OpenRouter card, says it is ready and moves focus to Continue after a check', async () => {
-  let saved = false
-  let refuse = false
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL) => {
-      const url = requestUrl(request)
-      if (url === '/api/setup/reviewer-access') return response(chosenOpenRouter(saved))
-      if (url === '/api/setup/reviewer/openrouter') {
-        if (refuse) return response({ detail: { error: 'invalid_key' } }, 422)
-        saved = true
-        return response(chosenOpenRouter(true, true))
-      }
-      return response(setupState('reviewer'))
-    }),
-  )
-  runSetup()
-  fireEvent.click(await typeOpenRouter('openai/gpt-6-luna'))
-  vi.mocked(Element.prototype.scrollIntoView).mockClear()
-
-  const continueButton = screen.getByRole('button', { name: 'Continue' })
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus())
-  expect(continueButton.isConnected).toBe(false)
-  const page = within(document.querySelector<HTMLElement>('#setup-main') ?? document.body)
-  const line = page.getByText('Selected: GPT-6 Luna')
-  expect(line.previousElementSibling).toBe(screen.getByRole('heading', { name: 'OpenRouter' }))
-  expect(line.nextElementSibling).toHaveTextContent('Status: ready to use')
-  expect(line.nextElementSibling?.nextElementSibling).toHaveTextContent(
-    'GPT-6 Luna: cost not measured.',
-  )
-  expect(screen.getAllByText('GPT-6 Luna: cost not measured.')).toHaveLength(1)
-  expect(page.getAllByText(/^Selected: /u)).toHaveLength(1)
-  const change = screen.getByRole('button', { name: 'Change model or key' })
-  expect(change).toHaveAttribute('aria-expanded', 'false')
-  const folded = document.getElementById(change.getAttribute('aria-controls') ?? '')
-  expect(folded).not.toBeVisible()
-  expect(screen.queryByRole('button', { name: 'Check key and use OpenRouter' })).toBeNull()
-  expect(screen.getByLabelText('OpenRouter API key')).not.toBeVisible()
-  expect(scrolled(line)).toBe(true)
-  expect(scrolled(screen.getByRole('button', { name: 'Continue' }))).toBe(true)
-  expect(document.querySelector('#setup-status')?.textContent).toBe('Selected: GPT-6 Luna')
-  expect(screen.getByLabelText('OpenRouter API key')).toHaveValue('')
-  expect(screen.queryByRole('alert')).toBeNull()
-
-  // Opening the toggle restores the form; a refusal there lands under the
-  // button and keeps the key.
-  fireEvent.click(change)
-  expect(change).toHaveAttribute('aria-expanded', 'true')
-  expect(folded).toBeVisible()
-  const key = screen.getByLabelText('OpenRouter API key')
-  fireEvent.input(key, { target: { value: 'replacement-key' } })
-  refuse = true
-  const save = screen.getByRole('button', { name: 'Check key and use OpenRouter' })
-  fireEvent.click(save)
-  const alert = await screen.findByRole('alert')
-  expect(alert).toHaveTextContent('OpenRouter rejected this key. Replace it and check it again.')
-  expect(alert.nextElementSibling).toBe(save)
-  expect(key).toHaveValue('replacement-key')
-  expect(key).toHaveFocus()
-})
-
-it('scrolls the Selected line to the top when it and Continue cannot both fit', async () => {
-  let saved = false
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL) => {
-      const url = requestUrl(request)
-      if (url === '/api/setup/reviewer-access') return response(chosenOpenRouter(saved))
-      if (url === '/api/setup/reviewer/openrouter') {
-        saved = true
-        return response(chosenOpenRouter(true, true))
-      }
-      return response(setupState('reviewer'))
-    }),
-  )
-  // A short screen with enlarged text: Continue sits far below the result.
-  const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
-    this: Element,
-  ) {
-    return new DOMRect(0, this.textContent === 'Continue' ? 2000 : 0, 100, 40)
-  })
-  onTestFinished(() => rects.mockRestore())
-  runSetup()
-  fireEvent.click(await typeOpenRouter('openai/gpt-6-luna'))
-  vi.mocked(Element.prototype.scrollIntoView).mockClear()
-
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus())
-  const line = within(
-    document.querySelector<HTMLElement>('#setup-main') ?? document.body,
-  ).getByText('Selected: GPT-6 Luna')
-  const calls = vi.mocked(Element.prototype.scrollIntoView).mock
-  const index = calls.contexts.indexOf(line)
-  expect(index).toBeGreaterThanOrEqual(0)
-  expect(calls.calls[index]).toEqual([{ block: 'start' }])
-  expect(scrolled(screen.getByRole('button', { name: 'Continue' }))).toBe(false)
-})
-
-it('starts a fresh visit with OpenRouter chosen folded, without a status it cannot prove', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL) =>
-      requestUrl(request) === '/api/setup/reviewer-access'
-        ? response(chosenOpenRouter(true))
-        : response(setupState('reviewer')),
-    ),
-  )
-  runSetup()
-  const change = await screen.findByRole('button', { name: 'Change model or key' })
-  expect(change).toHaveAttribute('aria-expanded', 'false')
-  expect(screen.getByText('Selected: GPT-6 Luna')).toBeVisible()
-  expect(screen.queryByText('Status: ready to use')).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Check key and use OpenRouter' })).toBeNull()
-  fireEvent.click(change)
-  expect(screen.getByRole('button', { name: 'Check key and use OpenRouter' })).toBeVisible()
-  expect(screen.getByText('GPT-6 Luna: cost not measured.')).toBeVisible()
-  expect(screen.getByLabelText('Model ID')).toHaveValue('openai/gpt-6-luna')
-})
-
-it('opens the folded card under its fresh button when the token rotated after Change model or key', async () => {
-  let reads = 0
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL) => {
-      const url = requestUrl(request)
-      if (url === '/api/setup/reviewer-access') return response(chosenOpenRouter(true))
-      if (url === '/api/setup/reviewer/openrouter')
-        return response({ detail: { error: 'csrf' } }, 403)
-      if (url === '/api/setup/state') reads += 1
-      return response(setupState('reviewer', { csrf_token: `token-${String(reads)}` }))
-    }),
-  )
-  runSetup()
-  await reviewerStepSettled()
-  fireEvent.click(screen.getByRole('button', { name: 'Change model or key' }))
-  fireEvent.input(screen.getByLabelText('OpenRouter API key'), {
-    target: { value: 'synthetic-key' },
-  })
-  const pressed = screen.getByRole('button', { name: 'Check key and use OpenRouter' })
-  fireEvent.click(pressed)
-
-  const alert = await screen.findByRole('alert')
-  expect(alert).toHaveTextContent('Your session was refreshed. Press again.')
-  const save = screen.getByRole('button', { name: 'Check key and use OpenRouter' })
-  expect(save).not.toBe(pressed)
-  expect(save).toBeVisible()
-  expect(alert.previousElementSibling).toBe(save)
-  expect(screen.getByRole('button', { name: 'Change model or key' })).toHaveAttribute(
-    'aria-expanded',
-    'true',
-  )
-  expect(screen.getByLabelText('OpenRouter API key')).toHaveValue('synthetic-key')
-  await waitFor(() => expect(save).toHaveFocus())
-  expect(reads).toBe(2)
-})
-
-it('keeps the model and key and asks to press again under the OpenRouter button when the form token rotated', async () => {
+it('keeps the key and asks to press again under Check key when the form token rotated', async () => {
   let reads = 0
   const fetch = vi.fn<typeof globalThis.fetch>(async (request) => {
     const url = requestUrl(request)
-    if (url === '/api/setup/reviewer-access') return response(reviewerAccess())
-    if (url === '/api/setup/reviewer/openrouter')
-      return response({ detail: { error: 'csrf' } }, 403)
+    if (url === '/api/setup/reviewer/key') return response({ detail: { error: 'csrf' } }, 403)
     if (url === '/api/setup/state') reads += 1
-    return response(setupState('reviewer', { csrf_token: `token-${String(reads)}` }))
+    return (
+      reviewerRead(url) ??
+      response(setupState('reviewer', { csrf_token: `token-${String(reads)}` }))
+    )
   })
   vi.stubGlobal('fetch', fetch)
   runSetup()
-  const pressed = await typeOpenRouter()
+  const pressed = await typeKey('sk-ant-synthetic')
   vi.mocked(Element.prototype.scrollIntoView).mockClear()
   fireEvent.click(pressed)
 
   const alert = await screen.findByRole('alert')
   expect(alert).toHaveTextContent('Your session was refreshed. Press again.')
-  const save = screen.getByRole('button', { name: 'Check key and use OpenRouter' })
+  const save = screen.getByRole('button', { name: 'Check key' })
   expect(save).not.toBe(pressed)
   expect(alert.previousElementSibling).toBe(save)
   expect(reads).toBe(2)
-  expect(screen.getByLabelText('OpenRouter API key')).toHaveValue('synthetic-key')
-  expect(screen.getByRole('textbox', { name: 'Model ID' })).toHaveValue('provider/model')
-  expect(screen.getByRole('textbox', { name: 'Model ID' })).toBeVisible()
-  expect(screen.getByText('provider/model: cost not measured.')).toBeVisible()
+  expect(keyBox()).toHaveValue('sk-ant-synthetic')
+  // The hint follows the restored key.
+  expect(screen.getByText('Anthropic key. All four tasks will use Claude Sonnet.')).toBeVisible()
   await waitFor(() => expect(save).toHaveFocus())
   expect(scrolled(save)).toBe(true)
   expect(scrolled(alert)).toBe(true)
 
   // Pressed again, the fresh token goes with it.
   fireEvent.click(save)
-  await waitFor(() =>
-    expect(
-      fetch.mock.calls.filter(
-        ([request]) => requestUrl(request) === '/api/setup/reviewer/openrouter',
-      ),
-    ).toHaveLength(2),
-  )
-  const last = fetch.mock.calls.filter(
-    ([request]) => requestUrl(request) === '/api/setup/reviewer/openrouter',
-  )[1]?.[1]
+  const keyPosts = () =>
+    fetch.mock.calls.filter(([request]) => requestUrl(request) === '/api/setup/reviewer/key')
+  await waitFor(() => expect(keyPosts()).toHaveLength(2))
+  const last = keyPosts()[1]?.[1]
   expect(new Headers(last?.headers).get('x-csrf-token')).toBe('token-2')
-  expect(jsonBody(last?.body)).toMatchObject({ api_key: 'synthetic-key', model: 'provider/model' })
+  expect(jsonBody(last?.body)).toEqual({ expected_revision: 3, api_key: 'sk-ant-synthetic' })
 })
 
 it('restores the changed step at the top of the fresh form when the token rotated on a press', async () => {
@@ -3398,15 +3169,13 @@ it('restores the changed step at the top of the fresh form when the token rotate
     'fetch',
     vi.fn(async (request: RequestInfo | URL) => {
       const url = requestUrl(request)
-      if (url === '/api/setup/reviewer-access') return response(reviewerAccess())
-      if (url === '/api/setup/reviewer/openrouter')
-        return response({ detail: { error: 'csrf' } }, 403)
+      if (url === '/api/setup/reviewer/key') return response({ detail: { error: 'csrf' } }, 403)
       if (url === '/api/setup/state') reads += 1
-      return response(setupState(reads > 1 ? 'kick_off' : 'reviewer'))
+      return reviewerRead(url) ?? response(setupState(reads > 1 ? 'kick_off' : 'reviewer'))
     }),
   )
   runSetup()
-  const pressed = await typeOpenRouter()
+  const pressed = await typeKey()
   vi.mocked(Element.prototype.scrollIntoView).mockClear()
   fireEvent.click(pressed)
 
@@ -3416,87 +3185,126 @@ it('restores the changed step at the top of the fresh form when the token rotate
   )
   expect(alert.parentElement?.tagName).toBe('FORM')
   expect(alert.parentElement?.firstElementChild).toBe(alert)
-  expect(screen.queryByLabelText('OpenRouter API key')).toBeNull()
+  expect(screen.queryByLabelText('API key from Anthropic, OpenAI or OpenRouter')).toBeNull()
   await waitFor(() => expect(scrolled(alert)).toBe(true))
 })
 
 it.each([
-  ['invalid_key', 422, 'key', 'OpenRouter rejected this key. Replace it and check it again.'],
-  ['model_unavailable', 422, 'model', 'That model is unavailable. Choose another model.'],
+  [
+    'invalid_key',
+    'sk-ant-synthetic',
+    422,
+    'key',
+    'Anthropic rejected this key. Replace it and check it again.',
+  ],
+  [
+    'key_unrecognised',
+    'synthetic',
+    422,
+    'key',
+    'Paste a key from Anthropic, OpenAI or OpenRouter. Their keys start with sk-.',
+  ],
+  [
+    'model_unavailable',
+    'sk-synthetic',
+    422,
+    'button',
+    'This key cannot use GPT Luna. Skip for now, then choose another model in Settings.',
+  ],
   [
     'model_text_only',
+    'sk-or-synthetic',
     422,
-    'model',
-    'That model cannot inspect covers. Choose a model with image input.',
+    'button',
+    'This key cannot use GPT-6 Luna and Claude Sonnet 5.5. Skip for now, then choose another model in Settings.',
+  ],
+  [
+    'data_policy_refused',
+    'sk-or-synthetic',
+    422,
+    'button',
+    'No provider for this model accepts your OpenRouter data policy. Change your privacy settings on OpenRouter, then check the key again.',
   ],
   [
     'quota_exhausted',
+    'sk-ant-synthetic',
     502,
     'button',
-    'OpenRouter credits are used up. Add credits, then try again.',
+    'Anthropic credits are used up. Add credits, then try again.',
   ],
-  ['rate_limited', 502, 'button', 'OpenRouter is rate limited. Wait, then try again.'],
+  ['rate_limited', 'sk-synthetic', 502, 'button', 'OpenAI is rate limited. Wait, then try again.'],
   [
     'malformed_response',
+    'sk-or-synthetic',
     502,
     'button',
-    'OpenRouter’s answer could not be read. Retry later, or choose another model.',
+    'OpenRouter’s answer could not be read. Retry later.',
   ],
   [
     'timed_out',
+    'sk-ant-synthetic',
     502,
     'button',
-    'OpenRouter did not answer in time. Check network access, then retry.',
+    'Anthropic did not answer in time. Check network access, then retry.',
   ],
   [
     'response_too_large',
+    'sk-synthetic',
     502,
     'button',
-    'OpenRouter returned an answer too large to read. Retry later, or choose another model.',
+    'OpenAI returned an answer too large to read. Retry later.',
   ],
   [
     'unreachable',
+    'sk-or-synthetic',
     502,
     'button',
     'OpenRouter could not be reached. Check network access, then retry.',
   ],
-  ['access_changed', 409, 'button', 'Reviewer settings changed elsewhere. Reload, then try again.'],
   [
     'reviewer_access_stale',
+    'sk-ant-synthetic',
     409,
     'button',
     'Reviewer settings changed elsewhere. Reload, then try again.',
   ],
-  ['unavailable', 503, 'button', 'That step was not saved. Wait a moment, then try again.'],
+  [
+    'unavailable',
+    'sk-ant-synthetic',
+    503,
+    'button',
+    'That step was not saved. Wait a moment, then try again.',
+  ],
   [
     'session_expired',
+    'sk-ant-synthetic',
     401,
     'button',
     'Your sign-in expired, so that step was not saved. Reload the page and sign in again.',
   ],
   [
     'network',
+    'sk-ant-synthetic',
     0,
     'button',
     'No answer came back. Check whether the reviewer change was saved before trying again.',
   ],
 ] as const)(
-  'leaves a visible refusal for each OpenRouter response (%s)',
-  async (code, status, about, message) => {
+  'leaves a visible refusal for each key check response (%s)',
+  async (code, value, status, about, message) => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (request: RequestInfo | URL) => {
         const url = requestUrl(request)
-        if (url === '/api/setup/reviewer-access') return response(reviewerAccess())
-        if (url === '/api/setup/reviewer/openrouter') {
+        if (url === '/api/setup/reviewer/key') {
           if (status === 0) throw new TypeError('Failed to fetch')
           return response({ detail: { error: code } }, status)
         }
-        return response(setupState('reviewer'))
+        return reviewerRead(url) ?? response(setupState('reviewer'))
       }),
     )
     runSetup()
-    const save = await typeOpenRouter()
+    const save = await typeKey(value)
     vi.mocked(Element.prototype.scrollIntoView).mockClear()
     save.focus()
     fireEvent.click(save)
@@ -3506,55 +3314,25 @@ it.each([
     expect(alert).toHaveTextContent(message)
     expect(alert).toBeVisible()
     expect(save.isConnected).toBe(true)
-    const key = screen.getByLabelText('OpenRouter API key')
+    const key = keyBox()
     if (about === 'button') {
       // About no field: under the pressed button, which keeps focus, and the
       // key is not called invalid.
       expect(alert.previousElementSibling).toBe(save)
       expect(save).toHaveFocus()
       expect(key).not.toHaveAttribute('aria-invalid')
-      expect(screen.getByRole('textbox', { name: 'Model ID' })).not.toHaveAttribute('aria-invalid')
     } else {
-      // Between the field it is about and the pressed button.
+      // Between the key box and the pressed button.
       expect(alert.nextElementSibling).toBe(save)
-      const field = screen.getByLabelText(about === 'key' ? 'OpenRouter API key' : 'Model ID')
-      expect(field).toHaveFocus()
-      expect(field).toHaveAttribute('aria-invalid', 'true')
+      expect(key).toHaveFocus()
+      expect(key).toHaveAttribute('aria-invalid', 'true')
+      expect(key.getAttribute('aria-describedby')).toContain('setup-error')
     }
     expect(scrolled(alert)).toBe(true)
-    expect(screen.getByLabelText('OpenRouter API key')).toHaveValue('synthetic-key')
-    expect(screen.getByRole('textbox', { name: 'Model ID' })).toHaveValue('provider/model')
+    // What was typed stays for the next press (#2011).
+    expect(key).toHaveValue(value)
   },
 )
-
-it('opens Choose another model to show a refused model from the closed state', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (request: RequestInfo | URL) => {
-      const url = requestUrl(request)
-      if (url === '/api/setup/reviewer-access') return response(reviewerAccess())
-      if (url === '/api/setup/reviewer/openrouter')
-        return response({ detail: { error: 'model_text_only' } }, 422)
-      return response(setupState('reviewer'))
-    }),
-  )
-  runSetup()
-  const toggle = await screen.findByRole('button', { name: 'Choose another model' })
-  await reviewerStepSettled()
-  expect(toggle).toHaveAttribute('aria-expanded', 'false')
-  fireEvent.input(screen.getByLabelText('OpenRouter API key'), {
-    target: { value: 'synthetic-key' },
-  })
-  fireEvent.click(screen.getByRole('button', { name: 'Check key and use OpenRouter' }))
-  expect(await screen.findByRole('alert')).toHaveTextContent(
-    'That model cannot inspect covers. Choose a model with image input.',
-  )
-  expect(toggle).toHaveAttribute('aria-expanded', 'true')
-  const model = screen.getByRole('textbox', { name: 'Model ID' })
-  expect(model).toBeVisible()
-  expect(model).toHaveAttribute('aria-invalid', 'true')
-  expect(model).toHaveFocus()
-})
 
 const setupLedger = () => {
   const ledger = document.querySelector<HTMLElement>('#setup-ledger')
@@ -3579,7 +3357,7 @@ it('orders the steps with libraries before sources and hides the folder step unt
     'Connect Audiobookshelf',
     'Choose libraries',
     'Choose metadata sources',
-    'Cover reviewer (optional)',
+    'AI advice (optional)',
     'Start',
   ])
 
@@ -3599,7 +3377,7 @@ it('orders the steps with libraries before sources and hides the folder step unt
     'Choose libraries',
     'Find library folders',
     'Choose metadata sources',
-    'Cover reviewer (optional)',
+    'AI advice (optional)',
     'Start',
   ])
   const folders = within(setupLedger()).getByText('Find library folders').closest('li')
@@ -3722,7 +3500,8 @@ it('resumes at the reviewer step after sources', async () => {
     'fetch',
     vi.fn(async (request: RequestInfo | URL) => {
       const url = requestUrl(request)
-      if (url.endsWith('/reviewer-access')) return response(reviewerAccess())
+      const reviewer = reviewerRead(url)
+      if (reviewer) return reviewer
       return response(
         setupState('reviewer', {
           completed_steps: ['claim', 'connect', 'libraries', 'mounts', 'providers'],
@@ -3740,7 +3519,7 @@ it('resumes at the reviewer step after sources', async () => {
   await reviewerReady()
   await reviewerStepSettled()
   const ledger = setupLedger()
-  expect(within(ledger).getByText('Cover reviewer (optional)').closest('li')).toHaveAttribute(
+  expect(within(ledger).getByText('AI advice (optional)').closest('li')).toHaveAttribute(
     'aria-current',
     'step',
   )

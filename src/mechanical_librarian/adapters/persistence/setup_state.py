@@ -7,7 +7,7 @@ import re
 import sqlite3
 from _thread import RLock
 from collections.abc import Callable
-from typing import Literal, TypeVar
+from typing import Literal, TypeVar, get_args
 
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
@@ -32,8 +32,8 @@ from mechanical_librarian.adapters.persistence.transactions import ConnectionSco
 from mechanical_librarian.domain.owner_settings import OwnerSettingsError, SettingsView
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
-    OpenRouterTaskSelection,
     ReviewerAccessDocument,
+    ReviewerTask,
 )
 from mechanical_librarian.domain.setup_state import (
     SETUP_STATE_SCHEMA,
@@ -45,6 +45,7 @@ from mechanical_librarian.domain.setup_state import (
 from mechanical_librarian.domain.validation import credential
 
 _T = TypeVar("_T")
+_REVIEWER_TASKS: tuple[ReviewerTask, ...] = get_args(ReviewerTask)
 _UNCLAIMED_VERIFIER_DIGEST = "0" * 64
 _SETUP_ROW_TABLES = frozenset(
     {
@@ -290,11 +291,11 @@ class SetupStateStore(ConnectionScoped):
                 reviewer = ReviewerAccessDocument.model_validate_json(row[1])
                 if reviewer.revision != row[0]:
                     raise SetupStateError("setup state is unavailable")
-            # Setup's reviewer step saves an OpenRouter cover reviewer; only
-            # that finishes it as configured (ADR-0109).
+            # Setup's AI step points the four tasks at one service; any task
+            # with a selection, on any engine, finishes it as configured.
             if reviewer.revision != reviewer_revision or (
                 outcome == "configured"
-                and not isinstance(reviewer.cover_observation, OpenRouterTaskSelection)
+                and all(getattr(reviewer, task) is None for task in _REVIEWER_TASKS)
             ):
                 raise SetupStateError("setup state is stale")
             if (
@@ -311,11 +312,15 @@ class SetupStateStore(ConnectionScoped):
             ):
                 raise SetupStateError("setup state is stale")
             if outcome == "skipped":
+                # Skipping turns off all four tasks; saved keys stay.
                 cleared = reviewer.model_copy(
                     update={
                         "revision": reviewer.revision + 1,
-                        "cover_observation": None,
+                        **dict.fromkeys(_REVIEWER_TASKS),
                         "cover_metadata": None,
+                        "description_metadata": None,
+                        "taste_metadata": None,
+                        "judge_metadata": None,
                     }
                 )
                 if row is None:

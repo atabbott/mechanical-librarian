@@ -1,0 +1,144 @@
+{
+  "body": {
+    "families": [
+      {
+        "engine": "anthropic",
+        "family": "claude_haiku",
+        "image_tokens": {
+          "kind": "tiles",
+          "max_long_edge_px": 2576,
+          "max_tokens": 4784,
+          "tile_px": 28
+        },
+        "long_prompt": {
+          "above_prompt_tokens": 100000,
+          "cached_input": "0.05",
+          "input": "0.50",
+          "output": "2.50"
+        },
+        "model": "claude-haiku-5-5",
+        "prices": {
+          "cached_input": "0.01",
+          "input": "0.10",
+          "output": "0.50"
+        }
+      },
+      {
+        "engine": "anthropic",
+        "family": "claude_sonnet",
+        "image_tokens": {
+          "kind": "tiles",
+          "max_long_edge_px": 2576,
+          "max_tokens": 4784,
+          "tile_px": 28
+        },
+        "long_prompt": null,
+        "model": "claude-sonnet-5-5",
+        "prices": {
+          "cached_input": "0.10",
+          "input": "2",
+          "output": "10"
+        }
+      },
+      {
+        "engine": "anthropic",
+        "family": "claude_opus",
+        "image_tokens": {
+          "kind": "tiles",
+          "max_long_edge_px": 2576,
+          "max_tokens": 4784,
+          "tile_px": 28
+        },
+        "long_prompt": null,
+        "model": "claude-opus-5-5",
+        "prices": {
+          "cached_input": "0.20",
+          "input": "4",
+          "output": "20"
+        }
+      },
+      {
+        "engine": "openai",
+        "family": "gpt_luna",
+        "image_tokens": {
+          "kind": "unknown"
+        },
+        "long_prompt": {
+          "above_prompt_tokens": 272000,
+          "cached_input": "0.02",
+          "input": "0.20",
+          "output": "0.75"
+        },
+        "model": "gpt-6-luna",
+        "prices": {
+          "cached_input": "0.01",
+          "input": "0.10",
+          "output": "0.50"
+        }
+      },
+      {
+        "engine": "openai",
+        "family": "gpt_terra",
+        "image_tokens": {
+          "kind": "unknown"
+        },
+        "long_prompt": {
+          "above_prompt_tokens": 272000,
+          "cached_input": "0.10",
+          "input": "2",
+          "output": "7.50"
+        },
+        "model": "gpt-6.1-terra",
+        "prices": {
+          "cached_input": "0.05",
+          "input": "1",
+          "output": "5"
+        }
+      },
+      {
+        "engine": "openai",
+        "family": "gpt_sol",
+        "image_tokens": {
+          "kind": "unknown"
+        },
+        "long_prompt": {
+          "above_prompt_tokens": 272000,
+          "cached_input": "0.20",
+          "input": "4",
+          "output": "15"
+        },
+        "model": "gpt-6.2-sol",
+        "prices": {
+          "cached_input": "0.10",
+          "input": "2",
+          "output": "10"
+        }
+      }
+    ],
+    "keys_configured": {
+      "anthropic": true,
+      "openai": false,
+      "openrouter": false
+    },
+    "mappings": {
+      "cover_observation": null,
+      "cover_taste_build": {
+        "engine": "anthropic",
+        "family": "claude_sonnet"
+      },
+      "cover_taste_judge": null,
+      "description_rewrite": null
+    },
+    "recommendations": {
+      "cover_observation": "gpt_luna",
+      "cover_taste_build": "claude_sonnet",
+      "cover_taste_judge": "gpt_luna",
+      "description_rewrite": "gpt_luna"
+    },
+    "revision": 7,
+    "schema_version": "reviewer-lab-access-view-v2"
+  },
+  "method": "PUT",
+  "path": "/api/v1/reviewer-access/anthropic",
+  "status": 200
+}

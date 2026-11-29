@@ -105,6 +105,11 @@ export type CoverModelMetadata = ResponseSchema<'CoverModelMetadata'>
 export type ReviewerTask =
   'cover_observation' | 'description_rewrite' | 'cover_taste_build' | 'cover_taste_judge'
 export type ReviewerAccessView = ResponseSchema<'ReviewerAccessView'>
+// Direct Anthropic and OpenAI access (ADR-0109): keys, each task's lab
+// choice, the pinned family table and each task's measured family.
+export type ReviewerLabAccessView = ResponseSchema<'ReviewerLabAccessView'>
+export type LabEngine = 'anthropic' | 'openai'
+export type ModelFamily = ReviewerLabAccessView['families'][number]['family']
 
 // These validators live at the DTO mapping boundary so the editor cannot
 // silently become stricter than the generated API contract. Their names make
@@ -1441,9 +1446,29 @@ export interface ReviewHttp {
   getReviewerAccess(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<ReviewerAccessView>
   refreshOpenRouter(signal?: AbortSignal, task?: ReviewerTask): Promise<ReviewerAccessView>
   configureOpenRouter(
-    value: { expected_revision: number; api_key: string; model: string; task?: ReviewerTask },
+    value: { expected_revision: number; api_key: string; model?: string; task?: ReviewerTask },
     signal?: AbortSignal,
   ): Promise<ReviewerAccessView>
+  getReviewerLabAccess(
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<ReviewerLabAccessView>
+  // Without a family and task only the key is checked and saved.
+  configureLab(
+    engine: LabEngine,
+    value: {
+      expected_revision: number
+      api_key: string
+      family?: ModelFamily
+      task?: ReviewerTask
+    },
+    signal?: AbortSignal,
+  ): Promise<ReviewerLabAccessView>
+  clearLab(
+    engine: LabEngine,
+    expectedRevision: number,
+    signal?: AbortSignal,
+  ): Promise<ReviewerLabAccessView>
   testDescriptionModel(
     value: { expected_revision: number; api_key: string; model: string },
     signal?: AbortSignal,
@@ -1918,7 +1943,7 @@ export class ReviewApiClient implements ReviewHttp {
     )
   }
   async configureOpenRouter(
-    value: { expected_revision: number; api_key: string; model: string; task?: ReviewerTask },
+    value: { expected_revision: number; api_key: string; model?: string; task?: ReviewerTask },
     signal?: AbortSignal,
   ) {
     return this.mutate(
@@ -1930,6 +1955,45 @@ export class ReviewApiClient implements ReviewHttp {
       false,
       false,
       reviewerAccess,
+    )
+  }
+  async getReviewerLabAccess(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
+    // Decoded whole; the generated decoder ties each family to its engine.
+    return this.read('/api/v1/reviewer-access/labs', signal, workClass)
+  }
+  async configureLab(
+    engine: LabEngine,
+    value: {
+      expected_revision: number
+      api_key: string
+      family?: ModelFamily
+      task?: ReviewerTask
+    },
+    signal?: AbortSignal,
+  ) {
+    return this.mutate(
+      engine === 'anthropic'
+        ? '/api/v1/reviewer-access/anthropic'
+        : '/api/v1/reviewer-access/openai',
+      value,
+      signal,
+      undefined,
+      'PUT',
+      false,
+      false,
+    )
+  }
+  async clearLab(engine: LabEngine, expectedRevision: number, signal?: AbortSignal) {
+    return this.mutate(
+      engine === 'anthropic'
+        ? '/api/v1/reviewer-access/anthropic'
+        : '/api/v1/reviewer-access/openai',
+      { expected_revision: expectedRevision },
+      signal,
+      undefined,
+      'DELETE',
+      false,
+      false,
     )
   }
   async testDescriptionModel(
