@@ -55,7 +55,9 @@ application state.
 In store mode (the default) the deployment supplies only
 `review-bootstrap.json`, a closed `review-bootstrap-v2` document. It holds the
 canonical origin, optional TLS file paths, trusted proxy addresses, read-only
-mount mappings and an optional reviewer profile path. It never holds an owner
+mount mappings, and may still carry a reviewer profile path from an earlier
+build, which [has no effect](../reference/configuration.md#retired-reviewer-profile).
+It never holds an owner
 credential: you create the password in the browser. The fields are listed in
 [configuration: store mode](../reference/configuration.md#store-mode).
 

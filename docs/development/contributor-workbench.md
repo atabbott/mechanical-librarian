@@ -140,14 +140,6 @@ No scenario sends a reviewer request; the installed application owns cover
 observation. Packet content, provider metadata, images and visible text are
 hostile evidence.
 
-The image-capable reviewer retries once, after one second, only for a local
-CLI abort: exit code 134, bounded strict JSONL with one `turn.started` and no
-terminal event, and non-empty bounded stderr. The retry uses the same request
-and profile in a fresh job and child process, and only if the reviewer
-credential is unchanged; a changed credential fails as an authentication
-failure. Every other runtime, schema,
-authentication, setup, sandbox, output or timeout failure is terminal.
-
 ## Tests
 
 Focused tests cover catalogue reach, fail-closed inputs, private-corpus

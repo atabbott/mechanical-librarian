@@ -1135,3 +1135,87 @@ def test_a_report_with_nothing_to_advise_removes_its_pending_request(tmp_path):
     ).fetchone() == (0,)
     assert len(calls) == 1
     repository.close()
+
+
+def _store_codex_description(repository) -> None:
+    """Leave a v6 Codex description selection, as an earlier build saved it."""
+    from mechanical_librarian.adapters.persistence.documents import _canonical_json
+    from mechanical_librarian.domain.reviewer_access import (
+        CodexTaskSelection,
+        ReviewerAccessDocument,
+    )
+
+    revision, document = repository._connection.execute(
+        "SELECT revision,document FROM reviewer_access WHERE singleton=1"
+    ).fetchone()
+    stored = ReviewerAccessDocument.model_validate_json(document).model_copy(
+        update={
+            "revision": revision + 1,
+            "description_rewrite": CodexTaskSelection(engine="codex"),
+            "description_metadata": None,
+        }
+    )
+    ReviewerAccessDocument.model_validate(stored.model_dump())
+    repository._connection.execute(
+        "UPDATE reviewer_access SET revision=?,document=? WHERE singleton=1",
+        (stored.revision, _canonical_json(stored.model_dump())),
+    )
+
+
+def _pending(repository) -> int:
+    return repository._connection.execute(
+        "SELECT count(*) FROM description_preparation_pending"
+    ).fetchone()[0]
+
+
+def _revision(repository) -> int:
+    return repository._connection.execute(
+        "SELECT revision FROM reviewer_access WHERE singleton=1"
+    ).fetchone()[0]
+
+
+def test_a_stored_codex_description_is_unconfigured_where_the_store_reads_it(
+    tmp_path,
+):
+    """A stored Codex description selection is off in the advice store and the
+    reviewer-access store alike: pending work is consumed, a retry is refused
+    and another task's write asks for no description work (#2056 A2). With the
+    OpenRouter adviser still saved, the same calls ask and accept."""
+    from mechanical_librarian.adapters.persistence.description_advice import (
+        request_description_preparation,
+    )
+    from tests.support.description_advice import _prepared
+
+    captured = []
+    repository, store, binding, _, _ = _prepared(
+        tmp_path,
+        pipeline_probe=lambda _repository, _report, _decision, access, _calls: (
+            captured.append(access)
+        ),
+    )
+    access = captured[0]
+    case_id = binding.review_case_id
+
+    # Negative control: the OpenRouter adviser is configured.
+    repository._connection.execute("DELETE FROM description_preparation_pending")
+    access.select_none(expected_revision=_revision(repository))
+    assert _pending(repository) >= 1
+    store.request_retry(case_id, 20)
+    store.consume_pending_if_unconfigured(case_id)
+    assert _pending(repository) >= 1
+
+    _store_codex_description(repository)
+    # Another task's write asks for no description work.
+    repository._connection.execute("DELETE FROM description_preparation_pending")
+    access.select_none(expected_revision=_revision(repository))
+    assert _pending(repository) == 0
+    # A retry that could never run is refused.
+    with pytest.raises(ValueError, match="retry unavailable"):
+        store.request_retry(case_id, 21)
+    assert _pending(repository) == 0
+    # Pending work left from before is consumed.
+    request_description_preparation(repository._connection, 22, review_case_id=case_id)
+    assert _pending(repository) == 1
+    store.consume_pending_if_unconfigured(case_id)
+    assert _pending(repository) == 0
+    repository.close()
