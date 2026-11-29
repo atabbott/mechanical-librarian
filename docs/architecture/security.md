@@ -227,8 +227,8 @@ search then sends one request in the source's existing shape
 
 Search state is held only in process memory, keyed by a digest of the session
 token, under a 256-bit random search ID, for 15 minutes. A new search replaces
-it, and logout, a settings change or a restart discards it. A foreign search
-and an expired one get the same `search_not_found`. Results are text only.
+it, and logout, a settings change or a restart discards it. Foreign and expired
+searches get the same `search_not_found`. Results are text only.
 The per-session and per-source limits survive a settings change; only a
 restart clears them.
 
@@ -421,8 +421,8 @@ is the ordinary cover decision, with its own checks. Once qualified, a verdict
 may also choose an automatic write inside the eligible set, under its own
 identity and record; the owner's choice or hold refuses it when minted and
 again when written. It adds no egress or credential. Try again needs the
-owner session and its request token, and is refused unless it names the
-profile version in use.
+owner session and its request token and must name the profile version in
+use.
 
 ### OpenRouter
 
@@ -648,7 +648,7 @@ private path, rejected provider value, response body or arbitrary EPUB text
 ebook's own EPUB creators may leave the host as query text: one to four
 distinct package creators with no role or an author role. Every enabled ebook
 provider in the [dispatch](../reference/configuration.md#dispatch) set receives
-them.
+them through the shared plan.
 
 ### Publication
 
@@ -749,8 +749,9 @@ None of these has target-write, media-write or startup authority.
   is read-only by default; paid runs need explicit confirmation and a
   monitored budget, which an in-flight request may overshoot.
 - The [model qualifier](../operations/model-qualifier.md) pays only after its
-  preflight's confirmation code, under a cap, reads the key from an
-  owner-only file, and keeps its pack and request files on the owner's machine.
+  preflight's confirmation code, under a cap, with the key from an owner-only
+  file; its pack and request files stay with the owner, and only counts are
+  shared.
 
 ## Automated scanning boundary
 

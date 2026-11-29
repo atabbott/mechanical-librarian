@@ -54,8 +54,9 @@ compares two models on it.
    compares the candidate with the model the product recommends for that task
    today, measured in the same run by default. A task passes when every
    candidate reply was valid and the candidate's score is at least the
-   reference's. Ties pass. A run that stopped early is incomplete, not a
-   failure.
+   reference's. Ties pass. A task in a run that stopped early is incomplete,
+   not failed, unless a candidate reply was already refused. A reference reply
+   the product refuses counts as wrong for the reference.
 5. **Noise is reported, not used.** Each task reports the paired difference
    with a 95% bootstrap interval clustered by case. Any margin,
    non-inferiority bound or interval threshold is a pass mark, and pass marks
