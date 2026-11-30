@@ -4760,7 +4760,7 @@ describe('signInLocation', () => {
 })
 
 describe('uncertainWriteOutcome', () => {
-  it.each([
+  it.each<[string, ApiError]>([
     ['a lost or unreadable response', new AmbiguousMutationError()],
     ["Starlette's text 500", new ApiError(500, 'invalid_error_response')],
     ['503 persistence', new ApiError(503, 'persistence')],

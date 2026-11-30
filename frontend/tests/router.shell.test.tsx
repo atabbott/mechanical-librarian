@@ -1710,7 +1710,7 @@ describe('Application shell', () => {
     )
   })
 
-  it.each([
+  it.each<[string, ApiError | undefined, boolean]>([
     ['succeeds', undefined, true],
     ['finds the session already gone', new SessionExpiredError(), true],
     ['is refused', new ApiError(503, 'unavailable'), false],
