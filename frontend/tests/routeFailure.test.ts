@@ -24,7 +24,7 @@ const decodeFailure = new ResponseDecodeError({
 
 // #1756: one row per reason a route can fail, each pinning the whole copy.
 describe('routeFailureCopy', () => {
-  it.each([
+  it.each<{ id: string; error: unknown; copy: object }>([
     {
       id: 'session expired',
       error: new SessionExpiredError(),

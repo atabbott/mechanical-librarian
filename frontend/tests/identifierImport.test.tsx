@@ -509,7 +509,7 @@ describe('Withdraw this import in Activity', () => {
     expect(within(row).queryByRole('button', { name: /^Withdraw/u })).toBeNull()
   })
 
-  it.each([
+  it.each<[ApiError, RegExp]>([
     [new AmbiguousMutationError(), /^No answer came back\. The ledger below/u],
     [new ApiError(409, 'nothing_to_withdraw'), /^No links from this import remain\.$/u],
   ])('reads a refused or lost withdrawal: %s', async (error, line) => {
