@@ -1,9 +1,9 @@
 # ADR-0110: Qualify reviewer model families on a frozen private case pack
 
-- Status: proposed
+- Status: accepted (2026-11-30, the owner's own answer)
 - Date: 2026-11-29
 - Owners: project maintainers
-- Issues: #2092, #2094
+- Issues: #2092, #2094; #2100 (acceptance)
 - Relates to: ADR-0109 Decision 3 (qualification and recommendation),
   ADR-0062 (the recommended cover reviewer), ADR-0095 (taste profile and
   judge), ADR-0099 (the in-app bar for automatic description writes)
