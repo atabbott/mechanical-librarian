@@ -616,7 +616,8 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
 
         With `reuse_only` an earlier attempt or candidate is bound as usual,
         but no attempt is created, no retry is taken and a pending request is
-        left in place (#1355).
+        left in place (#1355). The library's next scan is then asked for, so
+        its ordinary projection serves that request (#2062).
         """
         transaction = self._transaction("description_attempt")
         try:
@@ -628,6 +629,16 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 return None
             if reuse_only:
                 retry = False
+                if self._connection.execute(
+                    "SELECT 1 FROM description_preparation_pending WHERE review_case_id=?",
+                    (binding.review_case_id,),
+                ).fetchone():
+                    request_description_preparation(
+                        self._connection,
+                        now,
+                        review_case_id=binding.review_case_id,
+                        preserve_pending=True,
+                    )
             else:
                 retry = retry or self.pending_retry(binding.review_case_id)
                 self.consume_pending(binding.review_case_id)
@@ -858,15 +869,19 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             raise
 
     def _task_configured(self) -> bool:
-        from mechanical_librarian.domain.reviewer_access import ReviewerAccessDocument
+        """Only an OpenRouter selection configures the task: a stored Codex
+        selection is off wherever it is read (#2056)."""
+        from mechanical_librarian.domain.reviewer_access import (
+            OpenRouterTaskSelection,
+            ReviewerAccessDocument,
+        )
 
         row = self._connection.execute(
             "SELECT document FROM reviewer_access WHERE singleton=1"
         ).fetchone()
-        return (
-            row is not None
-            and ReviewerAccessDocument.model_validate_json(row[0]).description_rewrite
-            is not None
+        return row is not None and isinstance(
+            ReviewerAccessDocument.model_validate_json(row[0]).description_rewrite,
+            OpenRouterTaskSelection,
         )
 
     @local_operation
@@ -876,6 +891,18 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             transaction.begin()
             if not self._task_configured():
                 self.consume_pending(review_case_id)
+            transaction.commit()
+        except BaseException:
+            transaction.rollback()
+            raise
+
+    @local_operation
+    def discard_pending(self, review_case_id: str) -> None:
+        """Remove the request of a case that has nothing to advise (#2062)."""
+        transaction = self._transaction("cancel_description_preparation")
+        try:
+            transaction.begin()
+            self.consume_pending(review_case_id)
             transaction.commit()
         except BaseException:
             transaction.rollback()
@@ -1013,13 +1040,23 @@ def request_description_preparation(
         SQLiteReviewScanRepository,
     )
 
+    # Only each library's latest scan row is asked again: an older row keeps
+    # the producer it ran under, and asking under it while the latest runs
+    # under another raises (#2080).
+    latest = (
+        "s.scan_id=(SELECT latest.scan_id FROM review_preparation_scans latest "
+        "WHERE latest.connection_name={0}.connection_name "
+        "AND latest.library_name={0}.library_name "
+        "ORDER BY latest.requested_at DESC,latest.scan_id DESC LIMIT 1)"
+    )
+    case_scan = latest.format("c")
+    work_scan = latest.format("w")
     rows = connection.execute(
         "SELECT c.review_case_id,c.connection_name,c.library_name,s.library_id,s.producer_fingerprint "
-        "FROM current_review_case_lineages c LEFT JOIN review_preparation_scans s "
-        "ON s.connection_name=c.connection_name AND s.library_name=c.library_name "
+        f"FROM current_review_case_lineages c LEFT JOIN review_preparation_scans s ON {case_scan} "
         "WHERE c.review_case_id IS NOT NULL AND (? IS NULL OR c.review_case_id=?) "
         "UNION SELECT w.review_case_id,w.connection_name,w.library_name,s.library_id,s.producer_fingerprint "
-        "FROM review_preparation_work w JOIN review_preparation_scans s ON s.scan_id=w.scan_id "
+        f"FROM review_preparation_work w JOIN review_preparation_scans s ON {work_scan} "
         "JOIN current_description_advice p ON p.review_case_id=w.review_case_id "
         "AND json_extract(p.binding_document,'$.report_id')=w.report_id "
         "AND json_extract(p.binding_document,'$.proposal_set_id')=w.proposal_set_id "
@@ -1045,7 +1082,11 @@ def request_description_preparation(
         return
     repository = SQLiteReviewScanRepository(connection)
     for target, library, library_id, producer in sorted(scans):
-        repository.request_review_scan(target, library, library_id, producer, now)
+        # Even during the first preparation: the poll would not scan a library
+        # whose first scan has ended until it finishes, or ever after failures.
+        repository.request_review_scan(
+            target, library, library_id, producer, now, waiting_work=True
+        )
 
 
 def pending_description_libraries(

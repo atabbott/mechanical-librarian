@@ -890,16 +890,22 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
 
         Runs inside `claim_review_pipeline_action`'s transaction once it found
         no work to claim: each such scan is queued again, completes, or
-        completes with failures.
+        completes with failures. Description work asked for while the scan
+        ran outlives its failures: the scan is queued again, within the
+        run's three rediscoveries, because the poll never scans a library
+        whose scan ended with failures (#2062). Description requests whose
+        case has since been replaced are then removed, since no reader looks
+        them up again.
         """
         scans = self._connection.execute(
-            "SELECT scan_id,rescan_requested FROM review_preparation_scans "
+            "SELECT scan_id,rescan_requested,connection_name,library_name,"
+            "refresh_count FROM review_preparation_scans "
             "WHERE state='processing' AND NOT EXISTS("
             "SELECT 1 FROM review_preparation_work w "
             "WHERE w.scan_id=review_preparation_scans.scan_id "
             "AND w.state IN ('queued','delayed','running'))"
         ).fetchall()
-        for scan_id, rescan_requested in scans:
+        for scan_id, rescan_requested, target, library, refresh_count in scans:
             pending_manual_return = self._has_open_resume_for_scan(scan_id)
             # A book with no file in Audiobookshelf stays listed as could not
             # finish, but it does not stop the library: the scan completes
@@ -928,7 +934,18 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     "WHERE scan_id=?",
                     (claimed_at, scan_id),
                 )
-            elif failures:
+            elif failures and not (
+                rescan_requested
+                and refresh_count < 3
+                and self._connection.execute(
+                    "SELECT 1 FROM description_preparation_pending p "
+                    "JOIN current_review_case_lineages c "
+                    "ON c.review_case_id=p.review_case_id "
+                    "WHERE c.connection_name=? AND c.library_name=? LIMIT 1",
+                    (target, library),
+                ).fetchone()
+                is not None
+            ):
                 self._connection.execute(
                     "DELETE FROM review_preparation_absences WHERE scan_id=?",
                     (scan_id,),
@@ -939,7 +956,15 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     (claimed_at, scan_id),
                 )
                 self._fail_open_resumes_for_scan(scan_id, claimed_at)
-            elif rescan_requested:
+            elif rescan_requested and refresh_count < 3:
+                # A run rediscovers its library at most three times, however
+                # often a scan is asked for while it runs (#2062).
+                if failures:
+                    # A run with failures retires nothing.
+                    self._connection.execute(
+                        "DELETE FROM review_preparation_absences WHERE scan_id=?",
+                        (scan_id,),
+                    )
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
@@ -948,7 +973,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 )
             else:
                 state = "completed_with_failures" if stale else "completed"
-                if stale:
+                # A scan request still set here is past the run's three
+                # rediscoveries, and its confirmation discovery will not run,
+                # so the run's staged absences retire nothing; the next run
+                # confirms them again (ADR-0031).
+                if stale or rescan_requested:
                     self._connection.execute(
                         "DELETE FROM review_preparation_absences WHERE scan_id=?",
                         (scan_id,),
@@ -956,11 +985,21 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 else:
                     self._commit_review_absences(scan_id, claimed_at)
                 self._connection.execute(
-                    "UPDATE review_preparation_scans SET state=?,updated_at=? WHERE scan_id=?",
+                    "UPDATE review_preparation_scans SET state=?,rescan_requested=0,"
+                    "updated_at=? WHERE scan_id=?",
                     (state, claimed_at, scan_id),
                 )
                 if stale:
                     self._fail_open_resumes_for_scan(scan_id, claimed_at)
+        if scans:
+            # A request still kept for a running projection names its work.
+            self._connection.execute(
+                "DELETE FROM description_preparation_pending WHERE NOT EXISTS("
+                "SELECT 1 FROM current_review_case_lineages c "
+                "WHERE c.review_case_id=description_preparation_pending.review_case_id) "
+                "AND NOT EXISTS(SELECT 1 FROM review_preparation_work w "
+                "WHERE w.review_case_id=description_preparation_pending.review_case_id)"
+            )
 
     @local_operation
     def claim_review_pipeline_work(

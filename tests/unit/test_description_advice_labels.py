@@ -409,7 +409,7 @@ def _counts(lines: list[str]) -> list[str]:
 
 def _sample_lines(
     *,
-    adviser: str = "Codex, gpt-5.6-sol",
+    adviser: str = "OpenRouter, openai/gpt-5.6-sol",
     replacing: int = 0,
     filling: int = 0,
     **counts: int,
@@ -780,7 +780,7 @@ def test_unchoosable_advice_is_counted_not_listed(tmp_path: Path) -> None:
         ({"same_current": True}, {"same": 1}),
         (
             {"output_transform": lambda _response: "not json"},
-            {"failed": 1, "adviser": "Codex"},
+            {"failed": 1},
         ),
     ],
     ids=["needs_review", "below_floor", "same_as_current", "failed"],
@@ -1287,15 +1287,16 @@ def test_score_json_is_canonical_and_text_is_exact(tmp_path: Path) -> None:
         "decision": "ADR-0099",
     }
     group = _only(document)
-    assert group["engine"] == "codex"
-    assert group["model"] == "gpt-5.6-sol"
+    assert group["engine"] == "openrouter"
+    assert group["model"] == "openai/gpt-5.6-sol"
     assert group["profile_digests"] == [prepared.candidate.profile_digest]
     assert group["this_checkout"] is True
     assert group["meets_bar"] is False
     assert group["labels_needed"] == 34
     lower = ledger.wilson_lower_bound(1, 1)
     assert _run("score", "--database", str(database)).splitlines() == [
-        "Description adviser: Codex, gpt-5.6-sol, with this checkout's instructions.",
+        "Description adviser: OpenRouter, openai/gpt-5.6-sol, with this checkout's "
+        "instructions.",
         "Cleanup removes marketing, sales boasts and praise.",
         "Labels: 1, 1 right and 0 wrong.",
         "Wrong labels: 0 kept the current description, 0 chose a source's "

@@ -44,7 +44,6 @@ from mechanical_librarian.application.reviewer_contracts import (
     openrouter_cover_profile,
     openrouter_profile,
 )
-from mechanical_librarian.bootstrap.contained_reviewer import run_cover_packet_reviewer
 from mechanical_librarian.domain.description_advice import (
     DESCRIPTION_INSTRUCTION,
     DESCRIPTION_OUTPUT_SCHEMA,
@@ -220,7 +219,6 @@ def selection(
     cover_models: tuple[str, ...],
     description_models: tuple[str, ...],
     description_count: int,
-    codex_model: str | None,
 ) -> list[tuple[str, str, str, int]]:
     if not 1 <= description_count <= 1000:
         raise ValueError("invalid description count")
@@ -248,12 +246,6 @@ def selection(
         for model in description_models
         for index in eligible
     ]
-    if codex_model is not None:
-        rows += [
-            ("codex", codex_model, "cover", index)
-            for index, value in enumerate(inputs)
-            if value.cover_document is not None
-        ]
     return rows
 
 
@@ -467,7 +459,6 @@ def execute(
     threshold: str,
     *,
     transport: Any = None,
-    contained_profile: bytes | None = None,
     stop_on_failure: bool = False,
 ) -> dict[str, Any]:
     budget, stop = Decimal(target), Decimal(threshold)
@@ -520,14 +511,10 @@ def execute(
         attempt = directory / f"attempt-{ordinal}"
         attempt.mkdir(mode=0o700)
         profile = (
-            contained_profile
-            if engine == "codex"
-            else openrouter_cover_profile(model)
+            openrouter_cover_profile(model)
             if task == "cover"
             else openrouter_profile(model)
         )
-        if profile is None:
-            raise ValueError("missing contained profile")
         start = time.time_ns()
         save(
             attempt / "start.json",
@@ -548,15 +535,14 @@ def execute(
         envelope = None
         failure = None
         try:
-            if engine == "openrouter":
-                recorder = Capture(
-                    transport()
-                    if transport
-                    else httpx.HTTPTransport(retries=0, trust_env=False),
-                    attempt,
-                    paid=True,
-                )
-                client = OpenRouterReviewer(key, model, transport=recorder)
+            recorder = Capture(
+                transport()
+                if transport
+                else httpx.HTTPTransport(retries=0, trust_env=False),
+                attempt,
+                paid=True,
+            )
+            client = OpenRouterReviewer(key, model, transport=recorder)
 
             def runner(
                 p: bytes,
@@ -584,9 +570,7 @@ def execute(
                     ),
                 )
                 envelope = (
-                    run_cover_packet_reviewer(p, instruction, packet, schema, images)
-                    if client is None
-                    else client.run(p, instruction, packet, schema, images)
+                    client.run(p, instruction, packet, schema, images)
                     if task == "cover"
                     else client.run_description(p, instruction, packet, schema)
                 )
@@ -658,18 +642,14 @@ def execute(
             "finished_at_ns": time.time_ns(),
             "latency_ns": time.time_ns() - start,
             "charge_usd": None if charge is None else str(charge),
-            "charge_state": "plan_allowance"
-            if engine == "codex"
-            else "unknown"
-            if charge is None
-            else "known",
+            "charge_state": "unknown" if charge is None else "known",
             "attempt_evidence": json.loads(envelope).get("attempt_evidence")
             if envelope is not None
             else None,
         }
         save(attempt / "terminal.json", encoded(terminal))
         results.append(terminal)
-        if engine == "openrouter" and charge is None:
+        if charge is None:
             complete = False
             break
         if charge is not None:
@@ -748,8 +728,6 @@ def main() -> int:
     parser.add_argument("--cover-model", action="append", default=[])
     parser.add_argument("--description-model", action="append", default=[])
     parser.add_argument("--description-count", type=int, default=50)
-    parser.add_argument("--codex-model")
-    parser.add_argument("--contained-profile", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preflight", action="store_true")
     mode.add_argument("--execute", action="store_true")
@@ -778,7 +756,6 @@ def main() -> int:
         tuple(arguments.cover_model),
         tuple(arguments.description_model),
         arguments.description_count,
-        arguments.codex_model,
     )
     inventory_document = {
         "inputs": [value.binding() for value in inputs],
@@ -809,8 +786,6 @@ def main() -> int:
         )
         return 0
     if arguments.preflight:
-        if arguments.codex_model:
-            raise ValueError("preflight does not start contained processes")
         if arguments.key_file is None:
             raise ValueError("preflight requires explicit key file")
         key = read_private(arguments.key_file, 2048).decode().strip()
@@ -866,21 +841,6 @@ def main() -> int:
         arguments.receipt,
         arguments.installed_python,
     )
-    profile = None
-    if arguments.codex_model:
-        from mechanical_librarian.adapters.reviewers.contained_reviewer import (
-            load_contained_reviewer_profile_bytes,
-            read_required_contained_reviewer_profile,
-        )
-
-        if arguments.contained_profile is None:
-            raise ValueError("contained profile required")
-        profile = read_required_contained_reviewer_profile(arguments.contained_profile)
-        if (
-            load_contained_reviewer_profile_bytes(profile).identity.model
-            != arguments.codex_model
-        ):
-            raise ValueError("contained model mismatch")
     key = ""
     if arguments.cover_model or arguments.description_model:
         if arguments.key_file is None:
@@ -896,12 +856,10 @@ def main() -> int:
             "inventory_sha256": inventory_digest,
             "inventory": inventory_document,
             "data_use_confirmed": True,
-            "contained_local_abort_retry": "existing bounded retry; see attempt_evidence",
         },
         key,
         arguments.budget_target_usd,
         arguments.stop_threshold_usd,
-        contained_profile=profile,
         stop_on_failure=arguments.stop_on_failure,
     )
     print(

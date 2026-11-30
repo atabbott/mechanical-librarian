@@ -618,11 +618,13 @@ def test_options_change_the_code(library: Any) -> None:
     assert len(codes) == 3
 
 
-def test_codex_selection_needs_an_explicit_model(tmp_path: Path) -> None:
+def test_a_saved_codex_selection_is_no_reviewer_and_needs_a_model(
+    tmp_path: Path,
+) -> None:
     database, artifacts = tmp_path / "db.sqlite3", tmp_path / "artifacts"
     _write_library(database, artifacts, CodexTaskSelection(engine="codex"), KEY)
     args = ["preflight", "--database", str(database), "--artifacts", str(artifacts)]
-    with pytest.raises(smoke.SmokeRefused, match="uses Codex. Pass --model"):
+    with pytest.raises(smoke.SmokeRefused, match="No cover reviewer is saved"):
         _main(args, Fake())
     code, text = _main([*args, "--model", MODEL], Fake())
     assert code == 0

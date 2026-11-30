@@ -356,6 +356,8 @@ class ReviewInput(_Closed):
     )
     graceful_shutdown_seconds: Annotated[StrictInt, Field(ge=1, le=300)] = 30
     diagnostic_timings_enabled: StrictBool = False
+    # Accepted so an earlier configuration still loads; nothing reads it
+    # since Codex was removed (ADR-0109), and the owner may delete it.
     cover_reviewer_profile_file: BoundedAbsolutePath | None = None
     cover_avoid_promotional_text: StrictBool = False
     cover_avoid_tie_in_branding: StrictBool = False
@@ -381,7 +383,7 @@ class ReviewInput(_Closed):
     def validate_transport(self) -> ReviewInput:
         ReviewWebConfiguration(
             **{
-                **self.model_dump(),
+                **self.model_dump(exclude={"cover_reviewer_profile_file"}),
                 "trusted_proxy_ips": tuple(sorted(self.trusted_proxy_ips)),
                 "work_identity": WorkIdentityLevel(self.work_identity),
             }
@@ -469,7 +471,6 @@ def load_configuration_document(payload: bytes) -> ApplicationConfiguration:
                 library_polling_interval_seconds=value.review.library_polling_interval_seconds,
                 graceful_shutdown_seconds=value.review.graceful_shutdown_seconds,
                 diagnostic_timings_enabled=value.review.diagnostic_timings_enabled,
-                cover_reviewer_profile_file=value.review.cover_reviewer_profile_file,
                 cover_avoid_promotional_text=value.review.cover_avoid_promotional_text,
                 cover_avoid_tie_in_branding=value.review.cover_avoid_tie_in_branding,
                 cover_prefer_minimal_composition=value.review.cover_prefer_minimal_composition,

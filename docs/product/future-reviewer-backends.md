@@ -7,14 +7,12 @@ and neither is scheduled or approved for work.
 
 Today a reviewer gives advice on two jobs only. The cover reviewer looks at
 covers (`cover_observation`), and the description adviser suggests a
-rewritten description (`description_rewrite`). For each, you can choose Codex
-or one OpenRouter model
-([ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md)).
-The installed Codex reviewer runs inside the contained-reviewer kernel, an
-isolated sandbox. Every other use of the kernel stays in the source code and
-is not installed
-([ADR-0041](../architecture/decisions/0041-contract-contained-reviewer-kernel.md),
-[ADR-0050](../architecture/decisions/0050-bound-installed-owner-assistance.md)).
+rewritten description (`description_rewrite`). For each, you can choose one
+OpenRouter model, or none
+([ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md),
+[ADR-0109](../architecture/decisions/0109-direct-lab-reviewer-access.md)).
+No reviewer runs inside the image
+([ADR-0050](../architecture/decisions/0050-bound-installed-owner-assistance.md)).
 None of this is a general reviewer backend or settles the interface a future
 backend would use.
 

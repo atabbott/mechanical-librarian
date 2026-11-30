@@ -14,8 +14,8 @@ decisions and automatic decisions make no model or provider call.
 
 ## Where models are used
 
-The owner selects a reviewer per task in Settings → Reviewer: the contained
-Codex reviewer or an OpenRouter model. Reviewer access is separate authority,
+The owner selects a reviewer per task in Settings → Reviewer: an OpenRouter
+model, or none. Reviewer access is separate authority,
 and changing it makes current advice stale while keeping its history
 ([ADR-0062](decisions/0062-owner-managed-reviewer-access.md)). Setup is in
 [deployment](../operations/deployment.md#optional-reviewers).
@@ -40,7 +40,7 @@ policy and write rules, and only from an adviser a shipped qualification record
 names ([configuration](../reference/configuration.md#description-advice),
 [ADR-0099](decisions/0099-qualify-automatic-description-advice.md)). No release names one yet.
 
-**Taste profile.** A vision model, Codex or OpenRouter, writes the owner's
+**Taste profile.** An OpenRouter vision model writes the owner's
 taste profile from up to 50 of their recorded cover choices: up to 100 cover images
 and closed facts about each (size, shape, same-art group, chosen or passed
 over, current, and the book's format), never a title, author, identifier,
@@ -56,7 +56,7 @@ chooses its engine separately from cover review
 
 ## Request contract
 
-Every request, on either engine, has three parts:
+Every request has three parts:
 
 - a pinned, bounded instruction;
 - one canonical, sanitised JSON input document of at most 1 MiB;
@@ -65,7 +65,7 @@ Every request, on either engine, has three parts:
 
 The reply must be exactly one canonical JSON object that validates locally
 against that schema; otherwise it is a closed, value-free failure. A
-provider's or CLI's structured-output enforcement is never the only check.
+provider's structured-output enforcement is never the only check.
 Packet text, provider text and images are data, never instructions. Raw
 streams, prompts, private paths, credentials and model reasoning never cross
 back into the product. A failed observation, description attempt or taste
@@ -73,9 +73,8 @@ profile build is retried only on an explicit owner retry.
 
 ## Taste profile builder
 
-The taste profile builder (#1372) runs on either engine, one at a time with
-no fallback: the contained Codex reviewer or its own OpenRouter model under
-the shared key ([ADR-0095](decisions/0095-learned-cover-taste-profile.md)).
+The taste profile builder (#1372) runs one build at a time with no fallback,
+on its own OpenRouter model under the shared key ([ADR-0095](decisions/0095-learned-cover-taste-profile.md)).
 It reads owner
 cover choices already recorded and writes only its own append-only profile
 versions; only the taste judge reads a profile, so the builder cannot make an
@@ -99,17 +98,12 @@ observation, decision or write.
   encoded as a deterministic JPEG at quality 90, sealed in the packet by
   digest and re-derived and compared byte for byte before sending. The
   request is at most 24 MB. The cover observer keeps the PNG.
-- **Codex leg.** Codex receives the same admitted request. Each JPEG is
-  re-checked and bound to its digest, sealed, and mounted read-only as
-  `/images/NN.jpg` in packet order; the schema is the same with its draft
-  named. One build is one attempt, under the provisioned profile and the
-  same profile check as cover review.
 - **Output.** A closed schema: at most 40 rules in four sections, each at
   most 400 code points, at most 1,200 words and 8,192 code points in all,
   admitted as inert text and only ever rendered as text. A reply that is
   not one such JSON object, including one cut at the output limit, is
-  `invalid_output`; on OpenRouter only, a reply whose body cannot be read
-  counts as `unknown_charge`.
+  `invalid_output`; a reply whose body cannot be read counts as
+  `unknown_charge`.
 - **Merge.** The admitted reply is merged in code against the newest version
   when it is written, since an owner edit may land during a build: the
   owner's and edited rules stay word for word, ahead of the model's in each
@@ -119,11 +113,9 @@ observation, decision or write.
   usage, and keeps the version in use. No cadence build is scheduled while
   the kept rules leave no rule or word.
 - **Ceilings.** One build at a time and at most 4 scheduled a UTC day. Each
-  request on either engine is counted durably before dispatch against
-  `cover_taste_build_daily_requests`. On OpenRouter a timeout after sending
-  or a reply without usage stops the task for the day as `unknown_charge`;
-  Codex reports no per-request cost, so its failures end the build
-  `unavailable` and never stop the day. A build
+  request is counted durably before dispatch against
+  `cover_taste_build_daily_requests`. A timeout after sending or a reply
+  without usage stops the task for the day as `unknown_charge`. A build
   interrupted by restart ends `interrupted` and is never retried silently; a
   fault or lost write during a build ends it at once instead.
 - **Storage.** Versions are append-only by trigger, each a build's or an
@@ -137,7 +129,8 @@ observation, decision or write.
 ## Taste judge
 
 The taste judge (#1372) compares one work's covers with the active profile
-version on either engine, chosen separately as the suggestion model. It
+version on its own OpenRouter model, chosen separately as the suggestion
+model. It
 writes only its own append-only verdicts. A `choose` verdict is shown to the
 owner as a suggestion with its rules' texts; choosing it is the owner's
 ordinary decision, and Attention never counts it. Once switching by taste is
@@ -153,12 +146,10 @@ version behind a switch.
   an opaque reference per request, shuffled, the original's decoded size and
   the medium. The version's numbered rules, the owner's included, travel as
   sealed packet data; no title, author, identifier, path or provider text.
-- **Codex leg.** The same admitted request, its PNGs mounted read-only as
-  `/images/NN.png` in packet order; one judgement is one attempt.
 - **Output.** `keep_current`, `choose` with one sent reference, or `abstain`,
   a confidence and 1–3 rule numbers of that version. Anything else is
-  `invalid_output`, never repaired; on OpenRouter a reply without usage or a
-  timeout after sending is `unknown_charge` and stops the day.
+  `invalid_output`, never repaired; a reply without usage or a timeout after
+  sending is `unknown_charge` and stops the day.
 - **Ceilings.** One judgement, or one recorded skip, per runner wake; each
   judgement is counted durably before dispatch against
   `cover_taste_judge_daily_requests`. A new version is judged after it has
@@ -173,17 +164,17 @@ version behind a switch.
 
 ## Engines
 
-The contained Codex reviewer runs in a sandbox its profile pins
-([ADR-0081](decisions/0081-image-owned-reviewer-provisioning.md)); the child
-sees one empty job directory, a read-only credential and the request.
-OpenRouter egress goes only to one exact model. The mechanics are in
-security: [Codex](security.md#contained-codex-reviewer) and
-[OpenRouter](security.md#openrouter).
+Every reviewer is an OpenRouter model, reached by one HTTPS request from the
+serving process to one exact model; no reviewer runs as a local process
+([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)). A task an earlier
+build gave to the contained Codex reviewer is off until the owner chooses an
+OpenRouter model, and what Codex wrote stays readable in history. The
+mechanics are in [security](security.md#openrouter).
 
 ## Contributor workbench
 
-The [workbench](../development/contributor-workbench.md) uses the same
-`contained-reviewer` adapter for experiments and persists no product data.
+The [workbench](../development/contributor-workbench.md) sends no reviewer
+request and persists no product data.
 
-The current reviewer design is
+The request contract above comes from
 [ADR-0041](decisions/0041-contract-contained-reviewer-kernel.md).

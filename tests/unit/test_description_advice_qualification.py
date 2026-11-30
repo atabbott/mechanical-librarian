@@ -111,7 +111,7 @@ def test_a_record_names_one_exact_adviser_identity(
     recorded = {
         "exact": identity,
         "other_model": identity._replace(model="other-model"),
-        "other_engine": identity._replace(engine="openrouter"),
+        "other_engine": identity._replace(engine="codex"),
         "other_cleanup": identity._replace(
             preferences_digest=description_digest(
                 DescriptionPreferences(remove_praise=False).model_dump()

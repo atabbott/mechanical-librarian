@@ -9,13 +9,10 @@ import pytest
 
 from mechanical_librarian.application.contained_reviewer_contract import (
     MAX_INPUT_BYTES,
-    ContainedReviewerError,
-    ContainedReviewRequest,
     canonical_json,
 )
 from mechanical_librarian.application.cover_taste_contract import (
     COVER_TASTE_BUILD_PACKET_SCHEMA,
-    TASTE_CODEX_OUTPUT_SCHEMA,
     TASTE_INSTRUCTION,
     TASTE_INSTRUCTION_SHA256,
     TASTE_OUTPUT_SCHEMA,
@@ -327,22 +324,17 @@ def _worst_owner() -> dict[str, object]:
     }
 
 
-def test_the_worst_packet_v2_fits_both_engines_and_the_request_budget() -> None:
+def test_the_worst_packet_v2_fits_the_request_budget() -> None:
     """Dry proof a: 50 decisions, the worst kept rules and removed list."""
     images = [_image(index, noise_preview(index)) for index in range(100)]
     packet = _packet(images, per_decision=2, owner=_worst_owner())
     assert len(json.loads(packet)["decisions"]) == 50
     request = admit_taste_build_request(packet, tuple(images))
-    assert len(TASTE_INSTRUCTION.encode()) <= 4_096
     assert len(packet.encode()) <= MAX_INPUT_BYTES
-    ContainedReviewRequest(TASTE_INSTRUCTION, packet, TASTE_CODEX_OUTPUT_SCHEMA)
     body = taste_request_frame_bytes(packet) + sum(
         taste_image_request_bytes(jpeg) for _reference, jpeg in request.images
     )
     assert body <= TASTE_MAX_REQUEST_BYTES
-    # Negative control: an instruction one byte over Codex's limit is refused.
-    with pytest.raises(ContainedReviewerError):
-        ContainedReviewRequest("x" * 4_097, packet, TASTE_CODEX_OUTPUT_SCHEMA)
 
 
 def test_kept_rules_removed_texts_and_budget_are_admitted() -> None:

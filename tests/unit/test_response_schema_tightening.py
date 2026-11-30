@@ -18,7 +18,6 @@ from typing import Annotated, Any, get_args, get_type_hints
 import pytest
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from mechanical_librarian.adapters.reviewers import codex_device_auth
 from mechanical_librarian.application import (
     contained_reviewer_contract,
     cover_identity,
@@ -30,7 +29,6 @@ from mechanical_librarian.application.field_effects import (
 )
 from mechanical_librarian.application.review_pipeline import DISCOVERY_FAILURE_CODES
 from mechanical_librarian.application.reviewer_access import (
-    CodexDescriptionDisclosure,
     OpenRouterRecommendation,
     ReviewerAccessView,
     ReviewerEngineStatus,
@@ -417,27 +415,6 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         for name in ("checked", "total", "ready", "blocked", "recorded", "not_matched")
     ),
     ("S75", "_PreparationActiveBook", "/properties/stage", "maxLength", 64),
-    (
-        "S76",
-        "_CodexDeviceAuthResponse",
-        "/properties/verification_url/anyOf/0",
-        "const",
-        codex_device_auth._DEVICE_URL,
-    ),
-    (
-        "S77",
-        "_CodexDeviceAuthResponse",
-        "/properties/user_code/anyOf/0",
-        "pattern",
-        codex_device_auth._CODE.pattern,
-    ),
-    (
-        "S78",
-        "_CodexDeviceAuthResponse",
-        "/properties/expires_in_seconds/anyOf/0",
-        "const",
-        900,
-    ),
     # E, pinned: the acknowledgement already bounds its sequences.
     (
         "S79",
@@ -447,21 +424,6 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         8,
     ),
     # Application views (#1671), built per read and never stored.
-    ("S81", "CodexDescriptionDisclosure", "/properties/model", "minLength", 1),
-    (
-        "S82",
-        "CodexDescriptionDisclosure",
-        "/properties/profile_sha256",
-        "pattern",
-        "^[0-9a-f]{64}$",
-    ),
-    (
-        "S83",
-        "ReviewerEngineStatus",
-        "/properties/host_headroom_bytes/anyOf/0",
-        "minimum",
-        0,
-    ),
     (
         "S84",
         "ReviewerEngineStatus",
@@ -590,16 +552,17 @@ def test_the_cover_unavailable_reasons_are_the_two_resource_limits() -> None:
     # stale model is refused as profile_contract_mismatch, never reported.
     contract = contained_reviewer_contract
     assert COVER_UNAVAILABLE == {
-        f"profile contract requires memory_bytes={contract.COVER_MEMORY_BYTES}",
-        f"profile contract requires process_limit={contract.COVER_PROCESS_LIMIT}",
+        "profile contract requires memory_bytes=1073741824",
+        "profile contract requires process_limit=32",
     }
-    stale_model = f"profile contract requires model={contract.COVER_MODEL}"
+    stale_model = "profile contract requires model=gpt-5.6-sol"
     assert not contract.is_cover_profile_contract_reason(stale_model)
     assert all(map(contract.is_cover_profile_contract_reason, COVER_UNAVAILABLE))
 
 
 def test_the_shared_reviewer_model_stays_untightened() -> None:
-    # X43: the codex and openrouter slots need different model grammars.
+    # X43: the model stays untightened; matching it to OpenRouter's grammar is
+    # later work.
     assert "pattern" not in _at("ReviewerEngineStatus", "/properties/model/anyOf/0")
 
 
@@ -740,15 +703,6 @@ REFUSALS: tuple[tuple[type[BaseModel], str, object, str], ...] = (
     (app._PreparationProgress, "state", "paused", "literal_error"),
     (app._PreparationProgress, "discovery_failure", "transient", "literal_error"),
     (app._PreparationActiveBook, "stage", "s" * 65, "string_too_long"),
-    (app._CodexDeviceAuthResponse, "user_code", "ABC-1234", "string_pattern_mismatch"),
-    (CodexDescriptionDisclosure, "model", "", "string_too_short"),
-    (
-        CodexDescriptionDisclosure,
-        "profile_sha256",
-        "A" * 64,
-        "string_pattern_mismatch",
-    ),
-    (ReviewerEngineStatus, "host_headroom_bytes", -1, "greater_than_equal"),
     (ReviewerEngineStatus, "tier", "trial", "literal_error"),
     (
         ReviewerAccessView,

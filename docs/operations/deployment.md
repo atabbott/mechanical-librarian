@@ -15,9 +15,6 @@ the threat model is in [security](../architecture/security.md).
   checks use `start_interval`, which needs those versions.
 - An Audiobookshelf server and an API key for it.
 - Your ebook and audiobook folders, readable on the Docker host.
-- For the optional contained Codex reviewer only: a Docker engine that
-  supports seccomp and unprivileged user namespaces, and at least 1 GiB of
-  free memory when a review runs. Everything else works without it.
 
 ## Install
 
@@ -58,7 +55,9 @@ application state.
 In store mode (the default) the deployment supplies only
 `review-bootstrap.json`, a closed `review-bootstrap-v2` document. It holds the
 canonical origin, optional TLS file paths, trusted proxy addresses, read-only
-mount mappings and an optional reviewer profile path. It never holds an owner
+mount mappings, and may still carry a reviewer profile path from an earlier
+build, which [has no effect](../reference/configuration.md#retired-reviewer-profile).
+It never holds an owner
 credential: you create the password in the browser. The fields are listed in
 [configuration: store mode](../reference/configuration.md#store-mode).
 
@@ -152,7 +151,7 @@ that says to open the published address and which forwarding headers the proxy
 must send.
 
 Allow the container outbound access only to your Audiobookshelf server, the
-metadata providers you enable and, if used, OpenRouter or the Codex service.
+metadata providers you enable and, if used, OpenRouter.
 Open Library covers also need `archive.org` and `*.us.archive.org`, which
 serve its older covers. What each client contacts is in
 [security](../architecture/security.md#credentials-and-egress).
@@ -331,47 +330,8 @@ ends every open stream inside the graceful-shutdown deadline.
 
 `compose.yaml` sets `mem_limit` and `memswap_limit` to 2 GiB and `pids_limit`
 to 128. These are ceilings, not reservations; the reasoning is recorded beside
-each setting in `compose.yaml`. The Codex reviewer still refuses to start a run
-unless 1 GiB is free inside both the host and the container limit.
-
-## Contained Codex reviewer
-
-The image includes a checksummed Codex CLI, its paired Bubblewrap sandbox and a
-generated profile at `/opt/mechanical-librarian/reviewer/profile.json`. They are
-read-only image content, not downloads or mounts. Store mode uses that profile
-unless the bootstrap names another; an explicit path never falls back. The
-contract and paths are in the
-[contained reviewer profile](../reference/configuration.md#contained-reviewer-profile)
-reference, and the sandbox is described in
-[security](../architecture/security.md#contained-codex-reviewer) and
-[ADR-0081](../architecture/decisions/0081-image-owned-reviewer-provisioning.md).
-
-The supported Compose file sets what the sandbox needs. Keep these if you
-write your own:
-
-- `init: true` (or `--init` with `docker run`), so short-lived sandbox
-  processes are reaped;
-- `seccomp=./config/seccomp/contained-reviewer.json`, which keeps Docker's
-  default profile and admits only Bubblewrap's namespace setup;
-- `cap_drop: ALL`, `no-new-privileges:true` and `read_only: true`.
-
-Never replace the profile with `seccomp=unconfined` or add `SYS_ADMIN`. If the
-engine refuses user namespaces, Codex is unavailable and everything else keeps
-working. After a sign-in meets a refused sandbox, setup and Settings say that
-Codex could not start its sandbox, and the container log's
-`reviewer_sandbox_check` line names the check that failed. Restart the service
-after fixing the host. Until then Codex stays unavailable.
-
-On start the entrypoint creates only the private `/data/reviewer`,
-`/data/reviewer/auth` and `/data/reviewer/jobs` directories, and refuses unsafe
-existing entries rather than repairing them. A missing, unsafe or mismatched
-profile shows as not provisioned with its remedy: restore the image profile or
-correct the explicit path, then restart. The browser can never supply
-executable paths or limits.
-
-The image keeps Codex's Apache-2.0 licence, Bubblewrap's LGPL-2.0-or-later
-notice and the full Bubblewrap source archive under
-`/opt/mechanical-librarian/reviewer/`.
+each setting in `compose.yaml`. Compose leaves Docker's default seccomp and
+AppArmor profiles in place.
 
 ## Optional reviewers
 
@@ -379,13 +339,20 @@ Reviewers are advisory. They never select or write anything themselves, and
 never receive library credentials
 ([AI trust boundary](../architecture/ai-boundary.md)).
 
-**Cover review.** Choose a reviewer in setup or Settings → Reviewer: the
-contained Codex reviewer, or an OpenRouter model. Setup and Settings recommend
+**Cover review.** Choose an OpenRouter model in setup or Settings → Reviewer,
+or none. Setup and Settings recommend
 GPT-6 Luna (`openai/gpt-6-luna`) and accept any other model ID. OpenRouter
 cover requests deny provider data collection but allow retention; read the
 provider's data policy before enabling it. A failed observation stays visible
 and needs an explicit retry. Changing the reviewer invalidates current advice
 but keeps its history.
+
+**Upgrading from a build with Codex.** Earlier builds could also run a
+contained Codex reviewer. A task you had given to Codex is off until you choose
+an OpenRouter model for it in Settings → Reviewer; advice and history Codex
+wrote stay readable. The image no longer creates or uses `/data/reviewer`, so
+you may delete it, and a bootstrap's `cover_reviewer_profile_file` is accepted
+but has no effect.
 
 **Description advice.** Configure this after setup:
 

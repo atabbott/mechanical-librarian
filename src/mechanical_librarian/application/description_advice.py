@@ -77,6 +77,8 @@ class DescriptionAdviceRepository(Protocol):
 
     def consume_pending_if_unconfigured(self, review_case_id: str) -> None: ...
 
+    def discard_pending(self, review_case_id: str) -> None: ...
+
 
 class DescriptionAdviceStore(DescriptionAdviceRepository, Protocol):
     """The advice store as the pipeline's description stages use it."""
@@ -113,6 +115,31 @@ class DescriptionPreparationRepository(Protocol):
     def description_advice_store(self) -> DescriptionAdviceStore: ...
 
 
+def admit_description_reply(
+    request: ContainedReviewRequest, document: object
+) -> DescriptionAdviceOutput:
+    """Admit a description adviser's reply to `request`, or refuse it.
+
+    The reply must be a canonical JSON envelope of at most 65,536 bytes that
+    names this request's digest beside its result. A refusal raises
+    `ValueError` (a pydantic `ValidationError` among them) or
+    `ContainedReviewerError`.
+    """
+    if type(document) is not str or len(document.encode("utf-8")) > 65536:
+        raise ValueError("description result too large")
+    result = ContainedReviewResult(
+        document, hashlib.sha256(document.encode("utf-8")).hexdigest()
+    )
+    envelope = json.loads(result.document)
+    if (
+        type(envelope) is not dict
+        or set(envelope) != {"request_sha256", "result"}
+        or envelope["request_sha256"] != request.digest
+    ):
+        raise ValueError("description result binding mismatch")
+    return DescriptionAdviceOutput.model_validate(envelope["result"])
+
+
 class DescriptionAdviceService:
     def __init__(
         self,
@@ -140,7 +167,9 @@ class DescriptionAdviceService:
         With `reuse_only`, as a Book matching check projects (#1355), an
         earlier attempt or candidate for the same request is reused and no new
         attempt starts, so no model request is made; a pending request is left
-        for the next ordinary preparation.
+        in place and the library's next scan is asked for, whose ordinary
+        preparation serves it (#2062). A report with nothing to advise
+        removes the case's pending request, which nothing could serve.
         """
         identity = self._access.current_description_rewrite_identity()
         if identity is None:
@@ -156,6 +185,7 @@ class DescriptionAdviceService:
                 DESCRIPTION_OUTPUT_SCHEMA,
             )
         except ValueError:
+            self._repository.discard_pending(binding.review_case_id)
             return None
         revision, engine, model, profile = identity
         request_identity = description_digest(
@@ -207,19 +237,7 @@ class DescriptionAdviceService:
             finally:
                 dispatch.close()
             failure = "invalid_output"
-            if type(document) is not str or len(document.encode("utf-8")) > 65536:
-                raise ValueError("description result too large")
-            result = ContainedReviewResult(
-                document, hashlib.sha256(document.encode("utf-8")).hexdigest()
-            )
-            envelope = json.loads(result.document)
-            if (
-                type(envelope) is not dict
-                or set(envelope) != {"request_sha256", "result"}
-                or envelope["request_sha256"] != request.digest
-            ):
-                raise ValueError("description result binding mismatch")
-            output = DescriptionAdviceOutput.model_validate(envelope["result"])
+            output = admit_description_reply(request, document)
             candidate = DescriptionAdviceCandidate.create(
                 attempt_id=attempt_id,
                 request_identity=request_identity,
@@ -273,7 +291,9 @@ def prepare_staged_description(
 ) -> None:
     """Prepare a staged review case's description advice, if it needs one.
 
-    With `reuse_only` (a Book matching check, #1355) no new attempt starts.
+    With `reuse_only` (a Book matching check, #1355) no new attempt starts,
+    and the library's next scan is asked for to serve a pending request
+    (#2062). A case with nothing to advise has its pending request removed.
     """
     if action.review_case_id is None:
         return
@@ -283,6 +303,7 @@ def prepare_staged_description(
         if bound_report.audio is not None and not admitted_audiobook_identity(
             bound_report
         ):
+            repository.description_advice_store().discard_pending(action.review_case_id)
             return
     identity = reviewer_access.current_description_rewrite_identity()
     if identity is None:

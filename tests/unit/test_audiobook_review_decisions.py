@@ -729,6 +729,34 @@ def test_a_shadow_disposition_never_drops_a_recording_from_the_attention_lens() 
         ), disposition
 
 
+def test_a_chapter_basis_admits_against_an_author_without_its_producer() -> None:
+    """The chapter route compares the record's author without its suffix (#1880)."""
+    from mechanical_librarian.domain.metadata_report import target_performance_claims
+
+    base = chapter_runtime_report()
+    fields = tuple(
+        TargetField(
+            TargetDestination.AUTHORS,
+            TargetFieldState.VALUE,
+            ("Corin Halloway - Graphic Audio",),
+        )
+        if field.destination is TargetDestination.AUTHORS
+        else field
+        for field in base.target.fields
+    )
+    report = MetadataReport.create(
+        target=replace(base.target, fields=fields),
+        file=base.file,
+        local_claims=(*target_performance_claims(fields), *base.local_claims),
+        local_reasons=base.local_reasons,
+        providers=base.providers,
+        audio=base.audio,
+    )
+
+    assert recording_identity_basis(report) == recording_identity_basis(base)
+    assert recording_identity_basis(report) is not None
+
+
 def test_missing_provider_runtime_uses_complete_local_asin_chapters() -> None:
     report = chapter_runtime_report()
     assert admitted_audiobook_identity(report)
@@ -2563,14 +2591,23 @@ def test_a_narrator_replacement_disjoint_from_the_files_own_cast_is_asked(
             ("A Writer",),
             ("automatic", "candidate", "canonical:audiobook_authors_add"),
         ),
+        # Two sources that each name the current authors in another order
+        # both state the current order: one preservation, not a choice
+        # between equal values (#2074).
         (
             ("A Writer", "B Writer", "C Writer"),
             ("C Writer", "A Writer", "B Writer"),
             ("B Writer", "A Writer", "C Writer"),
-            ("automatic", "conflict", "canonical:audiobook_authors_replace"),
+            ("automatic", "keep_current", "canonical:audiobook_authors_preserve"),
+        ),
+        (
+            ("B Writer", "A Writer", "C Writer"),
+            ("C Writer", "A Writer", "B Writer"),
+            ("B Writer", "A Writer", "C Writer"),
+            ("automatic", "keep_current", "canonical:audiobook_authors_preserve"),
         ),
     ),
-    ids=("reorder", "author_added", "competing_orders"),
+    ids=("reorder", "author_added", "two_reorders", "in_order_and_reorder"),
 )
 def test_a_recordings_author_reorder_is_a_preservation_not_a_write(
     source, second, target, routing

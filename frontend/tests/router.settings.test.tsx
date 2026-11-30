@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import {
   AmbiguousMutationError,
@@ -19,7 +19,6 @@ import {
   UncertainMutationError,
 } from '../src/api/http'
 import type {
-  CodexDeviceAuthState,
   PreparationView,
   ReviewHttp,
   ReviewerAccessView,
@@ -33,7 +32,7 @@ import { document, savedDocument, view } from './settingsFixtures'
 beforeAll(loadRouteModules)
 
 const reviewerView: ReviewerAccessView = {
-  schema_version: 'reviewer-access-view-v7',
+  schema_version: 'reviewer-access-view-v8',
   taste_mapping: null,
   taste_metadata: null,
   taste_daily_requests: 8,
@@ -50,21 +49,12 @@ const reviewerView: ReviewerAccessView = {
   description_metadata: null,
   description: null,
   openrouter_key_configured: false,
-  codex: {
-    engine: 'codex',
-    state: 'failed',
-    reason: 'permission_or_profile',
-    model: 'gpt-5.6-sol',
-    tier: null,
-    host_headroom_bytes: 2_147_483_648,
-  },
   openrouter: {
     engine: 'openrouter',
     state: 'unconfigured',
     reason: null,
     model: null,
     tier: null,
-    host_headroom_bytes: null,
   },
   recommendations: ['openai/gpt-6-luna'],
   candidates: [
@@ -1116,7 +1106,7 @@ describe('owner settings route', () => {
       new UncertainMutationError({
         operation: 'PUT /api/v1/reviewer-access/openrouter',
         responseStatus: 200,
-        at: '/codex',
+        at: '/openrouter',
         reason: 'required',
       }),
       'No answer came back. Check whether the reviewer change was saved before trying again.',
@@ -1185,7 +1175,6 @@ describe('owner settings route', () => {
     ])
     await user.click(screen.getByRole('option', { name: 'GPT-6 Luna (openai/gpt-6-luna)' }))
     expect(screen.getByText('Recommended. Paid.')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Restart device sign-in' })).toBeVisible()
     await pickModel(user, 'Cover model', 'dots-studio/dots-3-note-preview:free')
     expect(
       screen.getByText(/Not yet tested by Mechanical Librarian\. 20 requests\/minute/u),
@@ -1215,7 +1204,6 @@ describe('owner settings route', () => {
       'openai/gpt-4o-mini on OpenRouter',
       'openai/gpt-4o-mini on OpenRouter',
     ],
-    ['Codex with the profile model', 'codex', '', 'Codex (gpt-5.6-sol)', 'Codex (gpt-5.6-sol)'],
     ['cleared', 'none', '', 'No reviewer', 'No reviewer'],
   ] as const)(
     'states the cover model beside its engine when the selection is %s',
@@ -1224,13 +1212,7 @@ describe('owner settings route', () => {
       http.getSettings = vi.fn(async () => view())
       http.getReviewerAccess = vi.fn(async () => ({
         ...reviewerView,
-        mapping:
-          engine === 'openrouter'
-            ? { engine: 'openrouter' as const, model }
-            : engine === 'codex'
-              ? { engine: 'codex' as const }
-              : null,
-        codex: { ...reviewerView.codex, state: 'usable' as const, reason: null },
+        mapping: engine === 'openrouter' ? { engine: 'openrouter' as const, model } : null,
       }))
       renderRoute('/settings?group=reviewer', http)
 
@@ -1242,9 +1224,8 @@ describe('owner settings route', () => {
       // explanation of an absent model stays plain text.
       expect(line.querySelector('strong')).toHaveTextContent(emphasised)
       expect(line.querySelector('strong')?.textContent).toBe(emphasised)
-      const allowance = screen.getByText(/Reviews count against your plan’s usage limits/)
-      expect(allowance).toHaveTextContent('so no cost is shown')
-      expect(allowance).not.toHaveTextContent('$')
+      // No reviewer is billed against a plan any more (#2056).
+      expect(screen.queryByText(/usage limits/u)).toBeNull()
     },
   )
 
@@ -1334,444 +1315,6 @@ describe('owner settings route', () => {
     expect(cover.getByText('Cover review: not measured for this model.')).toBeVisible()
   })
 
-  // Each terminal state reads in words, never as its code (#1286).
-  const terminalWords = {
-    usable: 'ready to use',
-    expired: 'sign-in expired',
-    cancelled: 'sign-in cancelled',
-    interrupted: 'interrupted',
-    failed: 'failed',
-  } as const
-  it.each([
-    ['usable', null],
-    ['expired', null],
-    ['cancelled', null],
-    ['interrupted', 'restart_interrupted'],
-    ['failed', 'permission_or_profile'],
-  ] as const)('retains explicit Codex check terminal state %s', async (state, failure) => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => ({
-      ...reviewerView,
-      codex: { ...reviewerView.codex, state: 'configured' as const, reason: null },
-    }))
-    http.recheckCodex = vi.fn(async () => ({
-      state,
-      failure,
-      verification_url: null,
-      user_code: null,
-      expires_in_seconds: null,
-    }))
-    renderRoute('/settings?group=reviewer', http)
-
-    await user.click(await screen.findByRole('button', { name: 'Check existing Codex sign-in' }))
-    expect(await screen.findByText(`Status: ${terminalWords[state]}`)).toBeVisible()
-    expect(http.recheckCodex).toHaveBeenCalledOnce()
-    if (failure) expect(screen.getByRole('alert')).toBeVisible()
-  })
-
-  it('resumes an active Codex device flow after the Settings panel remounts', async () => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => ({
-      ...reviewerView,
-      codex: { ...reviewerView.codex, state: 'waiting' as const },
-    }))
-    http.getCodexDevice = vi.fn(async (): Promise<CodexDeviceAuthState> => ({
-      state: 'issued',
-      failure: null,
-      verification_url: 'https://auth.openai.com/codex/device',
-      user_code: 'ABCD-EFGH',
-      expires_in_seconds: 900,
-    }))
-
-    const writeText = vi.fn(async () => undefined)
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-    onTestFinished(() => {
-      Reflect.deleteProperty(navigator, 'clipboard')
-    })
-    const { router } = renderRoute('/settings?group=reviewer', http)
-    expect(await screen.findByText('ABCD-EFGH')).toBeVisible()
-    expect(screen.getByRole('link', { name: 'the device sign-in page' })).toHaveAttribute(
-      'target',
-      '_blank',
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Copy code' }))
-    expect(await screen.findByText('Copied.')).toBeVisible()
-    expect(writeText).toHaveBeenCalledWith('ABCD-EFGH')
-    expect(screen.getByRole('button', { name: 'Cancel sign-in' })).toBeVisible()
-    await act(async () => router.navigate({ to: '/library', search: { lens: 'all' } }))
-    expect(screen.queryByText('ABCD-EFGH')).not.toBeInTheDocument()
-
-    await act(async () => router.navigate({ to: '/settings', search: { group: 'reviewer' } }))
-    // The remounted panel resumes from the cached flow, then refreshes it once.
-    expect(screen.getByText('ABCD-EFGH')).toBeVisible()
-    await waitFor(() => expect(http.getCodexDevice).toHaveBeenCalledTimes(2))
-  })
-
-  // #1607: the start seeds access in an in-progress state, so leaving the flow
-  // must re-read access. The server reports the passive state after the flow
-  // as `ready` (before #1598) or as the outcome itself (#1598); the panel reads
-  // the same either way.
-  const codexDevice = (
-    state: CodexDeviceAuthState['state'],
-    failure: CodexDeviceAuthState['failure'] = null,
-  ): CodexDeviceAuthState => ({
-    state,
-    failure,
-    verification_url: state === 'waiting' ? 'https://auth.openai.com/codex/device' : null,
-    user_code: state === 'waiting' ? 'ABCD-1234' : null,
-    expires_in_seconds: state === 'waiting' ? 900 : null,
-  })
-  const startedAccess: ReviewerAccessView = {
-    ...reviewerView,
-    codex: { ...reviewerView.codex, state: 'starting', reason: null },
-  }
-  it.each([
-    ['main', 'ready'],
-    ['#1598', 'cancelled'],
-  ] as const)(
-    'closes the waiting branch after a Codex sign-in is cancelled (%s server shape)',
-    async (_shape, passive) => {
-      const user = userEvent.setup()
-      const http = createHttp()
-      http.getSettings = vi.fn(async () => view())
-      http.getReviewerAccess = vi
-        .fn<ReviewHttp['getReviewerAccess']>()
-        .mockResolvedValueOnce(reviewerView)
-        .mockResolvedValue({
-          ...reviewerView,
-          codex: { ...reviewerView.codex, state: passive, reason: null },
-        })
-      http.startCodexDevice = vi.fn(async () => ({
-        access: startedAccess,
-        device: codexDevice('starting'),
-      }))
-      http.getCodexDevice = vi.fn(async () => codexDevice('waiting'))
-      http.cancelCodexDevice = vi.fn(async () => codexDevice('cancelled'))
-      renderRoute('/settings?group=reviewer', http)
-
-      // Driven from the keyboard: each pressed button unmounts on success, and
-      // focus moves to the next control instead of falling to the page.
-      ;(await screen.findByRole('button', { name: 'Restart device sign-in' })).focus()
-      await user.keyboard('{Enter}')
-      expect(await screen.findByText('ABCD-1234')).toBeVisible()
-      const cancel = screen.getByRole('button', { name: 'Cancel sign-in' })
-      await waitFor(() => expect(cancel).toHaveFocus())
-      await user.keyboard('{Enter}')
-
-      const restart = await screen.findByRole('button', { name: 'Restart device sign-in' })
-      await waitFor(() => expect(restart).toHaveFocus())
-      expect(screen.queryByRole('button', { name: 'Cancel sign-in' })).toBeNull()
-      expect(restart).toBeEnabled()
-      expect(restart).not.toHaveAttribute('aria-disabled')
-      expect(screen.getByRole('button', { name: 'Check existing Codex sign-in' })).toBeEnabled()
-      expect(screen.getByText('Status: sign-in cancelled')).toBeVisible()
-      expect(http.cancelCodexDevice).toHaveBeenCalledOnce()
-      const cancelledAt = vi.mocked(http.cancelCodexDevice).mock.invocationCallOrder[0] ?? Infinity
-      expect(
-        vi
-          .mocked(http.getReviewerAccess)
-          .mock.invocationCallOrder.filter((order) => order > cancelledAt).length,
-      ).toBeGreaterThan(0)
-    },
-  )
-
-  it.each([
-    ['usable', null, 'main'],
-    ['usable', null, '#1598'],
-    ['expired', null, 'main'],
-    ['expired', null, '#1598'],
-    ['failed', 'permission_or_process', 'main'],
-    ['failed', 'permission_or_process', '#1598'],
-  ] as const)(
-    'closes the waiting branch when the Codex sign-in poll reports %s (%s, %s server shape)',
-    async (state, failure, shape) => {
-      const user = userEvent.setup()
-      const http = createHttp()
-      http.getSettings = vi.fn(async () => view())
-      http.getReviewerAccess = vi
-        .fn<ReviewHttp['getReviewerAccess']>()
-        .mockResolvedValueOnce(reviewerView)
-        .mockResolvedValue({
-          ...reviewerView,
-          codex: {
-            ...reviewerView.codex,
-            state: shape === 'main' ? 'ready' : state,
-            reason: shape === 'main' ? null : failure,
-          },
-        })
-      http.startCodexDevice = vi.fn(async () => ({
-        access: startedAccess,
-        device: codexDevice('starting'),
-      }))
-      http.getCodexDevice = vi
-        .fn<ReviewHttp['getCodexDevice']>()
-        .mockResolvedValueOnce(codexDevice('waiting'))
-        .mockResolvedValue(codexDevice(state, failure))
-      renderRoute('/settings?group=reviewer', http)
-
-      await user.click(await screen.findByRole('button', { name: 'Restart device sign-in' }))
-      expect(await screen.findByText('ABCD-1234')).toBeVisible()
-      await waitFor(() =>
-        expect(screen.getByRole('button', { name: 'Cancel sign-in' })).toHaveFocus(),
-      )
-      await waitFor(
-        () => expect(screen.queryByRole('button', { name: 'Cancel sign-in' })).toBeNull(),
-        { timeout: 3000 },
-      )
-      expect(screen.queryByText('ABCD-1234')).toBeNull()
-      // The focused Cancel unmounts; focus moves to the outcome's control.
-      await waitFor(() =>
-        expect(
-          screen.getByRole('button', {
-            name: state === 'usable' ? 'Replace Codex sign-in' : 'Restart device sign-in',
-          }),
-        ).toHaveFocus(),
-      )
-      if (state === 'usable') {
-        expect(
-          await screen.findByRole('button', { name: 'Use Codex for cover review' }),
-        ).toBeEnabled()
-        expect(screen.getByRole('button', { name: 'Replace Codex sign-in' })).toBeEnabled()
-        expect(screen.getByRole('button', { name: 'Clear Codex sign-in' })).toBeEnabled()
-        expect(screen.getByText('Status: ready to use')).toBeVisible()
-        return
-      }
-      expect(await screen.findByRole('button', { name: 'Restart device sign-in' })).toBeEnabled()
-      expect(screen.getByRole('button', { name: 'Check existing Codex sign-in' })).toBeEnabled()
-      if (failure) {
-        expect(screen.getAllByRole('alert')).toHaveLength(1)
-        expect(screen.getByRole('alert')).toHaveTextContent(
-          'Codex refused or could not finish device sign-in. Restart the sign-in flow.',
-        )
-      }
-    },
-  )
-
-  it('reads access once when a finished sign-in leaves it unavailable (#1607)', async () => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi
-      .fn<ReviewHttp['getReviewerAccess']>()
-      .mockResolvedValueOnce(reviewerView)
-      .mockRejectedValue(new ApiError(503, 'unavailable'))
-    http.startCodexDevice = vi.fn(async () => ({
-      access: startedAccess,
-      device: codexDevice('starting'),
-    }))
-    http.getCodexDevice = vi
-      .fn<ReviewHttp['getCodexDevice']>()
-      .mockResolvedValueOnce(codexDevice('waiting'))
-      .mockResolvedValue(codexDevice('usable', null))
-    renderRoute('/settings?group=reviewer', http)
-
-    ;(await screen.findByRole('button', { name: 'Restart device sign-in' })).focus()
-    await user.keyboard('{Enter}')
-    expect(await screen.findByText('ABCD-1234')).toBeVisible()
-    await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalledTimes(2), {
-      timeout: 3000,
-    })
-    // The focused Cancel left with the panel; Try again is the next control (#1617).
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus())
-    await new Promise((resolve) => setTimeout(resolve, 500))
-    expect(http.getReviewerAccess).toHaveBeenCalledTimes(2)
-  })
-
-  // #1617: Check re-reads access, so the panel shows what the server recorded
-  // instead of a view the check has made stale.
-  const usableAccess: ReviewerAccessView = {
-    ...reviewerView,
-    codex: { ...reviewerView.codex, state: 'usable', reason: null },
-  }
-  const pressCheck = async (user: ReturnType<typeof userEvent.setup>) => {
-    ;(await screen.findByRole('button', { name: 'Check existing Codex sign-in' })).focus()
-    await user.keyboard('{Enter}')
-  }
-  it('shows a sign-in running in another tab after Check (#1617)', async () => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi
-      .fn<ReviewHttp['getReviewerAccess']>()
-      .mockResolvedValueOnce(reviewerView)
-      .mockResolvedValue({
-        ...reviewerView,
-        codex: { ...reviewerView.codex, state: 'waiting', reason: null },
-      })
-    http.recheckCodex = vi.fn(async () => codexDevice('waiting'))
-    http.getCodexDevice = vi.fn(async () => codexDevice('waiting'))
-    renderRoute('/settings?group=reviewer', http)
-
-    await pressCheck(user)
-    expect(await screen.findByText('ABCD-1234', {}, { timeout: 3000 })).toBeVisible()
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Cancel sign-in' })).toHaveFocus(),
-    )
-    expect(screen.queryByRole('button', { name: 'Check existing Codex sign-in' })).toBeNull()
-  })
-
-  it('withdraws Use Codex when Check finds the sign-in refused (#1617)', async () => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi
-      .fn<ReviewHttp['getReviewerAccess']>()
-      .mockResolvedValueOnce(usableAccess)
-      .mockResolvedValue(reviewerView)
-    http.recheckCodex = vi.fn(async () => codexDevice('failed', 'permission_or_profile'))
-    renderRoute('/settings?group=reviewer', http)
-    expect(await screen.findByRole('button', { name: 'Use Codex for cover review' })).toBeEnabled()
-
-    await pressCheck(user)
-    expect(await screen.findByText('Status: failed')).toBeVisible()
-    expect(screen.getAllByRole('alert')).toHaveLength(1)
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'The installed Codex sign-in could not be validated. Restart device sign-in, or check the existing sign-in.',
-    )
-    expect(screen.getByRole('button', { name: 'Restart device sign-in' })).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Use Codex for cover review' })).toBeNull()
-    // React keeps the pressed Check's node across the branch switch, so focus stays on it.
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Check existing Codex sign-in' })).toHaveFocus(),
-    )
-  })
-
-  // #1663: Check reads the recorded access before it writes its own result, so
-  // the row never shows the checked failure over the stale usable view first.
-  it.each(['fresh usable', 'Check-cached usable'] as const)(
-    'announces one alert when Check finds the sign-in refused (%s, #1663)',
-    async (shape) => {
-      const unmanaged =
-        'The installed Codex sign-in could not be validated. Restart device sign-in, or check the existing sign-in.'
-      const user = userEvent.setup()
-      const http = createHttp()
-      http.getSettings = vi.fn(async () => view())
-      let release!: (value: ReviewerAccessView) => void
-      const heldRead = new Promise<ReviewerAccessView>((resolve) => (release = resolve))
-      const reads = vi.fn<ReviewHttp['getReviewerAccess']>().mockResolvedValueOnce(usableAccess)
-      const checks = vi.fn<ReviewHttp['recheckCodex']>()
-      if (shape === 'Check-cached usable') {
-        reads.mockResolvedValueOnce(usableAccess)
-        checks.mockResolvedValueOnce(codexDevice('usable'))
-      }
-      reads.mockImplementation(() => heldRead)
-      checks.mockResolvedValue(codexDevice('failed', 'permission_or_profile'))
-      http.getReviewerAccess = reads
-      http.recheckCodex = checks
-      renderRoute('/settings?group=reviewer', http)
-      const check = await screen.findByRole('button', { name: 'Check existing Codex sign-in' })
-      if (shape === 'Check-cached usable') {
-        await pressCheck(user)
-        await waitFor(() => expect(reads).toHaveBeenCalledTimes(2))
-        await waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'))
-      }
-      const readsBefore = reads.mock.calls.length
-      const recorded: string[] = []
-      const observer = new MutationObserver(() => {
-        for (const alert of window.document.body.querySelectorAll('[role=alert]')) {
-          const text = alert.textContent
-          if (!recorded.includes(text)) recorded.push(text)
-        }
-      })
-      observer.observe(window.document.body, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-      })
-      onTestFinished(() => observer.disconnect())
-
-      await pressCheck(user)
-      await waitFor(() => expect(reads.mock.calls.length).toBe(readsBefore + 1))
-      await act(async () => await new Promise((resolve) => setTimeout(resolve, 20)))
-      expect(screen.queryByText(/Replace the sign-in and retry/u)).toBeNull()
-
-      await act(async () => release(reviewerView))
-      expect(await screen.findByText('Status: failed')).toBeVisible()
-      await waitFor(() => expect(check).not.toHaveAttribute('aria-disabled'))
-      expect(screen.getAllByRole('alert')).toHaveLength(1)
-      expect(screen.getByRole('alert')).toHaveTextContent(unmanaged)
-      expect(recorded).toEqual([unmanaged])
-      await waitFor(() =>
-        expect(screen.getByRole('button', { name: 'Check existing Codex sign-in' })).toHaveFocus(),
-      )
-      // One Check reads access once, even after the held read settles.
-      expect(reads.mock.calls.length).toBe(readsBefore + 1)
-    },
-  )
-
-  // The second row is a server that skipped recording the check (criterion 4):
-  // the reason still follows the shown, checked state.
-  it.each([
-    ['recorded', usableAccess],
-    ['not recorded', reviewerView],
-  ] as const)(
-    'leaves no stale warning under ready to use after a usable Check (%s, #1617)',
-    async (_record, after) => {
-      const user = userEvent.setup()
-      const http = createHttp()
-      http.getSettings = vi.fn(async () => view())
-      http.getReviewerAccess = vi
-        .fn<ReviewHttp['getReviewerAccess']>()
-        .mockResolvedValueOnce(reviewerView)
-        .mockResolvedValue(after)
-      http.recheckCodex = vi.fn(async () => codexDevice('usable'))
-      renderRoute('/settings?group=reviewer', http)
-      expect(await screen.findByRole('alert')).toHaveTextContent(
-        'The installed Codex sign-in could not be validated.',
-      )
-
-      await pressCheck(user)
-      expect(await screen.findByText('Status: ready to use')).toBeVisible()
-      await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalledTimes(2))
-      expect(screen.queryByRole('alert')).toBeNull()
-      expect(screen.getByRole('button', { name: 'Use Codex for cover review' })).toBeEnabled()
-      await waitFor(() =>
-        expect(screen.getByRole('button', { name: 'Check existing Codex sign-in' })).toHaveFocus(),
-      )
-    },
-  )
-
-  it('labels a cancelled sign-in ready to sign in after Check (#1617, #1607 O3)', async () => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    const passive = (state: 'cancelled' | 'ready'): ReviewerAccessView => ({
-      ...reviewerView,
-      codex: { ...reviewerView.codex, state, reason: null },
-    })
-    http.getReviewerAccess = vi
-      .fn<ReviewHttp['getReviewerAccess']>()
-      .mockResolvedValueOnce(passive('cancelled'))
-      .mockResolvedValue(passive('ready'))
-    http.recheckCodex = vi.fn(async () => codexDevice('ready'))
-    renderRoute('/settings?group=reviewer', http)
-    expect(await screen.findByText('Status: sign-in cancelled')).toBeVisible()
-
-    await pressCheck(user)
-    expect(await screen.findByText('Status: ready to sign in')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Replace or create Codex sign-in' })).toBeVisible()
-  })
-
-  it('focuses Try again when the read after Check fails (#1617)', async () => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi
-      .fn<ReviewHttp['getReviewerAccess']>()
-      .mockResolvedValueOnce(reviewerView)
-      .mockRejectedValue(new ApiError(503, 'unavailable'))
-    http.recheckCodex = vi.fn(async () => codexDevice('usable'))
-    renderRoute('/settings?group=reviewer', http)
-
-    await pressCheck(user)
-    expect(await screen.findByText('Reviewer settings could not be loaded.')).toBeVisible()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus())
-    expect(http.getReviewerAccess).toHaveBeenCalledTimes(2)
-  })
-
   it('announces OpenRouter validation before retaining its terminal result', async () => {
     const user = userEvent.setup()
     const http = createHttp()
@@ -1805,179 +1348,6 @@ describe('owner settings route', () => {
     expect(await screen.findByText('Status: ready to use')).toBeVisible()
   })
 
-  it('uses the replacement deselection revision before Codex reselection', async () => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    const selected = {
-      ...reviewerView,
-      mapping: { engine: 'codex' as const },
-      codex: { ...reviewerView.codex, state: 'usable' as const, reason: null },
-    }
-    const deselected = {
-      ...selected,
-      revision: 4,
-      mapping: null,
-      codex: { ...selected.codex, state: 'ready' as const },
-    }
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => selected)
-    http.startCodexDevice = vi.fn(async () => ({
-      access: deselected,
-      device: {
-        state: 'waiting' as const,
-        failure: null,
-        verification_url: null,
-        user_code: null,
-        expires_in_seconds: null,
-      },
-    }))
-    http.getCodexDevice = vi.fn(async () => ({
-      state: 'usable' as const,
-      failure: null,
-      verification_url: null,
-      user_code: null,
-      expires_in_seconds: null,
-    }))
-    http.selectReviewer = vi.fn(async () => ({ ...selected, revision: 5 }))
-    renderRoute('/settings?group=reviewer', http)
-
-    await user.click(await screen.findByRole('button', { name: 'Replace Codex sign-in' }))
-    await user.click(screen.getByRole('button', { name: 'Confirm replace Codex sign-in' }))
-    expect(
-      await within(await screen.findByRole('region', { name: 'Cover reviewer' })).findByText(
-        /^Selected:/u,
-      ),
-    ).toHaveTextContent('No reviewer')
-    expect(await screen.findByText('Status: ready to use')).toBeVisible()
-    await user.click(screen.getByRole('button', { name: 'Use Codex for cover review' }))
-    expect(http.selectReviewer).toHaveBeenCalledWith('codex', 4)
-  })
-
-  it.each([
-    ['ready', null, false, null],
-    [
-      'failed',
-      'permission_or_profile',
-      false,
-      'The installed Codex sign-in could not be validated. Replace the sign-in and retry.',
-    ],
-    ['expired', null, false, null],
-    [
-      'interrupted',
-      'restart_interrupted',
-      false,
-      'A prior sign-in was interrupted. Restart the sign-in flow.',
-    ],
-    [
-      'host_unsupported',
-      'host_evidence_unavailable',
-      true,
-      'Mechanical Librarian cannot read the host’s free memory. Fix the host or container memory reporting before using Codex.',
-    ],
-    [
-      'host_unsupported',
-      'cgroup_limit_below_1_gib',
-      true,
-      'The container memory limit is below 1 GB. Increase it before using Codex.',
-    ],
-    [
-      'host_unsupported',
-      'headroom_below_1_gib',
-      true,
-      'Less than 1 GB of memory is free. Free some memory or raise the container limit.',
-    ],
-    [
-      'host_unsupported',
-      'sandbox_unavailable',
-      true,
-      'Codex could not start its sandbox on this host. The container log says why.',
-    ],
-  ] as const)(
-    'keeps mapped unhealthy Codex state %s manageable',
-    async (state, reason, hostUnsupported, expectedReason) => {
-      const user = userEvent.setup()
-      const http = createHttp()
-      http.getSettings = vi.fn(async () => view())
-      http.getReviewerAccess = vi.fn(async () => ({
-        ...reviewerView,
-        mapping: { engine: 'codex' as const },
-        codex: { ...reviewerView.codex, state, reason },
-      }))
-      renderRoute('/settings?group=reviewer', http)
-
-      const replace = await screen.findByRole('button', { name: 'Replace Codex sign-in' })
-      const clear = screen.getByRole('button', { name: 'Clear Codex sign-in' })
-      const check = screen.getByRole('button', { name: 'Check existing Codex sign-in' })
-      if (hostUnsupported) {
-        expect(replace).toBeDisabled()
-        expect(check).toBeDisabled()
-      } else {
-        expect(replace).toBeEnabled()
-        expect(check).toBeEnabled()
-      }
-      expect(clear).toBeEnabled()
-      expect(screen.getByRole('button', { name: 'Use Codex for cover review' })).toBeDisabled()
-      // A refused sandbox has no sign-in to cancel (#2011).
-      if (reason === 'sandbox_unavailable')
-        expect(screen.queryByRole('button', { name: 'Cancel any active sign-in' })).toBeNull()
-      if (expectedReason) {
-        expect(screen.getAllByRole('alert')).toHaveLength(1)
-        expect(screen.getByRole('alert')).toHaveTextContent(expectedReason)
-      } else {
-        expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-      }
-
-      await user.click(clear)
-      expect(screen.getByRole('button', { name: 'Confirm clear Codex sign-in' })).toHaveFocus()
-    },
-  )
-
-  it('shows one newer device failure instead of the persisted Codex reason', async () => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => ({
-      ...reviewerView,
-      mapping: { engine: 'codex' as const },
-      codex: {
-        ...reviewerView.codex,
-        state: 'interrupted' as const,
-        reason: 'restart_interrupted' as const,
-      },
-    }))
-    http.recheckCodex = vi.fn(async () => ({
-      state: 'failed' as const,
-      failure: 'permission_or_profile' as const,
-      verification_url: null,
-      user_code: null,
-      expires_in_seconds: null,
-    }))
-    renderRoute('/settings?group=reviewer', http)
-
-    await user.click(await screen.findByRole('button', { name: 'Check existing Codex sign-in' }))
-
-    expect(screen.getAllByRole('alert')).toHaveLength(1)
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'The installed Codex sign-in could not be validated. Replace the sign-in and retry.',
-    )
-    expect(screen.queryByText(/prior sign-in was interrupted/u)).not.toBeInTheDocument()
-  })
-
-  it('names the offered controls for an unmanaged Codex sign-in that cannot be validated', async () => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => reviewerView)
-    renderRoute('/settings?group=reviewer', http)
-
-    expect(await screen.findByRole('button', { name: 'Restart device sign-in' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'Check existing Codex sign-in' })).toBeEnabled()
-    expect(screen.queryByRole('button', { name: 'Replace Codex sign-in' })).toBeNull()
-    expect(screen.getAllByRole('alert')).toHaveLength(1)
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'The installed Codex sign-in could not be validated. Restart device sign-in, or check the existing sign-in.',
-    )
-  })
-
   it.each([
     ['response_too_large', /answer too large to read\. Retry later, or choose another model\./u],
     ['timed_out', /did not answer in time\. Check network access, then retry\./u],
@@ -2003,75 +1373,6 @@ describe('owner settings route', () => {
     }))
     renderRoute('/settings?group=reviewer', http)
     expect(await screen.findByText(copy)).toHaveAttribute('role', 'alert')
-  })
-
-  it('keeps current host failure copy ahead of an older cached device failure', async () => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => ({
-      ...reviewerView,
-      mapping: { engine: 'codex' as const },
-      codex: {
-        ...reviewerView.codex,
-        state: 'host_unsupported' as const,
-        reason: 'headroom_below_1_gib' as const,
-      },
-    }))
-    const { queryClient } = renderRoute('/settings?group=reviewer', http)
-    await screen.findByText('Status: not supported on this host')
-
-    act(() => {
-      queryClient.setQueryData(['reviewer-access', 'codex-device'], {
-        state: 'failed',
-        failure: 'permission_or_profile',
-        verification_url: null,
-        user_code: null,
-        expires_in_seconds: null,
-      })
-    })
-
-    expect(screen.getAllByRole('alert')).toHaveLength(1)
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'Less than 1 GB of memory is free. Free some memory or raise the container limit.',
-    )
-    expect(
-      screen.queryByText(/installed Codex sign-in could not be validated/u),
-    ).not.toBeInTheDocument()
-    // The bound and the headroom beside it read in one unit (#1286).
-    expect(screen.getByText('Free memory for Codex: 2 GB')).toBeVisible()
-    expect(window.document.body).not.toHaveTextContent(/GiB|MiB/u)
-  })
-
-  it('evicts a checked usable device result after credential clear', async () => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    const configured = {
-      ...reviewerView,
-      codex: { ...reviewerView.codex, state: 'configured' as const, reason: null },
-    }
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => configured)
-    http.recheckCodex = vi.fn(async () => ({
-      state: 'usable' as const,
-      failure: null,
-      verification_url: null,
-      user_code: null,
-      expires_in_seconds: null,
-    }))
-    http.clearCodex = vi.fn(async () => ({
-      ...reviewerView,
-      codex: { ...reviewerView.codex, state: 'ready' as const, reason: null },
-    }))
-    renderRoute('/settings?group=reviewer', http)
-
-    await user.click(await screen.findByRole('button', { name: 'Check existing Codex sign-in' }))
-    expect(await screen.findByText('Status: ready to use')).toBeVisible()
-    await user.click(screen.getByRole('button', { name: 'Clear Codex sign-in' }))
-    await user.click(screen.getByRole('button', { name: 'Confirm clear Codex sign-in' }))
-    expect(await screen.findByText('Status: ready to sign in')).toBeVisible()
-    expect(
-      screen.queryByRole('button', { name: 'Use Codex for cover review' }),
-    ).not.toBeInTheDocument()
   })
 
   it('requires confirmation before clearing a reviewer key and restores cancel focus', async () => {
@@ -2417,9 +1718,7 @@ describe('owner settings route', () => {
       expect(unit?.textContent).toMatch(/^(MB|seconds|minutes)/u)
       expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(unit?.id)
       expect(input).toHaveAccessibleDescription(
-        expect.stringMatching(
-          new RegExp(`^${(unit?.textContent ?? '').replace(/[()]/gu, '\\$&')} `, 'u'),
-        ),
+        new RegExp(`^${(unit?.textContent ?? '').replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&')} `, 'u'),
       )
     }
     expect(screen.getByRole('spinbutton', { name: 'Ebook file limit' })).toHaveValue(256)
@@ -2764,7 +2063,6 @@ it('discloses an unavailable description request price and still saves the model
       reason: null,
       model: metadata.model,
       tier: 'paid' as const,
-      host_headroom_bytes: null,
     },
   }))
   renderRoute('/settings?group=reviewer', http)
@@ -2790,58 +2088,19 @@ it('discloses an unavailable description request price and still saves the model
   expect(screen.getByText(prices, { selector: 'dd' })).toBeVisible()
 })
 
-it('inspects the exact contained description model before selection without starting a request', async () => {
-  const http = createHttp()
-  http.getSettings = vi.fn(async () => view())
-  http.getReviewerAccess = vi.fn(async () => ({
-    ...reviewerView,
-    codex: { ...reviewerView.codex, state: 'usable' as const },
-  }))
-  http.describeContainedDescription = vi.fn(async () => ({
-    model: 'contained-model',
-    profile_sha256: 'a'.repeat(64),
-  }))
-  renderRoute('/settings?group=reviewer', http)
-  const use = await screen.findByRole('button', { name: 'Use Codex for descriptions' })
-  expect(use).toBeDisabled()
-  await userEvent.setup().click(screen.getByRole('button', { name: 'Check Codex model' }))
-  expect(await screen.findByText('contained-model', { selector: 'dd' })).toBeVisible()
-  expect(
-    screen.getByText(/Advice counts against your plan’s usage limits, so no cost is shown/),
-  ).toBeVisible()
-  expect(use).toBeEnabled()
-  const identity = screen.getByText('a'.repeat(64))
-  expect(identity).not.toBeVisible()
-  await userEvent.setup().click(screen.getByText('Show checksum'))
-  expect(identity).toBeVisible()
-  expect(
-    screen.getByRole('link', { name: 'Review write permissions in Activity' }),
-  ).toHaveAttribute('href', '/activity')
-  expect(
-    screen.getByText(/Advice is written to your library only with your write permission/),
-  ).toBeVisible()
-  expect(http.selectReviewer).not.toHaveBeenCalled()
-})
-
 it('reloads reviewer access and says no answer came back for a description adviser change', async () => {
   const http = createHttp()
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => ({
     ...reviewerView,
-    codex: { ...reviewerView.codex, state: 'usable' as const },
-  }))
-  http.describeContainedDescription = vi.fn(async () => ({
-    model: 'contained-model',
-    profile_sha256: 'a'.repeat(64),
+    description_mapping: { engine: 'openrouter' as const, model: 'example/text' },
   }))
   http.selectReviewer = vi.fn(async () => {
     throw new ApiError(503, 'reviewer_access_unavailable')
   })
   renderRoute('/settings?group=reviewer', http)
   const user = userEvent.setup()
-  const use = await screen.findByRole('button', { name: 'Use Codex for descriptions' })
-  await user.click(screen.getByRole('button', { name: 'Check Codex model' }))
-  await waitFor(() => expect(use).toBeEnabled())
+  const use = await screen.findByRole('button', { name: 'Continue without description advice' })
   const readsBefore = vi.mocked(http.getReviewerAccess).mock.calls.length
   await user.click(use)
 
@@ -2856,129 +2115,6 @@ it('reloads reviewer access and says no answer came back for a description advis
     expect(vi.mocked(http.getReviewerAccess).mock.calls.length).toBeGreaterThan(readsBefore),
   )
 })
-
-it.each(['fresh usable', 'Check-cached usable'] as const)(
-  're-reads access with Codex copy after a refused Use Codex for descriptions (%s, #1617)',
-  async (shape) => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    const ready = { ...reviewerView, codex: { ...reviewerView.codex, state: 'ready' as const } }
-    const reads = vi.fn<ReviewHttp['getReviewerAccess']>()
-    if (shape === 'fresh usable')
-      reads.mockResolvedValueOnce({
-        ...reviewerView,
-        codex: { ...reviewerView.codex, state: 'usable' as const, reason: null },
-      })
-    else reads.mockResolvedValueOnce(ready).mockResolvedValueOnce(ready)
-    reads.mockResolvedValue(reviewerView)
-    http.getReviewerAccess = reads
-    http.describeContainedDescription = vi.fn(async () => ({
-      model: 'contained-model',
-      profile_sha256: 'a'.repeat(64),
-    }))
-    http.recheckCodex = vi.fn(async () => ({
-      state: 'usable' as const,
-      failure: null,
-      verification_url: null,
-      user_code: null,
-      expires_in_seconds: null,
-    }))
-    http.selectReviewer = vi.fn(async () => {
-      throw new ApiError(409, 'credential_unavailable')
-    })
-    renderRoute('/settings?group=reviewer', http)
-    const use = await screen.findByRole('button', { name: 'Use Codex for descriptions' })
-    await user.click(screen.getByRole('button', { name: 'Check Codex model' }))
-    expect(await screen.findByText('contained-model', { selector: 'dd' })).toBeVisible()
-    if (shape === 'Check-cached usable')
-      await user.click(screen.getByRole('button', { name: 'Check existing Codex sign-in' }))
-    await waitFor(() => expect(use).toBeEnabled())
-    const readsBefore = vi.mocked(http.getReviewerAccess).mock.calls.length
-    use.focus()
-    await user.keyboard('{Enter}')
-
-    const description = screen.getByRole('region', { name: 'Description adviser' })
-    const alert = await within(description).findByRole('alert')
-    expect(alert).toHaveTextContent(
-      'Codex sign-in is unavailable. Check or replace the sign-in, then try again.',
-    )
-    // The refusal sits under Use Codex, not at the foot of the OpenRouter row (#1663).
-    expect(alert.previousElementSibling).toBe(use)
-    expect(within(description).queryByText(/model, key and available pricing/u)).toBeNull()
-    expect(await screen.findByText('Status: failed')).toBeVisible()
-    expect(screen.queryByText('Status: ready to use')).toBeNull()
-    expect(use).toBeDisabled()
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Restart device sign-in' })).toHaveFocus(),
-    )
-    expect(vi.mocked(http.getReviewerAccess).mock.calls.length).toBeGreaterThan(readsBefore)
-  },
-)
-
-// A Codex choice says the refusal's own words, as the cover reviewer's Codex
-// button does; anything else falls back to the task's own line (#1372).
-const usableCodexDescriptions = async (failure: unknown) => {
-  const http = createHttp()
-  http.getSettings = vi.fn(async () => view())
-  http.getReviewerAccess = vi.fn(async () => ({
-    ...reviewerView,
-    codex: { ...reviewerView.codex, state: 'usable' as const, reason: null },
-  }))
-  http.describeContainedDescription = vi.fn(async () => ({
-    model: 'contained-model',
-    profile_sha256: 'a'.repeat(64),
-  }))
-  http.selectReviewer = vi.fn(async () => {
-    throw failure
-  })
-  renderRoute('/settings?group=reviewer', http)
-  const user = userEvent.setup()
-  const use = await screen.findByRole('button', { name: 'Use Codex for descriptions' })
-  await user.click(screen.getByRole('button', { name: 'Check Codex model' }))
-  await waitFor(() => expect(use).toBeEnabled())
-  return { http, user, use }
-}
-
-it.each([
-  [
-    new ApiError(409, 'access_changed'),
-    'Reviewer settings changed elsewhere. Reload, then try again.',
-  ],
-  [
-    new ApiError(409, 'unlisted_code'),
-    'Codex was not chosen for descriptions. Reload, then try again.',
-  ],
-  [new Error('unexpected'), 'Codex was not chosen for descriptions. Reload, then try again.'],
-])('says the refusal under Use Codex for descriptions (%s)', async (failure, copy) => {
-  const { user, use } = await usableCodexDescriptions(failure)
-  await user.click(use)
-  const description = screen.getByRole('region', { name: 'Description adviser' })
-  const alert = await within(description).findByRole('alert')
-  expect(alert).toHaveTextContent(copy)
-  expect(alert.previousElementSibling).toBe(use)
-  expect(within(description).queryByText(/Check the model and key/u)).toBeNull()
-})
-
-it.each([
-  ['not_provisioned', 'Codex is not set up on this host. Reload the page to see what to fix.'],
-  ['host_unsupported', 'Codex is not supported on this host. Reload the page to see what to fix.'],
-])(
-  'keeps Use Codex for descriptions and its line when Codex leaves the host (%s)',
-  async (code, copy) => {
-    const { http, user, use } = await usableCodexDescriptions(new ApiError(409, code))
-    const readsBefore = vi.mocked(http.getReviewerAccess).mock.calls.length
-    use.focus()
-    await user.keyboard('{Enter}')
-    const description = screen.getByRole('region', { name: 'Description adviser' })
-    const alert = await within(description).findByRole('alert')
-    expect(alert).toHaveTextContent(copy)
-    expect(alert.previousElementSibling).toBe(use)
-    expect(use).toHaveFocus()
-    expect(screen.getByRole('button', { name: 'Use Codex for descriptions' })).toBe(use)
-    expect(vi.mocked(http.getReviewerAccess).mock.calls.length).toBe(readsBefore)
-  },
-)
 
 it('offers a reload, not another try, when settings meet a newer build', async () => {
   const http = createHttp()
@@ -3045,7 +2181,7 @@ it.each(['mismatch', 'success'] as const)(
     const target =
       outcome === 'mismatch'
         ? await screen.findByRole('button', { name: 'Reload' })
-        : await screen.findByRole('heading', { name: 'Shared Codex sign-in' })
+        : await screen.findByRole('heading', { level: 3, name: 'Cover reviewer' })
     await waitFor(() => expect(target).toHaveFocus())
     expect(globalThis.document.body).not.toHaveFocus()
   },
@@ -3083,64 +2219,10 @@ it('keeps focus off the page while the reviewer access Try again reads (#1742)',
   expect(globalThis.document.body).not.toHaveFocus()
   expect(globalThis.document.activeElement).toContainElement(reading)
   release()
-  const heading = await screen.findByRole('heading', { name: 'Shared Codex sign-in' })
+  // Focus lands on the first section's heading (#2056).
+  const heading = await screen.findByRole('heading', { level: 3, name: 'Cover reviewer' })
   await waitFor(() => expect(heading).toHaveFocus())
 })
-
-// The disclosure writes nothing: an answer it cannot read keeps the setup
-// copy, though the client reports it as uncertain (#1690).
-it.each([
-  new ApiError(503, 'unreachable'),
-  new UncertainMutationError({
-    operation: 'POST /api/v1/reviewer-access/description-model/contained',
-    responseStatus: 200,
-    at: '/profile_sha256',
-    reason: 'pattern',
-  }),
-])(
-  'replaces an unconfirmed description adviser change with a later inspection failure (%s)',
-  async (inspectionFailure) => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => ({
-      ...reviewerView,
-      codex: { ...reviewerView.codex, state: 'usable' as const },
-    }))
-    http.describeContainedDescription = vi
-      .fn()
-      .mockResolvedValueOnce({ model: 'contained-model', profile_sha256: 'a'.repeat(64) })
-      .mockRejectedValue(inspectionFailure)
-    http.selectReviewer = vi.fn(async () => {
-      throw new ApiError(503, 'reviewer_access_unavailable')
-    })
-    renderRoute('/settings?group=reviewer', http)
-    const user = userEvent.setup()
-    const use = await screen.findByRole('button', { name: 'Use Codex for descriptions' })
-    const inspect = screen.getByRole('button', { name: 'Check Codex model' })
-    await user.click(inspect)
-    await waitFor(() => expect(use).toBeEnabled())
-    await user.click(use)
-    const description = screen.getByRole('region', { name: 'Description adviser' })
-    const unconfirmed = await within(description).findByRole('alert')
-    expect(unconfirmed).toHaveTextContent(
-      'No answer came back. Check whether the description adviser change was saved',
-    )
-    expect(unconfirmed.previousElementSibling).toBe(use)
-
-    // Pending is aria-disabled now, so the native state no longer shows settling (#1663).
-    await waitFor(() => expect(inspect).not.toHaveAttribute('aria-disabled'))
-    await user.click(inspect)
-    await waitFor(() =>
-      expect(within(description).getByRole('alert')).toHaveTextContent(
-        'Description adviser setup did not complete.',
-      ),
-    )
-    expect(within(description).getAllByRole('alert')).toHaveLength(1)
-    expect(within(description).getByRole('alert')).not.toHaveTextContent('No answer came back')
-    expect(within(description).getByRole('alert').previousElementSibling).toBe(inspect)
-    expect(http.describeContainedDescription).toHaveBeenCalledTimes(2)
-  },
-)
 
 // The model test writes nothing either: an unreadable answer keeps the setup
 // copy and reloads nothing (#1690).
@@ -3181,8 +2263,8 @@ it.each([
   expect(vi.mocked(http.getReviewerAccess).mock.calls.length).toBe(readsBefore)
 })
 
-// Description adviser fixtures for #1663: a tested model, a usable contained
-// Codex, and a saved OpenRouter description mapping (which offers Refresh).
+// Description adviser fixtures for #1663: a tested model and a saved
+// OpenRouter description mapping (which offers Refresh).
 const descriptionModel = {
   model: 'example/text-b',
   observed_at: 100,
@@ -3192,10 +2274,6 @@ const descriptionModel = {
   text_input: true as const,
   text_output: true as const,
   structured_outputs: true as const,
-}
-const usableCodex: ReviewerAccessView = {
-  ...reviewerView,
-  codex: { ...reviewerView.codex, state: 'usable', reason: null },
 }
 const describedOpenRouter: ReviewerAccessView = {
   ...reviewerView,
@@ -3262,59 +2340,7 @@ it('shows a failed description refresh under Refresh (#1663)', async () => {
   expect(alert.previousElementSibling).toBe(refresh)
 })
 
-it.each([false, true])(
-  'shares refreshed Codex availability with descriptions while host blocked=%s',
-  async (hostBlocked) => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => ({
-      ...reviewerView,
-      codex: {
-        ...reviewerView.codex,
-        state: hostBlocked ? ('host_unsupported' as const) : ('ready' as const),
-      },
-    }))
-    http.describeContainedDescription = vi.fn(async () => ({
-      model: 'contained-model',
-      profile_sha256: 'a'.repeat(64),
-    }))
-    const device = {
-      state: 'usable' as const,
-      failure: null,
-      verification_url: null,
-      user_code: null,
-      expires_in_seconds: null,
-    }
-    http.recheckCodex = vi.fn(async () => device)
-    const { queryClient } = renderRoute('/settings?group=reviewer', http)
-    const use = await screen.findByRole('button', { name: 'Use Codex for descriptions' })
-    const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: 'Check Codex model' }))
-    expect(await screen.findByText('contained-model', { selector: 'dd' })).toBeVisible()
-    expect(use).toBeDisabled()
-    if (hostBlocked) {
-      await act(async () => {
-        queryClient.setQueryData(['reviewer-access', 'codex-device'], device)
-      })
-      expect(use).toBeDisabled()
-      expect(screen.getByRole('button', { name: 'Check existing Codex sign-in' })).toBeDisabled()
-    } else {
-      await user.click(screen.getByRole('button', { name: 'Check existing Codex sign-in' }))
-      await waitFor(() => expect(use).toBeEnabled())
-      await user.click(use)
-      await waitFor(() =>
-        expect(http.selectReviewer).toHaveBeenCalledWith(
-          'codex',
-          reviewerView.revision,
-          undefined,
-          'description_rewrite',
-        ),
-      )
-    }
-  },
-)
-
-it('presents peer reviewer tasks with one shared sign-in and labelled description disclosure', async () => {
+it('presents peer reviewer tasks with no sign-in and a labelled description disclosure', async () => {
   const http = createHttp()
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => reviewerView)
@@ -3326,10 +2352,8 @@ it('presents peer reviewer tasks with one shared sign-in and labelled descriptio
     within(description).getByRole('heading', { level: 3, name: 'Description adviser' }),
   ).toBeVisible()
   expect(cover.contains(description)).toBe(false)
-  expect(within(cover).queryByRole('heading', { name: 'Shared Codex sign-in' })).toBeNull()
-  expect(within(description).queryByRole('heading', { name: 'Shared Codex sign-in' })).toBeNull()
-  expect(screen.getAllByRole('heading', { name: 'Shared Codex sign-in' })).toHaveLength(1)
-  expect(screen.getAllByRole('button', { name: 'Check existing Codex sign-in' })).toHaveLength(1)
+  // Codex and its shared sign-in are gone (#2056).
+  expect(screen.queryByText(/Codex|sign-in/u)).toBeNull()
   expect(
     within(description).getByLabelText('Shared OpenRouter API key'),
   ).toHaveAccessibleDescription(/Leave blank to use the saved key/)
@@ -3337,128 +2361,6 @@ it('presents peer reviewer tasks with one shared sign-in and labelled descriptio
   expect(
     within(description).getByRole('button', { name: 'Use this OpenRouter model for descriptions' }),
   ).toBeDisabled()
-})
-
-it.each(['clear', 'start'] as const)(
-  'reconciles a partially completed Codex %s without claiming success or retrying',
-  async (command) => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    const configured = {
-      ...reviewerView,
-      mapping: { engine: 'codex' as const },
-      codex: { ...reviewerView.codex, state: 'configured' as const, reason: null },
-    }
-    const reconciled = {
-      ...reviewerView,
-      revision: configured.revision + 1,
-      mapping: null,
-      codex: { ...reviewerView.codex, state: 'ready' as const, reason: null },
-    }
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi
-      .fn<ReviewHttp['getReviewerAccess']>()
-      .mockResolvedValueOnce(configured)
-      .mockResolvedValue(reconciled)
-    http.getCodexDevice = vi.fn(async () => ({
-      state: 'ready' as const,
-      failure: null,
-      verification_url: null,
-      user_code: null,
-      expires_in_seconds: null,
-    }))
-    http.clearCodex = vi.fn(async () => {
-      throw new ApiError(409, 'reviewer_access_stale')
-    })
-    http.startCodexDevice = vi.fn(async () => {
-      throw new ApiError(409, 'reviewer_access_stale')
-    })
-    renderRoute('/settings?group=reviewer', http)
-    await user.click(
-      await screen.findByRole('button', {
-        name: command === 'clear' ? 'Clear Codex sign-in' : 'Replace Codex sign-in',
-      }),
-    )
-    await user.click(
-      screen.getByRole('button', {
-        name: command === 'clear' ? 'Confirm clear Codex sign-in' : 'Confirm replace Codex sign-in',
-      }),
-    )
-    expect(
-      await screen.findByText(/The Codex sign-in change was not confirmed/u),
-    ).toHaveTextContent('Check whether the sign-in changed before trying again.')
-    await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalledTimes(2))
-    expect(http.getCodexDevice).toHaveBeenCalledOnce()
-    expect(
-      within(screen.getByRole('region', { name: 'Cover reviewer' })).getByText(/^Selected:/u),
-    ).toHaveTextContent('No reviewer')
-    expect(command === 'clear' ? http.clearCodex : http.startCodexDevice).toHaveBeenCalledOnce()
-    expect(command === 'clear' ? http.startCodexDevice : http.clearCodex).not.toHaveBeenCalled()
-  },
-)
-
-it.each([
-  ['cancelled', 'Any active sign-in was cancelled.'],
-  ['ready', 'No active sign-in remains.'],
-] as const)(
-  'keeps blocked reload cancellation available without probing credentials: %s',
-  async (state, message) => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => ({
-      ...reviewerView,
-      codex: {
-        ...reviewerView.codex,
-        state: 'not_provisioned' as const,
-        reason: 'profile_not_provisioned' as const,
-        model: null,
-      },
-    }))
-    http.cancelCodexDevice = vi.fn(async () => ({
-      state,
-      verification_url: null,
-      user_code: null,
-      expires_in_seconds: null,
-      failure: null,
-    }))
-    renderRoute('/settings?group=reviewer', http)
-    await userEvent
-      .setup()
-      .click(await screen.findByRole('button', { name: 'Cancel any active sign-in' }))
-    expect(await screen.findByText(message)).toBeVisible()
-    expect(http.getCodexDevice).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Replace or create Codex sign-in' })).toBeDisabled()
-    expect(screen.getByText('Status: not set up on this host')).toBeVisible()
-  },
-)
-
-it('keeps shared sign-in clear available for a description-only selection after profile drift', async () => {
-  const user = userEvent.setup()
-  const http = createHttp()
-  http.getSettings = vi.fn(async () => view())
-  const unavailable = {
-    ...reviewerView,
-    description_mapping: { engine: 'codex' as const },
-    codex: {
-      ...reviewerView.codex,
-      state: 'not_provisioned' as const,
-      reason: 'profile_not_provisioned' as const,
-      model: null,
-    },
-  }
-  http.getReviewerAccess = vi.fn(async () => unavailable)
-  http.clearCodex = vi.fn(async () => ({
-    ...unavailable,
-    revision: unavailable.revision + 1,
-    description_mapping: null,
-  }))
-  renderRoute('/settings?group=reviewer', http)
-  await user.click(await screen.findByRole('button', { name: 'Clear Codex sign-in' }))
-  await user.click(screen.getByRole('button', { name: 'Confirm clear Codex sign-in' }))
-  await waitFor(() => expect(http.clearCodex).toHaveBeenCalledWith(unavailable.revision))
-  expect(await screen.findByText('No description adviser selected.')).toBeVisible()
-  expect(http.recheckCodex).not.toHaveBeenCalled()
-  expect(http.startCodexDevice).not.toHaveBeenCalled()
 })
 
 it('separates measured cover cost from observed rates and never lends prices to typed models', async () => {
@@ -3556,18 +2458,6 @@ it('rounds a measured cover cost under a cent to under $0.01 (#1863)', async () 
 
 // #1584: a pending reviewer command keeps its button focused. The button is
 // aria-disabled, not natively disabled, and a second press sends nothing.
-const pendingDevice = {
-  state: 'waiting' as const,
-  failure: null,
-  verification_url: null,
-  user_code: null,
-  expires_in_seconds: null,
-}
-const managedCodex: ReviewerAccessView = {
-  ...reviewerView,
-  mapping: { engine: 'codex' },
-  codex: { ...reviewerView.codex, state: 'configured', reason: null },
-}
 const configuredOpenRouter: ReviewerAccessView = {
   ...reviewerView,
   mapping: { engine: 'openrouter', model: 'openai/gpt-6-luna' },
@@ -3575,47 +2465,8 @@ const configuredOpenRouter: ReviewerAccessView = {
   openrouter: { ...reviewerView.openrouter, state: 'configured', model: 'openai/gpt-6-luna' },
 }
 type HeldCommand =
-  | 'cancelCodexDevice'
-  | 'recheckCodex'
-  | 'clearCodex'
-  | 'startCodexDevice'
-  | 'configureOpenRouter'
-  | 'refreshOpenRouter'
-  | 'clearOpenRouter'
-  | 'selectReviewer'
+  'configureOpenRouter' | 'refreshOpenRouter' | 'clearOpenRouter' | 'selectReviewer'
 it.each<[string, ReviewerAccessView, HeldCommand, readonly string[], boolean]>([
-  [
-    'Cancel sign-in',
-    { ...reviewerView, codex: { ...reviewerView.codex, state: 'waiting', reason: null } },
-    'cancelCodexDevice',
-    [],
-    false,
-  ],
-  ['Check existing Codex sign-in', reviewerView, 'recheckCodex', [], false],
-  ['Check existing Codex sign-in', managedCodex, 'recheckCodex', [], false],
-  ['Confirm clear Codex sign-in', managedCodex, 'clearCodex', ['Clear Codex sign-in'], false],
-  [
-    'Confirm replace Codex sign-in',
-    managedCodex,
-    'startCodexDevice',
-    ['Replace Codex sign-in'],
-    false,
-  ],
-  ['Restart device sign-in', reviewerView, 'startCodexDevice', [], false],
-  [
-    'Replace or create Codex sign-in',
-    { ...reviewerView, codex: { ...reviewerView.codex, state: 'ready', reason: null } },
-    'startCodexDevice',
-    [],
-    false,
-  ],
-  [
-    'Cancel any active sign-in',
-    { ...reviewerView, codex: { ...reviewerView.codex, state: 'host_unsupported', reason: null } },
-    'cancelCodexDevice',
-    [],
-    false,
-  ],
   ['Validate and use OpenRouter', reviewerView, 'configureOpenRouter', [], true],
   [
     'Confirm replace OpenRouter key',
@@ -3633,13 +2484,6 @@ it.each<[string, ReviewerAccessView, HeldCommand, readonly string[], boolean]>([
     false,
   ],
   ['Continue without a reviewer', configuredOpenRouter, 'selectReviewer', [], false],
-  [
-    'Use Codex for cover review',
-    { ...reviewerView, codex: { ...reviewerView.codex, state: 'usable', reason: null } },
-    'selectReviewer',
-    [],
-    false,
-  ],
 ])(
   'keeps %s focused while its reviewer command is pending (#1584)',
   async (name, access, command, steps, typesKey) => {
@@ -3647,7 +2491,6 @@ it.each<[string, ReviewerAccessView, HeldCommand, readonly string[], boolean]>([
     const http = createHttp()
     http.getSettings = vi.fn(async () => view())
     http.getReviewerAccess = vi.fn(async () => access)
-    http.getCodexDevice = vi.fn(async () => pendingDevice)
     const held = vi.fn(() => new Promise<never>(() => undefined))
     Object.assign(http, { [command]: held })
     renderRoute('/settings?group=reviewer', http)
@@ -3677,11 +2520,7 @@ it.each<[string, ReviewerAccessView, HeldCommand, readonly string[], boolean]>([
 // browser keeps focus; the experience review proves real focus.
 const nothingToPrepare = () => Promise.resolve()
 type HeldDescriptionCommand =
-  | 'selectReviewer'
-  | 'describeContainedDescription'
-  | 'testDescriptionModel'
-  | 'configureOpenRouter'
-  | 'refreshOpenRouter'
+  'selectReviewer' | 'testDescriptionModel' | 'configureOpenRouter' | 'refreshOpenRouter'
 it.each<
   [
     string,
@@ -3691,18 +2530,6 @@ it.each<
   ]
 >([
   ['Continue without description advice', describedOpenRouter, 'selectReviewer', nothingToPrepare],
-  ['Check Codex model', usableCodex, 'describeContainedDescription', nothingToPrepare],
-  [
-    'Use Codex for descriptions',
-    usableCodex,
-    'selectReviewer',
-    async (user) => {
-      await user.click(screen.getByRole('button', { name: 'Check Codex model' }))
-      await waitFor(() =>
-        expect(screen.getByRole('button', { name: 'Use Codex for descriptions' })).toBeEnabled(),
-      )
-    },
-  ],
   ['Test description model and prices', reviewerView, 'testDescriptionModel', typeDescriptionModel],
   [
     'Use this OpenRouter model for descriptions',
@@ -3731,10 +2558,6 @@ it.each<
     const http = createHttp()
     http.getSettings = vi.fn(async () => view())
     http.getReviewerAccess = vi.fn(async () => access)
-    http.describeContainedDescription = vi.fn(async () => ({
-      model: 'contained-model',
-      profile_sha256: 'a'.repeat(64),
-    }))
     http.testDescriptionModel = vi.fn(async () => descriptionModel)
     const held = vi.fn(() => new Promise<never>(() => undefined))
     Object.assign(http, { [command]: held })
@@ -3754,47 +2577,6 @@ it.each<
     expect(held).toHaveBeenCalledOnce()
   },
 )
-
-it('moves focus to Cancel sign-in after Confirm replace starts the sign-in (#1607)', async () => {
-  const user = userEvent.setup()
-  const http = createHttp()
-  http.getSettings = vi.fn(async () => view())
-  http.getReviewerAccess = vi.fn(async () => managedCodex)
-  http.startCodexDevice = vi.fn(async () => ({
-    access: { ...managedCodex, codex: { ...managedCodex.codex, state: 'starting' as const } },
-    device: { ...pendingDevice, state: 'starting' as const },
-  }))
-  http.getCodexDevice = vi.fn(async () => pendingDevice)
-  renderRoute('/settings?group=reviewer', http)
-  await user.click(await screen.findByRole('button', { name: 'Replace Codex sign-in' }))
-  const confirm = screen.getByRole('button', { name: 'Confirm replace Codex sign-in' })
-  expect(confirm).toHaveFocus()
-  await user.keyboard('{Enter}')
-  const cancel = await screen.findByRole('button', { name: 'Cancel sign-in' })
-  await waitFor(() => expect(cancel).toHaveFocus())
-  expect(http.startCodexDevice).toHaveBeenCalledOnce()
-})
-
-it('keeps host-blocked reviewer commands natively disabled (#1584)', async () => {
-  const user = userEvent.setup()
-  const http = createHttp()
-  http.getSettings = vi.fn(async () => view())
-  http.getReviewerAccess = vi.fn(async () => ({
-    ...reviewerView,
-    codex: { ...reviewerView.codex, state: 'host_unsupported' as const, reason: null },
-  }))
-  http.recheckCodex = vi.fn(async () => pendingDevice)
-  renderRoute('/settings?group=reviewer', http)
-  // The press did not cause these conditions, so they keep native disabled.
-  for (const name of ['Check existing Codex sign-in', 'Replace or create Codex sign-in']) {
-    const button = await screen.findByRole('button', { name })
-    expect(button).toBeDisabled()
-    expect(button).not.toHaveAttribute('aria-disabled')
-    await user.click(button)
-  }
-  expect(http.recheckCodex).not.toHaveBeenCalled()
-  expect(http.startCodexDevice).not.toHaveBeenCalled()
-})
 
 it.each([
   ['success', async () => ({ ...reviewerView, revision: 4 }), null],
@@ -3897,95 +2679,6 @@ it.each([
     const alert = screen.getByText(copy)
     expect(alert).toHaveAttribute('role', 'alert')
     expect(button.nextElementSibling).toBe(alert)
-  },
-)
-
-it('shows a Use Codex failure under its button, not in the sign-in row (#1584)', async () => {
-  const user = userEvent.setup()
-  const http = createHttp()
-  http.getSettings = vi.fn(async () => view())
-  http.getReviewerAccess = vi.fn(async () => ({
-    ...reviewerView,
-    codex: { ...reviewerView.codex, state: 'usable' as const, reason: null },
-  }))
-  http.selectReviewer = vi.fn(async () => {
-    throw new ApiError(409, 'credential_unavailable')
-  })
-  renderRoute('/settings?group=reviewer', http)
-  const button = await screen.findByRole('button', { name: 'Use Codex for cover review' })
-  await user.click(button)
-  const alert = await screen.findByText(
-    'Codex sign-in is unavailable. Check or replace the sign-in, then try again.',
-  )
-  expect(button.nextElementSibling).toBe(alert)
-  expect(screen.getAllByRole('alert')).toEqual([alert])
-  expect(button).toHaveFocus()
-})
-
-// #1617: a refused Codex selection is recorded by the server, so the panel
-// re-reads access and drops a cached device result that would mask it.
-const unmanagedProfileCopy =
-  'The installed Codex sign-in could not be validated. Restart device sign-in, or check the existing sign-in.'
-const credentialUnavailableCopy =
-  'Codex sign-in is unavailable. Check or replace the sign-in, then try again.'
-const usableUnmapped: ReviewerAccessView = {
-  ...reviewerView,
-  codex: { ...reviewerView.codex, state: 'usable', reason: null },
-}
-const usableDevice = { ...pendingDevice, state: 'usable' as const }
-it.each(['fresh usable', 'Check-cached usable', 'description-mapped'] as const)(
-  're-reads access after a refused Use Codex for cover review (%s, #1617)',
-  async (shape) => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    const reads = vi.fn<ReviewHttp['getReviewerAccess']>()
-    if (shape === 'fresh usable') reads.mockResolvedValueOnce(usableUnmapped)
-    if (shape === 'Check-cached usable')
-      reads.mockResolvedValueOnce(reviewerView).mockResolvedValueOnce(usableUnmapped)
-    if (shape === 'description-mapped')
-      reads
-        .mockResolvedValueOnce({ ...usableUnmapped, description_mapping: { engine: 'codex' } })
-        .mockResolvedValue({ ...reviewerView, description_mapping: { engine: 'codex' } })
-    else reads.mockResolvedValue(reviewerView)
-    http.getReviewerAccess = reads
-    http.recheckCodex = vi.fn(async () => usableDevice)
-    http.selectReviewer = vi.fn(async () => {
-      throw new ApiError(409, 'credential_unavailable')
-    })
-    renderRoute('/settings?group=reviewer', http)
-    if (shape === 'Check-cached usable') {
-      ;(await screen.findByRole('button', { name: 'Check existing Codex sign-in' })).focus()
-      await user.keyboard('{Enter}')
-      expect(await screen.findByText('Status: ready to use')).toBeVisible()
-    }
-    const use = await screen.findByRole('button', { name: 'Use Codex for cover review' })
-    await waitFor(() => expect(use).toBeEnabled())
-    use.focus()
-    await user.keyboard('{Enter}')
-
-    expect(await screen.findByText('Status: failed')).toBeVisible()
-    expect(screen.queryByText('Status: ready to use')).toBeNull()
-    if (shape === 'description-mapped') {
-      // A description mapping keeps the row: the refusal stays under its
-      // now-disabled button, and focus moves off it to Replace.
-      const alert = screen.getByText(credentialUnavailableCopy)
-      expect(alert).toHaveAttribute('role', 'alert')
-      expect(use.nextElementSibling).toBe(alert)
-      expect(use).toBeDisabled()
-      await waitFor(() =>
-        expect(screen.getByRole('button', { name: 'Replace Codex sign-in' })).toHaveFocus(),
-      )
-      return
-    }
-    expect(screen.getAllByRole('alert')).toHaveLength(1)
-    expect(screen.getByRole('alert')).toHaveTextContent(unmanagedProfileCopy)
-    expect(screen.queryByRole('button', { name: 'Use Codex for cover review' })).toBeNull()
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Restart device sign-in' })).toHaveFocus(),
-    )
-    expect(http.getReviewerAccess).toHaveBeenCalledTimes(shape === 'fresh usable' ? 2 : 3)
-    expect(http.getCodexDevice).not.toHaveBeenCalled()
   },
 )
 
@@ -4335,7 +3028,7 @@ describe('settings provider throttling (#1282)', () => {
   })
 })
 
-// Settings → Reviewer › Taste profile (#1372): Codex or its own OpenRouter model.
+// Settings → Reviewer › Taste profile (#1372): its own OpenRouter model.
 describe('taste profile model (#1372)', () => {
   const metadata = {
     model: 'anthropic/claude-sonnet-5.5',
@@ -4370,7 +3063,7 @@ describe('taste profile model (#1372)', () => {
       ),
     ).toBeVisible()
     expect(within(taste).getByText('No taste profile model selected.')).toBeVisible()
-    // Codex is neither signed in nor selected anywhere, so only OpenRouter is offered.
+    // Only OpenRouter is offered (#2056).
     expect(within(taste).getByRole('heading', { level: 4, name: 'OpenRouter' })).toBeVisible()
     expect(within(taste).queryByRole('heading', { level: 4, name: 'Codex' })).toBeNull()
     expect(
@@ -4677,245 +3370,6 @@ describe('taste profile model (#1372)', () => {
     )
     expect(await within(taste).findByText('Taste profile model saved.')).toBeVisible()
   })
-
-  const codexUsable: ReviewerAccessView = {
-    ...initial,
-    codex: { ...reviewerView.codex, state: 'usable', reason: null },
-  }
-  const codexTaste: ReviewerAccessView = { ...codexUsable, taste_mapping: { engine: 'codex' } }
-
-  it('offers Codex beside OpenRouter and uses it for taste profiles (C11)', async () => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => codexUsable)
-    http.selectReviewer = vi.fn(async () => ({ ...codexTaste, revision: 4 }))
-    const { queryClient } = renderRoute('/settings?group=reviewer', http)
-    queryClient.setQueryData(['covers', 'taste'], { stale: true })
-    const user = userEvent.setup()
-    const taste = await section()
-    expect(within(taste).getByRole('heading', { level: 4, name: 'Codex' })).toBeVisible()
-    expect(
-      within(taste).getByText(
-        'Taste profiles count against your plan’s usage limits, so no cost is shown.',
-      ),
-    ).toBeVisible()
-    expect(within(taste).getByText('Model: gpt-5.6-sol')).toBeVisible()
-    expect(within(taste).getByRole('heading', { level: 4, name: 'OpenRouter' })).toBeVisible()
-    expect(within(taste).getByRole('combobox', { name: 'Taste profile model' })).toBeVisible()
-    await user.click(within(taste).getByRole('button', { name: 'Use Codex for taste profiles' }))
-    await waitFor(() =>
-      expect(http.selectReviewer).toHaveBeenCalledWith('codex', 3, undefined, 'cover_taste_build'),
-    )
-    await waitFor(() =>
-      expect(within(taste).getByText(/^Selected: Codex/u)).toHaveTextContent(
-        'Selected: Codex (gpt-5.6-sol).',
-      ),
-    )
-    expect(within(taste).getByText('gpt-5.6-sol', { selector: 'span' })).toHaveClass(
-      'settings-model-name',
-    )
-    expect(within(taste).queryByText('Taste profile model saved.')).toBeNull()
-    expect(within(taste).queryByRole('alert')).toBeNull()
-    expect(queryClient.getQueryState(['covers', 'taste'])?.isInvalidated).toBe(true)
-    expect(
-      within(taste).getByRole('button', { name: 'Continue without a taste profile' }),
-    ).not.toHaveAttribute('aria-disabled')
-  })
-
-  it('keeps the Codex row for a Codex selection, disabled while Codex is unusable', async () => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => ({
-      ...initial,
-      taste_mapping: { engine: 'codex' as const },
-      codex: { ...reviewerView.codex, model: null },
-    }))
-    renderRoute('/settings?group=reviewer', http)
-    const taste = await section()
-    expect(within(taste).getByText(/^Selected: Codex/u)).toHaveTextContent(
-      'Selected: Codex (model unavailable).',
-    )
-    expect(within(taste).getByText('Model: Unavailable')).toBeVisible()
-    expect(
-      within(taste).getByRole('button', { name: 'Use Codex for taste profiles' }),
-    ).toBeDisabled()
-  })
-
-  it('says under Use Codex when choosing it fails', async () => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => codexUsable)
-    http.selectReviewer = vi.fn(async () => {
-      throw new ApiError(409, 'access_changed')
-    })
-    renderRoute('/settings?group=reviewer', http)
-    const user = userEvent.setup()
-    const taste = await section()
-    const use = within(taste).getByRole('button', { name: 'Use Codex for taste profiles' })
-    await user.click(use)
-    const alert = await within(taste).findByRole('alert')
-    expect(alert).toHaveTextContent('Reviewer settings changed elsewhere. Reload, then try again.')
-    expect(alert.previousElementSibling).toBe(use)
-  })
-
-  it('reads reviewer access again after a refused Use Codex for taste profiles (#1617)', async () => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi
-      .fn<ReviewHttp['getReviewerAccess']>()
-      .mockResolvedValueOnce(codexUsable)
-      .mockResolvedValue({ ...initial, taste_mapping: { engine: 'codex' } })
-    http.selectReviewer = vi.fn(async () => {
-      throw new ApiError(409, 'credential_unavailable')
-    })
-    renderRoute('/settings?group=reviewer', http)
-    const user = userEvent.setup()
-    const taste = await section()
-    const use = within(taste).getByRole('button', { name: 'Use Codex for taste profiles' })
-    const readsBefore = vi.mocked(http.getReviewerAccess).mock.calls.length
-    await user.click(use)
-    const alert = await within(taste).findByRole('alert')
-    expect(alert).toHaveTextContent(
-      'Codex sign-in is unavailable. Check or replace the sign-in, then try again.',
-    )
-    expect(alert.previousElementSibling).toBe(use)
-    await waitFor(() => expect(use).toBeDisabled())
-    expect(vi.mocked(http.getReviewerAccess).mock.calls.length).toBeGreaterThan(readsBefore)
-  })
-
-  // Nothing else selects Codex, so the refused sign-in withdraws the row; focus
-  // moves to the sign-in controls, as for the cover reviewer's Codex button.
-  it('withdraws the Codex row and moves focus to the sign-in after a refused choice', async () => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi
-      .fn<ReviewHttp['getReviewerAccess']>()
-      .mockResolvedValueOnce(codexUsable)
-      .mockResolvedValue(initial)
-    http.selectReviewer = vi.fn(async () => {
-      throw new ApiError(409, 'credential_unavailable')
-    })
-    renderRoute('/settings?group=reviewer', http)
-    const user = userEvent.setup()
-    const taste = await section()
-    const use = within(taste).getByRole('button', { name: 'Use Codex for taste profiles' })
-    use.focus()
-    await user.keyboard('{Enter}')
-    await waitFor(() =>
-      expect(
-        within(taste).queryByRole('button', { name: 'Use Codex for taste profiles' }),
-      ).toBeNull(),
-    )
-    expect(within(taste).queryByRole('heading', { level: 4, name: 'Codex' })).toBeNull()
-    expect(within(taste).queryByRole('alert')).toBeNull()
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Restart device sign-in' })).toHaveFocus(),
-    )
-  })
-
-  it.each([
-    [
-      new ApiError(409, 'access_changed'),
-      'Reviewer settings changed elsewhere. Reload, then try again.',
-    ],
-    [
-      new ApiError(409, 'unlisted_code'),
-      'Codex was not chosen for taste profiles. Reload, then try again.',
-    ],
-    [new Error('unexpected'), 'Codex was not chosen for taste profiles. Reload, then try again.'],
-  ])('says the refusal under Use Codex for taste profiles (%s)', async (failure, copy) => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => codexUsable)
-    http.selectReviewer = vi.fn(async () => {
-      throw failure
-    })
-    renderRoute('/settings?group=reviewer', http)
-    const user = userEvent.setup()
-    const taste = await section()
-    const use = within(taste).getByRole('button', { name: 'Use Codex for taste profiles' })
-    await user.click(use)
-    const alert = await within(taste).findByRole('alert')
-    expect(alert).toHaveTextContent(copy)
-    expect(alert.previousElementSibling).toBe(use)
-    expect(within(taste).queryByText(/Check the model and key/u)).toBeNull()
-  })
-
-  it.each([
-    ['not_provisioned', 'Codex is not set up on this host. Reload the page to see what to fix.'],
-    [
-      'host_unsupported',
-      'Codex is not supported on this host. Reload the page to see what to fix.',
-    ],
-  ])(
-    'keeps the taste Codex row and its line when Codex leaves the host (%s)',
-    async (code, copy) => {
-      const http = createHttp()
-      http.getSettings = vi.fn(async () => view())
-      http.getReviewerAccess = vi.fn(async () => codexUsable)
-      http.selectReviewer = vi.fn(async () => {
-        throw new ApiError(409, code)
-      })
-      renderRoute('/settings?group=reviewer', http)
-      const user = userEvent.setup()
-      const taste = await section()
-      const use = within(taste).getByRole('button', { name: 'Use Codex for taste profiles' })
-      const readsBefore = vi.mocked(http.getReviewerAccess).mock.calls.length
-      use.focus()
-      await user.keyboard('{Enter}')
-      const alert = await within(taste).findByRole('alert')
-      expect(alert).toHaveTextContent(copy)
-      expect(alert.previousElementSibling).toBe(use)
-      expect(use).toHaveFocus()
-      expect(within(taste).getByRole('button', { name: 'Use Codex for taste profiles' })).toBe(use)
-      expect(vi.mocked(http.getReviewerAccess).mock.calls.length).toBe(readsBefore)
-    },
-  )
-
-  it('does not save Codex again while it is the taste profile choice', async () => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => codexTaste)
-    renderRoute('/settings?group=reviewer', http)
-    const user = userEvent.setup()
-    const taste = await section()
-    const use = within(taste).getByRole('button', { name: 'Use Codex for taste profiles' })
-    expect(use).toBeEnabled()
-    expect(use).toHaveAttribute('aria-disabled', 'true')
-    use.focus()
-    await user.keyboard('{Enter}')
-    await user.click(use)
-    expect(use).toHaveFocus()
-    expect(http.selectReviewer).not.toHaveBeenCalled()
-  })
-
-  it('clears the tested OpenRouter model once Codex is chosen', async () => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => codexUsable)
-    http.testTasteModel = vi.fn(async () => metadata)
-    http.selectReviewer = vi.fn(async () => ({ ...codexTaste, revision: 4 }))
-    renderRoute('/settings?group=reviewer', http)
-    const user = userEvent.setup()
-    const taste = await section()
-    const picker = within(taste).getByRole('combobox', { name: 'Taste profile model' })
-    await user.click(picker)
-    await user.click(screen.getByRole('option', { name: /anthropic\/claude-sonnet-5\.5/u }))
-    await user.click(
-      within(taste).getByRole('button', { name: 'Test taste profile model and prices' }),
-    )
-    await waitFor(() =>
-      expect(within(taste).getByRole('button', { name: 'Use for taste profile' })).toBeEnabled(),
-    )
-    await user.click(within(taste).getByRole('button', { name: 'Use Codex for taste profiles' }))
-    await waitFor(() =>
-      expect(within(taste).getByText(/^Selected: Codex/u)).toHaveTextContent(
-        'Selected: Codex (gpt-5.6-sol).',
-      ),
-    )
-    expect(within(taste).getByRole('button', { name: 'Use for taste profile' })).toBeDisabled()
-    expect(within(taste).getByRole('combobox', { name: 'Taste profile model' })).toHaveValue('')
-  })
 })
 
 describe('Theme in Settings (#1341)', () => {
@@ -5182,32 +3636,5 @@ describe('suggestion model (#1372 PR 4b)', () => {
       expect(http.selectReviewer).toHaveBeenLastCalledWith(null, 3, undefined, 'cover_taste_judge'),
     )
     expect(await within(suggestions).findByText('No suggestion model selected.')).toBeVisible()
-  })
-
-  it('offers Codex for suggestions once Codex is signed in', async () => {
-    const http = createHttp()
-    const signedIn: ReviewerAccessView = {
-      ...initial,
-      codex: { ...initial.codex, state: 'usable', reason: null },
-    }
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => signedIn)
-    http.selectReviewer = vi.fn(async () => ({
-      ...signedIn,
-      revision: 4,
-      judge_mapping: { engine: 'codex' as const },
-    }))
-    renderRoute('/settings?group=reviewer', http)
-    const user = userEvent.setup()
-    const suggestions = await section()
-    expect(
-      within(suggestions).getByText(
-        'Suggestions count against your plan’s usage limits, so no cost is shown.',
-      ),
-    ).toBeVisible()
-    await user.click(within(suggestions).getByRole('button', { name: 'Use Codex for suggestions' }))
-    await waitFor(() =>
-      expect(http.selectReviewer).toHaveBeenCalledWith('codex', 3, undefined, 'cover_taste_judge'),
-    )
   })
 })

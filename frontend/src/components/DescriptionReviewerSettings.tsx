@@ -7,17 +7,12 @@ import { ModelPicker } from './ModelPicker'
 import { refusalCopy, uncertainWriteOutcome } from '../api/http'
 import { invalidateForegroundQueries } from '../queryWork'
 import { reviewerStateLabels } from '../labels'
-import { codexRefusal, codexUnavailable, credentialRefused, failureCopy } from '../reviewerAccess'
 import type { DescriptionModelMetadata, ReviewHttp, ReviewerAccessView } from '../api/http'
 
-// The description adviser's draft, its four commands and the latest failure,
+// The description adviser's draft, its three commands and the latest failure,
 // placed under the command that met it. Split out of the section under the function-size rule, as
 // reviewer access was (#1571, #1617).
-const useDescriptionAdviser = (
-  http: ReviewHttp,
-  view: ReviewerAccessView,
-  onCodexRefused: () => Promise<void>,
-) => {
+const useDescriptionAdviser = (http: ReviewHttp, view: ReviewerAccessView) => {
   const cache = useQueryClient()
   const [model, setModel] = useState(
     view.description_mapping?.engine === 'openrouter' ? view.description_mapping.model : '',
@@ -31,7 +26,7 @@ const useDescriptionAdviser = (
     invalidateForegroundQueries(cache, { queryKey: ['reviewer-access'] })
   // Only the latest action's failure is shown, so an earlier uncertain change
   // cannot mask a later, unrelated failure.
-  const [latest, setLatest] = useState<'test' | 'selection' | 'refresh' | 'contained' | null>(null)
+  const [latest, setLatest] = useState<'test' | 'selection' | 'refresh' | null>(null)
   const test = useMutation({
     mutationFn: () =>
       http.testDescriptionModel({ expected_revision: view.revision, api_key: key, model }),
@@ -40,7 +35,7 @@ const useDescriptionAdviser = (
     onSuccess: setMetadata,
   })
   const selection = useMutation({
-    mutationFn: (engine: 'codex' | 'openrouter' | null) =>
+    mutationFn: (engine: 'openrouter' | null) =>
       engine === 'openrouter'
         ? http.configureOpenRouter({
             expected_revision: view.revision,
@@ -56,15 +51,7 @@ const useDescriptionAdviser = (
       setMetadata(null)
       cache.setQueryData(['reviewer-access'], saved)
     },
-    // A refused Codex sign-in is recorded into reviewer access; read it (#1617).
-    // Codex missing from the host keeps the row and its line, as the cover
-    // reviewer's Codex button does.
-    onError: (error, engine) =>
-      engine === 'codex' && credentialRefused(error)
-        ? onCodexRefused()
-        : engine === 'codex' && codexUnavailable(error)
-          ? undefined
-          : reloadAfterFailedWrite(),
+    onError: reloadAfterFailedWrite,
   })
   const refresh = useMutation({
     mutationFn: () => http.refreshOpenRouter(undefined, 'description_rewrite'),
@@ -73,37 +60,26 @@ const useDescriptionAdviser = (
     onSuccess: (saved) => cache.setQueryData(['reviewer-access'], saved),
     onError: reloadAfterFailedWrite,
   })
-  const contained = useMutation({
-    mutationFn: () => http.describeContainedDescription(),
-    retry: false,
-    onMutate: () => setLatest('contained'),
-  })
-  const error = latest === null ? null : { test, selection, refresh, contained }[latest].error
+  const error = latest === null ? null : { test, selection, refresh }[latest].error
   // The command the failure belongs to, so it renders under that button (#1663).
   const failedAt =
     latest === 'selection'
-      ? selection.variables === 'codex'
-        ? 'codex'
-        : selection.variables === 'openrouter'
-          ? 'openrouter'
-          : 'without'
+      ? selection.variables === 'openrouter'
+        ? 'openrouter'
+        : 'without'
       : latest
   const failure =
     error === null
       ? null
       : (latest === 'selection' || latest === 'refresh') && uncertainWriteOutcome(error)
         ? 'No answer came back. Check whether the description adviser change was saved before trying again.'
-        : failedAt === 'codex'
-          ? codexRefusal(error, 'Codex was not chosen for descriptions. Reload, then try again.')
-          : credentialRefused(error)
-            ? failureCopy.credential_unavailable
-            : refusalCopy(
-                error,
-                'Description adviser setup did not complete. Check the model and key, then try again.',
-              )
+        : refusalCopy(
+            error,
+            'Description adviser setup did not complete. Check the model and key, then try again.',
+          )
   const failureUnder = (at: typeof failedAt) =>
     failure !== null && failedAt === at ? <p role="alert">{failure}</p> : null
-  const busy = contained.isPending || test.isPending || selection.isPending || refresh.isPending
+  const busy = test.isPending || selection.isPending || refresh.isPending
   return {
     model,
     setModel,
@@ -116,23 +92,18 @@ const useDescriptionAdviser = (
     test,
     selection,
     refresh,
-    contained,
   }
 }
 
 export const DescriptionReviewerSettings = ({
   http,
   view,
-  codexUsable,
-  onCodexRefused,
 }: {
   http: ReviewHttp
   view: ReviewerAccessView
-  codexUsable: boolean
-  onCodexRefused: () => Promise<void>
 }) => {
-  const adviser = useDescriptionAdviser(http, view, onCodexRefused)
-  const { failureUnder, busy, selection, contained } = adviser
+  const adviser = useDescriptionAdviser(http, view)
+  const { failureUnder, busy, selection } = adviser
   const selected = view.description_mapping
   return (
     <section aria-labelledby="description-reviewer-heading">
@@ -147,7 +118,7 @@ export const DescriptionReviewerSettings = ({
         <div className="settings-field-control">
           <p role="status">
             {selected
-              ? `Selected: ${selected.engine === 'openrouter' ? `${selected.model} on OpenRouter` : `Codex (${view.codex.model ?? 'model unavailable'})`}. Status: ${view.description === null ? 'unavailable' : reviewerStateLabels[view.description.state]}.`
+              ? `Selected: ${selected.model} on OpenRouter. Status: ${view.description === null ? 'unavailable' : reviewerStateLabels[view.description.state]}.`
               : 'No description adviser selected.'}
           </p>
           <a href="/policy?section=curation#description-advice">Set description advice in Policy</a>
@@ -167,52 +138,6 @@ export const DescriptionReviewerSettings = ({
           </button>
           {failureUnder('without')}
           {selection.isSuccess ? <p role="status">Description adviser choice saved.</p> : null}
-        </div>
-      </div>
-      <div className="settings-field-row">
-        <div>
-          <h4>Codex</h4>
-          <p>Advice counts against your plan’s usage limits, so no cost is shown.</p>
-        </div>
-        <div className="settings-field-control">
-          <p>Model: {view.codex.model ?? 'Unavailable'}</p>
-          <button
-            disabled={view.codex.state === 'not_provisioned'}
-            aria-disabled={busy || undefined}
-            onClick={() => {
-              if (!busy) contained.mutate()
-            }}
-          >
-            Check Codex model
-          </button>
-          {failureUnder('contained')}
-          {contained.data ? (
-            <dl className="settings-reviewer-facts" aria-live="polite">
-              <div>
-                <dt>Model</dt>
-                <dd>{contained.data.model}</dd>
-              </div>
-              <div>
-                <dt>Profile checksum</dt>
-                <dd>
-                  <details>
-                    <summary>Show checksum</summary>
-                    <p>{contained.data.profile_sha256}</p>
-                  </details>
-                </dd>
-              </div>
-            </dl>
-          ) : null}
-          <button
-            disabled={!contained.data || !codexUsable}
-            aria-disabled={busy || undefined}
-            onClick={() => {
-              if (!busy) selection.mutate('codex')
-            }}
-          >
-            Use Codex for descriptions
-          </button>
-          {failureUnder('codex')}
         </div>
       </div>
       <DescriptionOpenRouterRow adviser={adviser} view={view} />

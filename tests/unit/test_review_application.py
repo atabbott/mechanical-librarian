@@ -1096,7 +1096,7 @@ def test_attached_reviewer_selection_returns_success_and_supported_invalidations
     from mechanical_librarian.application.reviewer_access import (
         ReviewerAccessOperations,
     )
-    from tests.support.description_advice import _prepared
+    from tests.support.description_advice import DESCRIPTION_MODEL, _prepared
 
     captured: list[ReviewerAccessOperations] = []
     persisted, _store, binding, _candidate, _deterministic = _prepared(
@@ -1130,12 +1130,15 @@ def test_attached_reviewer_selection_returns_success_and_supported_invalidations
         assert removed.description_mapping is None
         assert removed.mapping is None
         assert access.read().revision == removed.revision
-        selected = access.select_codex(
-            expected_revision=removed.revision, task="description_rewrite"
+        selected = access.configure_openrouter(
+            expected_revision=removed.revision,
+            api_key="",
+            model=DESCRIPTION_MODEL,
+            task="description_rewrite",
         )
         assert selected.revision == removed.revision + 1
         assert selected.description_mapping is not None
-        assert selected.description_mapping.engine == "codex"
+        assert selected.description_mapping.engine == "openrouter"
         assert selected.mapping is None
         assert access.read().description_mapping == selected.description_mapping
         assert persisted._connection.execute(
@@ -1548,11 +1551,6 @@ def test_preparation_dependencies_outlive_all_accepted_reads(
     )
     app._close_activity_projection = tracked("activity", app._close_activity_projection)
     monkeypatch.setattr(
-        fixture.reviewer_access,
-        "close",
-        tracked("reviewer", fixture.reviewer_access.close),
-    )
-    monkeypatch.setattr(
         fixture.repository, "close", tracked("owner", fixture.repository.close)
     )
     if lane_failure:
@@ -1638,7 +1636,7 @@ def test_preparation_dependencies_outlive_all_accepted_reads(
         app._field_application = None
         monkeypatch.setattr(preparation, "wait_for_drain", original_wait)
         app.stop()
-        assert closed == ["activity", "recovery", "observation", "reviewer", "owner"]
+        assert closed == ["activity", "recovery", "observation", "owner"]
         assert not preparation._observation_open
         assert preparation._pipeline._observation_repository is None
         assert admission._closed

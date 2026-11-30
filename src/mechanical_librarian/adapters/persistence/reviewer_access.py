@@ -16,6 +16,7 @@ from mechanical_librarian.application.reviewer_access import (
 )
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
+    OpenRouterTaskSelection,
     ReviewerAccessDocument,
 )
 from mechanical_librarian.domain.validation import credential
@@ -148,10 +149,11 @@ class ReviewerAccessStore(ConnectionScoped):
                     "ON CONFLICT(field_id) DO UPDATE SET value=excluded.value",
                     (_OPENROUTER_SECRET, openrouter_key),
                 )
-            if (
-                current.description_rewrite is not None
-                or document.description_rewrite is not None
-            ):
+            # A stored Codex description selection is off, so only an
+            # OpenRouter one, before or after, asks for preparation (#2056).
+            if isinstance(
+                current.description_rewrite, OpenRouterTaskSelection
+            ) or isinstance(document.description_rewrite, OpenRouterTaskSelection):
                 request_description_preparation(self._connection, int(time.time()))
             configured = self._configured()
             transaction.commit()

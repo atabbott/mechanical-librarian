@@ -51,7 +51,6 @@ def real_setup_server(
     )
     repository = composition.open_repository(database, create=True, cross_thread=True)
     session_store = composition._open_review_session_store(database)
-    activation = None
     try:
         runtime, activation = composition._compose_setup_runtime_generation(
             bootstrap,
@@ -92,7 +91,5 @@ def real_setup_server(
             runtime.close()
     finally:
         port.release()
-        if activation is not None:
-            activation.close()
         session_store.close()
         repository.close()

@@ -12,14 +12,9 @@ from pathlib import Path
 from typing import TypeAlias
 
 from .context import WorkbenchContext
-from mechanical_librarian.application.contained_reviewer_contract import (
-    ContainedReviewerAttempt,
-    ContainedReviewerError,
-)
 from mechanical_librarian.application.cover_identity import classify_cover_identity
 from mechanical_librarian.application.cover_observation import (
     MAX_OBSERVER_PROFILE_BYTES,
-    observe_cover_packet,
 )
 from mechanical_librarian.application.cover_packets import (
     PreparedCoverPacket,
@@ -38,21 +33,9 @@ Operation = Callable[..., object]
 class WorkbenchFailure(Exception):
     """One bounded diagnostic which never includes operation exception text."""
 
-    def __init__(
-        self,
-        category: str,
-        *,
-        attempts: tuple[ContainedReviewerAttempt, ...] = (),
-    ) -> None:
+    def __init__(self, category: str) -> None:
         _member(category, {"failed", "invalid", "refused"}, "failure category")
-        if (
-            type(attempts) is not tuple
-            or len(attempts) > 2
-            or any(type(attempt) is not ContainedReviewerAttempt for attempt in attempts)
-        ):
-            raise ValueError("invalid failure attempts")
         self.category = category
-        self.attempts = attempts
         super().__init__(f"workbench scenario {category}")
 
 
@@ -227,53 +210,6 @@ class DecisionPreviewRequest:
 
 
 @dataclass(frozen=True)
-class ContainedReviewerRequest:
-    action: str
-    profile: str = "contained-reviewer-profile.json"
-    instruction: str | None = None
-    input_document: str | None = None
-    output_schema: str | None = None
-
-    def __post_init__(self) -> None:
-        _member(self.action, {"invoke", "auth-start", "auth-status", "auth-logout"}, "reviewer action")
-        if self.action == "invoke":
-            _required(self.instruction, "reviewer instruction")
-            _required(self.input_document, "reviewer input")
-            _required(self.output_schema, "reviewer output schema")
-        elif any(value is not None for value in (self.instruction, self.input_document, self.output_schema)):
-            raise ValueError("authentication does not accept reviewer input")
-
-    @property
-    def name(self) -> str:
-        return "contained-reviewer"
-
-
-@dataclass(frozen=True)
-class CoverPacketRequest:
-    report_id: str
-    database: str = "reports.sqlite"
-    artifacts: str = "artifacts"
-    profile: str = "contained-reviewer-profile.json"
-    instruction: str = "cover-reviewer-instruction.txt"
-    output_schema: str = "cover-reviewer-output-schema.json"
-
-    def __post_init__(self) -> None:
-        _required(self.report_id, "report id")
-        for value, label in (
-            (self.database, "database"),
-            (self.artifacts, "artifacts"),
-            (self.profile, "reviewer profile"),
-            (self.instruction, "reviewer instruction"),
-            (self.output_schema, "reviewer output schema"),
-        ):
-            _required(value, label)
-
-    @property
-    def name(self) -> str:
-        return "cover-packet-review"
-
-
-@dataclass(frozen=True)
 class CoverIdentityRequest:
     report_id: str
     database: str = "reports.sqlite"
@@ -288,24 +224,6 @@ class CoverIdentityRequest:
     @property
     def name(self) -> str:
         return "cover-identity-report"
-
-
-@dataclass(frozen=True)
-class CoverObservationRequest:
-    report_id: str
-    database: str = "reports.sqlite"
-    artifacts: str = "artifacts"
-    profile: str = "contained-reviewer-profile.json"
-
-    def __post_init__(self) -> None:
-        _required(self.report_id, "report id")
-        _required(self.database, "database")
-        _required(self.artifacts, "artifacts")
-        _required(self.profile, "reviewer profile")
-
-    @property
-    def name(self) -> str:
-        return "cover-observation-report"
 
 
 @dataclass(frozen=True)
@@ -338,8 +256,7 @@ class CoverPolicyRequest:
 
 ScenarioRequest: TypeAlias = (
     ReportRequest | ProposalRequest | ReviewCaseRequest | CatalogueRequest
-    | BatchRequest | DecisionPreviewRequest | ContainedReviewerRequest
-    | CoverPacketRequest | CoverIdentityRequest | CoverObservationRequest
+    | BatchRequest | DecisionPreviewRequest | CoverIdentityRequest
     | CoverPolicyRequest
 )
 
@@ -359,24 +276,14 @@ class WorkbenchOperations:
     inspect_batch: Operation
     run_batch: Operation
     preview_shadow_decision_case: Operation
-    run_contained_reviewer: Operation
-    run_cover_packet_reviewer: Operation
 
     @classmethod
     def production_operations(cls) -> "WorkbenchOperations":
         """Bind source workbench scenarios to the same application composition seams."""
         from mechanical_librarian.bootstrap import composition
-        from scripts.workbench_contained_reviewer import run_contained_reviewer
 
         return cls(
-            **{
-                name: (
-                    run_contained_reviewer
-                    if name == "run_contained_reviewer"
-                    else getattr(composition, name)
-                )
-                for name in cls.__dataclass_fields__
-            }
+            **{name: getattr(composition, name) for name in cls.__dataclass_fields__}
         )
 
 
@@ -538,24 +445,6 @@ def _execute(
         raw = selected.preview_shadow_decision_case(
             context.path(request.database), request.review_case_id
         )
-    elif isinstance(request, CoverPacketRequest):
-        database = context.path(request.database)
-        artifacts = context.path(request.artifacts)
-        report_document, packet = _prepare_report_bound_cover_packet(
-            selected, database, artifacts, request.report_id
-        )
-        packet_snapshot = context.authority_snapshot(packet.document.encode("utf-8"))
-        paths = (
-            context.path(request.profile),
-            context.path(request.instruction),
-            context.path(request.output_schema),
-            packet_snapshot,
-        )
-        bound = context.require_network(*paths, private_first=True, private_tail=1)
-        raw = selected.run_cover_packet_reviewer(
-            bound[0], bound[1], bound[3], bound[2],
-            tuple((value.reference, value.digest, value.payload) for value in packet.images),
-        )
     elif isinstance(request, CoverIdentityRequest):
         database = context.path(request.database)
         artifacts = context.path(request.artifacts)
@@ -573,28 +462,6 @@ def _execute(
                 selected, database, artifacts, request.report_id
             ),
             work_identity_level=request.work_identity_level,
-        ).document
-    elif isinstance(request, CoverObservationRequest):
-        database = context.path(request.database)
-        artifacts = context.path(request.artifacts)
-        _report_document, packet = _prepare_report_bound_cover_packet(
-            selected, database, artifacts, request.report_id
-        )
-        packet_snapshot = context.authority_snapshot(packet.document.encode("utf-8"))
-        bound = context.require_network(
-            context.path(request.profile),
-            packet_snapshot,
-            private_first=True,
-            private_tail=1,
-        )
-        raw = observe_cover_packet(
-            bound[0],
-            bound[1],
-            tuple(
-                (value.reference, value.digest, value.payload)
-                for value in packet.images
-            ),
-            selected.run_cover_packet_reviewer,
         ).document
     elif isinstance(request, CoverPolicyRequest):
         database = context.path(request.database)
@@ -622,19 +489,6 @@ def _execute(
             ),
             work_identity_level=request.work_identity_level,
         ).document
-    elif isinstance(request, ContainedReviewerRequest):
-        paths = tuple(
-            context.path(value) for value in
-            (request.profile, request.instruction, request.input_document, request.output_schema)
-            if value is not None
-        )
-        bound = context.require_network(*paths, private_first=True)
-        raw = selected.run_contained_reviewer(
-            bound[0], request.action,
-            bound[1] if request.instruction is not None else None,
-            bound[2] if request.input_document is not None else None,
-            bound[3] if request.output_schema is not None else None,
-        )
     else:
         raise TypeError("unsupported workbench request")
     return _complete(context, request.name, raw, status=result_status)
@@ -722,10 +576,6 @@ def execute(
         return _execute(context, request, operations)
     except PermissionError:
         raise WorkbenchFailure("refused") from None
-    except ContainedReviewerError as error:
-        raise WorkbenchFailure(
-            "failed", attempts=getattr(error, "attempts", ())
-        ) from None
     except (TypeError, ValueError):
         raise WorkbenchFailure("invalid") from None
     except Exception:
@@ -733,8 +583,8 @@ def execute(
 
 
 __all__ = [
-    "BatchRequest", "CatalogueRequest", "ContainedReviewerRequest",
-    "CoverIdentityRequest", "CoverObservationRequest", "CoverPacketRequest",
+    "BatchRequest", "CatalogueRequest",
+    "CoverIdentityRequest",
     "CoverPolicyRequest",
     "DecisionPreviewRequest", "ProposalRequest",
     "ReportRequest", "ReviewCaseRequest",

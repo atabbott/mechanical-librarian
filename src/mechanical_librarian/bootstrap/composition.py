@@ -9,7 +9,7 @@ import stat
 import threading
 import time
 from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager, ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from functools import lru_cache, partial
 from pathlib import Path
@@ -128,22 +128,6 @@ from mechanical_librarian.adapters.retained_covers import (
     ContentAddressedOriginals,
     RetainedCoverStore,
 )
-from mechanical_librarian.adapters.reviewers.codex_auth_lease import (
-    CodexAuthLeaseCoordinator,
-    LazyCodexAuth,
-    UnavailableCodexAuth,
-)
-from mechanical_librarian.adapters.reviewers.codex_device_auth import (
-    CodexAuthCommand,
-    CodexDeviceAuthManager,
-)
-from mechanical_librarian.adapters.reviewers.contained_reviewer import (
-    ContainedReviewerProcessError,
-    ContainedReviewerProfile,
-    load_contained_reviewer_profile_bytes,
-    prepare_contained_device_auth_command,
-    read_required_contained_reviewer_profile,
-)
 from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterReviewer
 from mechanical_librarian.application.batch import (
     BatchError,
@@ -180,16 +164,10 @@ from mechanical_librarian.application.cover_taste_build import (
     CoverTasteRepository,
     CoverTasteRepositoryLease,
 )
-from mechanical_librarian.application.cover_taste_contract import (
-    AdmittedTasteBuildRequest,
-)
 from mechanical_librarian.application.cover_taste_judge import (
     CoverTasteBackground,
     CoverTasteJudgeRepository,
     CoverTasteJudgeService,
-)
-from mechanical_librarian.application.cover_taste_judge_contract import (
-    AdmittedTasteJudgeRequest,
 )
 from mechanical_librarian.application.cover_taste_switching import CoverTasteSwitching
 from mechanical_librarian.application.decision_preview import preview_shadow_decision
@@ -276,29 +254,14 @@ from mechanical_librarian.application.review_web import (
     ValidatedDocumentCache,
 )
 from mechanical_librarian.application.reviewer_access import (
-    CodexAuth,
-    ReviewerAccessApplicationError,
     ReviewerAccessOperations,
-    TasteRunner,
 )
-from mechanical_librarian.application.reviewer_contracts import (
-    ReviewerProvisioningStatus,
-    openrouter_profile,
-)
-from mechanical_librarian.application.reviewer_host import (
-    ReviewerHostStatus,
-    reviewer_host_status,
-)
+from mechanical_librarian.application.reviewer_contracts import openrouter_profile
 from mechanical_librarian.application.setup_connection import (
     SetupConnectionOperation,
     SetupConnectionVerification,
 )
 from mechanical_librarian.application.setup_journey import SetupJourneyOperation
-from mechanical_librarian.bootstrap.contained_reviewer import (
-    run_cover_packet_reviewer,
-    run_description_reviewer,
-    run_taste_reviewer,
-)
 from mechanical_librarian.domain.audiobook_corroboration import (
     recording_unmatched,
 )
@@ -347,7 +310,6 @@ from mechanical_librarian.infrastructure.security.review_tls import (
     open_review_tls_identity,
 )
 from mechanical_librarian.infrastructure.settings_authority import (
-    DEFAULT_REVIEWER_PROFILE,
     ReviewBootstrap,
     load_review_bootstrap,
     store_runtime_configuration,
@@ -426,7 +388,6 @@ class _StoreRuntimeActivation:
         self._lock = threading.RLock()
         # The candidate's recovery cutover, held until its authority commits.
         self._cutover: Callable[[], None] | None = None
-        self._codex_auth = CodexAuthLeaseCoordinator()
         self.activity_facts = ActivityFactStore()
         # What root validation and Activity parsed, kept by exact bytes so a
         # document parses once across cutovers (#1231).
@@ -518,9 +479,6 @@ class _StoreRuntimeActivation:
         """Retire compatibility debt only after the initial generation woke."""
         view = self._settings_store.read()
         self._settings_store.acknowledge_runtime(view.document.revision)
-
-    def close(self) -> None:
-        self._codex_auth.close()
 
 
 class _PublicationReceiptRepository(Protocol):
@@ -2366,11 +2324,7 @@ def compose_store_runtime_generation(
             enabled=review.diagnostic_timings_enabled,
         )
         timing = StageTimer(timing_store)
-        reviewer_access = _compose_reviewer_access(
-            repository,
-            review,
-            None if activation is None else activation._codex_auth,
-        )
+        reviewer_access = _compose_reviewer_access(repository, review)
         first_boot = first_boot or _store_first_preparation(
             "store",
             tuple(settings_view.document.pending_restart),
@@ -2553,7 +2507,6 @@ def compose_store_runtime_generation(
                 session_store.close()
 
         def admit_generation() -> None:
-            reviewer_access.activate_codex_lease()
             review_application.admit()
 
         return (
@@ -2690,11 +2643,7 @@ def _compose_setup_runtime_generation(
             tls_certificate_file=bootstrap.tls_certificate_file,
             tls_private_key_file=bootstrap.tls_private_key_file,
             trusted_proxy_ips=tuple(sorted(bootstrap.trusted_proxy_ips)),
-            cover_reviewer_profile_file=(
-                bootstrap.cover_reviewer_profile_file or DEFAULT_REVIEWER_PROFILE
-            ),
         ),
-        activation._codex_auth,
     )
     setup_app = create_setup_app(
         sessions,
@@ -2711,12 +2660,7 @@ def _compose_setup_runtime_generation(
         retire_claim_token=lambda: retire_setup_claim_token(private_root),
     )
     return (
-        RuntimeGeneration(
-            setup_app,
-            admit=reviewer_access.activate_codex_lease,
-            close=reviewer_access.close,
-            shutdown_seconds=300,
-        ),
+        RuntimeGeneration(setup_app, shutdown_seconds=300),
         activation,
     )
 
@@ -2896,8 +2840,6 @@ def run_review_server(
                     runtime.close()
                     raise
             finally:
-                if activation is not None:
-                    activation.close()
                 if setup_session_store is not None:
                     setup_session_store.close()
                 control.close()
@@ -3188,17 +3130,7 @@ def _bind_description_authority(
     def identity(engine: str, model: str | None) -> tuple[str, str] | None:
         if engine == "openrouter" and model is not None:
             return model, hashlib.sha256(openrouter_profile(model)).hexdigest()
-        if (
-            engine != "codex"
-            or review is None
-            or review.cover_reviewer_profile_file is None
-        ):
-            return None
-        payload = read_required_contained_reviewer_profile(
-            Path(review.cover_reviewer_profile_file)
-        )
-        profile = load_contained_reviewer_profile_bytes(payload)
-        return profile.identity.model, hashlib.sha256(payload).hexdigest()
+        return None
 
     store = repository.description_advice_store()
     store.bind_identity(identity)
@@ -3216,186 +3148,11 @@ def _bind_description_authority(
 def _compose_reviewer_access(
     repository: SQLiteMetadataReportRepository,
     review: ReviewWebConfiguration,
-    coordinator: CodexAuthLeaseCoordinator | None = None,
 ) -> ReviewerAccessOperations:
     _bind_description_authority(repository, review)
-    codex_auth: CodexAuth
-    codex_reviewer = run_cover_packet_reviewer
-    profile_file = review.cover_reviewer_profile_file
-    provisioning = ReviewerProvisioningStatus(False, "profile_not_provisioned")
-    cleanup_profile: tuple[bytes, ContainedReviewerProfile] | None = None
-
-    def load_profile() -> tuple[bytes, ContainedReviewerProfile]:
-        nonlocal provisioning, cleanup_profile
-        if profile_file is None:
-            provisioning = ReviewerProvisioningStatus(False, "profile_not_provisioned")
-            raise ReviewerAccessApplicationError("not_provisioned")
-        try:
-            payload = read_required_contained_reviewer_profile(Path(profile_file))
-            profile = load_contained_reviewer_profile_bytes(payload)
-        except ContainedReviewerProcessError as error:
-            provisioning = ReviewerProvisioningStatus(
-                False,
-                "profile_contract_mismatch"
-                if error.code == "profile_contract_mismatch"
-                else "profile_not_provisioned"
-                if isinstance(error.__cause__, FileNotFoundError)
-                else "profile_unreadable",
-            )
-            raise ReviewerAccessApplicationError("not_provisioned") from None
-        provisioning = ReviewerProvisioningStatus(
-            True, None, hashlib.sha256(payload).hexdigest(), profile.identity.model
-        )
-        cleanup_profile = payload, profile
-        return payload, profile
-
-    def codex_provisioning(refresh: bool) -> ReviewerProvisioningStatus:
-        if refresh:
-            try:
-                load_profile()
-            except ReviewerAccessApplicationError:
-                pass
-        return provisioning
-
-    codex_provisioning(True)
-    if profile_file is None:
-        codex_auth = UnavailableCodexAuth()
-
-        def codex_host() -> ReviewerHostStatus:
-            return ReviewerHostStatus(False, "host_evidence_unavailable", None)
-
-        def codex_identity() -> tuple[str, bytes]:
-            raise ReviewerAccessApplicationError("not_provisioned")
-
-    else:
-        active_coordinator = coordinator or CodexAuthLeaseCoordinator()
-
-        def manager(
-            lease_current: Callable[[], bool],
-            lease_guard: Callable[[], AbstractContextManager[None]],
-            admitted: tuple[bytes, ContainedReviewerProfile] | None = None,
-        ) -> CodexDeviceAuthManager:
-            payload, profile = load_profile() if admitted is None else admitted
-
-            def command(staging: Path, action: str) -> CodexAuthCommand:
-                current, admitted = load_profile()
-                if current != payload:
-                    raise ContainedReviewerProcessError("profile")
-                return prepare_contained_device_auth_command(admitted, staging, action)
-
-            return CodexDeviceAuthManager(
-                profile.auth_store_path,
-                command,
-                lease_current=lease_current,
-                lease_guard=lease_guard,
-                activity_guard=active_coordinator.activity,
-                quarantine_activity=active_coordinator.quarantine,
-            )
-
-        def cleanup_manager(
-            lease_current: Callable[[], bool],
-            lease_guard: Callable[[], AbstractContextManager[None]],
-        ) -> CodexDeviceAuthManager:
-            # Only this generation's safely admitted target can be cleared.
-            # The command closure still requires exact current profile bytes.
-            if cleanup_profile is None:
-                raise ReviewerAccessApplicationError("not_provisioned")
-            return manager(lease_current, lease_guard, cleanup_profile)
-
-        lazy_codex_auth = LazyCodexAuth(
-            manager, active_coordinator, cleanup_factory=cleanup_manager
-        )
-        codex_auth = lazy_codex_auth
-        codex_host = reviewer_host_status
-
-        def codex_identity() -> tuple[str, bytes]:
-            payload, profile = load_profile()
-            return profile.identity.model, payload
-
-        def codex_reviewer(
-            profile_payload: bytes,
-            instruction_payload: bytes,
-            packet_payload: bytes,
-            schema_payload: bytes,
-            image_payloads: tuple[tuple[str, str, bytes], ...],
-        ) -> str:
-            with active_coordinator.activity():
-                with lazy_codex_auth.review_admission():
-                    pass
-                return run_cover_packet_reviewer(
-                    profile_payload,
-                    instruction_payload,
-                    packet_payload,
-                    schema_payload,
-                    image_payloads,
-                )
-
-        def codex_binding() -> tuple[
-            str,
-            bytes,
-            Callable[
-                [bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]],
-                str,
-            ],
-        ]:
-            model, payload = lazy_codex_auth.bind(codex_identity)
-            return model, payload, codex_reviewer
-
-    def description_binding() -> tuple[
-        str,
-        bytes,
-        Callable[[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]], str],
-    ]:
-        if profile_file is None:
-            raise ReviewerAccessApplicationError("not_provisioned")
-        model, payload = lazy_codex_auth.bind(codex_identity)
-
-        def run(
-            profile: bytes,
-            instruction: bytes,
-            packet: bytes,
-            schema: bytes,
-            images: tuple[tuple[str, str, bytes], ...],
-        ) -> str:
-            with active_coordinator.activity():
-                with lazy_codex_auth.review_admission():
-                    pass
-                return run_description_reviewer(
-                    profile, instruction, packet, schema, images
-                )
-
-        return model, payload, run
-
-    def taste_binding() -> tuple[str, bytes, TasteRunner]:
-        if profile_file is None:
-            raise ReviewerAccessApplicationError("not_provisioned")
-        model, payload = lazy_codex_auth.bind(codex_identity)
-
-        def run(
-            profile: bytes,
-            request: AdmittedTasteBuildRequest | AdmittedTasteJudgeRequest,
-        ) -> str:
-            with active_coordinator.activity():
-                with lazy_codex_auth.review_admission():
-                    pass
-                return run_taste_reviewer(profile, request)
-
-        return model, payload, run
-
     return ReviewerAccessOperations(
         repository.reviewer_access_store(),
-        codex_auth=codex_auth,
-        codex_host=codex_host,
-        codex_provisioning=codex_provisioning,
-        codex_identity=codex_identity,
-        codex_binding=(
-            codex_binding
-            if profile_file is not None
-            else lambda: (*codex_identity(), codex_reviewer)
-        ),
         openrouter_factory=lambda key, model: OpenRouterReviewer(key, model),
-        codex_description_binding=description_binding,
-        codex_taste_binding=taste_binding,
         taste_daily_requests=review.cover_taste_build_daily_requests,
         judge_daily_requests=review.cover_taste_judge_daily_requests,
     )
@@ -3600,7 +3357,6 @@ def run_cover_review(
     if configuration.review is None:
         raise ConfigurationError("review configuration is unavailable")
     repository = open_repository(database_path, create=False)
-    reviewer_access: ReviewerAccessOperations | None = None
     provider_recovery = None
     try:
         recovery_path = database_path.parent / "private" / "provider-recovery.sqlite"
@@ -3686,8 +3442,6 @@ def run_cover_review(
     finally:
         if provider_recovery is not None:
             provider_recovery.close()
-        if reviewer_access is not None:
-            reviewer_access.close()
         repository.close()
 
 
@@ -3732,7 +3486,6 @@ def run_provider_recovery_once(
     private_root = _private_root(database_path)
     store = SQLiteProviderRecoveryStore.open(private_root / "provider-recovery.sqlite")
     repository = open_repository(database_path, create=False)
-    reviewer_access: ReviewerAccessOperations | None = None
     supervisor: ReviewPreparationSupervisor | None = None
     try:
         reviewer_access = _compose_reviewer_access(repository, configuration.review)
@@ -3749,8 +3502,6 @@ def run_provider_recovery_once(
     finally:
         if supervisor is not None:
             supervisor.stop()
-        if reviewer_access is not None:
-            reviewer_access.close()
         repository.close()
 
 
@@ -3831,6 +3582,5 @@ __all__ = [
     "preview_shadow_decision_case",
     "run_batch",
     "run_catalogue",
-    "run_cover_packet_reviewer",
     "run_metadata_report",
 ]

@@ -125,7 +125,6 @@ class ReviewWebConfiguration:
     library_polling_interval_seconds: int = 900
     graceful_shutdown_seconds: int = 30
     diagnostic_timings_enabled: bool = False
-    cover_reviewer_profile_file: str | None = None
     cover_avoid_promotional_text: bool = False
     cover_avoid_tie_in_branding: bool = False
     cover_prefer_minimal_composition: bool = False
@@ -160,10 +159,6 @@ class ReviewWebConfiguration:
             _absolute_path(self.tls_certificate_file, "TLS certificate file")
             assert self.tls_private_key_file is not None
             _absolute_path(self.tls_private_key_file, "TLS private key file")
-        if self.cover_reviewer_profile_file is not None:
-            _absolute_path(
-                self.cover_reviewer_profile_file, "cover reviewer profile file"
-            )
         if (
             not owner_session_lifetime(self.session_lifetime_seconds)
             or type(self.trusted_proxy_ips) is not tuple

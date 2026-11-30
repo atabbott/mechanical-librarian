@@ -223,15 +223,14 @@ matches the ASIN grammar. One runs at a time per session and 30 per source per
 sliding hour. A source with a current recovery deferral is refused, and one
 whose shared pacer cannot admit it within 10 seconds is refused as busy. The
 search then sends one request in the source's existing shape
-([provider egress](provider-egress.md#owner-search)), on a worker thread,
-never in the event loop.
+([provider egress](provider-egress.md#owner-search)), on a worker thread.
 
 Search state is held only in process memory, keyed by a digest of the session
 token, under a 256-bit random search ID, for 15 minutes. A new search replaces
-it, and logout, a settings change or a restart discards it. A foreign search
-and an expired one get the same `search_not_found`. Results are text only.
-The per-session and per-source limits are held for the whole process, so a
-settings change keeps them and only a restart clears them.
+it, and logout, a settings change or a restart discards it. Foreign and expired
+searches get the same `search_not_found`. Results are text only.
+The per-session and per-source limits survive a settings change; only a
+restart clears them.
 
 A preview is served only to the session that owns the search, only for a
 position on that search's cards, and refused when `Sec-Fetch-Site` is present
@@ -249,7 +248,7 @@ different request under it is refused `idempotency_conflict`. Choose then
 refuses a card that names no record, a scope the card does not offer, a work
 whose catalogue identity changed, and a link that changed since the search.
 Withdraw is refused unless the row it names is current. The link row and the
-work's fresh mark commit in one write transaction or not at all. A fault after
+work's fresh mark commit in one transaction. A fault after
 it answers `503 unavailable`, and the browser asks the owner to check the
 link before choosing again.
 
@@ -419,12 +418,11 @@ capped at 8 KiB. A judge verdict is admitted only by a reference sent in that
 request and rule numbers of its version, so it can pick only among the covers
 it was shown. A verdict marks and orders a suggestion, and the owner's answer
 is the ordinary cover decision, with its own checks. Once qualified, a verdict
-may also choose an automatic write. That write stays inside the eligible set,
-under its own identity and record. The owner's choice or hold refuses it when
-it is minted, and again when it is written. It adds no egress and no
-credential. Try again needs the
-owner session and its request token, and is refused unless it names the
-profile version in use.
+may also choose an automatic write inside the eligible set, under its own
+identity and record; the owner's choice or hold refuses it when minted and
+again when written. It adds no egress or credential. Try again needs the
+owner session and its request token and must name the profile version in
+use.
 
 ### OpenRouter
 
@@ -439,28 +437,14 @@ key, catalogue and chat requests; a single read can overrun it by its phase
 cap (30 seconds by default). Error bodies are read up to 8 KiB to recognise
 known refusals and never kept.
 
-### Contained Codex reviewer
+### No local reviewer process
 
-Each use re-admits the image-owned or deployment-owned profile bytes; an
-invalid override never falls back
-([ADR-0081](decisions/0081-image-owned-reviewer-provisioning.md)). Device
-sign-in uses a private staging `CODEX_HOME`; cancellation or shutdown kills
-the exact process group and proves it dead. A new credential is used only
-after the owner selects Codex again.
-
-- The container is non-root, read-only, capability-free and
-  no-new-privileges, with PID and memory ceilings; its seccomp profile admits
-  only Bubblewrap's namespace setup
-  ([deployment](../operations/deployment.md#contained-codex-reviewer)).
-- Inside, a second seccomp program checks the architecture and denies
-  `unshare`, `setns` and process creation. No procfs is mounted.
-- Broker, supervisor and namespace init have 64 MiB address-space ceilings,
-  Codex 832 MiB.
-- Every optional Codex tool is off (shell, agents, plugins, browser, web
-  search, image viewing). `danger-full-access` only skips a
-  redundant inner sandbox: the process sees only the sealed binary,
-  read-only credential, private job directory, images and one request's
-  network.
+Every reviewer is one HTTPS request from the serving process
+([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)); the image ships no
+reviewer binary, sandbox or sign-in store. The container is non-root,
+read-only, capability-free and no-new-privileges, with PID and memory ceilings,
+under Docker's default seccomp profile
+([deployment](../operations/deployment.md#resource-limits)).
 
 ### Cover observer
 
@@ -475,8 +459,8 @@ the Book matching level the comparison binds.
 Each preview is verified against its report digest and re-encoded into a
 metadata-free single-frame PNG; admission requires byte equality after
 re-decoding. Bytes, taste profile JPEGs (`/images/NN.jpg`) and taste judge
-PNGs (`/images/NN.png`) go into sealed memory descriptors, re-verified in the child before Bubblewrap copies them
-read-only.
+PNGs (`/images/NN.png`) are admitted only when their digests match the
+request packet, before anything is sent.
 
 ### Description advice
 
@@ -749,6 +733,10 @@ None of these has target-write, media-write or startup authority.
 - [Reviewer cost measurement](../development/reviewer-cost-measurement.md)
   is read-only by default; paid runs need explicit confirmation and a
   monitored budget, which an in-flight request may overshoot.
+- The [model qualifier](../operations/model-qualifier.md) pays only after its
+  preflight's confirmation code, under a cap, with the key from an owner-only
+  file; its pack and request files stay with the owner, and only counts are
+  shared.
 
 ## Automated scanning boundary
 

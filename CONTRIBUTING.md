@@ -146,8 +146,9 @@ suspected vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
 
 `.github/workflows/public-gate.yml` is the only gate workflow. It runs every
 `gate` check below on each pull-request head and again on the merged `main`
-commit. `.github/workflows/scheduled-audit.yml` reruns its dependency audit on
-`main` each week and gates nothing.
+commit, except `dependency-review`, which compares a pull request with its base
+and so runs on pull requests only. `.github/workflows/scheduled-audit.yml`
+reruns its dependency audit on `main` each week and gates nothing.
 `maintainer-manual` checks are run by hand or in review. The third column is
 exact text from the workflow for a gate check, and text deliberately absent
 from it for a manual one, so the table can be checked against the workflow.
@@ -180,16 +181,34 @@ from it for a manual one, so the table can be checked against the workflow.
 | Real-probe execution over generated media | gate | `scripts/run_test_tier.py probe` in `container-image` |
 | Plan and VM-step read-budget assertions run on the SQLite the image ships, never the runner's | gate | `mkdir "$RUNNER_TEMP/shipped-sqlite"`, `docker cp -L`, the `LD_LIBRARY_PATH` prefix, the `libsqlite3-0` version readback with `sqlite3.sqlite_version`, and `scripts/run_test_tier.py shipped-sqlite`, in `container-image` |
 | Advisories against the locked dependency closure | gate | `--lockfile=uv.lock` in `dependency-audit` |
+| Licences of the npm and Python dependencies a pull request adds or changes, against the frontend's accepted licences plus `MIT-CMU`, `PSF-2.0`, `Python-2.0.1` and `BSD-2-Clause-Views`; advisories stay with the two audits | gate | `actions/dependency-review-action` with `license-check: true` and `vulnerability-check: false` in `dependency-review`, on pull requests only |
 | Explicit slow tier: scale, endurance, resource ceilings | maintainer-manual | `qualify_exact_artifact.py --test-tier slow` |
 | One-command complete exact-head qualification | maintainer-manual | `run_test_tier.py complete` |
-| The built container image's lifecycle | maintainer-manual | `scripts/qualify_container_lifecycle.py` |
+| The built container image's lifecycle: an image built from an archive of the exact revision starts, restarts, recovers and completes first-run setup | gate | `scripts/qualify_container_lifecycle.py` in `container-lifecycle` |
 | Audiobookshelf field-effect qualification | maintainer-manual | `scripts/qualify_audiobookshelf_field_effect.py` |
 | Recoverability envelope | maintainer-manual | `scripts/recoverability_evaluator.py` |
 | Closing reference to an open issue, and the `tracking-exempt` exception | maintainer-manual | the trusted delivery controller, at preflight and again immediately before merge |
 | Documentation, changelog, ADR and security-review requirements | maintainer-manual | review |
 
-There is no coverage threshold. The container job builds the image only to
-extract the `ffprobe` and SQLite it ships; it never runs or pushes the image.
+There is no coverage threshold. The container-image job builds the image only
+to extract the `ffprobe` and SQLite it ships; it never runs or pushes it. The
+container-lifecycle job builds and runs its own image of the same revision and
+pushes nothing.
+
+The remaining maintainer-manual checks stay out of the gate for these reasons:
+
+- The slow tier takes about 30 minutes on a four-core machine, against about
+  9 for the longest gate job, and its timing budgets measure the host. A
+  smaller gate test covers each functional path it exercises
+  ([testing strategy](docs/development/testing-strategy.md#slow-tier)).
+- Complete exact-head qualification runs, in one command, gate tiers plus the
+  slow tier; the gate already runs each of those tiers.
+- Audiobookshelf field-effect qualification asks GitHub for the latest
+  Audiobookshelf release and fails when that release is not one it pins, so an
+  upstream release would fail every pull request until it is qualified. Its
+  continuous run uses a private batch of rights-verified EPUBs.
+- The recoverability envelope is measured on a private 50-book corpus. The
+  evaluator and its public synthetic input are tested in the fast tier.
 
 ## Fixtures and privacy
 
