@@ -5,9 +5,9 @@
   "type": "module",
   "engines": {
     "node": "26.13.1",
-    "npm": "12.2.2"
+    "npm": "12.2.3"
   },
-  "packageManager": "npm@12.2.2",
+  "packageManager": "npm@12.2.3",
   "overrides": {
     "js-yaml": "4.3.2",
     "minimatch": "11.0.3"
