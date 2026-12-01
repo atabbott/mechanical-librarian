@@ -1847,7 +1847,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     self._library_catalogue is None
                     or not self._library_catalogue.active
                 ):
-                    return DuplicateCandidates((), ())
+                    return DuplicateCandidates((), (), ())
                 return read_duplicate_candidates(
                     self._connection, self._library_catalogue.fingerprint
                 )

@@ -73,7 +73,7 @@ def _facts(value: str) -> dict[str, Any]:
 def read_duplicate_candidates(
     connection: sqlite3.Connection, fingerprint: str
 ) -> DuplicateCandidates:
-    """Read the compared copies and the entries left out of the comparison."""
+    """Read the compared copies, the other prepared copies and the rest."""
     members: list[tuple[Any, ...]] = []
     left_out: list[tuple[str, str, str]] = []
     for row in connection.execute(_ENTRIES_SQL, (fingerprint,)):
@@ -104,14 +104,13 @@ def read_duplicate_candidates(
                 row[8],
                 row[9],
                 row[10],
-                **(
-                    {"content_digest": row[12], **facts[row[11]]}
-                    if row[11] in facts
-                    else {}
-                ),
+                row[12],
+                **facts[row[11]],
             )
             for row in members
+            if row[11] in wanted
         ),
+        tuple((row[0], row[1], row[2]) for row in members if row[11] not in wanted),
         tuple(left_out),
     )
 

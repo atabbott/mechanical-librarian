@@ -2353,6 +2353,7 @@ def test_duplicates_are_read_only_signed_in_and_default_to_any_author(
     """#1342: a signed-in GET at the default level; a closed `match`."""
     web.repository.duplicate_candidates = DuplicateCandidates(
         (_duplicate("item-1", isbn="9780306406157"), _duplicate("item-2")),
+        (),
         (("primary", "ebooks", "unread"),),
     )
     assert web.client.get("/api/v1/library/duplicates").status_code == 401

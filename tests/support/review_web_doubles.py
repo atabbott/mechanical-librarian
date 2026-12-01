@@ -247,7 +247,7 @@ class FakeReviewRepository:
         # The clock each Library and progress read was given (#1351).
         self.library_read_clocks: list[int] = []
         self.progress_read_clocks: list[int] = []
-        self.duplicate_candidates = DuplicateCandidates((), ())
+        self.duplicate_candidates = DuplicateCandidates((), (), ())
         # The durable safety posture a fresh store starts with (#780). The
         # double previously had none, so every safety read through it was
         # "automatic safety is unavailable" whether or not a test meant it.

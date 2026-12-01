@@ -37,12 +37,7 @@ MAX_DUPLICATE_GROUPS: Final = 5_000
 
 @dataclass(frozen=True, slots=True)
 class DuplicateCandidate:
-    """One compared copy as the store reads it.
-
-    The report facts are read only for copies whose title shares a bucket
-    with another copy's; any other copy keeps them empty, since it can be in
-    no group or pair.
-    """
+    """One compared copy, with the facts its current report states."""
 
     connection: str
     library: str
@@ -72,8 +67,16 @@ class DuplicateCandidate:
 
 @dataclass(frozen=True, slots=True)
 class DuplicateCandidates:
+    """The current catalogue, split three ways.
+
+    `members` are the prepared copies whose title shares a bucket with
+    another's, the only ones that can be in a group or a pair. `alone` are the
+    other prepared copies, and `left_out` the entries with no current report
+    for their file, which nothing compares.
+    """
+
     members: tuple[DuplicateCandidate, ...]
-    # Every other current catalogue entry, which nothing compares.
+    alone: tuple[CopyIdentity, ...]
     left_out: tuple[CopyIdentity, ...]
 
 
@@ -171,7 +174,7 @@ class DuplicateWorks:
         candidates = {member.identity: member for member in snapshot.members}
         finding = find_duplicates((_copy(member) for member in snapshot.members), level)
         resolved = self._settle(
-            level, finding.groups, {*candidates, *snapshot.left_out}
+            level, finding.groups, {*candidates, *snapshot.alone, *snapshot.left_out}
         )
 
         def member(copy: WorkCopy) -> dict[str, object]:

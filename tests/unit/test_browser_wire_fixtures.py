@@ -71,8 +71,8 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support.cover_taste import record_owner_cover_decisions
 from tests.support.description_advice import _prepared, _preserved_description_report
-from tests.support.field_effects import _EffectEnvironment, _plan
 from tests.support.duplicate_library import MOUNTS, Copy, DuplicateLibrary
+from tests.support.field_effects import _EffectEnvironment, _plan
 from tests.support.field_effects import effects as effects
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakePreparation

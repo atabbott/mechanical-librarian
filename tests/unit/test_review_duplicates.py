@@ -41,7 +41,7 @@ class _Store:
     left_out: list[tuple[str, str, str]] = field(default_factory=list)
 
     def read_duplicate_candidates(self) -> DuplicateCandidates:
-        return DuplicateCandidates(tuple(self.members), tuple(self.left_out))
+        return DuplicateCandidates(tuple(self.members), (), tuple(self.left_out))
 
 
 def _read(works: DuplicateWorks, level: WorkIdentityLevel = ANY) -> dict[str, Any]:
