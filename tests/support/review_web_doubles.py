@@ -30,6 +30,7 @@ from mechanical_librarian.application.continuous_field_effects import (
     CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
     ContinuousGuardedApplication,
 )
+from mechanical_librarian.application.duplicate_works import DuplicateCandidates
 from mechanical_librarian.application.identifier_import import IdentifierImportRefused
 from mechanical_librarian.application.metadata_policy import (
     PolicyContentionError,
@@ -246,6 +247,7 @@ class FakeReviewRepository:
         # The clock each Library and progress read was given (#1351).
         self.library_read_clocks: list[int] = []
         self.progress_read_clocks: list[int] = []
+        self.duplicate_candidates = DuplicateCandidates((), ())
         # The durable safety posture a fresh store starts with (#780). The
         # double previously had none, so every safety read through it was
         # "automatic safety is unavailable" whether or not a test meant it.
@@ -1172,6 +1174,10 @@ class FakeReviewRepository:
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]:
         del plan_id
         return frozenset()
+
+    def read_duplicate_candidates(self) -> DuplicateCandidates:
+        # The copies a test sets; a fresh double holds none (#1342).
+        return self.duplicate_candidates
 
 
 class FakePreparation:
