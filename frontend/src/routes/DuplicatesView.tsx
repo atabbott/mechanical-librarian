@@ -34,7 +34,7 @@ const copy = {
       : `${n.toLocaleString('en-US')} Audiobookshelf items are not compared because Mechanical Librarian can’t see their folders.`,
   // N3, pending the owner's approval; shown until #1344.
   notListed:
-    'Extra files inside one Audiobookshelf book, and files Audiobookshelf has not added, are not listed yet.',
+    'Extra files inside one Audiobookshelf item, and files Audiobookshelf has not added, are not listed yet.',
   // N6, pending the owner's approval.
   empty: 'No work is held more than once.',
   // N8, pending the owner's approval.
@@ -77,10 +77,10 @@ function Summary({ groups }: { groups: readonly DuplicateGroup[] }) {
 // On a phone the Match control sits here too, below the list.
 function Others({ read, match }: { read: DuplicatesRead; match?: ReactNode }) {
   return (
-    <section className="dup-others" aria-labelledby={read.pairs.length ? 'dup-pairs' : undefined}>
+    <div className="dup-others">
       {match}
       {read.pairs.length ? (
-        <>
+        <section aria-labelledby="dup-pairs">
           <h2 id="dup-pairs">{copy.pairs}</h2>
           <p>{copy.pairsNote}</p>
           <ul>
@@ -91,14 +91,14 @@ function Others({ read, match }: { read: DuplicatesRead; match?: ReactNode }) {
               </li>
             ))}
           </ul>
-        </>
+        </section>
       ) : null}
       <p>{copy.notListed}</p>
       {read.left_out ? <p className="dup-left-out">{copy.leftOut(read.left_out)}</p> : null}
       {read.resolved.length ? (
         <p className="dup-resolved">{copy.resolved(read.resolved.map((work) => work.title))}</p>
       ) : null}
-    </section>
+    </div>
   )
 }
 
@@ -165,9 +165,17 @@ export default function DuplicatesView() {
         </p>
       </div>
     )
+  // Another level is reading while the last one's groups stay on screen.
+  const switching = read.isPlaceholderData
   const matchControl = (
-    <div className="dup-match">
-      <span aria-hidden="true">{copy.match}</span>
+    <div className="dup-match" aria-busy={switching}>
+      {/* The status shares the label's row, so loading adds no height. */}
+      <div className="dup-match-head">
+        <span aria-hidden="true">{copy.match}</span>
+        <span className="dup-match-status" role="status">
+          {switching ? copy.loading : null}
+        </span>
+      </div>
       <SegmentedControl
         label={copy.match}
         value={match}

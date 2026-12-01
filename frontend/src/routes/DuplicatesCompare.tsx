@@ -16,6 +16,9 @@ const reasonCopy = (group: DuplicateGroup) => {
       return 'The files are identical. Recommended because Audiobookshelf added it first.'
     case 'identical_none':
       return 'The files are identical, so either copy can go.'
+    case 'unread':
+      // R1, pending the owner's approval.
+      return 'Mechanical Librarian has not read every copy, so none is recommended.'
     case 'languages':
       return 'The copies are in different languages, so none is recommended.'
     case 'fullest_edition':
@@ -60,7 +63,12 @@ const sizeLabel = (bytes: number) => {
   const mb = Math.round(bytes / 100_000) / 10
   return `${mb < 10 ? mb.toFixed(1) : String(Math.round(bytes / 1_000_000))} MB`
 }
-const rows: { label: string; value: (m: DuplicateMember) => string }[] = [
+// R1, pending the owner's approval: a fact of a copy never read is unknown,
+// not absent.
+const notRead = 'Not read'
+// `report`: the row's value comes only from a copy's current report, so a
+// copy not read has none to show and never makes the row differ.
+const rows: { label: string; report?: true; value: (m: DuplicateMember) => string }[] = [
   { label: 'Library', value: (m) => m.library_display_name },
   {
     label: 'Format',
@@ -69,14 +77,15 @@ const rows: { label: string; value: (m: DuplicateMember) => string }[] = [
   { label: 'Size', value: (m) => (m.size_bytes === null ? '' : sizeLabel(m.size_bytes)) },
   {
     label: 'Running time',
+    report: true,
     value: (m) =>
       m.running_seconds === null ? '' : (formatRunningTime(String(m.running_seconds)) ?? ''),
   },
-  { label: 'Narrator', value: (m) => m.narrators.join(', ') },
-  { label: 'ISBN or ASIN', value: (m) => m.isbn ?? m.asin ?? '' },
-  { label: 'Publisher', value: (m) => m.publisher ?? '' },
-  { label: 'Year', value: (m) => m.year ?? '' },
-  { label: 'Language', value: (m) => m.language ?? '' },
+  { label: 'Narrator', report: true, value: (m) => m.narrators.join(', ') },
+  { label: 'ISBN or ASIN', report: true, value: (m) => m.isbn ?? m.asin ?? '' },
+  { label: 'Publisher', report: true, value: (m) => m.publisher ?? '' },
+  { label: 'Year', report: true, value: (m) => m.year ?? '' },
+  { label: 'Language', report: true, value: (m) => m.language ?? '' },
 ]
 
 /** Copy text to the clipboard; false when the browser refused or has none. */
@@ -177,10 +186,17 @@ function Detail(props: {
             </thead>
             <tbody>
               {rows
-                .filter((row) => group.members.some((m) => row.value(m)))
-                .map((row) => {
-                  const values = group.members.map(row.value)
-                  const differs = new Set(values).size > 1
+                .map((row) => ({
+                  row,
+                  // The copies whose value this row can state.
+                  known: group.members.filter((m) => m.read || !row.report),
+                }))
+                .filter(({ row, known }) => known.some((m) => row.value(m)))
+                .map(({ row, known }) => {
+                  const values = group.members.map((m) =>
+                    m.read || !row.report ? row.value(m) || 'None' : notRead,
+                  )
+                  const differs = new Set(known.map(row.value)).size > 1
                   return (
                     <tr key={row.label} className={differs ? 'differs' : undefined}>
                       <th scope="row">
@@ -189,7 +205,7 @@ function Detail(props: {
                         {differs ? <span className="dup-differs">differs</span> : null}
                       </th>
                       {values.map((value, i) => (
-                        <td key={group.members[i]?.key}>{value || 'None'}</td>
+                        <td key={group.members[i]?.key}>{value}</td>
                       ))}
                     </tr>
                   )

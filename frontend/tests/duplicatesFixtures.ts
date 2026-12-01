@@ -18,6 +18,7 @@ export const member = (key: string, extra: Partial<DuplicateMember> = {}): Dupli
   language: 'English',
   narrators: [],
   path: `/books/${key}`,
+  read: true,
   ...extra,
 })
 const audio = (key: string, extra: Partial<DuplicateMember> = {}) =>

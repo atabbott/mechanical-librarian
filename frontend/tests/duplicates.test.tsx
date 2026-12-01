@@ -218,6 +218,37 @@ describe('Library → Duplicates (#1342)', () => {
     expect(within(await detail('Night Ferry')).getByText('MP3, 75 files')).toBeVisible()
   })
 
+  it('says Not read for a copy never read, and never marks a row differing on it', async () => {
+    const user = userEvent.setup()
+    const unread = group('u', 'Unread Copy', {
+      reason: 'unread',
+      recommended: null,
+      members: [
+        member('u1', { isbn: '9780857521880', publisher: 'Larkspur', year: '2019' }),
+        member('u2', { isbn: '9780857521880' }),
+        member('u3', { format: 'azw3', language: null, size_bytes: 3_000_000, read: false }),
+      ],
+    })
+    open(duplicatesHttp(duplicatesRead({ groups: [unread] })))
+    const region = await detail('Unread Copy')
+    expect(
+      within(region).getByText(
+        'Mechanical Librarian has not read every copy, so none is recommended.',
+      ),
+    ).toBeVisible()
+    expect(within(region).queryByRole('radio', { checked: true })).toBeNull()
+    expect(cellsOf(region, 'ISBN or ASIN')).toEqual(['9780857521880', '9780857521880', 'Not read'])
+    expect(cellsOf(region, 'Language')).toEqual(['English', 'English', 'Not read'])
+    // The read copies' values decide a report row; the catalogue's rows
+    // compare every copy.
+    expect(cellsOf(region, 'Publisher differs')).toEqual(['Larkspur', 'None', 'Not read'])
+    expect(cellsOf(region, 'Format differs')).toEqual(['EPUB', 'EPUB', 'AZW3'])
+    expect(cellsOf(region, 'Size differs')).toEqual(['1.8 MB', '1.8 MB', '3.0 MB'])
+    expect(within(region).queryByRole('rowheader', { name: /^Running time/u })).toBeNull()
+    await user.click(screen.getByRole('radio', { name: 'Copy 1 Keep' }))
+    expect(screen.getByRole('checkbox', { name: 'Select Unread Copy' })).toBeEnabled()
+  })
+
   it('preselects the recommended Keep, none for a group with no recommendation', async () => {
     const user = userEvent.setup()
     open(duplicatesHttp(duplicatesRead()))
@@ -388,18 +419,16 @@ describe('Library → Duplicates (#1342)', () => {
       'The Quiet Engine by June Asare: EPUB and M4B',
       'Small Hours by Ada Fenwick: EPUB and MP3',
     ])
-    expect(
-      within(pairs).getByText(
-        'Resolved since the last scan: Paper Moons, Quiet Tides and Lamplight now have one copy each.',
-      ),
-    ).toBeVisible()
-    // The notes below the pairs: what is not listed yet, then the items not
-    // compared, counted with a thousands separator, then the resolved line.
-    // None of them sits above the list.
-    const notes = Array.from(pairs.querySelectorAll('ul, p')).map((node) => node.textContent)
+    // The pairs region holds the pairs only. The notes after it: what is not
+    // listed yet, then the items not compared, counted with a thousands
+    // separator, then the resolved line. None of them sits above the list.
+    expect(within(pairs).queryByText(/not listed yet|Resolved/u)).toBeNull()
+    const others = pairs.closest<HTMLElement>('.dup-others')
+    if (!others) throw new Error('the notes')
+    const notes = Array.from(others.querySelectorAll('ul, p')).map((node) => node.textContent)
     expect(notes.slice(1)).toEqual([
       'The Quiet Engine by June Asare: EPUB and M4BSmall Hours by Ada Fenwick: EPUB and MP3',
-      'Extra files inside one Audiobookshelf book, and files Audiobookshelf has not added, are not listed yet.',
+      'Extra files inside one Audiobookshelf item, and files Audiobookshelf has not added, are not listed yet.',
       '1,287 Audiobookshelf items are not compared because Mechanical Librarian can’t see their folders.',
       'Resolved since the last scan: Paper Moons, Quiet Tides and Lamplight now have one copy each.',
     ])
@@ -423,7 +452,7 @@ describe('Library → Duplicates (#1342)', () => {
     expect(screen.queryByRole('group', { name: 'Several works at once' })).toBeNull()
     expect(
       screen.getByText(
-        'Extra files inside one Audiobookshelf book, and files Audiobookshelf has not added, are not listed yet.',
+        'Extra files inside one Audiobookshelf item, and files Audiobookshelf has not added, are not listed yet.',
       ),
     ).toBeVisible()
     cleanup()
@@ -499,9 +528,16 @@ describe('Library → Duplicates (#1342)', () => {
     await user.click(within(match).getByRole('button', { name: 'Same title and every author' }))
     // While the other level reads, the comparison stays as it was.
     await waitFor(() => expect(http.getDuplicates).toHaveBeenCalledTimes(2))
-    expect(screen.queryByText('Loading duplicates…')).toBeNull()
+    // Only the Match control says the other level is loading, quietly.
+    const control = match.closest('.dup-match')
+    if (!(control instanceof HTMLElement)) throw new Error('the Match control')
+    expect(control).toHaveAttribute('aria-busy', 'true')
+    expect(within(control).getByRole('status')).toHaveTextContent('Loading duplicates…')
+    expect(screen.getAllByText('Loading duplicates…')).toHaveLength(1)
     expect(screen.getByRole('checkbox', { name: 'Select Night Ferry' })).toBeChecked()
     act(() => release())
+    await waitFor(() => expect(control).toHaveAttribute('aria-busy', 'false'))
+    expect(within(control).getByRole('status')).toHaveTextContent('')
     await waitFor(() =>
       expect(http.getDuplicates.mock.calls.at(-1)?.[0]).toBe('title_and_creator_exact'),
     )
@@ -529,6 +565,9 @@ describe('Library → Duplicates (#1342)', () => {
     const notes = document.querySelector<HTMLElement>('.dup-others')
     if (!notes) throw new Error('the notes')
     expect(within(notes).getByRole('group', { name: 'Match' })).toBeVisible()
+    // Match sits below the list, but not inside the pairs' region.
+    const pairs = screen.getByRole('region', { name: 'Ebook and audiobook pairs' })
+    expect(within(pairs).queryByRole('group', { name: 'Match' })).toBeNull()
     expect(document.querySelector('.dup-summary .dup-match')).toBeNull()
     await user.click(within(works).getByRole('button', { name: /^Winter Orchard/u }))
     await detail('Winter Orchard')
