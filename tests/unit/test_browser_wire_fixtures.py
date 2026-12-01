@@ -64,6 +64,7 @@ from mechanical_librarian.domain.description_advice import (
 from mechanical_librarian.domain.metadata_report import (
     FileFacts,
     MetadataReport,
+    TargetDestination,
     TargetFacts,
     default_target_fields,
 )
@@ -71,6 +72,7 @@ from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support.cover_taste import record_owner_cover_decisions
 from tests.support.description_advice import _prepared, _preserved_description_report
 from tests.support.field_effects import _EffectEnvironment, _plan
+from tests.support.duplicate_library import MOUNTS, Copy, DuplicateLibrary
 from tests.support.field_effects import effects as effects
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakePreparation
@@ -786,6 +788,75 @@ def test_library_progress(tmp_path) -> None:
     finally:
         repository.close()
     _expect_wire("get-library-progress", capture, {})
+
+
+def test_library_duplicates(tmp_path: Path) -> None:
+    """#1342: one group per tier, a pair, a resolved work and a left-out copy."""
+    library = DuplicateLibrary(tmp_path)
+    resolved = (
+        Copy("resolved-1", title="Synthetic resolved work"),
+        Copy("resolved-2", title="Synthetic resolved work"),
+    )
+    copies = (
+        Copy("same-1", title="Synthetic identical work", content="same", added_at=1),
+        Copy("same-2", title="Synthetic identical work", content="same", added_at=2),
+        *(
+            Copy(
+                item,
+                title="Synthetic edition work",
+                library=shelf,
+                fields={
+                    TargetDestination.ISBN: "9780306406157",
+                    TargetDestination.PUBLISHER: "Synthetic Press",
+                    TargetDestination.PUBLISHED_YEAR: "2001",
+                    TargetDestination.LANGUAGE: "English",
+                },
+                size=size,
+            )
+            for item, shelf, size in (
+                ("edition-1", "ebooks", 6_400_000),
+                ("edition-2", "shelf", 6_500_000),
+            )
+        ),
+        Copy(
+            "recording-1",
+            title="Synthetic recorded work",
+            duration="42120",
+            size=412_000_000,
+            fields={TargetDestination.NARRATORS: ("Nia Reader",)},
+            library="audiobooks",
+            audio=True,
+            format="mp3",
+        ),
+        Copy(
+            "recording-2",
+            title="Synthetic recorded work",
+            duration="26100",
+            size=250_000_000,
+            fields={TargetDestination.NARRATORS: ("Omar Reader",)},
+            library="audiobooks",
+            audio=True,
+            format="m4b",
+        ),
+        Copy("paired", title="Synthetic paired work"),
+        Copy(
+            "paired-recording",
+            title="Synthetic paired work",
+            library="audiobooks",
+            audio=True,
+            format="m4b",
+        ),
+        Copy("unprepared", title="Synthetic unread work", prepared=False),
+    )
+    try:
+        library.scan(*copies, *resolved)
+        with _signed_in(tmp_path, library.repository, mount_paths=MOUNTS) as live:
+            live.call("GET", "/api/v1/library/duplicates")
+            library.scan(*copies, resolved[0])
+            capture = live.call("GET", "/api/v1/library/duplicates")
+    finally:
+        library.close()
+    _expect_wire("get-library-duplicates", capture, {})
 
 
 def test_identifier_import(tmp_path: Path) -> None:

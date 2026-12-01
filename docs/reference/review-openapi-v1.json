@@ -6595,6 +6595,377 @@
         "title": "_DescriptionSelectionRequest",
         "type": "object"
       },
+      "_DuplicateGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "authors": {
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Authors",
+            "type": "array"
+          },
+          "format_reason": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Format Reason"
+          },
+          "key": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "ebook",
+              "audiobook"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/_DuplicateMember"
+            },
+            "maxItems": 5000,
+            "minItems": 2,
+            "title": "Members",
+            "type": "array"
+          },
+          "reason": {
+            "enum": [
+              "added_first",
+              "identical_none",
+              "languages",
+              "fullest_edition",
+              "format",
+              "longer",
+              "larger",
+              "tie"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "recommended": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommended"
+          },
+          "tier": {
+            "enum": [
+              "same_file",
+              "same_edition",
+              "same_work"
+            ],
+            "title": "Tier",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 512,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authors",
+          "format_reason",
+          "key",
+          "kind",
+          "members",
+          "reason",
+          "recommended",
+          "tier",
+          "title"
+        ],
+        "title": "_DuplicateGroup",
+        "type": "object"
+      },
+      "_DuplicateMember": {
+        "additionalProperties": false,
+        "description": "One copy, with the facts the comparison shows (#1342).",
+        "properties": {
+          "asin": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asin"
+          },
+          "format": {
+            "maxLength": 16,
+            "title": "Format",
+            "type": "string"
+          },
+          "isbn": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Isbn"
+          },
+          "key": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Key",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "library_display_name": {
+            "maxLength": 512,
+            "title": "Library Display Name",
+            "type": "string"
+          },
+          "narrators": {
+            "items": {
+              "maxLength": 2048,
+              "type": "string"
+            },
+            "maxItems": 128,
+            "title": "Narrators",
+            "type": "array"
+          },
+          "path": {
+            "maxLength": 4096,
+            "title": "Path",
+            "type": "string"
+          },
+          "publisher": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publisher"
+          },
+          "running_seconds": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running Seconds"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          },
+          "tracks": {
+            "minimum": 1.0,
+            "title": "Tracks",
+            "type": "integer"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          }
+        },
+        "required": [
+          "asin",
+          "format",
+          "isbn",
+          "key",
+          "language",
+          "library",
+          "library_display_name",
+          "narrators",
+          "path",
+          "publisher",
+          "running_seconds",
+          "size_bytes",
+          "tracks",
+          "year"
+        ],
+        "title": "_DuplicateMember",
+        "type": "object"
+      },
+      "_DuplicatePair": {
+        "additionalProperties": false,
+        "description": "An ebook and an audiobook of one work, kept apart from the groups.",
+        "properties": {
+          "authors": {
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Authors",
+            "type": "array"
+          },
+          "formats": {
+            "items": {
+              "maxLength": 16,
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Formats",
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 512,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authors",
+          "formats",
+          "title"
+        ],
+        "title": "_DuplicatePair",
+        "type": "object"
+      },
+      "_DuplicateResolved": {
+        "additionalProperties": false,
+        "properties": {
+          "authors": {
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Authors",
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 512,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authors",
+          "title"
+        ],
+        "title": "_DuplicateResolved",
+        "type": "object"
+      },
+      "_DuplicatesResponse": {
+        "additionalProperties": false,
+        "description": "Works held more than once, computed on each read (#1342).\n\nPer-tier counts are the browser's, from `groups`, so they always match\nthe groups shown. Nothing here writes or stores anything.",
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/_DuplicateGroup"
+            },
+            "maxItems": 5000,
+            "title": "Groups",
+            "type": "array"
+          },
+          "left_out": {
+            "minimum": 0.0,
+            "title": "Left Out",
+            "type": "integer"
+          },
+          "match": {
+            "enum": [
+              "title_and_creator_exact",
+              "title_and_creator"
+            ],
+            "title": "Match",
+            "type": "string"
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/_DuplicatePair"
+            },
+            "maxItems": 5000,
+            "title": "Pairs",
+            "type": "array"
+          },
+          "resolved": {
+            "items": {
+              "$ref": "#/components/schemas/_DuplicateResolved"
+            },
+            "maxItems": 5000,
+            "title": "Resolved",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": "review-duplicates-v1",
+            "title": "Schema Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "groups",
+          "left_out",
+          "match",
+          "pairs",
+          "resolved",
+          "schema_version"
+        ],
+        "title": "_DuplicatesResponse",
+        "type": "object"
+      },
       "_EmptyValue": {
         "additionalProperties": false,
         "description": "An owner's clear: it empties the field and carries no value (ADR-0105).",
@@ -18362,6 +18733,76 @@
           }
         ],
         "summary": "Library Cover"
+      }
+    },
+    "/api/v1/library/duplicates": {
+      "get": {
+        "description": "Read-only: works held more than once, and which copy to keep (#1342).",
+        "operationId": "library_duplicates_api_v1_library_duplicates_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "match",
+            "required": false,
+            "schema": {
+              "default": "title_and_creator",
+              "enum": [
+                "title_and_creator_exact",
+                "title_and_creator"
+              ],
+              "title": "Match",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_DuplicatesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Duplicates"
       }
     },
     "/api/v1/library/find/searches": {

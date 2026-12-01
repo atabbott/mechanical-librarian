@@ -1,0 +1,157 @@
+{
+  "body": {
+    "groups": [
+      {
+        "authors": ["Ada Example"],
+        "format_reason": null,
+        "key": "6286dc791e120dd723741851750cfea897aed8d57a0c5f6f0e667a5ae4cdd5b2",
+        "kind": "ebook",
+        "members": [
+          {
+            "asin": null,
+            "format": "EPUB",
+            "isbn": null,
+            "key": "a5408f890ca29b74257061e34e748f6afe6ed19f81e10bba537afc9700aeedb5",
+            "language": null,
+            "library": "ebooks",
+            "library_display_name": "ebooks",
+            "narrators": [],
+            "path": "/library/books/same-1",
+            "publisher": null,
+            "running_seconds": null,
+            "size_bytes": 1000,
+            "tracks": 1,
+            "year": null
+          },
+          {
+            "asin": null,
+            "format": "EPUB",
+            "isbn": null,
+            "key": "57d2aaa52c1a29a9e3874b26e91c59543bac2798fff643fcbe4076e90e7f6d92",
+            "language": null,
+            "library": "ebooks",
+            "library_display_name": "ebooks",
+            "narrators": [],
+            "path": "/library/books/same-2",
+            "publisher": null,
+            "running_seconds": null,
+            "size_bytes": 1000,
+            "tracks": 1,
+            "year": null
+          }
+        ],
+        "reason": "added_first",
+        "recommended": "a5408f890ca29b74257061e34e748f6afe6ed19f81e10bba537afc9700aeedb5",
+        "tier": "same_file",
+        "title": "Synthetic identical work"
+      },
+      {
+        "authors": ["Ada Example"],
+        "format_reason": null,
+        "key": "6d30fe03921dd528f5c2e8d72ee155cd2e10addb035adf37a0849b1faa06a705",
+        "kind": "ebook",
+        "members": [
+          {
+            "asin": null,
+            "format": "EPUB",
+            "isbn": "9780306406157",
+            "key": "f2984a731544b8d90586215982451da0d3d10acabdfe0053f68b4f1dddd07bf5",
+            "language": "English",
+            "library": "ebooks",
+            "library_display_name": "ebooks",
+            "narrators": [],
+            "path": "/library/books/edition-1",
+            "publisher": "Synthetic Press",
+            "running_seconds": null,
+            "size_bytes": 6400000,
+            "tracks": 1,
+            "year": "2001"
+          },
+          {
+            "asin": null,
+            "format": "EPUB",
+            "isbn": "9780306406157",
+            "key": "c711bc308977c95602d4d48d8e2679ddfb6c3bce0970463e02c76d3f592bef95",
+            "language": "English",
+            "library": "shelf",
+            "library_display_name": "shelf",
+            "narrators": [],
+            "path": "/library/books/edition-2",
+            "publisher": "Synthetic Press",
+            "running_seconds": null,
+            "size_bytes": 6500000,
+            "tracks": 1,
+            "year": "2001"
+          }
+        ],
+        "reason": "larger",
+        "recommended": "c711bc308977c95602d4d48d8e2679ddfb6c3bce0970463e02c76d3f592bef95",
+        "tier": "same_edition",
+        "title": "Synthetic edition work"
+      },
+      {
+        "authors": ["Ada Example"],
+        "format_reason": "M4B",
+        "key": "528bd90b99652748e348b35c2e5f0b4fe6ef6fd540c7e1e4dc54da614c349ebe",
+        "kind": "audiobook",
+        "members": [
+          {
+            "asin": null,
+            "format": "MP3",
+            "isbn": null,
+            "key": "4fa49f27384c3d79f72faab79d80e31832a2f703bf9c027143d580da50f8d8a2",
+            "language": null,
+            "library": "audiobooks",
+            "library_display_name": "audiobooks",
+            "narrators": ["Nia Reader"],
+            "path": "/library/audio/recording-1",
+            "publisher": null,
+            "running_seconds": 42120,
+            "size_bytes": 412000000,
+            "tracks": 1,
+            "year": null
+          },
+          {
+            "asin": null,
+            "format": "M4B",
+            "isbn": null,
+            "key": "9688b623bb979d97ab14b397ef00707a35a1731a8660968a25a00b4596925e85",
+            "language": null,
+            "library": "audiobooks",
+            "library_display_name": "audiobooks",
+            "narrators": ["Omar Reader"],
+            "path": "/library/audio/recording-2",
+            "publisher": null,
+            "running_seconds": 26100,
+            "size_bytes": 250000000,
+            "tracks": 1,
+            "year": null
+          }
+        ],
+        "reason": "format",
+        "recommended": "9688b623bb979d97ab14b397ef00707a35a1731a8660968a25a00b4596925e85",
+        "tier": "same_work",
+        "title": "Synthetic recorded work"
+      }
+    ],
+    "left_out": 1,
+    "match": "title_and_creator",
+    "pairs": [
+      {
+        "authors": ["Ada Example"],
+        "formats": ["EPUB", "M4B"],
+        "title": "Synthetic paired work"
+      }
+    ],
+    "resolved": [
+      {
+        "authors": ["Ada Example"],
+        "title": "Synthetic resolved work"
+      }
+    ],
+    "schema_version": "review-duplicates-v1"
+  },
+  "method": "GET",
+  "path": "/api/v1/library/duplicates",
+  "status": 200
+}

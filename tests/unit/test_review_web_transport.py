@@ -45,6 +45,10 @@ from mechanical_librarian.application.configuration import (
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationError,
 )
+from mechanical_librarian.application.duplicate_works import (
+    DuplicateCandidate,
+    DuplicateCandidates,
+)
 from mechanical_librarian.application.metadata_policy import PolicyTransition
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operations import (
@@ -2326,6 +2330,71 @@ def test_library_reads_are_given_the_application_clock(
     assert web.repository.progress_read_clocks == [web.now]
 
 
+def _duplicate(item: str, **facts: Any) -> DuplicateCandidate:
+    return DuplicateCandidate(
+        "primary",
+        "ebooks",
+        item,
+        "Synthetic duplicated work",
+        ("Ada Example",),
+        False,
+        "epub",
+        7,
+        None,
+        "books",
+        f"Shelf/{item}",
+        **facts,
+    )
+
+
+def test_duplicates_are_read_only_signed_in_and_default_to_any_author(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """#1342: a signed-in GET at the default level; a closed `match`."""
+    web.repository.duplicate_candidates = DuplicateCandidates(
+        (_duplicate("item-1", isbn="9780306406157"), _duplicate("item-2")),
+        (("primary", "ebooks", "unread"),),
+    )
+    assert web.client.get("/api/v1/library/duplicates").status_code == 401
+    web.login()
+    response = web.client.get("/api/v1/library/duplicates")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["schema_version"], body["match"], body["left_out"]) == (
+        "review-duplicates-v1",
+        "title_and_creator",
+        1,
+    )
+    (group,) = body["groups"]
+    assert (group["tier"], group["reason"]) == ("same_work", "fullest_edition")
+    assert group["recommended"] == group["members"][0]["key"]
+    assert [member["path"] for member in group["members"]] == [
+        "Shelf/item-1",
+        "Shelf/item-2",
+    ]
+    exact = web.client.get(
+        "/api/v1/library/duplicates", params={"match": "title_and_creator_exact"}
+    )
+    assert exact.json()["match"] == "title_and_creator_exact"
+    refused = web.client.get(
+        "/api/v1/library/duplicates", params={"match": "identifier"}
+    )
+    assert refused.status_code == 422
+
+
+def test_duplicates_answer_unavailable_when_the_store_fails(
+    web: ReviewWebContext[FakeReviewRepository], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web.login()
+    monkeypatch.setattr(
+        web.repository,
+        "read_duplicate_candidates",
+        lambda: (_ for _ in ()).throw(MetadataReportError("unavailable")),
+    )
+    response = web.client.get("/api/v1/library/duplicates")
+    assert response.status_code == 503
+
+
 def _locked_read(*_args: object, **_kwargs: object) -> object:
     raise sqlite3.OperationalError("database is locked")
 
@@ -3366,6 +3435,7 @@ def test_openapi_is_deterministic_and_secret_free(
         ("get", "/api/v1/attention"),
         ("get", "/api/v1/library"),
         ("get", "/api/v1/library/cover"),
+        ("get", "/api/v1/library/duplicates"),
         ("get", "/api/v1/library/progress"),
         ("get", "/api/v1/library/report"),
         ("post", "/api/v1/library/visit"),
