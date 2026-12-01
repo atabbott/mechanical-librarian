@@ -14,6 +14,7 @@ import {
   lanterns,
   member,
 } from './duplicatesFixtures'
+import duplicatesCapture from './wire/get-library-duplicates.200.json'
 
 beforeAll(loadRouteModules)
 afterEach(cleanup)
@@ -76,14 +77,14 @@ const phone = (matches: boolean) =>
 
 describe('Library → Duplicates (#1342)', () => {
   it('reads the level it is given from the duplicates route, as a foreground or background read', async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(duplicatesRead()))
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(duplicatesCapture.body))
     const client = new ReviewApiClient({
       csrf: { current: () => 'token', renew: async () => 'token' },
       fetch,
     })
     const signal = new AbortController().signal
     expect(await client.getDuplicates('title_and_creator_exact', signal, 'background')).toEqual(
-      duplicatesRead(),
+      duplicatesCapture.body,
     )
     const [path, init] = fetch.mock.calls[0] ?? []
     expect(path).toBe('/api/v1/library/duplicates?match=title_and_creator_exact')

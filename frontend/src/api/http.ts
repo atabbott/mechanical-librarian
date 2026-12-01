@@ -33,51 +33,8 @@ type AttentionDto = ResponseSchema<'_AttentionResponse'>
 // The Covers view reads its page as decoded: every member is already the
 // closed shape a tab renders, so nothing is renamed (#1633).
 export type CoversView = ResponseSchema<'_CoversResponse'>
-// Duplicates (#1342). Hand-written from the frozen contract until the OpenAPI
-// document has the route; then this interface becomes
-// `export type DuplicatesView = ResponseSchema<'_DuplicatesResponse'>` and the
-// names below it derive from that unchanged.
-export interface DuplicatesView {
-  schema_version: 'review-duplicates-v1'
-  match: 'title_and_creator_exact' | 'title_and_creator'
-  groups: {
-    key: string
-    kind: 'ebook' | 'audiobook'
-    title: string
-    authors: string[]
-    tier: 'same_file' | 'same_edition' | 'same_work'
-    recommended: string | null
-    reason:
-      | 'added_first'
-      | 'identical_none'
-      | 'languages'
-      | 'fullest_edition'
-      | 'format'
-      | 'longer'
-      | 'larger'
-      | 'tie'
-    format_reason: string | null
-    members: {
-      key: string
-      library: string
-      library_display_name: string
-      format: string
-      tracks: number
-      size_bytes: number | null
-      running_seconds: number | null
-      isbn: string | null
-      asin: string | null
-      publisher: string | null
-      year: number | null
-      language: string | null
-      narrators: string[]
-      path: string
-    }[]
-  }[]
-  pairs: { title: string; authors: string[]; formats: string[] }[]
-  resolved: { title: string; authors: string[] }[]
-  left_out: number
-}
+// Duplicates (#1342): one group per work held more than once.
+export type DuplicatesView = ResponseSchema<'_DuplicatesResponse'>
 export type DuplicatesMatch = DuplicatesView['match']
 export type DuplicateGroup = DuplicatesView['groups'][number]
 export type DuplicateMember = DuplicateGroup['members'][number]
@@ -2067,17 +2024,9 @@ export class ReviewApiClient implements ReviewHttp {
     match: DuplicatesMatch,
     signal?: AbortSignal,
     workClass: ReadWorkClass = 'foreground',
-  ): Promise<DuplicatesView> {
+  ) {
     const p = new URLSearchParams({ match })
-    // INTEGRATION (#1342): the OpenAPI document has no decoder for this route
-    // yet, so the answer is read undecoded. Once it has, this whole body is
-    // `return await this.read(`/api/v1/library/duplicates?${p}`, signal, workClass)`.
-    const response = await this.request<Response>(
-      `/api/v1/library/duplicates?${p}`,
-      { headers: { 'X-ML-Work-Class': workClass }, ...(signal ? { signal } : {}) },
-      { unsafe: false, raw: true },
-    )
-    return (await response.json()) as DuplicatesView
+    return await this.read(`/api/v1/library/duplicates?${p}`, signal, workClass)
   }
   async getCoverCalibration(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
     return await this.read('/api/v1/covers/calibration', signal, workClass)

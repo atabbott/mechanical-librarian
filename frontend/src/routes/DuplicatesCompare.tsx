@@ -73,7 +73,7 @@ const rows: { label: string; value: (m: DuplicateMember) => string }[] = [
   { label: 'Narrator', value: (m) => m.narrators.join(', ') },
   { label: 'ISBN or ASIN', value: (m) => m.isbn ?? m.asin ?? '' },
   { label: 'Publisher', value: (m) => m.publisher ?? '' },
-  { label: 'Year', value: (m) => (m.year === null ? '' : String(m.year)) },
+  { label: 'Year', value: (m) => m.year ?? '' },
   { label: 'Language', value: (m) => m.language ?? '' },
 ]
 

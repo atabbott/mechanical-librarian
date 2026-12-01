@@ -80,7 +80,7 @@ export const lanterns = group('g3', 'A Field Guide to Lanterns', {
       size_bytes: 6_400_000,
       isbn: '9780857521880',
       publisher: 'Larkspur',
-      year: 2019,
+      year: '2019',
       path: '/books/Petra Lund/A Field Guide to Lanterns',
     }),
     member('g3b', {
