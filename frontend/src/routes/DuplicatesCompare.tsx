@@ -1,0 +1,356 @@
+import { useEffect, useId, useRef, useState } from 'react'
+
+import type { DuplicateGroup, DuplicateMember } from '../api/http'
+import { formatRunningTime } from '../dates'
+import { byAuthors, count, formatLabel, tierLabel } from '../duplicates'
+
+// Library → Duplicates, the list beside one group's copies compared row by row
+// (#1342, the owner's layout C). Keep choices and the selection live here only:
+// nothing is stored or sent (docs/architecture/security.md, no browser storage).
+
+const reasonCopy = (group: DuplicateGroup) => {
+  switch (group.reason) {
+    case 'added_first':
+      return 'The files are identical. Recommended because Audiobookshelf added it first.'
+    case 'identical_none':
+      return 'The files are identical, so either copy can go.'
+    case 'languages':
+      return 'The copies are in different languages, so none is recommended.'
+    case 'fullest_edition':
+      return 'Recommended because it has the fullest edition details.'
+    case 'format':
+      // N4, pending the owner's approval.
+      return `Recommended because ${formatLabel(group.format_reason ?? '')} is the preferred format.`
+    case 'longer':
+      return 'Recommended because it runs longer.'
+    case 'larger':
+      return 'Recommended because it is the larger file.'
+    case 'tie':
+      // N1, pending the owner's approval.
+      return 'The copies have the same details, so none is recommended.'
+  }
+}
+const copy = {
+  selectAll: (n: number) => `Select all ${String(n)} with a copy to keep`,
+  clear: 'Clear selection',
+  chosen: (works: number, copies: number) =>
+    `${count(works, 'work', 'works')}, ${count(copies, 'copy', 'copies')} to remove`,
+  copyPaths: (n: number) => `Copy ${count(n, 'path', 'paths')}`,
+  copied: (n: number) =>
+    n === 1
+      ? // N12, pending the owner's approval.
+        'Copied 1 path. The copy to keep is not in the list.'
+      : `Copied ${String(n)} paths, one per line. The copies to keep are not in the list.`,
+  // N10, pending the owner's approval.
+  notCopied: 'The browser did not allow copying. Select the paths below and copy them.',
+  chooseFirst: 'Choose a copy to keep first',
+  meta: (group: DuplicateGroup) =>
+    `${byAuthors(group.authors)}. ${tierLabel[group.tier]}, ${String(group.members.length)} copies`,
+  back: 'All duplicates',
+  differsKey: 'Rows that differ between copies are marked.',
+  copyPath: 'Copy path',
+  copiedPath: 'Copied',
+  // N11, pending the owner's approval.
+  notCopiedPath: 'Not copied',
+}
+
+const sizeLabel = (bytes: number) => {
+  const mb = Math.round(bytes / 100_000) / 10
+  return `${mb < 10 ? mb.toFixed(1) : String(Math.round(bytes / 1_000_000))} MB`
+}
+const rows: { label: string; value: (m: DuplicateMember) => string }[] = [
+  { label: 'Library', value: (m) => m.library_display_name },
+  {
+    label: 'Format',
+    value: (m) => `${formatLabel(m.format)}${m.tracks > 1 ? `, ${String(m.tracks)} files` : ''}`,
+  },
+  { label: 'Size', value: (m) => (m.size_bytes === null ? '' : sizeLabel(m.size_bytes)) },
+  {
+    label: 'Running time',
+    value: (m) =>
+      m.running_seconds === null ? '' : (formatRunningTime(String(m.running_seconds)) ?? ''),
+  },
+  { label: 'Narrator', value: (m) => m.narrators.join(', ') },
+  { label: 'ISBN or ASIN', value: (m) => m.isbn ?? m.asin ?? '' },
+  { label: 'Publisher', value: (m) => m.publisher ?? '' },
+  { label: 'Year', value: (m) => (m.year === null ? '' : String(m.year)) },
+  { label: 'Language', value: (m) => m.language ?? '' },
+]
+
+/** Copy text to the clipboard; false when the browser refused or has none. */
+const writeClipboard = async (text: string) => {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function CopyPath({ path }: { path: string }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const code = useRef<HTMLElement>(null)
+  return (
+    <div className="dup-path">
+      <code ref={code}>{path}</code>
+      <button
+        type="button"
+        className="dup-copy-path"
+        onClick={() =>
+          void writeClipboard(path).then((ok) => {
+            setState(ok ? 'copied' : 'failed')
+            if (!ok && code.current) window.getSelection()?.selectAllChildren(code.current)
+          })
+        }
+      >
+        {state === 'copied'
+          ? copy.copiedPath
+          : state === 'failed'
+            ? copy.notCopiedPath
+            : copy.copyPath}
+      </button>
+    </div>
+  )
+}
+
+function GroupHead({ group, headingId }: { group: DuplicateGroup; headingId: string }) {
+  return (
+    <div className="dup-group-head">
+      <h2 id={headingId} tabIndex={-1}>
+        {group.title} <span className="dup-author">by {byAuthors(group.authors)}</span>
+      </h2>
+      <span className="dup-tier" data-tier={group.tier}>
+        {tierLabel[group.tier]}
+      </span>
+      <span className="dup-count">{group.members.length} copies</span>
+    </div>
+  )
+}
+
+function Detail(props: {
+  group: DuplicateGroup
+  keep: string | null
+  onKeep: (member: string) => void
+  onBack: () => void
+  headingId: string
+}) {
+  const { group, keep } = props
+  const id = useId()
+  return (
+    <section className="dup-detail" aria-labelledby={props.headingId}>
+      <button type="button" className="dup-back" onClick={props.onBack}>
+        {copy.back}
+      </button>
+      <GroupHead group={group} headingId={props.headingId} />
+      <p className="dup-reason">{reasonCopy(group)}</p>
+      <fieldset className="dup-keep-set">
+        <legend className="sr-only">Keep</legend>
+        <div className="dup-grid-scroll">
+          <table className="dup-grid">
+            <thead>
+              <tr>
+                <td />
+                {group.members.map((m, i) => (
+                  <th key={m.key} scope="col" className={m.key === keep ? 'is-keep' : undefined}>
+                    <span id={`${id}-copy-${String(i)}`}>Copy {i + 1}</span>
+                    <label className="dup-keep-choice">
+                      <input
+                        type="radio"
+                        name={`keep-${group.key}`}
+                        aria-labelledby={`${id}-copy-${String(i)} ${id}-keep-${String(i)}`}
+                        checked={m.key === keep}
+                        onChange={() => props.onKeep(m.key)}
+                      />
+                      <span id={`${id}-keep-${String(i)}`}>Keep</span>
+                    </label>
+                    {m.key === group.recommended ? (
+                      <span className="dup-recommended">Recommended</span>
+                    ) : null}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows
+                .filter((row) => group.members.some((m) => row.value(m)))
+                .map((row) => {
+                  const values = group.members.map(row.value)
+                  const differs = new Set(values).size > 1
+                  return (
+                    <tr key={row.label} className={differs ? 'differs' : undefined}>
+                      <th scope="row">
+                        {row.label}
+                        {differs ? ' ' : null}
+                        {differs ? <span className="dup-differs">differs</span> : null}
+                      </th>
+                      {values.map((value, i) => (
+                        <td key={group.members[i]?.key}>{value || 'None'}</td>
+                      ))}
+                    </tr>
+                  )
+                })}
+              <tr>
+                <th scope="row">Path</th>
+                {group.members.map((m) => (
+                  <td key={m.key}>
+                    <CopyPath path={m.path} />
+                  </td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </fieldset>
+      <p className="dup-differs-key">{copy.differsKey}</p>
+    </section>
+  )
+}
+
+// A choice or selection holds only while the group has the same copies: the
+// group's key names its members, so a changed set is a new key and starts over.
+const members = (group: DuplicateGroup) => group.members.map((m) => m.key).join('\n')
+
+export function DuplicatesCompare(props: {
+  groups: readonly DuplicateGroup[]
+  /** The group named in the address, when it is still listed. */
+  open: string | undefined
+  onOpen: (key: string) => void
+  onBack: () => void
+}) {
+  const { groups } = props
+  const id = useId()
+  const [keeps, setKeeps] = useState<Readonly<Record<string, { of: string; keep: string }>>>({})
+  const [picked, setPicked] = useState<Readonly<Record<string, string>>>({})
+  const [copied, setCopied] = useState<{ text: string; ok: boolean } | null>(null)
+  const buttons = useRef(new Map<string, HTMLButtonElement>())
+
+  const keepOf = (g: DuplicateGroup) => {
+    const chosen = keeps[g.key]
+    return chosen?.of === members(g) ? chosen.keep : g.recommended
+  }
+  const isPicked = (g: DuplicateGroup) => picked[g.key] === members(g) && keepOf(g) !== null
+  const eligible = groups.filter((g) => keepOf(g) !== null)
+  const chosen = groups.filter(isPicked)
+  const paths = chosen.flatMap((g) =>
+    g.members.filter((m) => m.key !== keepOf(g)).map((m) => m.path),
+  )
+  const text = paths.join('\n')
+  const allPicked = eligible.length > 0 && chosen.length === eligible.length
+  const current = groups.find((g) => g.key === props.open) ?? groups[0]
+
+  // Opening a group moves focus to its heading; leaving it, by "All
+  // duplicates" or Back, returns focus to its button in the list.
+  const shown = useRef(props.open)
+  useEffect(() => {
+    const before = shown.current
+    shown.current = props.open
+    if (before === props.open) return
+    if (props.open !== undefined) document.getElementById(`${id}-detail`)?.focus()
+    else if (before !== undefined) buttons.current.get(before)?.focus()
+  }, [id, props.open])
+
+  if (!current) return null
+  return (
+    <div className={`dup-compare${props.open === undefined ? '' : ' has-selection'}`}>
+      <div className="dup-side">
+        <div className="dup-batch" role="group" aria-label="Several works at once">
+          {eligible.length ? (
+            <div className="dup-batch-line">
+              <button
+                type="button"
+                className="dup-select-all"
+                onClick={() =>
+                  setPicked(
+                    allPicked
+                      ? {}
+                      : Object.fromEntries(eligible.map((g) => [g.key, members(g)] as const)),
+                  )
+                }
+              >
+                {allPicked ? copy.clear : copy.selectAll(eligible.length)}
+              </button>
+            </div>
+          ) : null}
+          {chosen.length ? (
+            <div className="dup-batch-line">
+              <span>{copy.chosen(chosen.length, paths.length)}</span>
+              <button
+                type="button"
+                className="button-primary"
+                onClick={() => void writeClipboard(text).then((ok) => setCopied({ text, ok }))}
+              >
+                {copy.copyPaths(paths.length)}
+              </button>
+            </div>
+          ) : null}
+          <p className="dup-batch-note" role="status" id={`${id}-copied`}>
+            {copied?.text === text && chosen.length
+              ? copied.ok
+                ? copy.copied(paths.length)
+                : copy.notCopied
+              : null}
+          </p>
+          {copied?.text === text && chosen.length && !copied.ok ? (
+            <textarea
+              className="dup-paths"
+              readOnly
+              aria-labelledby={`${id}-copied`}
+              rows={Math.min(paths.length, 8)}
+              value={text}
+            />
+          ) : null}
+        </div>
+        <ol className="dup-list" aria-label="Works held more than once">
+          {groups.map((g, i) => {
+            const can = keepOf(g) !== null
+            const why = `${id}-why-${String(i)}`
+            return (
+              <li key={g.key} className={g.key === current.key ? 'is-current' : undefined}>
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${g.title}`}
+                  aria-describedby={can ? undefined : why}
+                  checked={isPicked(g)}
+                  disabled={!can}
+                  onChange={() =>
+                    setPicked((now) => {
+                      const next = Object.entries(now).filter(([key]) => key !== g.key)
+                      return Object.fromEntries(isPicked(g) ? next : [...next, [g.key, members(g)]])
+                    })
+                  }
+                />
+                <button
+                  type="button"
+                  ref={(node) => {
+                    if (node) buttons.current.set(g.key, node)
+                    else buttons.current.delete(g.key)
+                  }}
+                  aria-current={g.key === current.key ? 'true' : undefined}
+                  onClick={() => props.onOpen(g.key)}
+                >
+                  <span className="dup-list-title">{g.title}</span>
+                  <span className="dup-list-meta">{copy.meta(g)}</span>
+                  {can ? null : (
+                    <span className="dup-list-why" id={why}>
+                      {copy.chooseFirst}
+                    </span>
+                  )}
+                </button>
+              </li>
+            )
+          })}
+        </ol>
+      </div>
+      <Detail
+        key={current.key}
+        group={current}
+        keep={keepOf(current)}
+        onKeep={(member) =>
+          setKeeps((now) => ({ ...now, [current.key]: { of: members(current), keep: member } }))
+        }
+        onBack={props.onBack}
+        headingId={`${id}-detail`}
+      />
+    </div>
+  )
+}

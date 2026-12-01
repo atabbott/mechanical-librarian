@@ -60,9 +60,10 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
       return [['review-preparation']]
     case 'library':
       // The bounded page the owner is looking at, and the attention rail beside
-      // it, or the Covers pages in its place. Never a whole-Library rebuild:
-      // these refetch the same cursors and limits the surface already asked for.
-      return [['library'], ['attention'], ['covers']]
+      // it, or the Covers or Duplicates pages in its place. Never a whole-Library
+      // rebuild: these refetch the same cursors and limits the surface already
+      // asked for.
+      return [['library'], ['attention'], ['covers'], ['duplicates']]
     case 'case':
       return [caseKey(update.subject)]
     case 'activity':
@@ -73,6 +74,7 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
         ['library'],
         ['attention'],
         ['covers'],
+        ['duplicates'],
         ['activity'],
         ['review-case'],
       ]
