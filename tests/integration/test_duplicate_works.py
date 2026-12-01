@@ -49,6 +49,7 @@ def test_copies_across_two_libraries_group_and_the_rest_is_counted(
         ),
         Copy("unprepared", prepared=False),
         Copy("stale", stale=True),
+        Copy("pathless", has_path=False),
     )
     body = _read(DuplicateWorks(library.repository, MOUNTS))
 
@@ -74,8 +75,9 @@ def test_copies_across_two_libraries_group_and_the_rest_is_counted(
             "formats": ["EPUB", "M4B"],
         }
     ]
-    # An unprepared entry and one whose report is for an earlier file.
-    assert body["left_out"] == 2
+    # An unprepared entry, one whose report is for an earlier file, and one
+    # whose folder the service does not state (no path to move).
+    assert body["left_out"] == 3
 
 
 def test_identical_files_name_the_copy_added_first(library: DuplicateLibrary) -> None:

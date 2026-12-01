@@ -58,6 +58,8 @@ class Copy:
     prepared: bool = True
     # A report for a file the catalogue no longer names: stale.
     stale: bool = False
+    # False: the service states no folder for the item.
+    has_path: bool = True
 
     @property
     def identity(self) -> str:
@@ -79,7 +81,7 @@ class Copy:
             f"{self.item}/book.{self.format}",
             self.format,
             "audio" if self.audio else "books",
-            item_path=self.item,
+            item_path=self.item if self.has_path else None,
             size=self.size,
             added_at=self.added_at,
         )

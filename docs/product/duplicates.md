@@ -64,8 +64,10 @@ Keep chosen until you pick one.
 
 Until #1344, planned for 0.35.0, the view compares whole Audiobookshelf
 items. Extra files inside one item and files Audiobookshelf has not added are
-not listed, and the page says so. An item Mechanical Librarian has not read yet, such as a PDF, an item that needs
-attention or one still being prepared, is not compared; the page counts them.
+not listed, and the page says so. An item Mechanical Librarian has not read
+yet, such as a PDF, an item that needs attention or one still being prepared,
+is not compared, and neither is an item whose folder Audiobookshelf does not
+state; the page counts them.
 
 ## Keep choices and Resolved
 
@@ -75,8 +77,10 @@ and are lost when you leave the view; nothing is sent to the server.
 Groups are worked out each time the page reads them. The running service
 remembers the last groups it showed for each Match level. When a later read
 finds the groups changed, an earlier group whose work now has one copy is
-listed as resolved, until the groups change again. After a restart nothing is
-listed as resolved until the groups next change.
+listed as resolved, until the groups change again. A work is not listed as
+resolved while an item with a matching title is still waiting to be read, such
+as a folder you moved. After a restart nothing is listed as resolved until the
+groups next change.
 
 Each copy shows its path, the folder Audiobookshelf names for the item, so you
 can find it to move it.

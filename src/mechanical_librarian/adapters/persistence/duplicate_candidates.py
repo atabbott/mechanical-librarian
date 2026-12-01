@@ -76,10 +76,19 @@ def read_duplicate_candidates(
     """Read the compared copies, the other prepared copies and the rest."""
     members: list[tuple[Any, ...]] = []
     left_out: list[tuple[str, str, str]] = []
+    left_out_titles: list[str] = []
     for row in connection.execute(_ENTRIES_SQL, (fingerprint,)):
-        # Only an eligible entry is ever prepared (`CatalogueEntry.eligible`).
-        if row[11] is None or row[9] is None or row[13] != "singular-supported":
+        # Only an eligible entry is ever prepared (`CatalogueEntry.eligible`),
+        # and a copy whose folder the service does not state has no path the
+        # owner could move, so it is not compared either.
+        if (
+            row[11] is None
+            or row[9] is None
+            or row[10] is None
+            or row[13] != "singular-supported"
+        ):
             left_out.append((row[0], row[1], row[2]))
+            left_out_titles.append(row[3])
         else:
             members.append(row)
     wanted = compared_candidates((row[11], row[3]) for row in members)
@@ -112,6 +121,7 @@ def read_duplicate_candidates(
         ),
         tuple((row[0], row[1], row[2]) for row in members if row[11] not in wanted),
         tuple(left_out),
+        tuple(left_out_titles),
     )
 
 

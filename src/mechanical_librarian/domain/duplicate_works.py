@@ -177,7 +177,8 @@ def _title_key(title: str) -> str:
     return _balanced_typographic(title) or _comparison_text(title)
 
 
-def _bucket_keys(title: str) -> frozenset[str]:
+def title_buckets(title: str) -> frozenset[str]:
+    """The comparison buckets a title falls in; copies sharing none never join."""
     keys = {_title_key(title)}
     if not work_title_has_variant_marker(title):
         matches = direct_work_title_election_matches(title, ())
@@ -203,7 +204,7 @@ def compared_candidates[K](titles: Iterable[tuple[K, str]]) -> frozenset[K]:
     """
     buckets: dict[str, list[K]] = defaultdict(list)
     for key, title in titles:
-        for bucket in _bucket_keys(title):
+        for bucket in title_buckets(title):
             buckets[bucket].append(key)
     return frozenset(
         key for members in buckets.values() if len(members) > 1 for key in members
@@ -251,7 +252,7 @@ def find_duplicates(
         raise ValueError("work copies repeat an identity")
     buckets: dict[str, list[int]] = defaultdict(list)
     for index, copy in enumerate(ordered):
-        for bucket in _bucket_keys(copy.title):
+        for bucket in title_buckets(copy.title):
             buckets[bucket].append(index)
     edges: set[tuple[int, int]] = set()
     compared: set[tuple[int, int]] = set()

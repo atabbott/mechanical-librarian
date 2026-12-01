@@ -27,6 +27,7 @@ from mechanical_librarian.domain.duplicate_works import (
     WorkCopy,
     find_duplicates,
     language_name,
+    title_buckets,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
@@ -72,13 +73,15 @@ class DuplicateCandidates:
 
     `members` are the prepared copies whose title shares a bucket with
     another's, the only ones that can be in a group or a pair. `alone` are the
-    other prepared copies, and `left_out` the entries with no current report
-    for their file, which nothing compares.
+    other prepared copies, and `left_out` the entries nothing compares: no
+    current report for their file, or no folder path; `left_out_titles` are
+    their titles, so a work one of them may still hold is not called resolved.
     """
 
     members: tuple[DuplicateCandidate, ...]
     alone: tuple[CopyIdentity, ...]
     left_out: tuple[CopyIdentity, ...]
+    left_out_titles: tuple[str, ...] = ()
 
 
 class DuplicateCandidateStore(Protocol):
@@ -131,22 +134,18 @@ class DuplicateWorks:
         self._resolved: dict[WorkIdentityLevel, list[dict[str, object]]] = {}
 
     def _path(self, candidate: DuplicateCandidate) -> str:
+        item_path = candidate.item_path or ""
         service = (
             None if candidate.mount is None else self._mount_paths.get(candidate.mount)
         )
-        if service is None:
-            return candidate.item_path or ""
-        return (
-            service
-            if candidate.item_path is None
-            else posixpath.join(service, candidate.item_path)
-        )
+        return item_path if service is None else posixpath.join(service, item_path)
 
     def _settle(
         self,
         level: WorkIdentityLevel,
         groups: tuple[DuplicateGroup, ...],
         present: set[CopyIdentity],
+        unread_titles: tuple[str, ...],
     ) -> list[dict[str, object]]:
         current = {
             frozenset(member.identity for member in group.members): (
@@ -159,10 +158,17 @@ class DuplicateWorks:
             kept = self._kept.get(level)
             if kept is not None and kept.keys() != current.keys():
                 grouped = {identity for members in current for identity in members}
+                # A copy not compared yet (a moved folder before it is
+                # prepared) may still be one of this work's copies.
+                unread = {
+                    bucket for title in unread_titles for bucket in title_buckets(title)
+                }
                 self._resolved[level] = [
                     {"title": title, "authors": list(authors)}
                     for members, (title, authors) in kept.items()
-                    if not members & grouped and len(members & present) == 1
+                    if not members & grouped
+                    and len(members & present) == 1
+                    and not title_buckets(title) & unread
                 ]
             if kept is None or kept.keys() != current.keys():
                 self._kept[level] = current
@@ -175,7 +181,10 @@ class DuplicateWorks:
         candidates = {member.identity: member for member in snapshot.members}
         finding = find_duplicates((_copy(member) for member in snapshot.members), level)
         resolved = self._settle(
-            level, finding.groups, {*candidates, *snapshot.alone, *snapshot.left_out}
+            level,
+            finding.groups,
+            {*candidates, *snapshot.alone, *snapshot.left_out},
+            snapshot.left_out_titles,
         )
 
         def member(copy: WorkCopy) -> dict[str, object]:

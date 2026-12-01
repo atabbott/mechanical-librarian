@@ -195,7 +195,8 @@ or raw source response. Once the catalogue no longer matches, the row reads
 
 Library is the complete work list and the only place you make decisions. It
 opens with its write handoff in place, so the notice never moves the works.
-Finished runs show [Library progress](library-progress.md). [Duplicates](duplicates.md) lists works held more than once.
+Finished runs show [Library progress](library-progress.md).
+[Duplicates](duplicates.md) lists works held more than once.
 
 ### Counts and lenses
 
@@ -227,8 +228,8 @@ found books, but none matched this work. "Sources unavailable" reads
 "No source matched".
 
 iTunes gives an audiobook only its cover, so one only iTunes found reads "No
-source matched". An iTunes failure never puts it under "Some lookups gave no
-usable answer".
+source matched". An iTunes failure never makes its sources unavailable or puts
+it under "Some lookups gave no usable answer".
 
 A work whose latest preparation could not finish reads Could not finish,
 counted beside Works as `2 could not finish`. This holds even with an earlier

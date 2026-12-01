@@ -39,9 +39,15 @@ def _candidate(item: str, **facts: Any) -> DuplicateCandidate:
 class _Store:
     members: list[DuplicateCandidate]
     left_out: list[tuple[str, str, str]] = field(default_factory=list)
+    left_out_titles: list[str] = field(default_factory=list)
 
     def read_duplicate_candidates(self) -> DuplicateCandidates:
-        return DuplicateCandidates(tuple(self.members), (), tuple(self.left_out))
+        return DuplicateCandidates(
+            tuple(self.members),
+            (),
+            tuple(self.left_out),
+            tuple(self.left_out_titles),
+        )
 
 
 def _read(works: DuplicateWorks, level: WorkIdentityLevel = ANY) -> dict[str, Any]:
@@ -65,9 +71,7 @@ def test_each_member_states_the_facts_the_comparison_shows() -> None:
                 year="2001",
                 language="English",
             ),
-            _candidate(
-                "item-2", has_audio=True, library="audio", format="m4b", item_path=None
-            ),
+            _candidate("item-2", has_audio=True, library="audio", format="m4b"),
         ]
     )
     body = _read(DuplicateWorks(store, {"books": "/library"}))
@@ -89,8 +93,7 @@ def test_each_member_states_the_facts_the_comparison_shows() -> None:
         "narrators": ["Nia Reader"],
         "path": "/library/Shelf/item-1",
     }
-    # An item at the mount's root shows the mount's own service path.
-    assert second["path"] == "/library"
+    assert second["path"] == "/library/Shelf/item-2"
     assert (group["kind"], group["reason"], group["recommended"]) == (
         "audiobook",
         "fullest_edition",
@@ -184,4 +187,15 @@ def test_a_copy_left_out_while_prepared_again_still_counts_as_present() -> None:
     _read(works)
     store.members = [store.members[0]]
     store.left_out = [("primary", "ebooks", "b")]
+    assert _read(works)["resolved"] == []
+
+
+def test_a_moved_copy_not_yet_prepared_holds_the_work_back_from_resolved() -> None:
+    """Until the moved folder is prepared, the work may still be held twice."""
+    store = _Store([_candidate("a"), _candidate("b")])
+    works = DuplicateWorks(store, {})
+    _read(works)
+    store.members = [store.members[0]]
+    store.left_out = [("primary", "ebooks", "b-moved")]
+    store.left_out_titles = ["Synthetic Work"]
     assert _read(works)["resolved"] == []
