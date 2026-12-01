@@ -95,8 +95,19 @@ class CatalogueEntry:
     # Why the service could not give this listed item usably (#2013): it is
     # present, never absent, and needs attention without anything to prepare.
     unread: str | None = None
+    # The media bytes (the ebook file, or the sum of the included audio
+    # files) and the service's own `addedAt` in milliseconds, read only to
+    # compare copies of one work (#1342). Neither is preparation input, so
+    # neither joins the source fingerprint.
+    size: int | None = None
+    added_at: int | None = None
 
     def __post_init__(self) -> None:
+        if any(
+            value is not None and (type(value) is not int or value < 0)
+            for value in (self.size, self.added_at)
+        ):
+            raise CatalogueError("catalogue entry size or added time is invalid")
         if self.unread is not None and (
             self.unread not in UNREAD_CODES
             or self.classification != "needs-attention"

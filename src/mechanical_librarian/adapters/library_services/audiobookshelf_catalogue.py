@@ -323,6 +323,7 @@ def _entry(
     # corroborating evidence (#1319), so its revision is fingerprinted beside
     # the tracks': an edited EPUB changes that evidence.
     companion: object = None
+    size: int | None = None
     if has_audio and has_ebook:
         companion = _companion_fingerprint(ebook, plural, mount, detail)
     if has_audio or not has_ebook:
@@ -370,6 +371,7 @@ def _entry(
             service_path = audio_locations[0].relative_path
             format_value = audio_locations[0].format
             mount_name = audio_mount.name
+            size = sum(value.size for value in audio_locations)
     elif type(ebook) is dict and plural is None:
         audio_revisions = (ebook.get("metadata"),)
         try:
@@ -391,6 +393,7 @@ def _entry(
                 service_path = location.relative_path
                 format_value = location.format
                 mount_name = None if mount is None else mount.name
+                size = location.size
     else:
         classification = "needs-attention"
         file_identity = service_path = format_value = mount_name = None
@@ -401,6 +404,9 @@ def _entry(
         # from rereading the untrimmed title through its stricter item boundary.
         classification = "needs-attention"
         file_identity = service_path = format_value = mount_name = None
+    if classification != "singular-supported":
+        size = None
+    added_at = detail.get("addedAt")
     source_fingerprint = _source_fingerprint(
         item_id,
         library.library_id,
@@ -429,6 +435,10 @@ def _entry(
         mount_name,
         source_fingerprint,
         _item_path(detail, mount if classification == "singular-supported" else None),
+        size=size,
+        # Read only to say which copy the service added first (#1342); a
+        # value of another shape is not stated.
+        added_at=added_at if type(added_at) is int and added_at >= 0 else None,
     )
 
 

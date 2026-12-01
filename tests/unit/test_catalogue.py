@@ -944,3 +944,66 @@ def test_a_catalogue_v3_main_without_unread_reasons_is_refused_unchanged(
     with pytest.raises(CatalogueError):
         open_catalogue(path)
     assert path.read_bytes() == before
+
+
+def test_size_and_added_time_round_trip_outside_the_source_fingerprint() -> None:
+    """Both are kept only to compare copies of one work (#1342)."""
+    sized = replace(_entry(), size=7, added_at=1_700_000)
+    assert sized.source_fingerprint == _entry().source_fingerprint
+    with tempfile.TemporaryDirectory() as directory:
+        repository = open_catalogue(Path(directory) / "catalogue.sqlite", create=True)
+        repository.acquire_refresh()
+        repository.publish("a" * 64, (sized, _entry("item-2")))
+        assert repository.inspect("a" * 64) == (sized, _entry("item-2"))
+        for column in ("size", "added_at"):
+            with pytest.raises(sqlite3.IntegrityError):
+                repository._connection.execute(
+                    f"UPDATE catalogue_entries SET {column}=-1"  # noqa: S608 - fixed names
+                )
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    (
+        pytest.param({"size": -1}, id="negative_size"),
+        pytest.param({"added_at": True}, id="boolean_added_time"),
+    ),
+)
+def test_a_size_or_added_time_of_another_shape_is_refused(
+    fields: dict[str, object],
+) -> None:
+    with pytest.raises(CatalogueError):
+        replace(_entry(), **fields)
+
+
+def test_a_catalogue_v4_main_without_sizes_is_refused_unchanged(
+    tmp_path: Path,
+) -> None:
+    """The catalogue-v4 shape, rebuilt from the current DDL without `size` and
+    `added_at`, fails schema validation and is left as it was (#1342)."""
+    columns = (
+        " size INTEGER CHECK(size IS NULL OR size >= 0),"
+        " added_at INTEGER CHECK(added_at IS NULL OR added_at >= 0),"
+    )
+    assert columns in catalogue_module._SQL[3]
+    statements = [
+        sql.replace(catalogue_module.CATALOGUE_SCHEMA, "catalogue-v4").replace(
+            columns, ""
+        )
+        for sql in catalogue_module._SQL
+    ]
+    path = tmp_path / "catalogue.sqlite"
+    connection = sqlite3.connect(path)
+    try:
+        connection.executescript("".join(statements))
+        connection.execute(
+            "INSERT INTO catalogue_schema(version) VALUES('catalogue-v4')"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    before = path.read_bytes()
+    with pytest.raises(CatalogueError):
+        open_catalogue(path)
+    assert path.read_bytes() == before

@@ -1250,6 +1250,77 @@ def test_a_mounted_multi_file_audiobook_is_one_preparable_item() -> None:
     assert reordered.source_fingerprint != entry.source_fingerprint
 
 
+def test_media_size_and_added_time_are_captured_for_comparing_copies() -> None:
+    """The ebook's own size, the sum of the included tracks, and `addedAt`."""
+    mount = MediaMountConfiguration("audiobooks", "/media", "/library", True)
+    summary = {"id": "item-1", "libraryId": "library-1", "updatedAt": 1}
+    ebook = catalogue_entry(
+        "primary", _library(), mount, summary, {**_item(), "addedAt": 1_700_000}
+    )
+    tracks = [_audio_record("part-1.m4b"), _audio_record("part-2.m4b")]
+    cast("dict[str, object]", tracks[1]["metadata"])["size"] = 30
+    audio = catalogue_entry(
+        "primary", _library("audio"), mount, summary, _audio_item(tracks)
+    )
+
+    assert (ebook.size, ebook.added_at) == (7, 1_700_000)
+    assert (audio.size, audio.added_at) == (37, None)
+
+
+@pytest.mark.parametrize(
+    "added_at",
+    (
+        pytest.param(-1, id="negative"),
+        pytest.param("1700000", id="text"),
+        pytest.param(True, id="boolean"),
+    ),
+)
+def test_an_added_time_of_another_shape_is_not_stated(added_at: object) -> None:
+    entry = catalogue_entry(
+        "primary",
+        _library(),
+        None,
+        {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+        {**_item(), "addedAt": added_at},
+    )
+    assert entry.added_at is None
+
+
+def test_added_time_never_moves_the_source_fingerprint() -> None:
+    summary = {"id": "item-1", "libraryId": "library-1", "updatedAt": 1}
+    first = catalogue_entry(
+        "primary", _library(), None, summary, {**_item(), "addedAt": 1}
+    )
+    second = catalogue_entry(
+        "primary", _library(), None, summary, {**_item(), "addedAt": 2}
+    )
+    assert first.added_at != second.added_at
+    assert first.source_fingerprint == second.source_fingerprint
+    assert first.file_identity == second.file_identity
+
+
+def test_an_item_with_nothing_to_prepare_states_no_size() -> None:
+    detail = {
+        **_item(),
+        "media": {
+            "metadata": {"title": "Title", "authors": []},
+            "ebookFile": {
+                "ebookFormat": "pdf",
+                "ino": "inode",
+                "metadata": {"relPath": "books/title.pdf", "size": 7},
+            },
+        },
+    }
+    entry = catalogue_entry(
+        "primary",
+        _library(),
+        None,
+        {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
+        detail,
+    )
+    assert (entry.classification, entry.size) == ("needs-attention", None)
+
+
 def test_a_track_edit_alone_moves_a_multi_file_audiobook_fingerprint() -> None:
     """Every track's revision is fingerprinted, not just the first one's.
 
