@@ -397,11 +397,13 @@ describe('Library → Duplicates (#1342)', () => {
         '3 works are not compared because Mechanical Librarian has not read their files.',
       ),
     ).toBeVisible()
-    expect(
-      screen.getByText(
-        'Extra files inside one Audiobookshelf book, and files it has not added, are not listed yet.',
-      ),
-    ).toBeVisible()
+    // What is not listed yet is a note below the pairs, before the resolved line.
+    const notes = Array.from(pairs.querySelectorAll('ul, p')).map((node) => node.textContent)
+    expect(notes.slice(1)).toEqual([
+      'The Quiet Engine by June Asare: EPUB and M4BSmall Hours by Ada Fenwick: EPUB and MP3',
+      'Extra files inside one Audiobookshelf book, and files it has not added, are not listed yet.',
+      'Resolved since the last scan: Paper Moons, Quiet Tides and Lamplight now have one copy each.',
+    ])
     cleanup()
     open(duplicatesHttp(duplicatesRead({ pairs: [], left_out: 1 })))
     expect(

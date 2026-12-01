@@ -68,8 +68,9 @@ function Summary({ groups }: { groups: readonly DuplicateGroup[] }) {
   )
 }
 
+// The notes on what the copies above leave out: pairs, the files not listed
+// yet, and the works resolved since the last scan.
 function Others({ read }: { read: DuplicatesRead }) {
-  if (!read.pairs.length && !read.resolved.length) return null
   return (
     <section className="dup-others" aria-labelledby={read.pairs.length ? 'dup-pairs' : undefined}>
       {read.pairs.length ? (
@@ -86,6 +87,7 @@ function Others({ read }: { read: DuplicatesRead }) {
           </ul>
         </>
       ) : null}
+      <p>{copy.notListed}</p>
       {read.resolved.length ? (
         <p className="dup-resolved">{copy.resolved(read.resolved.map((work) => work.title))}</p>
       ) : null}
@@ -129,10 +131,12 @@ export default function DuplicatesView() {
           <LibraryViewSwitch view="duplicates" />
         </div>
       </header>
+      {/* The Match control sits beside the summary, so it adds no row. */}
       <div className="dup-summary">
-        {read.data && groups.length ? <Summary groups={groups} /> : null}
-        {read.data?.left_out ? <p>{copy.leftOut(read.data.left_out)}</p> : null}
-        <p>{copy.notListed}</p>
+        <div className="dup-summary-text">
+          {read.data && groups.length ? <Summary groups={groups} /> : null}
+          {read.data?.left_out ? <p>{copy.leftOut(read.data.left_out)}</p> : null}
+        </div>
         <div className="dup-match">
           <span aria-hidden="true">{copy.match}</span>
           <SegmentedControl
