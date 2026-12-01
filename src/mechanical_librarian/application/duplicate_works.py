@@ -66,6 +66,9 @@ class DuplicateCandidate:
     narrators: tuple[str, ...] = ()
     duration: str | None = None
     tracks: int = 1
+    # True only when the facts above come from a current report for the
+    # copy's current file.
+    read: bool = True
 
     @property
     def identity(self) -> CopyIdentity:
@@ -115,6 +118,7 @@ def _copy(candidate: DuplicateCandidate) -> WorkCopy:
         _duration_seconds(candidate.duration),
         candidate.size,
         candidate.added_at,
+        candidate.read,
     )
 
 
@@ -211,6 +215,7 @@ class DuplicateWorks:
                 "language": language_name(candidate.language),
                 "narrators": list(candidate.narrators),
                 "path": self._path(candidate),
+                "read": candidate.read,
             }
 
         return {

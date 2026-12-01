@@ -120,6 +120,7 @@ def read_duplicate_candidates(
                 row[9],
                 row[10],
                 row[12],
+                read=row[11] is not None,
                 **({} if row[11] is None else facts[row[11]]),
             )
             for row in members

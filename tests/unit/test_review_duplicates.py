@@ -92,6 +92,7 @@ def test_each_member_states_the_facts_the_comparison_shows() -> None:
         "language": "English",
         "narrators": ["Nia Reader"],
         "path": "/library/Shelf/item-1",
+        "read": True,
     }
     assert second["path"] == "/library/Shelf/item-2"
     assert (group["kind"], group["reason"], group["recommended"]) == (
@@ -199,3 +200,10 @@ def test_a_moved_copy_not_yet_prepared_holds_the_work_back_from_resolved() -> No
     store.left_out = [("primary", "ebooks", "b-moved")]
     store.left_out_titles = ["Synthetic Work"]
     assert _read(works)["resolved"] == []
+
+
+def test_a_copy_not_read_says_so_and_nothing_is_recommended() -> None:
+    store = _Store([_candidate("a", isbn="9780306406157"), _candidate("b", read=False)])
+    (group,) = _read(DuplicateWorks(store, {}))["groups"]
+    assert [member["read"] for member in group["members"]] == [True, False]
+    assert (group["reason"], group["recommended"]) == ("unread", None)

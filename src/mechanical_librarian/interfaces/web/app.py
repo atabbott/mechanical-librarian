@@ -2137,6 +2137,9 @@ class _DuplicateMember(_ClosedModel):
     # The copy's folder as the service names it; the owner moves it.
     path: str = Field(max_length=4096)
     publisher: _DuplicateText | None
+    # True only when a current report for the copy's current file stated
+    # its facts; a copy not read states none of them.
+    read: bool
     running_seconds: int | None = Field(ge=0)
     size_bytes: int | None = Field(ge=0)
     tracks: int = Field(ge=1)
@@ -2153,6 +2156,7 @@ class _DuplicateGroup(_ClosedModel):
     reason: Literal[
         "added_first",
         "identical_none",
+        "unread",
         "languages",
         "fullest_edition",
         "format",

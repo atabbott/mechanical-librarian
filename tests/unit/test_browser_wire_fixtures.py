@@ -791,7 +791,8 @@ def test_library_progress(tmp_path) -> None:
 
 
 def test_library_duplicates(tmp_path: Path) -> None:
-    """#1342: one group per tier, a pair, a resolved work and a left-out copy."""
+    """#1342: one group per tier, one with a copy not read, a pair, a resolved
+    work and a left-out copy."""
     library = DuplicateLibrary(tmp_path)
     resolved = (
         Copy("resolved-1", title="Synthetic resolved work"),
@@ -845,6 +846,13 @@ def test_library_duplicates(tmp_path: Path) -> None:
             library="audiobooks",
             audio=True,
             format="m4b",
+        ),
+        Copy("unread-1", title="Synthetic unread work"),
+        Copy(
+            "unread-2",
+            title="Synthetic unread work",
+            format="azw3",
+            classification="needs-attention",
         ),
         Copy(
             "unmounted",

@@ -49,21 +49,25 @@ left level, and the first one that leaves a single copy decides.
 1. Identical files keep the copy Audiobookshelf added first. If either copy
    has no added date, or both have the same one, either can go and none is
    recommended.
-2. Copies in different languages: none is recommended.
-3. The fullest edition details: the most of ISBN or ASIN, publisher and year.
-4. The preferred format: EPUB before other ebook formats; M4B, then M4A, then
+2. A copy Mechanical Librarian has not read: none is recommended, since it
+   may hold any edition, language or length.
+3. Copies in different languages: none is recommended.
+4. The fullest edition details: the most of ISBN or ASIN, publisher and year.
+5. The preferred format: EPUB before other ebook formats; M4B, then M4A, then
    MP3, then other audio formats.
-5. For audiobooks, the longer running time in whole minutes.
-6. The larger file. An audiobook's size is the sum of its audio files.
-7. Otherwise the copies are a tie and none is recommended.
+6. For audiobooks, the longer running time in whole minutes.
+7. The larger file. An audiobook's size is the sum of its audio files.
+8. Otherwise the copies are a tie and none is recommended.
 
 The title, authors, format, size and added date come from the catalogue. The
 identifiers, publisher, year, language, narrators, running time and file
 contents come only from a current report for the copy's current file, and are
 the item's own fields, not values found in the file. A copy with no such
-report, such as an AZW3, is compared on the catalogue's facts and states none
-of the others, so it is never in a Same file group. A group with no recommendation has no
-Keep chosen until you pick one.
+report has not been read: an AZW3 or PDF, an item not prepared yet, or one
+whose file changed since it was read. It is compared on the catalogue's facts,
+its other rows read "Not read", and a row is marked as differing only when the
+copies that were read differ. It is never in a Same file group. A group with
+no recommendation has no Keep chosen until you pick one.
 
 ## What is not listed yet
 

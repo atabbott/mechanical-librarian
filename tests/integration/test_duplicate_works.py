@@ -67,8 +67,21 @@ def test_copies_across_two_libraries_group_and_the_rest_is_counted(
         "/library/books/two",
     ]
     assert by_path["/library/books/two"]["library_display_name"] == "Second shelf"
-    assert (group["tier"], group["reason"]) == ("same_work", "fullest_edition")
-    assert group["recommended"] == by_path["/library/books/one"]["key"]
+    # Three copies were never read for their current file, so no rule can
+    # weigh them: nothing is recommended.
+    assert (group["tier"], group["reason"], group["recommended"]) == (
+        "same_work",
+        "unread",
+        None,
+    )
+    assert {path: member["read"] for path, member in by_path.items()} == {
+        "/library/books/kindle": False,
+        "/library/books/one": True,
+        # Its report is for the file it held before.
+        "/library/books/stale": False,
+        "/library/books/unprepared": False,
+        "/library/books/two": True,
+    }
     assert by_path["/library/books/one"]["publisher"] == "Synthetic Press"
     # Facts come from the target values the report read, never a guess.
     assert by_path["/library/books/two"]["narrators"] == ["Nia"]
@@ -87,7 +100,8 @@ def test_copies_across_two_libraries_group_and_the_rest_is_counted(
         by_path["/library/books/kindle"]["format"],
         by_path["/library/books/kindle"]["size_bytes"],
     ) == ("AZW3", 3_000)
-    # The ebook group and the recording are a pair, never one group.
+    # The ebook group and the recording are a pair, never one group; the
+    # group stands in it as its first read copy.
     assert body["pairs"] == [
         {
             "title": "Synthetic work",

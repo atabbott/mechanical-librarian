@@ -231,6 +231,45 @@ def test_a_translation_pair_recommends_none() -> None:
     ) == (None, KeepReason.LANGUAGES, None)
 
 
+def test_a_copy_not_read_recommends_none() -> None:
+    assert _decision(
+        _copy("a", isbn="9780441013593", publisher="Ace", year="1990"),
+        _copy("b", format="azw3", size=9_000_000, read=False),
+    ) == (None, KeepReason.UNREAD, None)
+
+
+def test_a_copy_not_read_is_said_before_two_languages() -> None:
+    assert _decision(
+        _copy("a", language="English"),
+        _copy("b", language="French"),
+        _copy("c", read=False),
+    ) == (None, KeepReason.UNREAD, None)
+
+
+def test_identical_files_are_never_unread() -> None:
+    # A same-file group has a digest on every copy, so each was read.
+    digest: dict[str, Any] = {"content_digest": "d"}
+    assert (
+        _decision(_copy("a", added_at=20, **digest), _copy("b", added_at=10, **digest))[
+            1
+        ]
+        is KeepReason.ADDED_FIRST
+    )
+
+
+def test_a_pair_names_a_read_copy_of_a_group_with_none_recommended() -> None:
+    finding = find_duplicates(
+        (
+            _copy("a", format="azw3", read=False),
+            _copy("b"),
+            _audio("c"),
+        ),
+        ANY,
+    )
+    (pair,) = finding.pairs
+    assert (pair.ebook.identity[2], pair.ebook.format) == ("b", "epub")
+
+
 def test_the_earliest_of_three_identical_files_decides_when_later_ones_tie() -> None:
     digest: dict[str, Any] = {"content_digest": "d"}
     assert _decision(

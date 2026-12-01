@@ -81,6 +81,7 @@ class DuplicateTier(StrEnum):
 class KeepReason(StrEnum):
     ADDED_FIRST = "added_first"
     IDENTICAL_NONE = "identical_none"
+    UNREAD = "unread"
     LANGUAGES = "languages"
     FULLEST_EDITION = "fullest_edition"
     FORMAT = "format"
@@ -114,10 +115,14 @@ class WorkCopy:
     running_seconds: int | None = None
     size: int | None = None
     added_at: int | None = None
+    # False when no current report for the copy's current file stated its
+    # facts: what it does not state is unknown, never absent.
+    read: bool = True
 
     def __post_init__(self) -> None:
         if (
-            type(self.identity) is not tuple
+            type(self.read) is not bool
+            or type(self.identity) is not tuple
             or len(self.identity) != 3
             or not all(text(value) for value in self.identity)
             or type(self.kind) is not CopyKind
@@ -337,14 +342,18 @@ def _pairs(
     """A pair only where exactly one unit of each kind connects.
 
     A unit that is a group stands in the pair as its recommended copy, or
-    its first when none is recommended, so the pair names that copy's format.
+    when none is recommended its first read copy (else its first), so the
+    pair names that copy's format.
     """
     unit = list(range(len(ordered)))
     shown = list(ordered)
     for members, group in zip(groups, decided, strict=True):
         for index in members:
             unit[index] = members[0]
-        shown[members[0]] = group.recommended or ordered[members[0]]
+        shown[members[0]] = group.recommended or next(
+            (member for member in group.members if member.read),
+            ordered[members[0]],
+        )
     links: dict[int, set[int]] = defaultdict(set)
     for left, right in cross:
         links[unit[left]].add(unit[right])
@@ -471,6 +480,10 @@ def keep(
             KeepReason.ADDED_FIRST,
             None,
         )
+    # A copy never read may hold any edition, language or length, so no rule
+    # can weigh it: nothing is recommended until every copy is read.
+    if not all(member.read for member in members):
+        return None, KeepReason.UNREAD, None
     if len(_stated_languages(members)) > 1:
         return None, KeepReason.LANGUAGES, None
     remaining = _best(

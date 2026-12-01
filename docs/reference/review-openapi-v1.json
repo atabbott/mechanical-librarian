@@ -6646,6 +6646,7 @@
             "enum": [
               "added_first",
               "identical_none",
+              "unread",
               "languages",
               "fullest_edition",
               "format",
@@ -6785,6 +6786,10 @@
             ],
             "title": "Publisher"
           },
+          "read": {
+            "title": "Read",
+            "type": "boolean"
+          },
           "running_seconds": {
             "anyOf": [
               {
@@ -6838,6 +6843,7 @@
           "narrators",
           "path",
           "publisher",
+          "read",
           "running_seconds",
           "size_bytes",
           "tracks",
