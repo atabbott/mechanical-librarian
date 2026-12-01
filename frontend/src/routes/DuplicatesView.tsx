@@ -1,0 +1,194 @@
+import { Link, useNavigate } from '@tanstack/react-router'
+
+import type { DuplicateGroup, DuplicatesMatch, DuplicatesView as DuplicatesRead } from '../api/http'
+import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
+import { SegmentedControl } from '../components/SegmentedControl'
+import { byAuthors, count, formatLabel, tierLabel } from '../duplicates'
+import { workIdentityLabels } from '../labels'
+import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
+import { routeFailureCopy } from '../routeFailure'
+import { libraryRoute, usePreparation, useReviewContext } from '../router'
+import { DuplicatesCompare } from './DuplicatesCompare'
+
+// Library's Duplicates view (#1342): every work held more than once, read only.
+// The owner moves the copies he does not want out of the library folder; this
+// view never writes. Per-tier counts are counted from the groups shown.
+
+const defaultMatch: DuplicatesMatch = 'title_and_creator'
+const tiers = ['same_file', 'same_edition', 'same_work'] as const
+const extra = (groups: readonly DuplicateGroup[]) =>
+  groups.reduce((n, g) => n + g.members.length - 1, 0)
+const andList = (items: readonly string[]) =>
+  items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1) ?? ''}`
+const copy = {
+  summary: (works: number, copies: number) =>
+    `${works === 1 ? '1 work is' : `${String(works)} works are`} held more than once, with ${count(copies, 'extra copy', 'extra copies')}. Move the copies you do not want out of the library folder, then rescan the library in Audiobookshelf.`,
+  tier: (works: number, copies: number) =>
+    `${count(works, 'work', 'works')}, ${count(copies, 'extra copy', 'extra copies')}`,
+  // N2, pending the owner's approval.
+  leftOut: (n: number) =>
+    `${n === 1 ? '1 work is' : `${String(n)} works are`} not compared because Mechanical Librarian has not read their files.`,
+  // N3, pending the owner's approval; shown until #1344.
+  notListed:
+    'Extra files inside one Audiobookshelf book, and files it has not added, are not listed yet.',
+  // N6, pending the owner's approval.
+  empty: 'No work is held more than once.',
+  // N8, pending the owner's approval.
+  loading: 'Loading duplicates…',
+  // N9, pending the owner's approval: the label; the options are Book matching's.
+  match: 'Match',
+  pairs: 'Ebook and audiobook pairs',
+  pairsNote: 'These are kept apart from the copies above.',
+  resolved: (titles: readonly string[]) =>
+    titles.length === 1
+      ? `Resolved since the last scan: ${titles[0] ?? ''} now has one copy.`
+      : // N5, pending the owner's approval.
+        `Resolved since the last scan: ${andList(titles)} now have one copy each.`,
+}
+
+function Summary({ groups }: { groups: readonly DuplicateGroup[] }) {
+  return (
+    <>
+      <p>{copy.summary(groups.length, extra(groups))}</p>
+      <ul className="dup-tier-counts">
+        {tiers.map((tier) => {
+          const inTier = groups.filter((g) => g.tier === tier)
+          // A tier with no works is not listed (D2).
+          return inTier.length ? (
+            <li key={tier}>
+              <span className="dup-tier" data-tier={tier}>
+                {tierLabel[tier]}
+              </span>{' '}
+              {copy.tier(inTier.length, extra(inTier))}
+            </li>
+          ) : null
+        })}
+      </ul>
+    </>
+  )
+}
+
+function Others({ read }: { read: DuplicatesRead }) {
+  if (!read.pairs.length && !read.resolved.length) return null
+  return (
+    <section className="dup-others" aria-labelledby={read.pairs.length ? 'dup-pairs' : undefined}>
+      {read.pairs.length ? (
+        <>
+          <h2 id="dup-pairs">{copy.pairs}</h2>
+          <p>{copy.pairsNote}</p>
+          <ul>
+            {read.pairs.map((pair, i) => (
+              <li key={`${pair.title}-${String(i)}`}>
+                <strong>{pair.title}</strong> by {byAuthors(pair.authors)}:{' '}
+                {andList(pair.formats.map(formatLabel))}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {read.resolved.length ? (
+        <p className="dup-resolved">{copy.resolved(read.resolved.map((work) => work.title))}</p>
+      ) : null}
+    </section>
+  )
+}
+
+export default function DuplicatesView() {
+  const search = libraryRoute.useSearch()
+  const navigate = useNavigate({ from: '/library' })
+  const { http } = useReviewContext()
+  const match = search.match ?? defaultMatch
+  const noLibraryConnected = usePreparation().data?.libraries.length === 0
+  const read = useQuery({
+    queryKey: ['duplicates', match] as const,
+    queryFn: (context) => http.getDuplicates(match, context.signal, queryWorkClass(context)),
+    retry: false,
+  })
+  const groups = read.data?.groups ?? []
+  const open = groups.some((g) => g.key === search.group) ? search.group : undefined
+  // On a phone the open group replaces the list, so Back returns to it.
+  const phone = () =>
+    typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches
+  const go = (group: string | undefined, replace: boolean) =>
+    void navigate({
+      search: {
+        lens: search.lens,
+        view: 'duplicates',
+        ...(search.match ? { match: search.match } : {}),
+        ...(group === undefined ? {} : { group }),
+      },
+      replace,
+    })
+  return (
+    <div className="dup-page">
+      <header className="library-header">
+        <div className="library-title">
+          <h1 data-route-focus tabIndex={-1}>
+            Library
+          </h1>
+          <LibraryViewSwitch view="duplicates" />
+        </div>
+      </header>
+      <div className="dup-summary">
+        {read.data && groups.length ? <Summary groups={groups} /> : null}
+        {read.data?.left_out ? <p>{copy.leftOut(read.data.left_out)}</p> : null}
+        <p>{copy.notListed}</p>
+        <div className="dup-match">
+          <span aria-hidden="true">{copy.match}</span>
+          <SegmentedControl
+            label={copy.match}
+            value={match}
+            options={[
+              {
+                value: 'title_and_creator_exact',
+                label: workIdentityLabels.title_and_creator_exact,
+              },
+              { value: 'title_and_creator', label: workIdentityLabels.title_and_creator },
+            ]}
+            onChange={(next) =>
+              void navigate({
+                search: {
+                  lens: search.lens,
+                  view: 'duplicates',
+                  ...(next === defaultMatch ? {} : { match: next }),
+                },
+              })
+            }
+          />
+        </div>
+      </div>
+      {read.isPending ? (
+        <p role="status">{copy.loading}</p>
+      ) : read.isError ? (
+        <div className="covers-failure" role="alert">
+          <p>{routeFailureCopy(read.error).message}</p>
+          <button type="button" onClick={() => void read.refetch()}>
+            Reload
+          </button>
+        </div>
+      ) : groups.length === 0 ? (
+        <p className="covers-empty">
+          {noLibraryConnected ? (
+            <>
+              No works yet. Add a library in{' '}
+              <Link to="/settings" search={{ group: 'libraries' }}>
+                Settings
+              </Link>
+              .
+            </>
+          ) : (
+            copy.empty
+          )}
+        </p>
+      ) : (
+        <DuplicatesCompare
+          groups={groups}
+          open={open}
+          onOpen={(key) => go(key, !phone())}
+          onBack={() => go(undefined, false)}
+        />
+      )}
+      {read.data ? <Others read={read.data} /> : null}
+    </div>
+  )
+}

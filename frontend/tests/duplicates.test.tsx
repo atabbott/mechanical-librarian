@@ -1,0 +1,525 @@
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+
+import { ApiError, ReviewApiClient } from '../src/api/http'
+import type { DuplicatesView, ReviewHttp } from '../src/api/http'
+import { createHttp, idlePreparation, loadRouteModules, renderRoute } from './fixtures'
+import {
+  cartographer,
+  duplicatesRead,
+  group,
+  groups,
+  harbour,
+  lanterns,
+  member,
+} from './duplicatesFixtures'
+
+beforeAll(loadRouteModules)
+afterEach(cleanup)
+afterEach(() => vi.unstubAllGlobals())
+
+const library0 = {
+  blocked: 0,
+  recorded: 0,
+  not_matched: 0,
+  checked: 0,
+  connection: 'primary',
+  library: 'books',
+  library_id: 'books',
+  ready: 0,
+  rescan_requested: false,
+  discovery_failure: null,
+  scan_id: null,
+  state: 'idle' as const,
+  total: 0,
+  stages: [],
+}
+const duplicatesHttp = (read: DuplicatesView | (() => Promise<DuplicatesView>)) => {
+  const http = createHttp()
+  return {
+    ...http,
+    getPreparation: vi.fn<ReviewHttp['getPreparation']>(async () => ({
+      ...idlePreparation,
+      libraries: [library0],
+    })),
+    getDuplicates: vi.fn<ReviewHttp['getDuplicates']>(
+      typeof read === 'function' ? read : async () => read,
+    ),
+  }
+}
+const open = (http: ReviewHttp, entry = '/library?lens=all&view=duplicates') =>
+  renderRoute(entry, http)
+const cellsOf = (region: HTMLElement, header: string) =>
+  Array.from(
+    within(region).getByRole('rowheader', { name: header }).closest('tr')?.querySelectorAll('td') ??
+      [],
+  ).map((cell) => cell.textContent)
+const list = () => screen.findByRole('list', { name: 'Works held more than once' })
+const detail = (title: string) => screen.findByRole('region', { name: new RegExp(title, 'u') })
+const clipboard = (writeText: (text: string) => Promise<void>) => {
+  const spy = vi.fn(writeText)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: spy }, configurable: true })
+  return spy
+}
+const phone = (matches: boolean) =>
+  vi.stubGlobal(
+    'matchMedia',
+    (query: string) =>
+      ({
+        matches,
+        media: query,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      }) as unknown as MediaQueryList,
+  )
+
+describe('Library → Duplicates (#1342)', () => {
+  it('reads the level it is given from the duplicates route, as a foreground or background read', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(duplicatesRead()))
+    const client = new ReviewApiClient({
+      csrf: { current: () => 'token', renew: async () => 'token' },
+      fetch,
+    })
+    const signal = new AbortController().signal
+    expect(await client.getDuplicates('title_and_creator_exact', signal, 'background')).toEqual(
+      duplicatesRead(),
+    )
+    const [path, init] = fetch.mock.calls[0] ?? []
+    expect(path).toBe('/api/v1/library/duplicates?match=title_and_creator_exact')
+    expect(init?.signal).toBe(signal)
+    expect(new Headers(init?.headers).get('X-ML-Work-Class')).toBe('background')
+  })
+
+  it('counts each tier from the groups shown and hides a tier with no works', async () => {
+    open(duplicatesHttp(duplicatesRead()))
+    expect(
+      await screen.findByText(
+        '6 works are held more than once, with 7 extra copies. Move the copies you do not want out of the library folder, then rescan the library in Audiobookshelf.',
+      ),
+    ).toBeVisible()
+    const counts = document.querySelector<HTMLElement>('.dup-tier-counts')
+    if (!counts) throw new Error('the tier counts')
+    const rows = within(counts)
+      .getAllByRole('listitem')
+      .map((row) => row.textContent)
+    // Counted per tier from the same groups the list shows.
+    const expected = (['same_file', 'same_edition', 'same_work'] as const).map((tier) => {
+      const inTier = groups.filter((g) => g.tier === tier)
+      const extra = inTier.reduce((n, g) => n + g.members.length - 1, 0)
+      return `${String(inTier.length)} works, ${String(extra)} extra copies`
+    })
+    expect(rows).toEqual([
+      `Same file ${expected[0] ?? ''}`,
+      `Same edition ${expected[1] ?? ''}`,
+      `Same work ${expected[2] ?? ''}`,
+    ])
+    cleanup()
+    // One work, one extra copy, and no empty tier (D2).
+    open(duplicatesHttp(duplicatesRead({ groups: [harbour] })))
+    expect(
+      await screen.findByText(/^1 work is held more than once, with 1 extra copy\./u),
+    ).toBeVisible()
+    expect(screen.getByText('1 work, 1 extra copy')).toBeVisible()
+    expect(screen.queryByText('Same edition')).toBeNull()
+    expect(screen.queryByText('Same work')).toBeNull()
+  })
+
+  it('lists every group and compares the first one row by row, marking rows that differ in text', async () => {
+    open(duplicatesHttp(duplicatesRead()))
+    const works = await list()
+    expect(
+      within(works)
+        .getAllByRole('button')
+        .map((button) => button.textContent),
+    ).toEqual([
+      'Harbour of GlassIvo North. Same file, 2 copies',
+      'The Salt RoadMara Venn. Same file, 2 copies',
+      'A Field Guide to LanternsPetra Lund. Same edition, 3 copies',
+      'Winter OrchardTomas Reyes. Same edition, 2 copies',
+      'Night FerryHal Okafor. Same work, 2 copies',
+      "The Cartographer's DaughterLena Moreau. Same work, 2 copiesChoose a copy to keep first",
+    ])
+    const first = await detail('Harbour of Glass')
+    expect(within(first).getByRole('heading', { level: 2 })).toHaveTextContent(
+      'Harbour of Glass by Ivo North',
+    )
+    expect(
+      within(first).getByText(
+        'The files are identical. Recommended because Audiobookshelf added it first.',
+      ),
+    ).toBeVisible()
+    expect(within(first).getByRole('rowheader', { name: 'Running time' })).toBeVisible()
+    expect(within(first).getAllByText('11 h 42 min')).toHaveLength(2)
+    expect(within(first).getAllByText('412 MB')).toHaveLength(2)
+
+    await userEvent.setup().click(within(works).getByRole('button', { name: /A Field Guide/u }))
+    const lanternsDetail = await detail('A Field Guide to Lanterns')
+    const headers = within(lanternsDetail)
+      .getAllByRole('rowheader')
+      .map((header) => header.textContent)
+    // "differs" is text in the row header, never CSS content.
+    expect(headers).toEqual([
+      'Library',
+      'Format differs',
+      'Size differs',
+      'ISBN or ASIN differs',
+      'Publisher differs',
+      'Year differs',
+      'Language',
+      'Path',
+    ])
+    const format = cellsOf(lanternsDetail, 'Format differs')
+    expect(format).toEqual(['EPUB', 'EPUB', 'AZW3'])
+    const size = cellsOf(lanternsDetail, 'Size differs')
+    expect(size).toEqual(['6.4 MB', '2.1 MB', '3.0 MB'])
+    const publisher = cellsOf(lanternsDetail, 'Publisher differs')
+    expect(publisher).toEqual(['Larkspur', 'None', 'None'])
+    expect(within(lanternsDetail).getByText('Rows that differ between copies are marked.'))
+  })
+
+  it('says each keep rule in its words and a format with its name', async () => {
+    const user = userEvent.setup()
+    const tie = group('t', 'Even Odds', {
+      reason: 'tie',
+      recommended: null,
+      members: [member('t1'), member('t2')],
+    })
+    const byFormat = group('f', 'Format Wins', {
+      reason: 'format',
+      format_reason: 'epub',
+      members: [member('f1'), member('f2', { format: 'azw3' })],
+    })
+    const sameNone = group('n', 'Twin Files', {
+      tier: 'same_file',
+      reason: 'identical_none',
+      recommended: null,
+      members: [member('n1'), member('n2')],
+    })
+    open(duplicatesHttp(duplicatesRead({ groups: [...groups, tie, byFormat, sameNone] })))
+    const works = await list()
+    const lines: Record<string, string> = {
+      'Night Ferry': 'Recommended because it runs longer.',
+      'Winter Orchard': 'Recommended because it is the larger file.',
+      "The Cartographer's Daughter":
+        'The copies are in different languages, so none is recommended.',
+      'Even Odds': 'The copies have the same details, so none is recommended.',
+      'Format Wins': 'Recommended because EPUB is the preferred format.',
+      'Twin Files': 'The files are identical, so either copy can go.',
+    }
+    for (const [title, line] of Object.entries(lines)) {
+      await user.click(within(works).getByRole('button', { name: new RegExp(`^${title}`, 'u') }))
+      expect(within(await detail(title)).getByText(line)).toBeVisible()
+    }
+    // D1: the running-time tail is not said; the rows state it.
+    await user.click(within(works).getByRole('button', { name: /^Night Ferry/u }))
+    expect(screen.queryByText(/shorter/u)).toBeNull()
+    expect(within(await detail('Night Ferry')).getByText('MP3, 75 files')).toBeVisible()
+  })
+
+  it('preselects the recommended Keep, none for a group with no recommendation', async () => {
+    const user = userEvent.setup()
+    open(duplicatesHttp(duplicatesRead()))
+    const works = await list()
+    await user.click(within(works).getByRole('button', { name: /^A Field Guide/u }))
+    const keep = within(await detail('A Field Guide')).getByRole('group', { name: 'Keep' })
+    const radios = within(keep).getAllByRole('radio')
+    expect(radios.map((radio) => radio.getAttribute('name'))).toEqual(
+      Array(3).fill(`keep-${lanterns.key}`),
+    )
+    expect(within(keep).getByRole('radio', { name: 'Copy 1 Keep' })).toBeChecked()
+    expect(within(keep).getByRole('radio', { name: 'Copy 2 Keep' })).not.toBeChecked()
+    expect(within(keep).getAllByText('Recommended')).toHaveLength(1)
+
+    await user.click(within(works).getByRole('button', { name: /^The Cartographer/u }))
+    const none = within(await detail('The Cartographer')).getByRole('group', { name: 'Keep' })
+    expect(
+      within(none)
+        .getAllByRole('radio')
+        .filter((radio) => (radio as HTMLInputElement).checked),
+    ).toEqual([])
+    expect(within(none).queryByText('Recommended')).toBeNull()
+  })
+
+  it('disables a work with no copy to keep until the owner picks one', async () => {
+    const user = userEvent.setup()
+    open(duplicatesHttp(duplicatesRead()))
+    const works = await list()
+    const box = within(works).getByRole('checkbox', { name: `Select ${cartographer.title}` })
+    expect(box).toBeDisabled()
+    expect(box).toHaveAccessibleDescription('Choose a copy to keep first')
+    await user.click(within(works).getByRole('button', { name: /^The Cartographer/u }))
+    await user.click(
+      within(await detail('The Cartographer')).getByRole('radio', { name: 'Copy 2 Keep' }),
+    )
+    expect(box).toBeEnabled()
+    expect(within(works).queryByText('Choose a copy to keep first')).toBeNull()
+  })
+
+  it('selects every work with a copy to keep and copies the other paths one per line', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    open(duplicatesHttp(duplicatesRead()))
+    const batch = await screen.findByRole('group', { name: 'Several works at once' })
+    await user.click(
+      within(batch).getByRole('button', { name: 'Select all 5 with a copy to keep' }),
+    )
+    expect(within(batch).getByText('5 works, 6 copies to remove')).toBeVisible()
+    expect(within(batch).getByRole('button', { name: 'Clear selection' })).toBeVisible()
+    await user.click(within(batch).getByRole('button', { name: 'Copy 6 paths' }))
+    // Every copy of the chosen works except the one to keep, in list order.
+    const paths = groups
+      .filter((g) => g.recommended !== null)
+      .flatMap((g) => g.members.filter((m) => m.key !== g.recommended).map((m) => m.path))
+    expect(write).toHaveBeenCalledWith(paths.join('\n'))
+    expect(paths).toHaveLength(6)
+    expect(paths).not.toContain(lanterns.members[0]?.path)
+    expect(within(batch).getByRole('status')).toHaveTextContent(
+      'Copied 6 paths, one per line. The copies to keep are not in the list.',
+    )
+    // A different keep changes the list; the copied line no longer claims it.
+    const works = await list()
+    await user.click(within(works).getByRole('button', { name: /^A Field Guide/u }))
+    await user.click(
+      within(await detail('A Field Guide')).getByRole('radio', { name: 'Copy 3 Keep' }),
+    )
+    expect(within(batch).getByRole('status')).toBeEmptyDOMElement()
+    await user.click(within(batch).getByRole('button', { name: 'Clear selection' }))
+    expect(
+      within(works)
+        .getAllByRole('checkbox')
+        .filter((box) => (box as HTMLInputElement).checked),
+    ).toEqual([])
+    // One work: the singular line.
+    await user.click(within(works).getByRole('checkbox', { name: 'Select Harbour of Glass' }))
+    expect(within(batch).getByText('1 work, 1 copy to remove')).toBeVisible()
+    await user.click(within(batch).getByRole('button', { name: 'Copy 1 path' }))
+    expect(write).toHaveBeenLastCalledWith('/audiobooks/_incoming/Harbour of Glass (1)')
+    expect(within(batch).getByRole('status')).toHaveTextContent(
+      'Copied 1 path. The copy to keep is not in the list.',
+    )
+  })
+
+  it('never claims a copy the browser refused, and lists the paths to copy by hand', async () => {
+    const user = userEvent.setup()
+    clipboard(async () => {
+      throw new DOMException('denied', 'NotAllowedError')
+    })
+    open(duplicatesHttp(duplicatesRead({ groups: [harbour] })))
+    const batch = await screen.findByRole('group', { name: 'Several works at once' })
+    await user.click(
+      within(await list()).getByRole('checkbox', { name: 'Select Harbour of Glass' }),
+    )
+    await user.click(within(batch).getByRole('button', { name: 'Copy 1 path' }))
+    const status = within(batch).getByRole('status')
+    expect(status).toHaveTextContent(
+      'The browser did not allow copying. Select the paths below and copy them.',
+    )
+    expect(screen.queryByText(/^Copied/u)).toBeNull()
+    const paths = within(batch).getByRole('textbox', { name: /did not allow copying/u })
+    expect(paths).toHaveAttribute('readonly')
+    expect(paths).toHaveValue('/audiobooks/_incoming/Harbour of Glass (1)')
+
+    const path = within(await detail('Harbour of Glass')).getAllByRole('button', {
+      name: 'Copy path',
+    })[0]
+    if (!path) throw new Error('a path to copy')
+    await user.click(path)
+    expect(path).toHaveTextContent('Not copied')
+    expect(window.getSelection()?.toString()).toBe('/audiobooks/Ivo North/Harbour of Glass')
+  })
+
+  it('says Copied on one path the browser accepted', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    open(duplicatesHttp(duplicatesRead({ groups: [harbour] })))
+    const path = within(await detail('Harbour of Glass')).getAllByRole('button', {
+      name: 'Copy path',
+    })[1]
+    if (!path) throw new Error('a path to copy')
+    await user.click(path)
+    expect(write).toHaveBeenCalledWith('/audiobooks/_incoming/Harbour of Glass (1)')
+    expect(path).toHaveTextContent('Copied')
+  })
+
+  it('drops a keep choice when the work’s copies change', async () => {
+    const user = userEvent.setup()
+    let read = duplicatesRead()
+    const http = duplicatesHttp(async () => read)
+    const { queryClient } = open(http)
+    const works = await list()
+    await user.click(within(works).getByRole('button', { name: /^A Field Guide/u }))
+    await user.click(
+      within(await detail('A Field Guide')).getByRole('radio', { name: 'Copy 2 Keep' }),
+    )
+    // A live refetch with the same copies keeps the choice.
+    await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
+    expect(screen.getByRole('radio', { name: 'Copy 2 Keep' })).toBeChecked()
+    // The third copy left: the choice starts over at the recommendation.
+    read = duplicatesRead({
+      groups: groups.map((g) => (g === lanterns ? { ...g, members: g.members.slice(0, 2) } : g)),
+    })
+    await act(() => queryClient.invalidateQueries({ queryKey: ['duplicates'] }))
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Copy 1 Keep' })).toBeChecked())
+    expect(screen.queryByRole('radio', { name: 'Copy 3 Keep' })).toBeNull()
+  })
+
+  it('says pairs, resolved works, left-out works and what is not listed yet', async () => {
+    open(
+      duplicatesHttp(
+        duplicatesRead({
+          left_out: 3,
+          resolved: [
+            { title: 'Paper Moons', authors: [] },
+            { title: 'Quiet Tides', authors: [] },
+            { title: 'Lamplight', authors: [] },
+          ],
+        }),
+      ),
+    )
+    const pairs = await screen.findByRole('region', { name: 'Ebook and audiobook pairs' })
+    expect(within(pairs).getByText('These are kept apart from the copies above.')).toBeVisible()
+    expect(
+      within(pairs)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual([
+      'The Quiet Engine by June Asare: EPUB and M4B',
+      'Small Hours by Ada Fenwick: EPUB and MP3',
+    ])
+    expect(
+      within(pairs).getByText(
+        'Resolved since the last scan: Paper Moons, Quiet Tides and Lamplight now have one copy each.',
+      ),
+    ).toBeVisible()
+    expect(
+      screen.getByText(
+        '3 works are not compared because Mechanical Librarian has not read their files.',
+      ),
+    ).toBeVisible()
+    expect(
+      screen.getByText(
+        'Extra files inside one Audiobookshelf book, and files it has not added, are not listed yet.',
+      ),
+    ).toBeVisible()
+    cleanup()
+    open(duplicatesHttp(duplicatesRead({ pairs: [], left_out: 1 })))
+    expect(
+      await screen.findByText('Resolved since the last scan: Paper Moons now has one copy.'),
+    ).toBeVisible()
+    expect(screen.queryByText('Ebook and audiobook pairs')).toBeNull()
+    expect(
+      screen.getByText(
+        '1 work is not compared because Mechanical Librarian has not read their files.',
+      ),
+    ).toBeVisible()
+  })
+
+  it('says when no work is held twice, and when no library is connected', async () => {
+    open(duplicatesHttp(duplicatesRead({ groups: [], pairs: [], resolved: [] })))
+    expect(await screen.findByText('No work is held more than once.')).toBeVisible()
+    expect(screen.queryByRole('group', { name: 'Several works at once' })).toBeNull()
+    expect(
+      screen.getByText(
+        'Extra files inside one Audiobookshelf book, and files it has not added, are not listed yet.',
+      ),
+    ).toBeVisible()
+    cleanup()
+    const http = createHttp()
+    renderRoute('/library?lens=all&view=duplicates', http)
+    const none = await screen.findByText(/No works yet\. Add a library in/u)
+    expect(within(none).getByRole('link', { name: 'Settings' })).toHaveAttribute(
+      'href',
+      '/settings?group=libraries',
+    )
+  })
+
+  it('says it is loading, and a failed read with Reload', async () => {
+    const user = userEvent.setup()
+    open(duplicatesHttp(() => new Promise(() => undefined)))
+    expect(await screen.findByText('Loading duplicates…')).toHaveAttribute('role', 'status')
+    cleanup()
+    const http = duplicatesHttp(duplicatesRead())
+    http.getDuplicates.mockRejectedValueOnce(new ApiError(500, 'internal_error'))
+    open(http)
+    const alert = await screen.findByRole('alert')
+    await user.click(within(alert).getByRole('button', { name: 'Reload' }))
+    expect(await list()).toBeVisible()
+    expect(http.getDuplicates).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads the level the Match control names', async () => {
+    const user = userEvent.setup()
+    const http = duplicatesHttp(duplicatesRead())
+    const { router } = open(http)
+    const match = await screen.findByRole('group', { name: 'Match' })
+    expect(
+      within(match).getByRole('button', { name: 'Same title and any author' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(http.getDuplicates.mock.calls[0]?.[0]).toBe('title_and_creator')
+    await user.click(within(match).getByRole('button', { name: 'Same title and every author' }))
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({
+        lens: 'all',
+        view: 'duplicates',
+        match: 'title_and_creator_exact',
+      }),
+    )
+    await waitFor(() =>
+      expect(http.getDuplicates.mock.calls.at(-1)?.[0]).toBe('title_and_creator_exact'),
+    )
+  })
+
+  it('on a phone opens a group in the address, focuses it, and returns to its row', async () => {
+    phone(true)
+    const user = userEvent.setup()
+    const { router } = open(duplicatesHttp(duplicatesRead()))
+    const works = await list()
+    const row = within(works).getByRole('button', { name: /^Winter Orchard/u })
+    await user.click(row)
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({
+        lens: 'all',
+        view: 'duplicates',
+        group: 'g4',
+      }),
+    )
+    const heading = within(await detail('Winter Orchard')).getByRole('heading', { level: 2 })
+    await waitFor(() => expect(heading).toHaveFocus())
+    expect(document.querySelector('.dup-compare')).toHaveClass('has-selection')
+    await user.click(screen.getByRole('button', { name: 'All duplicates' }))
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ lens: 'all', view: 'duplicates' }),
+    )
+    expect(document.querySelector('.dup-compare')).not.toHaveClass('has-selection')
+    await waitFor(() =>
+      expect(within(works).getByRole('button', { name: /^Winter Orchard/u })).toHaveFocus(),
+    )
+    // Back returns to the open group, and Back again to the list and its row.
+    act(() => router.history.back())
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({
+        lens: 'all',
+        view: 'duplicates',
+        group: 'g4',
+      }),
+    )
+    act(() => router.history.back())
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ lens: 'all', view: 'duplicates' }),
+    )
+    await waitFor(() =>
+      expect(within(works).getByRole('button', { name: /^Winter Orchard/u })).toHaveFocus(),
+    )
+  })
+
+  it('opens the group the address names, and the first when it names none still listed', async () => {
+    open(duplicatesHttp(duplicatesRead()), '/library?lens=all&view=duplicates&group=g5')
+    expect(await detail('Night Ferry')).toBeVisible()
+    expect(document.querySelector('.dup-compare')).toHaveClass('has-selection')
+    cleanup()
+    open(duplicatesHttp(duplicatesRead()), '/library?lens=all&view=duplicates&group=gone')
+    expect(await detail('Harbour of Glass')).toBeVisible()
+    expect(document.querySelector('.dup-compare')).not.toHaveClass('has-selection')
+  })
+})
