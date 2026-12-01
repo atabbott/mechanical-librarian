@@ -2480,6 +2480,7 @@ def _duplicate_copy(name: str, path: str, **facts: object) -> dict[str, object]:
         "narrators": [],
         "path": path,
         "publisher": None,
+        "read": True,
         "running_seconds": None,
         "size_bytes": 1_800_000,
         "tracks": 1,
@@ -2527,9 +2528,9 @@ _AUDIO = {
 
 def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
     """`GET /api/v1/library/duplicates` (#1342): one group per keep outcome
-    the view words differently, across every tier. Three groups recommend a
-    copy; the tie and the translation pair recommend none, so each waits for
-    a Keep. Lanterns holds an AZW3 beside two EPUBs, and 1,287 items are not
+    the view words differently, across every tier. Two groups recommend a
+    copy; the tie, the translation pair and Lanterns, whose AZW3 was never
+    read, recommend none, so each waits for a Keep. 1,287 items are not
     compared."""
     assert set(query) <= {"match"}, query
     match = query.get("match", ["title_and_creator"])[0]
@@ -2586,7 +2587,7 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
             "lanterns",
             "A Field Guide to Lanterns",
             "same_work",
-            "fullest_edition",
+            "unread",
             [
                 _duplicate_copy(
                     "lanterns-1",
@@ -2602,16 +2603,18 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
                     size_bytes=2_100_000,
                     isbn="9780857521880",
                 ),
-                # An AZW3 is never prepared, so it states only the
-                # catalogue's facts.
+                # An AZW3 is never read, so it states only the catalogue's
+                # facts and nothing is recommended.
                 _duplicate_copy(
                     "lanterns-3",
                     "/books/Kindle/A Field Guide to Lanterns",
                     format="AZW3",
                     size_bytes=3_000_000,
                     language=None,
+                    read=False,
                 ),
             ],
+            recommended=None,
         ),
         _duplicate_group(
             "ferry",

@@ -48,11 +48,10 @@ _CUT_OFF = """() => Array.from(
 }).map((node) => node.textContent.slice(0, 40))"""
 
 # The cohort's copies that are not kept once The Cartographer's Daughter keeps
-# its second copy, in list order: every other copy is the recommended one.
+# its second copy, in list order: each other work selected keeps its
+# recommended copy, and Lanterns, which recommends none, is not selected.
 _NOT_KEPT = [
     "/books/Downloads/The Salt Road",
-    "/books/Petra Lund/Field Guide to Lanterns, A",
-    "/books/Kindle/A Field Guide to Lanterns",
     "/audiobooks/Hal Okafor/Night Ferry (MP3)",
     "/books/Lena Moreau/The Cartographer's Daughter",
 ]
@@ -143,7 +142,7 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
         expect(page).to_have_url(_VIEW_URL)
         expect(page.get_by_role("heading", name="Library", level=1)).to_be_focused()
 
-        # The summary and each tier's counts are the cohort's four groups.
+        # The summary and each tier's counts are the cohort's five groups.
         expect(page.locator(".dup-summary-text > p").first).to_have_text(
             "5 works are held more than once, with 6 extra copies. Move the "
             "copies you do not want out of the library folder, then rescan the "
@@ -177,15 +176,15 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
         expect(others.locator("p")).to_have_text(
             [
                 "These are kept apart from the copies above.",
-                "Extra files inside one Audiobookshelf book, and files "
+                "Extra files inside one Audiobookshelf item, and files "
                 "Audiobookshelf has not added, are not listed yet.",
                 "1,287 Audiobookshelf items are not compared because Mechanical "
                 "Librarian can’t see their folders.",
                 "Resolved since the last scan: Paper Moons now has one copy.",
             ]
         )
-        # The tie and the translation pair recommend no copy, so each waits
-        # for a Keep.
+        # The tie, the translation pair and Lanterns, whose AZW3 was never
+        # read, recommend no copy, so each waits for a Keep.
         cartographer = page.get_by_role(
             "checkbox", name="Select The Cartographer's Daughter"
         )
@@ -204,15 +203,16 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
                 "Library",
                 "Format differs",
                 "Size differs",
-                "ISBN or ASIN differs",
+                "ISBN or ASIN",
                 "Publisher differs",
                 "Year differs",
-                "Language differs",
+                "Language",
                 "Path",
             ]
         )
-        expect(detail.locator("tr.differs")).to_have_count(6)
-        # The AZW3 is never prepared; it is still one of the work's copies.
+        expect(detail.locator("tr.differs")).to_have_count(4)
+        # The AZW3 is never read; it is still one of the work's copies, and
+        # what its report would state reads "Not read", never "None".
         expect(detail.get_by_role("row", name="Format differs")).to_contain_text(
             "EPUBEPUBAZW3"
         )
@@ -220,26 +220,31 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
             "6.4 MB2.1 MB3.0 MB"
         )
         expect(detail.get_by_role("row", name="Publisher differs")).to_contain_text(
-            "LarkspurNoneNone"
+            "LarkspurNoneNot read"
+        )
+        expect(detail.get_by_role("row", name="Language")).to_contain_text(
+            "EnglishEnglishNot read"
         )
         expect(detail.locator(".dup-reason")).to_have_text(
-            "Recommended because it has the fullest edition details."
+            "Mechanical Librarian has not read every copy, so none is recommended."
         )
-        expect(detail.get_by_role("radio", name="Copy 1 Keep")).to_be_checked()
-        expect(detail.locator("thead th").nth(0)).to_contain_text("Recommended")
+        expect(detail.locator("input[type=radio]:checked")).to_have_count(0)
+        expect(detail.locator(".dup-recommended")).to_have_count(0)
+        expect(
+            page.get_by_role("checkbox", name="Select A Field Guide to Lanterns")
+        ).to_be_disabled()
 
         # The keyboard reaches each row's checkbox and button, in list order,
         # passing over the checkbox that cannot be selected yet.
-        page.get_by_role("button", name="Select all 3 with a copy to keep").focus()
+        page.get_by_role("button", name="Select all 2 with a copy to keep").focus()
         reached = []
-        for _ in range(8):
+        for _ in range(7):
             page.keyboard.press("Tab")
             reached.append(page.evaluate(_FOCUSED))
         assert reached == [
             "Select The Salt Road",
             "The Salt Road",
             "Winter Orchard",
-            "Select A Field Guide to Lanterns",
             "A Field Guide to Lanterns",
             "Select Night Ferry",
             "Night Ferry",
@@ -267,11 +272,11 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
         batch = page.get_by_role("group", name="Several works at once")
         expect(batch).to_contain_text("1 work, 1 copy to remove")
 
-        batch.get_by_role("button", name="Select all 4 with a copy to keep").click()
-        expect(batch).to_contain_text("4 works, 5 copies to remove")
-        batch.get_by_role("button", name="Copy 5 paths").click()
+        batch.get_by_role("button", name="Select all 3 with a copy to keep").click()
+        expect(batch).to_contain_text("3 works, 3 copies to remove")
+        batch.get_by_role("button", name="Copy 3 paths").click()
         expect(batch.get_by_role("status")).to_have_text(
-            "Copied 5 paths, one per line. The copies to keep are not in the list."
+            "Copied 3 paths, one per line. The copies to keep are not in the list."
         )
         assert page.evaluate("() => navigator.clipboard.readText()") == "\n".join(
             _NOT_KEPT
@@ -301,6 +306,12 @@ def test_a_phone_shows_the_list_then_one_group_and_all_duplicates_returns(
             ".getBoundingClientRect().top > document.querySelector('.dup-list')"
             ".getBoundingClientRect().bottom"
         )
+        # ...but not inside the pairs' region.
+        expect(
+            page.get_by_role("region", name="Ebook and audiobook pairs").get_by_role(
+                "group", name="Match"
+            )
+        ).to_have_count(0)
 
         _row(page, "Night Ferry").click()
         heading = _detail_heading(page, "Night Ferry by Hal Okafor")
@@ -364,10 +375,10 @@ def test_320_pixels_with_200_percent_text_reads_whole_in_both_themes(
                 "secondStarts": True,
             }, f"{scheme} group"
             page.get_by_role("button", name="All duplicates").click()
-            _row(page, "A Field Guide to Lanterns").click()
-            expect(
-                _detail_heading(page, "A Field Guide to Lanterns by Petra Lund")
-            ).to_be_visible()
+            # The Salt Road recommends its first copy, so it carries the chip.
+            _row(page, "The Salt Road").click()
+            expect(_detail_heading(page, "The Salt Road by Mara Venn")).to_be_visible()
+            expect(page.locator(".dup-detail .dup-recommended")).to_have_count(1)
             assert page.evaluate(_FIRST_COPY)["outside"] == [], f"{scheme} chip"
             page.get_by_role("button", name="All duplicates").click()
     finally:
