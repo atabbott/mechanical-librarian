@@ -71,6 +71,15 @@ _FIRST_COPY = """() => {
       || node.scrollWidth > node.clientWidth + 1
   }).map((node) => node.textContent.slice(0, 40))
   const second = cell(rows[1], 1).getBoundingClientRect()
+  // The "Recommended" chip, when Copy 1 has it, stays inside its column: at
+  // 320 px with 200% text it is wider than the column, so it wraps, never
+  // clips.
+  const head = cell(rows[0], 0)
+  const chip = head.querySelector('.dup-recommended')
+  if (chip && (chip.scrollWidth > chip.clientWidth + 1
+      || chip.getBoundingClientRect().right > head.getBoundingClientRect().right + 0.5)) {
+    outside.push(chip.textContent)
+  }
   return { outside, secondStarts: second.left < box.right - 8 }
 }"""
 
@@ -354,6 +363,12 @@ def test_320_pixels_with_200_percent_text_reads_whole_in_both_themes(
                 "outside": [],
                 "secondStarts": True,
             }, f"{scheme} group"
+            page.get_by_role("button", name="All duplicates").click()
+            _row(page, "A Field Guide to Lanterns").click()
+            expect(
+                _detail_heading(page, "A Field Guide to Lanterns by Petra Lund")
+            ).to_be_visible()
+            assert page.evaluate(_FIRST_COPY)["outside"] == [], f"{scheme} chip"
             page.get_by_role("button", name="All duplicates").click()
     finally:
         context.close()
