@@ -1,0 +1,382 @@
+"""Duplicate works: grouping, tiers, keep rules and companion pairs (#1342)."""
+
+from __future__ import annotations
+
+import random
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from mechanical_librarian.domain.duplicate_works import (
+    DEFAULT_DUPLICATE_LEVEL,
+    PAIRWISE_BUCKET_LIMIT,
+    CopyKind,
+    DuplicateTier,
+    KeepReason,
+    WorkCopy,
+    compared_candidates,
+    find_duplicates,
+    group_key,
+)
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+
+EXACT = WorkIdentityLevel.TITLE_AND_CREATOR_EXACT
+ANY = WorkIdentityLevel.TITLE_AND_CREATOR
+
+
+def _copy(
+    item: str,
+    title: str = "Dune",
+    authors: tuple[str, ...] = ("Frank Herbert",),
+    kind: CopyKind = CopyKind.EBOOK,
+    **facts: Any,
+) -> WorkCopy:
+    return WorkCopy(
+        ("primary", "books", item),
+        kind,
+        title,
+        authors,
+        **{"format": "epub" if kind is CopyKind.EBOOK else "m4b", **facts},
+    )
+
+
+def _audio(item: str, **facts: Any) -> WorkCopy:
+    return _copy(item, kind=CopyKind.AUDIOBOOK, **facts)
+
+
+def _items(level: WorkIdentityLevel, *copies: WorkCopy) -> list[list[str]]:
+    return [
+        [member.identity[2] for member in group.members]
+        for group in find_duplicates(copies, level).groups
+    ]
+
+
+def test_the_default_level_is_same_title_and_any_author() -> None:
+    assert DEFAULT_DUPLICATE_LEVEL is ANY
+
+
+def test_two_copies_of_one_work_are_one_group_keyed_by_their_identities() -> None:
+    (group,) = find_duplicates((_copy("b"), _copy("a")), ANY).groups
+    assert [member.identity[2] for member in group.members] == ["a", "b"]
+    assert group.key == group_key(
+        (("primary", "books", "b"), ("primary", "books", "a"))
+    )
+    assert (group.kind, group.tier) == (CopyKind.EBOOK, DuplicateTier.SAME_WORK)
+
+
+def test_a_nested_author_list_joins_only_at_any_author() -> None:
+    copies = (_copy("a"), _copy("b", authors=("Frank Herbert", "Brian Herbert")))
+    assert _items(ANY, *copies) == [["a", "b"]]
+    assert _items(EXACT, *copies) == []
+
+
+def test_overlapping_author_lists_never_join() -> None:
+    copies = (
+        _copy("a", authors=("Frank Herbert", "Brian Herbert")),
+        _copy("b", authors=("Frank Herbert", "Kevin Anderson")),
+    )
+    assert _items(ANY, *copies) == []
+
+
+def test_a_chain_of_nested_lists_puts_no_copy_in_two_groups() -> None:
+    """A(X) and C(Y) each join B(X, Y) but not each other: no merged group,
+    and the copies whose exact class repeats still group."""
+    copies = (
+        _copy("a", authors=("Ada",)),
+        _copy("b", authors=("Ada", "Yan")),
+        _copy("c", authors=("Yan",)),
+    )
+    assert _items(ANY, *copies) == []
+    assert _items(ANY, *copies, _copy("d", authors=("Ada",))) == [["a", "d"]]
+
+
+def test_a_decorated_title_joins_its_plain_title_only_at_any_author() -> None:
+    copies = (_copy("a", title="Dune (2001)"), _copy("b"))
+    assert _items(ANY, *copies) == [["a", "b"]]
+    assert _items(EXACT, *copies) == []
+
+
+def test_a_variant_marked_title_joins_only_byte_for_byte() -> None:
+    assert _items(ANY, _copy("a", title="Dune (Abridged)"), _copy("b")) == []
+    assert _items(
+        ANY, _copy("a", title="Dune (Abridged)"), _copy("b", title="Dune (Abridged)")
+    ) == [["a", "b"]]
+
+
+def test_an_omnibus_beside_one_of_its_volumes_is_not_a_group() -> None:
+    assert _items(ANY, _copy("a", title="Dune: The Trilogy"), _copy("b")) == []
+
+
+def test_an_ebook_and_its_audiobook_are_a_pair_never_a_group() -> None:
+    finding = find_duplicates((_copy("e"), _audio("r")), ANY)
+    assert finding.groups == ()
+    (pair,) = finding.pairs
+    assert (pair.ebook.identity[2], pair.audiobook.identity[2]) == ("e", "r")
+
+
+def test_a_pair_joins_a_whole_group_as_one_unit() -> None:
+    finding = find_duplicates((_copy("e"), _audio("r1"), _audio("r2")), ANY)
+    assert [group.kind for group in finding.groups] == [CopyKind.AUDIOBOOK]
+    assert len(finding.pairs) == 1
+
+
+def test_an_ebook_joined_to_two_audiobook_units_lists_no_pair() -> None:
+    finding = find_duplicates(
+        (
+            _copy("e", authors=("Ada",)),
+            _audio("r1", authors=("Ada", "Yan")),
+            _audio("r2", authors=("Ada", "Zoe")),
+        ),
+        ANY,
+    )
+    assert (finding.groups, finding.pairs) == ((), ())
+
+
+@pytest.mark.parametrize(
+    ("facts", "tier"),
+    (
+        pytest.param(
+            ({"content_digest": "d"}, {"content_digest": "d"}),
+            DuplicateTier.SAME_FILE,
+            id="same_digest",
+        ),
+        pytest.param(
+            ({"content_digest": "d"}, {}), DuplicateTier.SAME_WORK, id="one_digest"
+        ),
+        pytest.param(
+            ({"isbn": "978-0-306-40615-7"}, {"isbn": "9780306406157"}),
+            DuplicateTier.SAME_EDITION,
+            id="same_isbn",
+        ),
+        pytest.param(
+            ({"asin": "b00abc"}, {"asin": "B00ABC"}),
+            DuplicateTier.SAME_EDITION,
+            id="same_asin",
+        ),
+        pytest.param(
+            (
+                {"publisher": "Ace  Books", "year": "1965"},
+                {"publisher": "ace books", "year": "1965"},
+            ),
+            DuplicateTier.SAME_EDITION,
+            id="same_publisher_and_year",
+        ),
+        pytest.param(
+            (
+                {"publisher": "Ace", "year": "1965", "language": "English"},
+                {"publisher": "Ace", "year": "1965", "language": "French"},
+            ),
+            DuplicateTier.SAME_WORK,
+            id="publisher_and_year_in_two_languages",
+        ),
+        pytest.param(
+            ({"publisher": "Ace", "year": "1965"}, {"publisher": "Ace"}),
+            DuplicateTier.SAME_WORK,
+            id="one_year_unstated",
+        ),
+        pytest.param(
+            ({"isbn": "9780306406157"}, {"isbn": "9780441013593"}),
+            DuplicateTier.SAME_WORK,
+            id="two_isbns",
+        ),
+    ),
+)
+def test_tiers_say_how_alike_the_copies_are(
+    facts: tuple[dict[str, Any], dict[str, Any]], tier: DuplicateTier
+) -> None:
+    (group,) = find_duplicates(
+        (_copy("a", **facts[0]), _copy("b", **facts[1])), ANY
+    ).groups
+    assert group.tier is tier
+
+
+def _decision(*copies: WorkCopy) -> tuple[str | None, KeepReason, str | None]:
+    (group,) = find_duplicates(copies, ANY).groups
+    return (
+        None if group.recommended is None else group.recommended.identity[2],
+        group.reason,
+        group.format_reason,
+    )
+
+
+def test_identical_files_keep_the_copy_the_service_added_first() -> None:
+    digest: dict[str, Any] = {"content_digest": "d"}
+    assert _decision(
+        _copy("a", added_at=20, **digest), _copy("b", added_at=10, **digest)
+    ) == ("b", KeepReason.ADDED_FIRST, None)
+
+
+@pytest.mark.parametrize(
+    "added",
+    (
+        pytest.param((10, None), id="one_unstated"),
+        pytest.param((10, 10), id="tied"),
+    ),
+)
+def test_identical_files_without_one_first_recommend_none(
+    added: tuple[int | None, int | None],
+) -> None:
+    digest: dict[str, Any] = {"content_digest": "d"}
+    assert _decision(
+        _copy("a", added_at=added[0], **digest), _copy("b", added_at=added[1], **digest)
+    ) == (None, KeepReason.IDENTICAL_NONE, None)
+
+
+def test_a_translation_pair_recommends_none() -> None:
+    assert _decision(
+        _copy("a", language="English", isbn="9780441013593"),
+        _copy("b", language="French"),
+    ) == (None, KeepReason.LANGUAGES, None)
+
+
+def test_the_fullest_edition_details_decide_first() -> None:
+    assert _decision(
+        _copy("a", publisher="Ace", year="1965", size=1),
+        _copy("b", asin="B00ABC", size=9),
+    ) == ("a", KeepReason.FULLEST_EDITION, None)
+
+
+def test_the_preferred_format_decides_among_equal_details() -> None:
+    assert _decision(
+        _audio("a", format="mp3", running_seconds=36_000),
+        _audio("b", format="m4b", running_seconds=3_600),
+    ) == ("b", KeepReason.FORMAT, "M4B")
+
+
+def test_an_abridged_recording_loses_to_the_longer_one() -> None:
+    assert _decision(
+        _audio("a", running_seconds=9 * 3600, size=900),
+        _audio("b", running_seconds=21 * 3600, size=100),
+    ) == ("b", KeepReason.LONGER, None)
+
+
+def test_running_time_counts_whole_minutes_then_the_larger_file_decides() -> None:
+    assert _decision(
+        _audio("a", running_seconds=3_600, size=100),
+        _audio("b", running_seconds=3_659, size=50),
+    ) == ("a", KeepReason.LARGER, None)
+
+
+def test_the_larger_ebook_decides_last() -> None:
+    assert _decision(_copy("a", size=10), _copy("b", size=11)) == (
+        "b",
+        KeepReason.LARGER,
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    "sizes",
+    (
+        pytest.param((10, 10), id="equal_sizes"),
+        pytest.param((10, None), id="one_size_unstated"),
+    ),
+)
+def test_copies_nothing_tells_apart_are_a_tie(
+    sizes: tuple[int | None, int | None],
+) -> None:
+    assert _decision(_copy("a", size=sizes[0]), _copy("b", size=sizes[1])) == (
+        None,
+        KeepReason.TIE,
+        None,
+    )
+
+
+def test_groups_order_by_tier_then_title() -> None:
+    finding = find_duplicates(
+        (
+            _copy("a", title="Alpha"),
+            _copy("b", title="Alpha"),
+            _copy("c", title="Zulu", content_digest="d"),
+            _copy("d", title="Zulu", content_digest="d"),
+            _copy("e", title="Beta", isbn="9780441013593"),
+            _copy("f", title="Beta", isbn="9780441013593"),
+        ),
+        ANY,
+    )
+    assert [group.members[0].title for group in finding.groups] == [
+        "Zulu",
+        "Beta",
+        "Alpha",
+    ]
+
+
+def test_a_bucket_past_the_bound_joins_only_exact_classes() -> None:
+    """Over the bound no pair is compared, so only an exact class groups:
+    the nested list that would join below it stays apart."""
+    crowd = [
+        _copy(f"x{index:03d}", title="Untitled", authors=(f"Author {index}",))
+        for index in range(PAIRWISE_BUCKET_LIMIT)
+    ]
+    copies = (
+        *crowd,
+        _copy("y1", title="Untitled", authors=("Ada",)),
+        _copy("y2", title="untitled", authors=("Ada",)),
+        _copy("y3", title="Untitled", authors=("Ada", "Yan")),
+    )
+    assert _items(ANY, *copies) == [["y1", "y2"]]
+    assert _items(ANY, *copies[-3:]) == [["y1", "y2", "y3"]]
+
+
+def test_only_titles_sharing_a_bucket_are_candidates() -> None:
+    assert compared_candidates(
+        (("a", "Dune"), ("b", "Dune (2001)"), ("c", "Emma"))
+    ) == {"a", "b"}
+
+
+def test_a_repeated_identity_is_refused() -> None:
+    with pytest.raises(ValueError, match="repeat"):
+        find_duplicates((_copy("a"), _copy("a")), ANY)
+
+
+def test_identifier_level_is_refused() -> None:
+    with pytest.raises(ValueError, match="level"):
+        find_duplicates((), WorkIdentityLevel.IDENTIFIER)
+
+
+@pytest.mark.parametrize(
+    "facts",
+    (
+        pytest.param({"size": -1}, id="negative_size"),
+        pytest.param({"added_at": True}, id="boolean_added_time"),
+        pytest.param({"language": 1}, id="numeric_language"),
+    ),
+)
+def test_a_copy_with_facts_of_another_shape_is_refused(
+    facts: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError, match="work copy"):
+        replace(_copy("a"), **facts)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_seeded_libraries_never_put_a_copy_in_two_groups(seed: int) -> None:
+    """Over random libraries, groups are disjoint, every two members join,
+    and the answer does not depend on the order the copies come in."""
+    generator = random.Random(seed)
+    titles = ("Dune", "Dune (2001)", "Dune: The Trilogy", "Emma", "Emma (Abridged)")
+    names = ("Ada", "Yan", "Zoe", "A. Ada")
+    copies = [
+        _copy(
+            f"item-{index}",
+            title=generator.choice(titles),
+            authors=tuple(generator.sample(names, generator.randint(1, 3))),
+            kind=generator.choice(tuple(CopyKind)),
+        )
+        for index in range(40)
+    ]
+    for level in (EXACT, ANY):
+        finding = find_duplicates(copies, level)
+        members = [
+            member.identity for group in finding.groups for member in group.members
+        ]
+        assert len(members) == len(set(members))
+        for group in finding.groups:
+            assert len({member.kind for member in group.members}) == 1
+            for left in group.members:
+                for right in group.members:
+                    if left is not right:
+                        assert find_duplicates((left, right), level).groups
+        generator.shuffle(copies)
+        assert find_duplicates(copies, level) == finding
