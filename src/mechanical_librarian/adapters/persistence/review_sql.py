@@ -1269,7 +1269,10 @@ def _terminal_library_sql(catalogue_attached: bool) -> str:
     display = (
         "COALESCE(NULLIF(e.title,''),'Preparation unavailable') AS display_title,"
         "COALESCE(e.authors,'[]') AS display_authors,"
-        "COALESCE(e.format,CASE WHEN e.has_audio=1 THEN 'audio' ELSE 'unknown' END) AS display_format "
+        # Only a preparable entry's format is a media kind: an entry that is
+        # not keeps its own (a PDF, an AZW3) for Duplicates (#1342).
+        "COALESCE(CASE WHEN e.classification='singular-supported' THEN e.format END,"
+        "CASE WHEN e.has_audio=1 THEN 'audio' ELSE 'unknown' END) AS display_format "
         if catalogue_attached
         else "'Preparation unavailable' AS display_title,'[]' AS display_authors,'unknown' AS display_format "
     )
