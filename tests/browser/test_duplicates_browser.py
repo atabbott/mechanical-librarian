@@ -7,8 +7,11 @@ differ say so in their text. Keep radios choose the copy to keep, a work
 with none recommended cannot be selected until one is chosen, and Select all
 then Copy puts the copies not kept on the clipboard, one path per line. The
 list's checkboxes and buttons and a group's Keep radios answer the keyboard.
-On a phone the list and one group take turns, and at 320 pixels with 200%
-text the page never scrolls sideways in either theme.
+Below the list come the pairs, the line on files not listed yet, the count of
+items not compared and the works resolved. On a phone the list and one group
+take turns, the Match control waits below the list, and an open group shows
+only itself; at 320 pixels with 200% text the page never scrolls sideways in
+either theme and the first copy of a group reads whole inside its box.
 
 The served shell and cohort are `_serve_cohort`'s, under the production CSP;
 the duplicates read is the cohort's (`fidelity_cohort._duplicates`).
@@ -30,12 +33,13 @@ _ORIGIN = "https://react-platform.invalid"
 _VIEW_URL = f"{_ORIGIN}/library?lens=all&view=duplicates"
 _NO_SIDEWAYS_SCROLL = "() => document.documentElement.scrollWidth <= window.innerWidth"
 # The view's visible text boxes that are cut off: wider than their own box, or
-# past the window's right edge. The comparison table alone may scroll inside
-# its own box, so its cells are not checked.
+# past the window's right edge. The comparison's copies scroll inside its own
+# box, so their cells are checked by `_FIRST_COPY` instead.
 _CUT_OFF = """() => Array.from(
   document.querySelectorAll(
     '.dup-summary p, .dup-tier-counts li, .dup-batch button, .dup-list button,'
-      + ' .dup-back, .dup-group-head, .dup-reason, .dup-others p, .dup-others li',
+      + ' .dup-back, .dup-group-head, .dup-reason, .dup-others p, .dup-others li,'
+      + ' .dup-grid tbody th',
   ),
 ).filter((node) => {
   const box = node.getBoundingClientRect()
@@ -52,6 +56,23 @@ _NOT_KEPT = [
     "/audiobooks/Hal Okafor/Night Ferry (MP3)",
     "/books/Lena Moreau/The Cartographer's Daughter",
 ]
+
+# Each row's first copy cell that is not wholly inside the comparison's
+# visible box, and whether the second copy visibly starts inside it.
+_FIRST_COPY = """() => {
+  const box = document.querySelector('.dup-detail .dup-grid-scroll').getBoundingClientRect()
+  const rows = Array.from(document.querySelectorAll('.dup-detail .dup-grid tr'))
+  const cell = (row, i) => Array.from(
+    row.querySelectorAll(':scope > th[scope=col], :scope > td'),
+  ).filter((node) => node.getClientRects().length)[i]
+  const outside = rows.map((row) => cell(row, 0)).filter((node) => {
+    const at = node.getBoundingClientRect()
+    return at.left < box.left - 0.5 || at.right > box.right + 0.5
+      || node.scrollWidth > node.clientWidth + 1
+  }).map((node) => node.textContent.slice(0, 40))
+  const second = cell(rows[1], 1).getBoundingClientRect()
+  return { outside, secondStarts: second.left < box.right - 8 }
+}"""
 
 # What the focused element is: a list checkbox by its name, a list button by
 # its title.
@@ -115,26 +136,47 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
 
         # The summary and each tier's counts are the cohort's four groups.
         expect(page.locator(".dup-summary-text > p").first).to_have_text(
-            "4 works are held more than once, with 5 extra copies. Move the "
+            "5 works are held more than once, with 6 extra copies. Move the "
             "copies you do not want out of the library folder, then rescan the "
             "library in Audiobookshelf."
         )
         expect(page.locator(".dup-tier-counts li")).to_have_text(
             [
                 "Same file 1 work, 1 extra copy",
-                "Same edition 1 work, 2 extra copies",
-                "Same work 2 works, 2 extra copies",
+                "Same edition 1 work, 1 extra copy",
+                "Same work 3 works, 4 extra copies",
             ]
         )
         expect(_list(page).locator(".dup-list-meta")).to_have_text(
             [
                 "Mara Venn. Same file, 2 copies",
-                "Petra Lund. Same edition, 3 copies",
+                "Tomas Reyes. Same edition, 2 copies",
+                "Petra Lund. Same work, 3 copies",
                 "Hal Okafor. Same work, 2 copies",
                 "Lena Moreau. Same work, 2 copies",
             ]
         )
-        # The translation pair recommends no copy, so it waits for a Keep.
+        # Below the list: the pairs, what is not listed yet, the items not
+        # compared, and the work resolved since the last scan.
+        others = page.locator(".dup-others")
+        expect(
+            others.get_by_role("heading", name="Ebook and audiobook pairs")
+        ).to_be_visible()
+        expect(others.get_by_role("listitem")).to_have_text(
+            ["The Quiet Engine by June Asare: EPUB and M4B"]
+        )
+        expect(others.locator("p")).to_have_text(
+            [
+                "These are kept apart from the copies above.",
+                "Extra files inside one Audiobookshelf book, and files "
+                "Audiobookshelf has not added, are not listed yet.",
+                "1,287 Audiobookshelf items are not compared because Mechanical "
+                "Librarian can’t see their folders.",
+                "Resolved since the last scan: Paper Moons now has one copy.",
+            ]
+        )
+        # The tie and the translation pair recommend no copy, so each waits
+        # for a Keep.
         cartographer = page.get_by_role(
             "checkbox", name="Select The Cartographer's Daughter"
         )
@@ -151,16 +193,20 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
         expect(detail.locator("tbody th[scope=row]")).to_have_text(
             [
                 "Library",
-                "Format",
+                "Format differs",
                 "Size differs",
-                "ISBN or ASIN",
+                "ISBN or ASIN differs",
                 "Publisher differs",
                 "Year differs",
-                "Language",
+                "Language differs",
                 "Path",
             ]
         )
-        expect(detail.locator("tr.differs")).to_have_count(3)
+        expect(detail.locator("tr.differs")).to_have_count(6)
+        # The AZW3 is never prepared; it is still one of the work's copies.
+        expect(detail.get_by_role("row", name="Format differs")).to_contain_text(
+            "EPUBEPUBAZW3"
+        )
         expect(detail.get_by_role("row", name="Size differs")).to_contain_text(
             "6.4 MB2.1 MB3.0 MB"
         )
@@ -177,12 +223,13 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
         # passing over the checkbox that cannot be selected yet.
         page.get_by_role("button", name="Select all 3 with a copy to keep").focus()
         reached = []
-        for _ in range(7):
+        for _ in range(8):
             page.keyboard.press("Tab")
             reached.append(page.evaluate(_FOCUSED))
         assert reached == [
             "Select The Salt Road",
             "The Salt Road",
+            "Winter Orchard",
             "Select A Field Guide to Lanterns",
             "A Field Guide to Lanterns",
             "Select Night Ferry",
@@ -235,11 +282,25 @@ def test_a_phone_shows_the_list_then_one_group_and_all_duplicates_returns(
         expect(_list(page)).to_be_visible()
         expect(page.locator(".dup-detail")).to_be_hidden()
         assert page.evaluate(_NO_SIDEWAYS_SCROLL), "list"
+        # The Match control waits below the list, beside the notes.
+        match = page.get_by_role("group", name="Match")
+        expect(
+            page.locator(".dup-others").get_by_role("group", name="Match")
+        ).to_be_visible()
+        assert page.evaluate(
+            "() => document.querySelector('.dup-others .dup-match')"
+            ".getBoundingClientRect().top > document.querySelector('.dup-list')"
+            ".getBoundingClientRect().bottom"
+        )
 
         _row(page, "Night Ferry").click()
         heading = _detail_heading(page, "Night Ferry by Hal Okafor")
         expect(heading).to_be_focused()
         expect(_list(page)).to_be_hidden()
+        # An open group shows only itself and the way back.
+        expect(page.locator(".dup-summary")).to_have_count(0)
+        expect(match).to_have_count(0)
+        expect(page.locator(".dup-others")).to_have_count(0)
         expect(page.locator(".dup-detail tr.differs th")).to_have_text(
             [
                 "Format differs",
@@ -287,6 +348,12 @@ def test_320_pixels_with_200_percent_text_reads_whole_in_both_themes(
             ).to_be_visible()
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), f"{scheme} group"
             assert page.evaluate(_CUT_OFF) == [], f"{scheme} group"
+            # Copy 1 reads whole inside the comparison's box, and Copy 2
+            # visibly starts beside it.
+            assert page.evaluate(_FIRST_COPY) == {
+                "outside": [],
+                "secondStarts": True,
+            }, f"{scheme} group"
             page.get_by_role("button", name="All duplicates").click()
     finally:
         context.close()

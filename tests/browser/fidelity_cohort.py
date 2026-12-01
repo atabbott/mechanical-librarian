@@ -2515,6 +2515,7 @@ DUPLICATE_AUTHORS = {
     "lanterns": "Petra Lund",
     "ferry": "Hal Okafor",
     "cartographer": "Lena Moreau",
+    "orchard": "Tomas Reyes",
 }
 _AUDIO = {
     "format": "M4B",
@@ -2527,7 +2528,9 @@ _AUDIO = {
 def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
     """`GET /api/v1/library/duplicates` (#1342): one group per keep outcome
     the view words differently, across every tier. Three groups recommend a
-    copy; the translation pair recommends none, so it waits for a Keep."""
+    copy; the tie and the translation pair recommend none, so each waits for
+    a Keep. Lanterns holds an AZW3 beside two EPUBs, and 1,287 items are not
+    compared."""
     assert set(query) <= {"match"}, query
     match = query.get("match", ["title_and_creator"])[0]
     assert match in {"title_and_creator", "title_and_creator_exact"}, match
@@ -2555,9 +2558,34 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
             ],
         ),
         _duplicate_group(
+            "orchard",
+            "Winter Orchard",
+            "same_edition",
+            "tie",
+            [
+                _duplicate_copy(
+                    "orchard-1",
+                    "/books/Tomas Reyes/Winter Orchard",
+                    size_bytes=4_200_000,
+                    isbn="9781529100457",
+                    publisher="Corrie & Lowe",
+                    year="2020",
+                ),
+                _duplicate_copy(
+                    "orchard-2",
+                    "/books/Tomas Reyes/Winter Orchard (1)",
+                    size_bytes=4_200_000,
+                    isbn="9781529100457",
+                    publisher="Corrie & Lowe",
+                    year="2020",
+                ),
+            ],
+            recommended=None,
+        ),
+        _duplicate_group(
             "lanterns",
             "A Field Guide to Lanterns",
-            "same_edition",
+            "same_work",
             "fullest_edition",
             [
                 _duplicate_copy(
@@ -2574,11 +2602,14 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
                     size_bytes=2_100_000,
                     isbn="9780857521880",
                 ),
+                # An AZW3 is never prepared, so it states only the
+                # catalogue's facts.
                 _duplicate_copy(
                     "lanterns-3",
                     "/books/Kindle/A Field Guide to Lanterns",
+                    format="AZW3",
                     size_bytes=3_000_000,
-                    isbn="9780857521880",
+                    language=None,
                 ),
             ],
         ),
@@ -2633,7 +2664,7 @@ def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
     ]
     return {
         "groups": groups,
-        "left_out": 0,
+        "left_out": 1_287,
         "match": match,
         "pairs": [
             {
