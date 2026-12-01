@@ -30,6 +30,11 @@ from dataclasses import dataclass
 from enum import StrEnum
 from itertools import combinations
 
+from mechanical_librarian.domain.field_outcomes import (
+    language_canonical_name,
+    language_equivalence_class,
+    language_is_unknown,
+)
 from mechanical_librarian.domain.metadata_report import (
     creator_comparison_key,
     creator_list_relation,
@@ -363,11 +368,55 @@ def _identifier(value: str | None) -> str | None:
     return None if folded is None else folded.replace("-", "").replace(" ", "")
 
 
-def _stated_languages(members: tuple[WorkCopy, ...]) -> set[str]:
+def _canonical_tag(value: str) -> str:
+    # BCP 47 tags are case-insensitive; the closed parser reads canonical case
+    # ("EN-us" is "en-US"), so a tag is recased before it is read.
+    parts = value.strip().replace("_", "-").split("-")
+    return "-".join(
+        part.lower()
+        if index == 0
+        else part.title()
+        if len(part) == 4
+        else part.upper()
+        if len(part) == 2
+        else part
+        for index, part in enumerate(parts)
+    )
+
+
+def _language(value: str | None) -> object | None:
+    """One stated language's class: "en", "en-US", "eng" and "English" are one.
+
+    An unrecognised value compares by its folded text; an undetermined one
+    ("und") states no language.
+    """
+    folded = _folded(value)
+    if value is None or folded is None:
+        return None
+    tag = _canonical_tag(value)
+    if language_is_unknown(value) or language_is_unknown(tag):
+        return None
+    return (
+        language_equivalence_class(value) or language_equivalence_class(tag) or folded
+    )
+
+
+def language_name(value: str | None) -> str | None:
+    """The stated language as the comparison shows it: its name when known."""
+    if value is None or not value.strip():
+        return None
+    return (
+        language_canonical_name(value)
+        or language_canonical_name(_canonical_tag(value))
+        or value
+    )
+
+
+def _stated_languages(members: tuple[WorkCopy, ...]) -> set[object]:
     return {
         language
         for member in members
-        if (language := _folded(member.language)) is not None
+        if (language := _language(member.language)) is not None
     }
 
 
@@ -405,12 +454,12 @@ def keep(
     decides nothing, except edition details, which count what is stated.
     """
     if tier is DuplicateTier.SAME_FILE:
-        added = [member.added_at for member in members]
-        if None in added or len(set(added)) != len(added):
+        added = [m.added_at for m in members if m.added_at is not None]
+        if len(added) != len(members) or added.count(min(added)) > 1:
             return None, KeepReason.IDENTICAL_NONE, None
         return (
             min(members, key=lambda member: member.added_at or 0),
-            (KeepReason.ADDED_FIRST),
+            KeepReason.ADDED_FIRST,
             None,
         )
     if len(_stated_languages(members)) > 1:

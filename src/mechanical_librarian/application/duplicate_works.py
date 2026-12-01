@@ -26,6 +26,7 @@ from mechanical_librarian.domain.duplicate_works import (
     DuplicateGroup,
     WorkCopy,
     find_duplicates,
+    language_name,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
@@ -193,7 +194,7 @@ class DuplicateWorks:
                 "asin": candidate.asin,
                 "publisher": candidate.publisher,
                 "year": candidate.year,
-                "language": candidate.language,
+                "language": language_name(candidate.language),
                 "narrators": list(candidate.narrators),
                 "path": self._path(candidate),
             }

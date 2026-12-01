@@ -18,6 +18,7 @@ from mechanical_librarian.domain.duplicate_works import (
     compared_candidates,
     find_duplicates,
     group_key,
+    language_name,
 )
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
@@ -228,6 +229,39 @@ def test_a_translation_pair_recommends_none() -> None:
         _copy("a", language="English", isbn="9780441013593"),
         _copy("b", language="French"),
     ) == (None, KeepReason.LANGUAGES, None)
+
+
+def test_the_earliest_of_three_identical_files_decides_when_later_ones_tie() -> None:
+    digest: dict[str, Any] = {"content_digest": "d"}
+    assert _decision(
+        _copy("a", added_at=20, **digest),
+        _copy("b", added_at=10, **digest),
+        _copy("c", added_at=20, **digest),
+    ) == ("b", KeepReason.ADDED_FIRST, None)
+
+
+@pytest.mark.parametrize(
+    "languages",
+    (
+        pytest.param(("en", "en-US"), id="tag_and_regional_tag"),
+        pytest.param(("en", "EN-us"), id="any_case"),
+        pytest.param(("eng", "English"), id="three_letter_code_and_name"),
+        pytest.param(("en", "und"), id="undetermined_states_none"),
+    ),
+)
+def test_one_language_written_two_ways_is_not_a_translation(
+    languages: tuple[str, str],
+) -> None:
+    assert _decision(
+        _copy("a", language=languages[0], isbn="9780441013593"),
+        _copy("b", language=languages[1]),
+    ) == ("a", KeepReason.FULLEST_EDITION, None)
+
+
+def test_the_comparison_names_a_known_language_and_keeps_any_other() -> None:
+    assert [
+        language_name(value) for value in ("en-US", "EN-us", "eng", "Klingon", None)
+    ] == ["English", "English", "English", "Klingon", None]
 
 
 def test_the_fullest_edition_details_decide_first() -> None:
