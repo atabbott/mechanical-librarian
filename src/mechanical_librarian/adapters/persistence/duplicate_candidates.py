@@ -1,9 +1,12 @@
 """The Duplicates view's read over the attached catalogue and current reports.
 
 One statement reads every current catalogue entry with its current report's
-identity, if any. The titles are bucketed in Python, and report facts are
-extracted only for the copies that share a bucket, one `json_extract` per
-report: parsing every report on each read would cost too much (#1342).
+identity, if any. Every entry whose folder is seen is a copy, prepared or
+not; its title, authors, kind, format, size and added time are the
+catalogue's. The titles are bucketed in Python, and report facts are
+extracted only for the prepared copies that share a bucket, one
+`json_extract` per report: parsing every report on each read would cost too
+much (#1342).
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ import json
 import sqlite3
 from typing import Any
 
+from mechanical_librarian.application.catalogue import UNTITLED_CATALOGUE_TITLE
 from mechanical_librarian.application.duplicate_works import (
     DuplicateCandidate,
     DuplicateCandidates,
@@ -20,8 +24,7 @@ from mechanical_librarian.domain.duplicate_works import compared_candidates
 
 _ENTRIES_SQL = (
     "SELECT e.connection,e.library,e.item_id,e.title,e.authors,e.has_audio,"
-    "e.format,e.size,e.added_at,e.mount,e.item_path,r.report_id,r.content_digest,"
-    "e.classification "
+    "e.format,e.size,e.added_at,e.mount,e.item_path,r.report_id,r.content_digest "
     "FROM retained_catalogue.catalogue_generations g "
     "JOIN retained_catalogue.catalogue_entries e ON e.generation=g.generation "
     "LEFT JOIN current_metadata_reports c ON c.connection_name=e.connection "
@@ -73,27 +76,30 @@ def _facts(value: str) -> dict[str, Any]:
 def read_duplicate_candidates(
     connection: sqlite3.Connection, fingerprint: str
 ) -> DuplicateCandidates:
-    """Read the compared copies, the other prepared copies and the rest."""
-    members: list[tuple[Any, ...]] = []
+    """Read the compared copies, the other copies and the ones left out."""
+    copies: list[tuple[Any, ...]] = []
     left_out: list[tuple[str, str, str]] = []
     left_out_titles: list[str] = []
     for row in connection.execute(_ENTRIES_SQL, (fingerprint,)):
-        # Only an eligible entry is ever prepared (`CatalogueEntry.eligible`),
-        # and a copy whose folder the service does not state has no path the
-        # owner could move, so it is not compared either.
-        if (
-            row[11] is None
-            or row[9] is None
-            or row[10] is None
-            or row[13] != "singular-supported"
-        ):
+        # Every listed item in a mounted library is a copy, prepared or not:
+        # its folder is one the owner could move. An item whose folder is
+        # not seen, in an unmounted library or with no stated path, is not.
+        if row[9] is None or row[10] is None:
             left_out.append((row[0], row[1], row[2]))
             left_out_titles.append(row[3])
         else:
-            members.append(row)
-    wanted = compared_candidates((row[11], row[3]) for row in members)
+            copies.append(row)
+    wanted = compared_candidates(
+        ((row[0], row[1], row[2]), row[3])
+        for row in copies
+        # A title the service did not give names no work.
+        if row[3] != UNTITLED_CATALOGUE_TITLE
+    )
+    members = [row for row in copies if (row[0], row[1], row[2]) in wanted]
     facts: dict[str, dict[str, Any]] = {}
-    ordered = sorted(wanted)
+    # Report facts come only from a current report for the copy's current
+    # file, which only a prepared copy has.
+    ordered = sorted({row[11] for row in members if row[11] is not None})
     for start in range(0, len(ordered), _FACTS_CHUNK):
         chunk = ordered[start : start + _FACTS_CHUNK]
         statement = _FACTS_SQL.format(",".join("?" * len(chunk)))
@@ -114,12 +120,15 @@ def read_duplicate_candidates(
                 row[9],
                 row[10],
                 row[12],
-                **facts[row[11]],
+                **({} if row[11] is None else facts[row[11]]),
             )
             for row in members
-            if row[11] in wanted
         ),
-        tuple((row[0], row[1], row[2]) for row in members if row[11] not in wanted),
+        tuple(
+            (row[0], row[1], row[2])
+            for row in copies
+            if (row[0], row[1], row[2]) not in wanted
+        ),
         tuple(left_out),
         tuple(left_out_titles),
     )

@@ -8,9 +8,11 @@ beside Works and Covers.
 
 ## Which copies are one work
 
-A copy is a current catalogue item with a current report for its file. An item
-with included audio is an audiobook, even with an EPUB beside it; every other
-copy is an ebook. A group never mixes the two: an ebook and an audiobook of one
+A copy is any current catalogue item whose folder Mechanical Librarian can
+see: its library is mounted and Audiobookshelf states the item's folder. That
+includes an AZW3 or PDF, an item that needs attention and one not prepared
+yet. An item with included audio is an audiobook, even with an EPUB beside
+it; every other copy is an ebook. A group never mixes the two: an ebook and an audiobook of one
 work are listed under "Ebook and audiobook pairs", apart from the groups.
 
 Two copies are one work when their titles and authors agree at the chosen
@@ -55,19 +57,21 @@ left level, and the first one that leaves a single copy decides.
 6. The larger file. An audiobook's size is the sum of its audio files.
 7. Otherwise the copies are a tie and none is recommended.
 
-Facts come from what Audiobookshelf states for the item, as its last report
-read them: the identifiers, publisher, year and language are the item's own
-fields, not values found in the file. A group with no recommendation has no
+The title, authors, format, size and added date come from the catalogue. The
+identifiers, publisher, year, language, narrators, running time and file
+contents come only from a current report for the copy's current file, and are
+the item's own fields, not values found in the file. A copy with no such
+report, such as an AZW3, is compared on the catalogue's facts and states none
+of the others, so it is never in a Same file group. A group with no recommendation has no
 Keep chosen until you pick one.
 
 ## What is not listed yet
 
 Until #1344, planned for 0.35.0, the view compares whole Audiobookshelf
 items. Extra files inside one item and files Audiobookshelf has not added are
-not listed, and the page says so. An item Mechanical Librarian has not read
-yet, such as a PDF, an item that needs attention or one still being prepared,
-is not compared, and neither is an item whose folder Audiobookshelf does not
-state; the page counts them.
+not listed, and the page says so. An item whose folder Mechanical Librarian
+can't see, in a library with no mount or with no folder stated by
+Audiobookshelf, is not compared; the page counts these items.
 
 ## Keep choices and Resolved
 
@@ -78,8 +82,8 @@ Groups are worked out each time the page reads them. The running service
 remembers the last groups it showed for each Match level. When a later read
 finds the groups changed, an earlier group whose work now has one copy is
 listed as resolved, until the groups change again. A work is not listed as
-resolved while an item with a matching title is still waiting to be read, such
-as a folder you moved. After a restart nothing is listed as resolved until the
+resolved while an item with a matching title is not compared because its
+folder can't be seen. After a restart nothing is listed as resolved until the
 groups next change.
 
 Each copy shows its path, the folder Audiobookshelf names for the item, so you

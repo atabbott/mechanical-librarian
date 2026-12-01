@@ -19,6 +19,7 @@ from mechanical_librarian.adapters.library_services.audiobookshelf_ebook_locatio
     normalize_ebook_location,
 )
 from mechanical_librarian.application.catalogue import (
+    UNTITLED_CATALOGUE_TITLE,
     CatalogueEntry,
     CatalogueError,
     CatalogueLibraryError,
@@ -63,7 +64,7 @@ class _ItemNotFound(TargetConnectionError):
         super().__init__("unavailable")
 
 
-_UNTITLED = "Untitled item requiring attention"
+_UNTITLED = UNTITLED_CATALOGUE_TITLE
 
 
 def target_connection_code(error: BaseException) -> str:
@@ -356,7 +357,11 @@ def _entry(
             # attended to rather than made invisible. It stays unprepared:
             # there is no `file_identity` a report could be bound to.
             classification = "needs-attention"
-            file_identity = service_path = format_value = mount_name = None
+            file_identity = service_path = None
+            # Its format and size are still facts the Duplicates view
+            # compares (#1342); neither is preparation input.
+            format_value = audio_locations[0].format if audio_locations else None
+            size = sum(value.size for value in audio_locations)
         elif not audio_locations or audio_mount is None:
             classification = "none"
             file_identity = service_path = format_value = mount_name = None
@@ -386,7 +391,11 @@ def _entry(
         else:
             if location.format != "epub":
                 classification = "needs-attention"
-                file_identity = service_path = format_value = mount_name = None
+                file_identity = service_path = None
+                # An AZW3 or PDF is not prepared, but the Duplicates view
+                # still compares it by its format and size (#1342).
+                format_value = location.format
+                size = location.size
             else:
                 classification = "singular-supported"
                 file_identity = location.identity
@@ -403,9 +412,13 @@ def _entry(
         # condition.  Dropping the usable location prevents report preparation
         # from rereading the untrimmed title through its stricter item boundary.
         classification = "needs-attention"
-        file_identity = service_path = format_value = mount_name = None
-    if classification != "singular-supported":
+        file_identity = service_path = format_value = None
         size = None
+    if classification != "singular-supported":
+        # The library's mount and the item's own folder hold for any listed
+        # item, so the Duplicates view can compare a copy that is not
+        # prepared (#1342). Preparation still takes only an eligible entry.
+        mount_name = None if mount is None else mount.name
     added_at = detail.get("addedAt")
     source_fingerprint = _source_fingerprint(
         item_id,
@@ -434,7 +447,7 @@ def _entry(
         format_value,
         mount_name,
         source_fingerprint,
-        _item_path(detail, mount if classification == "singular-supported" else None),
+        _item_path(detail, mount),
         size=size,
         # Read only to say which copy the service added first (#1342); a
         # value of another shape is not stated.
@@ -626,9 +639,10 @@ def _unread_entry(
 def _item_path(
     detail: dict[str, Any], mount: MediaMountConfiguration | None
 ) -> str | None:
-    """A preparable item's own path within its library, matched by an
-    identifiers file (#1478). An item whose coordinates do not read keeps
-    none; that never changes its classification."""
+    """An item's own path within its mounted library, matched by an
+    identifiers file (#1478) and shown by the Duplicates view (#1342). An
+    item whose coordinates do not read keeps none; that never changes its
+    classification."""
     if mount is None:
         return None
     try:

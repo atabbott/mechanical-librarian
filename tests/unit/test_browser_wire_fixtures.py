@@ -846,7 +846,12 @@ def test_library_duplicates(tmp_path: Path) -> None:
             audio=True,
             format="m4b",
         ),
-        Copy("unprepared", title="Synthetic unread work", prepared=False),
+        Copy(
+            "unmounted",
+            title="Synthetic unseen work",
+            mounted=False,
+            classification="needs-attention",
+        ),
     )
     try:
         library.scan(*copies, *resolved)

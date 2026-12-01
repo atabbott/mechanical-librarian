@@ -60,10 +60,18 @@ class Copy:
     stale: bool = False
     # False: the service states no folder for the item.
     has_path: bool = True
+    # False: its library has no mount, so its folder is not seen.
+    mounted: bool = True
+    # Anything else is never prepared: an AZW3 needs attention.
+    classification: str = "singular-supported"
 
     @property
     def identity(self) -> str:
         return _digest(f"file:{self.library}:{self.item}")
+
+    @property
+    def preparable(self) -> bool:
+        return self.classification == "singular-supported" and self.mounted
 
     def entry(self) -> CatalogueEntry:
         return CatalogueEntry(
@@ -76,11 +84,11 @@ class Copy:
             self.authors,
             not self.audio,
             self.audio,
-            "singular-supported",
-            self.identity,
-            f"{self.item}/book.{self.format}",
+            self.classification,
+            self.identity if self.preparable else None,
+            f"{self.item}/book.{self.format}" if self.preparable else None,
             self.format,
-            "audio" if self.audio else "books",
+            ("audio" if self.audio else "books") if self.mounted else None,
             item_path=self.item if self.has_path else None,
             size=self.size,
             added_at=self.added_at,
@@ -149,8 +157,10 @@ class DuplicateLibrary:
     def scan(self, *copies: Copy) -> None:
         """Publish the copies as the catalogue's one current generation."""
         for copy in copies:
+            if not (copy.prepared and copy.preparable):
+                continue
             report = copy.report()
-            if copy.prepared and report.report_id not in self._published:
+            if report.report_id not in self._published:
                 self.repository.publish(report, lambda: True)
                 self._published.add(report.report_id)
         catalogue = open_catalogue(self.catalogue, create=True)

@@ -1299,26 +1299,65 @@ def test_added_time_never_moves_the_source_fingerprint() -> None:
     assert first.file_identity == second.file_identity
 
 
-def test_an_item_with_nothing_to_prepare_states_no_size() -> None:
+def test_an_ebook_not_prepared_keeps_its_format_size_and_folder() -> None:
+    """A PDF is never prepared, but the Duplicates view compares it (#1342)."""
+    mount = MediaMountConfiguration("books", "/library", "/media", True)
+    summary = {"id": "item-1", "libraryId": "library-1", "updatedAt": 1}
     detail = {
         **_item(),
+        "path": "/media/books/Title",
+        "isFile": False,
         "media": {
-            "metadata": {"title": "Title", "authors": []},
+            "metadata": {"title": "Title", "authors": [{"name": "Ada"}]},
             "ebookFile": {
                 "ebookFormat": "pdf",
                 "ino": "inode",
-                "metadata": {"relPath": "books/title.pdf", "size": 7},
+                "metadata": {"relPath": "title.pdf", "size": 7},
             },
+        },
+    }
+    entry = catalogue_entry("primary", _library(), mount, summary, detail)
+    assert (entry.classification, entry.eligible, entry.file_identity) == (
+        "needs-attention",
+        False,
+        None,
+    )
+    assert (entry.format, entry.size, entry.mount, entry.item_path) == (
+        "pdf",
+        7,
+        "books",
+        "books/Title",
+    )
+    # Neither the mount nor the folder is preparation input.
+    unmounted = catalogue_entry("primary", _library(), None, summary, detail)
+    assert (unmounted.mount, unmounted.item_path) == (None, None)
+    assert unmounted.source_fingerprint == entry.source_fingerprint
+
+
+def test_an_item_with_several_ebooks_states_no_size_or_format() -> None:
+    mount = MediaMountConfiguration("books", "/library", "/media", True)
+    detail = {
+        **_item(),
+        "path": "/media/books/Title",
+        "isFile": False,
+        "media": {
+            "metadata": {"title": "Title", "authors": [{"name": "Ada"}]},
+            "ebookFiles": [{"ino": "a"}, {"ino": "b"}],
         },
     }
     entry = catalogue_entry(
         "primary",
         _library(),
-        None,
+        mount,
         {"id": "item-1", "libraryId": "library-1", "updatedAt": 1},
         detail,
     )
-    assert (entry.classification, entry.size) == ("needs-attention", None)
+    assert (entry.classification, entry.size, entry.format) == (
+        "needs-attention",
+        None,
+        None,
+    )
+    assert (entry.mount, entry.item_path) == ("books", "books/Title")
 
 
 def test_a_track_edit_alone_moves_a_multi_file_audiobook_fingerprint() -> None:

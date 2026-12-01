@@ -273,10 +273,11 @@ def find_duplicates(
                     edges.add(pair)
     same = {pair for pair in edges if ordered[pair[0]].kind is ordered[pair[1]].kind}
     groups = _groups(ordered, same)
+    decided = [_decided(ordered, members) for members in groups]
     return DuplicateFinding(
         tuple(
             sorted(
-                (_decided(ordered, members) for members in groups),
+                decided,
                 key=lambda group: (
                     _TIER_ORDER[group.tier],
                     group.members[0].title.casefold(),
@@ -284,7 +285,7 @@ def find_duplicates(
                 ),
             )
         ),
-        _pairs(ordered, groups, edges - same),
+        _pairs(ordered, groups, decided, edges - same),
     )
 
 
@@ -330,13 +331,20 @@ def _groups(
 def _pairs(
     ordered: list[WorkCopy],
     groups: list[tuple[int, ...]],
+    decided: list[DuplicateGroup],
     cross: set[tuple[int, int]],
 ) -> tuple[CompanionPair, ...]:
-    """A pair only where exactly one unit of each kind connects."""
+    """A pair only where exactly one unit of each kind connects.
+
+    A unit that is a group stands in the pair as its recommended copy, or
+    its first when none is recommended, so the pair names that copy's format.
+    """
     unit = list(range(len(ordered)))
-    for members in groups:
+    shown = list(ordered)
+    for members, group in zip(groups, decided, strict=True):
         for index in members:
             unit[index] = members[0]
+        shown[members[0]] = group.recommended or ordered[members[0]]
     links: dict[int, set[int]] = defaultdict(set)
     for left, right in cross:
         links[unit[left]].add(unit[right])
@@ -347,7 +355,7 @@ def _pairs(
             continue
         (audiobook,) = connected
         if links[audiobook] == {ebook}:
-            pairs.append(CompanionPair(ordered[ebook], ordered[audiobook]))
+            pairs.append(CompanionPair(shown[ebook], shown[audiobook]))
     return tuple(
         sorted(
             pairs,

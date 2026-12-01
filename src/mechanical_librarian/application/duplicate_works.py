@@ -1,7 +1,11 @@
 """The Duplicates view's read model: works held more than once (#1342).
 
-A member is a current catalogue entry with a current report for its current
-file. Every other current entry is left out and counted. Groups are computed
+A copy is a current catalogue entry whose folder is seen: its library is
+mounted and the service states the item's path. Its identity facts are the
+catalogue's; the edition facts, running time, narrators and content digest
+come only from a current report for its current file, so a copy not prepared
+(an AZW3, an item needing attention, one not read yet) is compared on what
+the catalogue states. Every other current entry is left out and counted. Groups are computed
 on each read; nothing is stored. "Resolved since the last scan" is kept on
 this instance only: the last group set it computed for each level, which a
 read replaces when the groups differ, listing the earlier groups whose work
@@ -39,7 +43,8 @@ MAX_DUPLICATE_GROUPS: Final = 5_000
 
 @dataclass(frozen=True, slots=True)
 class DuplicateCandidate:
-    """One compared copy, with the facts its current report states."""
+    """One compared copy: the catalogue's facts, and the facts its current
+    report states when it has one."""
 
     connection: str
     library: str
@@ -71,11 +76,11 @@ class DuplicateCandidate:
 class DuplicateCandidates:
     """The current catalogue, split three ways.
 
-    `members` are the prepared copies whose title shares a bucket with
-    another's, the only ones that can be in a group or a pair. `alone` are the
-    other prepared copies, and `left_out` the entries nothing compares: no
-    current report for their file, or no folder path; `left_out_titles` are
-    their titles, so a work one of them may still hold is not called resolved.
+    `members` are the copies whose title shares a bucket with another's, the
+    only ones that can be in a group or a pair. `alone` are the other copies,
+    and `left_out` the entries nothing compares because their folder is not
+    seen: no mount, or no stated path; `left_out_titles` are their titles, so
+    a work one of them may still hold is not called resolved.
     """
 
     members: tuple[DuplicateCandidate, ...]

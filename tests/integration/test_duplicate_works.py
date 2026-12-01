@@ -1,7 +1,8 @@
 """Duplicates over the real report store and catalogue (#1342).
 
-The read joins the current catalogue generation to the current report for
-each entry's current file; everything else is left out and counted. Groups,
+Every current catalogue entry whose folder is seen is a copy; the current
+report for its current file, when there is one, adds the edition facts.
+An entry with no mount or no stated path is left out and counted. Groups,
 pairs and Resolved are then the application's, over that real read.
 """
 
@@ -14,6 +15,7 @@ from typing import Any, cast
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.application.catalogue import UNTITLED_CATALOGUE_TITLE
 from mechanical_librarian.application.duplicate_works import DuplicateWorks
 from mechanical_librarian.domain.metadata_report import TargetDestination
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
@@ -48,25 +50,43 @@ def test_copies_across_two_libraries_group_and_the_rest_is_counted(
             duration="3600.4",
         ),
         Copy("unprepared", prepared=False),
-        Copy("stale", stale=True),
+        Copy("stale", stale=True, fields={TargetDestination.PUBLISHER: "Old Press"}),
+        Copy("kindle", format="azw3", size=3_000, classification="needs-attention"),
         Copy("pathless", has_path=False),
+        Copy("unmounted", mounted=False, classification="needs-attention"),
     )
     body = _read(DuplicateWorks(library.repository, MOUNTS))
 
     (group,) = body["groups"]
-    assert [member["library"] for member in group["members"]] == ["ebooks", "shelf"]
-    assert [member["library_display_name"] for member in group["members"]] == [
-        "ebooks",
-        "Second shelf",
-    ]
-    assert [member["path"] for member in group["members"]] == [
+    by_path = {member["path"]: member for member in group["members"]}
+    assert list(by_path) == [
+        "/library/books/kindle",
         "/library/books/one",
+        "/library/books/stale",
+        "/library/books/unprepared",
         "/library/books/two",
     ]
+    assert by_path["/library/books/two"]["library_display_name"] == "Second shelf"
     assert (group["tier"], group["reason"]) == ("same_work", "fullest_edition")
-    assert group["members"][0]["publisher"] == "Synthetic Press"
+    assert group["recommended"] == by_path["/library/books/one"]["key"]
+    assert by_path["/library/books/one"]["publisher"] == "Synthetic Press"
     # Facts come from the target values the report read, never a guess.
-    assert group["members"][1]["narrators"] == ["Nia"]
+    assert by_path["/library/books/two"]["narrators"] == ["Nia"]
+    # A copy with no current report for its current file is compared on the
+    # catalogue's facts alone: a report for an earlier file states nothing.
+    for path in ("/library/books/unprepared", "/library/books/stale"):
+        member = by_path[path]
+        assert (member["format"], member["size_bytes"]) == ("EPUB", 1_000)
+        assert (member["publisher"], member["isbn"], member["language"]) == (
+            None,
+            None,
+            None,
+        )
+    # An AZW3 is never prepared, and is still one of the work's copies.
+    assert (
+        by_path["/library/books/kindle"]["format"],
+        by_path["/library/books/kindle"]["size_bytes"],
+    ) == ("AZW3", 3_000)
     # The ebook group and the recording are a pair, never one group.
     assert body["pairs"] == [
         {
@@ -75,9 +95,19 @@ def test_copies_across_two_libraries_group_and_the_rest_is_counted(
             "formats": ["EPUB", "M4B"],
         }
     ]
-    # An unprepared entry, one whose report is for an earlier file, and one
-    # whose folder the service does not state (no path to move).
-    assert body["left_out"] == 3
+    # Only the copies whose folder is not seen: no stated path, no mount.
+    assert body["left_out"] == 2
+
+
+def test_a_same_file_tier_needs_every_copy_read(library: DuplicateLibrary) -> None:
+    library.scan(
+        Copy("first", content="same", added_at=1_000),
+        Copy("later", content="same", added_at=2_000),
+        Copy("unread", content="same", added_at=500, prepared=False),
+    )
+    (group,) = _read(DuplicateWorks(library.repository, MOUNTS))["groups"]
+    assert group["tier"] == "same_work"
+    assert len(group["members"]) == 3
 
 
 def test_identical_files_name_the_copy_added_first(library: DuplicateLibrary) -> None:
@@ -139,3 +169,15 @@ def test_without_a_catalogue_nothing_is_compared(tmp_path: Path) -> None:
     finally:
         repository.close()
     assert (body["groups"], body["pairs"], body["left_out"]) == ([], [], 0)
+
+
+def test_items_the_service_gave_no_title_are_never_one_work(
+    library: DuplicateLibrary,
+) -> None:
+    untitled = UNTITLED_CATALOGUE_TITLE
+    library.scan(
+        Copy("first", title=untitled, classification="needs-attention"),
+        Copy("second", title=untitled, classification="needs-attention"),
+    )
+    body = _read(DuplicateWorks(library.repository, MOUNTS))
+    assert (body["groups"], body["left_out"]) == ([], 0)

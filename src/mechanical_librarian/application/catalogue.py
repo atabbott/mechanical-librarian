@@ -46,6 +46,9 @@ _LIBRARY_ERROR_MESSAGES = {
 
 # Why an item the service lists could not be read into a usable entry (#2013).
 UNREAD_CODES = frozenset(("no_media", "unreadable", "oversized", "changed"))
+# The title a listed item is catalogued under when the service gives none
+# usable; it names no work, so no two such items are the same one (#1342).
+UNTITLED_CATALOGUE_TITLE = "Untitled item requiring attention"
 
 
 class CatalogueBusyError(CatalogueError):
@@ -346,6 +349,7 @@ class RefreshCurrentCatalogue:
 
 
 __all__ = [
+    "UNTITLED_CATALOGUE_TITLE",
     "CatalogueBusyError",
     "CatalogueEntry",
     "CatalogueError",

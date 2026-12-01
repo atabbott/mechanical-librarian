@@ -1,7 +1,8 @@
 """The Duplicates read stays inside its budget on a large library (#1342).
 
-A synthetic 10,000-item catalogue, every item prepared, of which 2,000 share a
-title with another copy. Report facts are extracted only for those 2,000, and
+A synthetic 10,000-item catalogue, of which 2,000 share a title with another
+copy. One item in ten is an AZW3 that is never prepared, compared on the
+catalogue's facts alone. Report facts are extracted only for those 2,000, and
 each of their reports carries the longest description a target holds, so
 extraction parses more than a bare document. The budget is a p95 under one second.
 """
@@ -37,6 +38,10 @@ def test_the_duplicates_read_of_a_large_library_is_inside_its_budget() -> None:
             fields={TargetDestination.DESCRIPTION: _DESCRIPTION}
             if index < CANDIDATES
             else {},
+            format="azw3" if index % 10 == 9 else "epub",
+            classification="needs-attention"
+            if index % 10 == 9
+            else "singular-supported",
         )
         for index in range(ITEMS)
     ]
