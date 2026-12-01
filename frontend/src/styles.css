@@ -2469,4 +2469,24 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
   .dup-compare:not(.has-selection) .dup-detail { display:none; }
   .dup-list li.is-current { background:transparent; box-shadow:none; }
   .dup-back { display:inline-flex; }
+  /* Below the list, the Match control takes one row when it fits. */
+  .dup-others .dup-match { flex-direction:row; flex-wrap:wrap; align-items:center; gap:.4rem .75rem; margin-bottom:1rem; }
+  .dup-others .dup-match .cm-segmented button { flex:0 1 auto; }
+  /* The row labels take at most a third of the box, so a whole copy shows
+     beside them and the next one starts at the box's edge. */
+  .dup-grid-scroll { container-type:inline-size; }
+  .dup-grid { width:auto; min-width:100%; }
+  .dup-grid td, .dup-grid thead th { overflow-wrap:anywhere; }
+  .dup-grid tbody th, .dup-grid thead td { width:auto; max-width:30cqi; overflow-wrap:break-word; }
+  .dup-grid thead th, .dup-grid tbody td { width:58cqi; min-width:58cqi; max-width:58cqi; }
+  .dup-recommended { white-space:normal; }
+}
+/* A box too narrow for a label beside a copy (320 px at 200% text): each
+   label sits above its row, and each copy takes most of the box. */
+@container (max-width:12rem) {
+  .dup-grid, .dup-grid thead, .dup-grid tbody { display:block; width:max-content; min-width:0; }
+  .dup-grid tr { display:grid; grid-template-columns:repeat(var(--dup-copies, 2), 85cqi); }
+  .dup-grid thead td { display:none; }
+  .dup-grid tbody th { grid-column:1 / -1; justify-self:start; box-sizing:border-box; width:100cqi; max-width:100cqi; padding-bottom:0; border-bottom:0; }
+  .dup-grid thead th, .dup-grid tbody td { width:auto; min-width:0; max-width:none; }
 }

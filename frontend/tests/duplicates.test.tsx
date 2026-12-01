@@ -204,7 +204,7 @@ describe('Library → Duplicates (#1342)', () => {
       'Winter Orchard': 'Recommended because it is the larger file.',
       "The Cartographer's Daughter":
         'The copies are in different languages, so none is recommended.',
-      'Even Odds': 'The copies have the same details, so none is recommended.',
+      'Even Odds': 'The details do not favour one copy, so none is recommended.',
       'Format Wins': 'Recommended because EPUB is the preferred format.',
       'Twin Files': 'The files are identical, so either copy can go.',
     }
@@ -369,7 +369,7 @@ describe('Library → Duplicates (#1342)', () => {
     open(
       duplicatesHttp(
         duplicatesRead({
-          left_out: 3,
+          left_out: 1287,
           resolved: [
             { title: 'Paper Moons', authors: [] },
             { title: 'Quiet Tides', authors: [] },
@@ -393,18 +393,17 @@ describe('Library → Duplicates (#1342)', () => {
         'Resolved since the last scan: Paper Moons, Quiet Tides and Lamplight now have one copy each.',
       ),
     ).toBeVisible()
-    expect(
-      screen.getByText(
-        '3 works are not compared because Mechanical Librarian has not read their files.',
-      ),
-    ).toBeVisible()
-    // What is not listed yet is a note below the pairs, before the resolved line.
+    // The notes below the pairs: what is not listed yet, then the items not
+    // compared, counted with a thousands separator, then the resolved line.
+    // None of them sits above the list.
     const notes = Array.from(pairs.querySelectorAll('ul, p')).map((node) => node.textContent)
     expect(notes.slice(1)).toEqual([
       'The Quiet Engine by June Asare: EPUB and M4BSmall Hours by Ada Fenwick: EPUB and MP3',
-      'Extra files inside one Audiobookshelf book, and files it has not added, are not listed yet.',
+      'Extra files inside one Audiobookshelf book, and files Audiobookshelf has not added, are not listed yet.',
+      '1,287 Audiobookshelf items are not compared because Mechanical Librarian can’t see their folders.',
       'Resolved since the last scan: Paper Moons, Quiet Tides and Lamplight now have one copy each.',
     ])
+    expect(document.querySelector('.dup-summary')?.textContent).not.toMatch(/not compared/u)
     cleanup()
     open(duplicatesHttp(duplicatesRead({ pairs: [], left_out: 1 })))
     expect(
@@ -413,7 +412,7 @@ describe('Library → Duplicates (#1342)', () => {
     expect(screen.queryByText('Ebook and audiobook pairs')).toBeNull()
     expect(
       screen.getByText(
-        '1 work is not compared because Mechanical Librarian has not read their files.',
+        '1 Audiobookshelf item is not compared because Mechanical Librarian can’t see its folder.',
       ),
     ).toBeVisible()
   })
@@ -424,7 +423,7 @@ describe('Library → Duplicates (#1342)', () => {
     expect(screen.queryByRole('group', { name: 'Several works at once' })).toBeNull()
     expect(
       screen.getByText(
-        'Extra files inside one Audiobookshelf book, and files it has not added, are not listed yet.',
+        'Extra files inside one Audiobookshelf book, and files Audiobookshelf has not added, are not listed yet.',
       ),
     ).toBeVisible()
     cleanup()
@@ -435,6 +434,13 @@ describe('Library → Duplicates (#1342)', () => {
       'href',
       '/settings?group=libraries',
     )
+    // The one line alone: no Match control and no notes on a library that
+    // is not there.
+    expect(screen.getByRole('heading', { name: 'Library', level: 1 })).toBeVisible()
+    expect(screen.getByRole('group', { name: 'Library views' })).toBeVisible()
+    expect(screen.queryByRole('group', { name: 'Match' })).toBeNull()
+    expect(screen.queryByText(/not listed yet/u)).toBeNull()
+    expect(document.querySelector('.dup-others')).toBeNull()
   })
 
   it('says it is loading, and a failed read with Reload', async () => {
@@ -471,6 +477,64 @@ describe('Library → Duplicates (#1342)', () => {
     await waitFor(() =>
       expect(http.getDuplicates.mock.calls.at(-1)?.[0]).toBe('title_and_creator_exact'),
     )
+  })
+
+  it('keeps a changed Keep and the selection across a Match switch and back', async () => {
+    const user = userEvent.setup()
+    let release: () => void = () => undefined
+    const http = duplicatesHttp(async () => {
+      // The other level's read is held, so its answer is pending a while.
+      await new Promise<void>((resolve) => (release = resolve))
+      return duplicatesRead()
+    })
+    http.getDuplicates.mockImplementationOnce(async () => duplicatesRead())
+    open(http)
+    const works = await list()
+    await user.click(within(works).getByRole('button', { name: /^A Field Guide/u }))
+    await user.click(
+      within(await detail('A Field Guide')).getByRole('radio', { name: 'Copy 3 Keep' }),
+    )
+    await user.click(screen.getByRole('checkbox', { name: 'Select Night Ferry' }))
+    const match = screen.getByRole('group', { name: 'Match' })
+    await user.click(within(match).getByRole('button', { name: 'Same title and every author' }))
+    // While the other level reads, the comparison stays as it was.
+    await waitFor(() => expect(http.getDuplicates).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText('Loading duplicates…')).toBeNull()
+    expect(screen.getByRole('checkbox', { name: 'Select Night Ferry' })).toBeChecked()
+    act(() => release())
+    await waitFor(() =>
+      expect(http.getDuplicates.mock.calls.at(-1)?.[0]).toBe('title_and_creator_exact'),
+    )
+    await user.click(within(match).getByRole('button', { name: 'Same title and any author' }))
+    act(() => release())
+    await waitFor(() => expect(http.getDuplicates.mock.calls.at(-1)?.[0]).toBe('title_and_creator'))
+    // The same copies make the same groups, so both choices hold.
+    await user.click(within(await list()).getByRole('button', { name: /^A Field Guide/u }))
+    expect(
+      within(await detail('A Field Guide')).getByRole('radio', { name: 'Copy 3 Keep' }),
+    ).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select Night Ferry' })).toBeChecked()
+    expect(
+      within(screen.getByRole('group', { name: 'Several works at once' })).getByText(
+        '1 work, 1 copy to remove',
+      ),
+    ).toBeVisible()
+  })
+
+  it('on a phone puts Match below the list and shows an open group alone', async () => {
+    phone(true)
+    const user = userEvent.setup()
+    open(duplicatesHttp(duplicatesRead({ left_out: 2 })))
+    const works = await list()
+    const notes = document.querySelector<HTMLElement>('.dup-others')
+    if (!notes) throw new Error('the notes')
+    expect(within(notes).getByRole('group', { name: 'Match' })).toBeVisible()
+    expect(document.querySelector('.dup-summary .dup-match')).toBeNull()
+    await user.click(within(works).getByRole('button', { name: /^Winter Orchard/u }))
+    await detail('Winter Orchard')
+    expect(document.querySelector('.dup-summary')).toBeNull()
+    expect(document.querySelector('.dup-others')).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Match' })).toBeNull()
   })
 
   it('on a phone opens a group in the address, focuses it, and returns to its row', async () => {

@@ -1,12 +1,14 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 
 import type { DuplicateGroup, DuplicateMember } from '../api/http'
 import { formatRunningTime } from '../dates'
 import { byAuthors, count, formatLabel, tierLabel } from '../duplicates'
 
 // Library → Duplicates, the list beside one group's copies compared row by row
-// (#1342, the owner's layout C). Keep choices and the selection live here only:
-// nothing is stored or sent (docs/architecture/security.md, no browser storage).
+// (#1342, the owner's layout C). Keep choices and the selection live in the
+// view's state only: nothing is stored or sent (docs/architecture/security.md,
+// no browser storage).
 
 const reasonCopy = (group: DuplicateGroup) => {
   switch (group.reason) {
@@ -27,7 +29,7 @@ const reasonCopy = (group: DuplicateGroup) => {
       return 'Recommended because it is the larger file.'
     case 'tie':
       // N1, pending the owner's approval.
-      return 'The copies have the same details, so none is recommended.'
+      return 'The details do not favour one copy, so none is recommended.'
   }
 }
 const copy = {
@@ -146,7 +148,10 @@ function Detail(props: {
       <fieldset className="dup-keep-set">
         <legend className="sr-only">Keep</legend>
         <div className="dup-grid-scroll">
-          <table className="dup-grid">
+          <table
+            className="dup-grid"
+            style={{ '--dup-copies': String(group.members.length) } as CSSProperties}
+          >
             <thead>
               <tr>
                 <td />
@@ -210,17 +215,27 @@ function Detail(props: {
 // group's key names its members, so a changed set is a new key and starts over.
 const members = (group: DuplicateGroup) => group.members.map((m) => m.key).join('\n')
 
+/** Each group's Keep choice, with the copies it was made among. */
+export type Keeps = Readonly<Record<string, { of: string; keep: string }>>
+/** Each selected group, with the copies it was selected with. */
+export type Picked = Readonly<Record<string, string>>
+type Update<T> = (next: T | ((now: T) => T)) => void
+
 export function DuplicatesCompare(props: {
   groups: readonly DuplicateGroup[]
   /** The group named in the address, when it is still listed. */
   open: string | undefined
+  keeps: Keeps
+  onKeeps: Update<Keeps>
+  picked: Picked
+  onPicked: Update<Picked>
   onOpen: (key: string) => void
   onBack: () => void
 }) {
-  const { groups } = props
+  const { groups, keeps, picked } = props
+  const setKeeps = props.onKeeps
+  const setPicked = props.onPicked
   const id = useId()
-  const [keeps, setKeeps] = useState<Readonly<Record<string, { of: string; keep: string }>>>({})
-  const [picked, setPicked] = useState<Readonly<Record<string, string>>>({})
   const [copied, setCopied] = useState<{ text: string; ok: boolean } | null>(null)
   const buttons = useRef(new Map<string, HTMLButtonElement>())
 
