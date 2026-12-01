@@ -2413,6 +2413,8 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .dup-tier[data-tier="same_edition"] { color:var(--ink); background:color-mix(in srgb,var(--accent-soft) 45%,var(--line)); }
 .dup-tier[data-tier="same_work"] { color:var(--notice); background:var(--notice-soft); }
 .dup-match { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem .75rem; font-size:.85rem; color:var(--soft); }
+.dup-match .cm-segmented { display:inline-flex; flex-wrap:wrap; max-width:100%; }
+.dup-match .cm-segmented button { flex:1 1 auto; padding-inline:.75rem; }
 .dup-group-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:.4rem .75rem; }
 .dup-group-head h2 { margin:0; font-family:Georgia,"Times New Roman",serif; font-size:1.2rem; line-height:1.25; }
 .dup-author { color:var(--soft); font-family:Inter,ui-sans-serif,system-ui,sans-serif; font-size:.85rem; font-weight:500; }
@@ -2463,5 +2465,6 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
   .dup-compare { grid-template-columns:minmax(0,1fr); }
   .dup-compare.has-selection .dup-side { display:none; }
   .dup-compare:not(.has-selection) .dup-detail { display:none; }
+  .dup-list li.is-current { background:transparent; box-shadow:none; }
   .dup-back { display:inline-flex; }
 }
