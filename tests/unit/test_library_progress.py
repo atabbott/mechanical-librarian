@@ -360,16 +360,17 @@ def test_progress_refuses_an_invalid_row(
 
 # The Library page statement as it was before #1335 extracted its candidate
 # relation, plus #1334's Looks wrong column and total and #1351's visit
-# boundary, New column, New total and listing end: the trace of each read
-# below, as its SHA-256.
+# boundary, New column, New total and listing end, and #1342's failed work
+# media kind read only from a preparable catalogue entry: the trace of each
+# read below, as its SHA-256.
 _PAGE_STATEMENT_DIGESTS = {
     (False, None): "84a9ebb376eda35e180f30f28f22ded9ee0c2971d91eddfa093fa817b61809e3",
     (False, "needs_attention"): (
         "b6a6a4a52c0adc3442194aba1583f83ff9613fca760b2044ec386ae7054ddff6"
     ),
-    (True, None): "4e17e6b3cda48ee1233cb8ace6809ef85bc00c1b3c0f5271390359f720e6ec62",
+    (True, None): "9546c51d7467c22a250aa8f4be9002dd8a8596325b648e8896dcb5fbc0faea8c",
     (True, "needs_attention"): (
-        "252cc84dddf21823548d91f92989ddcb7403e949178f18f9b1b1b743590ecdad"
+        "2b58eddb972a0ea9769c1a263c44aeae97d6f43295253b6d2eb097fba0b7ad35"
     ),
 }
 
