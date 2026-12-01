@@ -531,12 +531,14 @@ describe('Library → Duplicates (#1342)', () => {
     // Only the Match control says the other level is loading, quietly.
     const control = match.closest('.dup-match')
     if (!(control instanceof HTMLElement)) throw new Error('the Match control')
-    expect(control).toHaveAttribute('aria-busy', 'true')
+    // Only the segments are busy, so the status line is still announced.
+    expect(match).toHaveAttribute('aria-busy', 'true')
+    expect(control).not.toHaveAttribute('aria-busy')
     expect(within(control).getByRole('status')).toHaveTextContent('Loading duplicates…')
     expect(screen.getAllByText('Loading duplicates…')).toHaveLength(1)
     expect(screen.getByRole('checkbox', { name: 'Select Night Ferry' })).toBeChecked()
     act(() => release())
-    await waitFor(() => expect(control).toHaveAttribute('aria-busy', 'false'))
+    await waitFor(() => expect(match).not.toHaveAttribute('aria-busy'))
     expect(within(control).getByRole('status')).toHaveTextContent('')
     await waitFor(() =>
       expect(http.getDuplicates.mock.calls.at(-1)?.[0]).toBe('title_and_creator_exact'),

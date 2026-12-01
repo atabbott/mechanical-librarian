@@ -168,7 +168,7 @@ export default function DuplicatesView() {
   // Another level is reading while the last one's groups stay on screen.
   const switching = read.isPlaceholderData
   const matchControl = (
-    <div className="dup-match" aria-busy={switching}>
+    <div className="dup-match">
       {/* The status shares the label's row, so loading adds no height. */}
       <div className="dup-match-head">
         <span aria-hidden="true">{copy.match}</span>
@@ -179,6 +179,7 @@ export default function DuplicatesView() {
       <SegmentedControl
         label={copy.match}
         value={match}
+        busy={switching}
         options={[
           {
             value: 'title_and_creator_exact',
