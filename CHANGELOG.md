@@ -396,6 +396,11 @@ brackets are GitHub issues.
   system theme after a choice here or with the theme switch (#1341).
 - When setup refuses an owner password the moment its step opens, focus stays
   in the password field instead of moving to the step's heading (#1934).
+- Library has a Duplicates view: works Audiobookshelf holds more than once,
+  each copy's details and path, and the copy to keep with the reason. It is
+  read-only. The catalogue now keeps each item's size and added date, so move
+  `/data/catalogue.sqlite3` aside and restart; the next scan refills it
+  (#1342).
 
 ## 0.31.0 — Coverage: admission rules and reviewer-informed covers (in progress)
 

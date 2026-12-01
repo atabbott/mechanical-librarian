@@ -1,0 +1,82 @@
+# Duplicates
+
+Duplicates lists the works Audiobookshelf holds more than once, and for each
+one the copy to keep and why. It is read-only. Nothing is moved, deleted or
+written: you move the copies you do not want out of the library folder, then
+rescan the library in Audiobookshelf. The view is the third Library view,
+beside Works and Covers.
+
+## Which copies are one work
+
+A copy is a current catalogue item with a current report for its file. An item
+with included audio is an audiobook, even with an EPUB beside it; every other
+copy is an ebook. A group never mixes the two: an ebook and an audiobook of one
+work are listed under "Ebook and audiobook pairs", apart from the groups.
+
+Two copies are one work when their titles and authors agree at the chosen
+Match level. Titles are compared after Unicode normalisation, case folding,
+collapsing white space and reading typographic quotation marks as straight
+ones. Authors are compared the same way, with dotted initials folded ("J. R.
+Example" is "J R Example").
+
+- "Same title and every author" needs equal titles and the same set of
+  authors.
+- "Same title and any author", the default, also joins a title with one
+  decoration the other lacks, such as a year or a series in brackets or a
+  subtitle, when one author list contains the other. Two lists that each name
+  an author the other lacks are not joined.
+
+At both levels a title marked as an abridgement, translation, adaptation or
+other variant joins only an identical title, and an omnibus, box set or
+numbered collection never joins one of its volumes. A copy is in at most one
+group, and every two copies in a group are joined. The level is held in the
+page address and never stored.
+
+## Tiers
+
+- Same file: the files' contents are identical.
+- Same edition: every copy states one ISBN or one ASIN, or every copy states
+  the same publisher and year, and no two copies state different languages.
+- Same work: any other group.
+
+## The copy to keep
+
+The rules run in this order. Each looks only at the copies the earlier rules
+left level, and the first one that leaves a single copy decides.
+
+1. Identical files keep the copy Audiobookshelf added first. If either copy
+   has no added date, or both have the same one, either can go and none is
+   recommended.
+2. Copies in different languages: none is recommended.
+3. The fullest edition details: the most of ISBN or ASIN, publisher and year.
+4. The preferred format: EPUB before other ebook formats; M4B, then M4A, then
+   MP3, then other audio formats.
+5. For audiobooks, the longer running time in whole minutes.
+6. The larger file. An audiobook's size is the sum of its audio files.
+7. Otherwise the copies are a tie and none is recommended.
+
+Facts come from what Audiobookshelf states for the item, as its last report
+read them: the identifiers, publisher, year and language are the item's own
+fields, not values found in the file. A group with no recommendation has no
+Keep chosen until you pick one.
+
+## What is not listed yet
+
+Until #1344, planned for 0.35.0, the view compares whole Audiobookshelf
+items. Extra files inside one item and files Audiobookshelf has not added are
+not listed, and the page says so. An item Mechanical Librarian has not read yet, such as a PDF, an item that needs
+attention or one still being prepared, is not compared; the page counts them.
+
+## Keep choices and Resolved
+
+Keep choices and the selection live only on the open page. They are not stored
+and are lost when you leave the view; nothing is sent to the server.
+
+Groups are worked out each time the page reads them. The running service
+remembers the last groups it showed for each Match level. When a later read
+finds the groups changed, an earlier group whose work now has one copy is
+listed as resolved, until the groups change again. After a restart nothing is
+listed as resolved until the groups next change.
+
+Each copy shows its path, the folder Audiobookshelf names for the item, so you
+can find it to move it.

@@ -35,6 +35,7 @@ How the pipeline prepares each work, stage by stage:
 - [Scope and non-goals](product/scope.md)
 - [Roadmap](product/roadmap.md)
 - [Review experience](product/review-experience.md) and its pages:
+  - [Duplicates](product/duplicates.md)
   - [Find this book](product/find-this-book.md)
   - [First review](product/first-review.md) guide
   - [Library progress](product/library-progress.md)
