@@ -76,6 +76,7 @@ import {
 
 const LibraryPage = recoverableLazy(() => import('./routes/LibraryPage'))
 const CoversView = recoverableLazy(() => import('./routes/CoversView'))
+const DuplicatesView = recoverableLazy(() => import('./routes/DuplicatesView'))
 const DetailPage = recoverableLazy(() => import('./routes/DetailPage'))
 const PolicyPage = recoverableLazy(() => import('./routes/PolicyPage'))
 const ActivityPage = recoverableLazy(() => import('./routes/ActivityPage'))
@@ -117,6 +118,16 @@ const coverTab = (value: unknown) =>
 export const normalizeLibrarySearch = (search: Record<string, unknown>): LibrarySearch => {
   const lens = libraryLens(search.lens)
   // The Covers view keeps its own tab and open book; Works ignores both.
+  // Duplicates keeps its open group and a match level other than the default.
+  if (search.view === 'duplicates') {
+    const group = bounded(search.group)
+    return {
+      lens,
+      view: 'duplicates',
+      ...(group ? { group } : {}),
+      ...(search.match === 'title_and_creator_exact' ? { match: search.match } : {}),
+    }
+  }
   if (search.view === 'covers') {
     const cover = bounded(search.cover)
     return { lens, view: 'covers', tab: coverTab(search.tab), ...(cover ? { cover } : {}) }
@@ -956,14 +967,16 @@ const indexRoute = createRoute({
   path: '/',
   component: () => <Navigate to="/library" search={{ lens: 'all' }} replace />,
 })
-// Library shows Works or Covers; each view owns its own reads (#1633). The
-// visit spans both, so time spent on covers keeps it going (#1351).
+// Library shows Works, Covers or Duplicates; each view owns its own reads
+// (#1633, #1342). The visit spans them all, so time spent on covers keeps it
+// going (#1351).
 const LibraryRouteComponent = () => {
   const { http } = rootRoute.useRouteContext()
   const showListing = useLibraryVisit(http)
-  return libraryRoute.useSearch().view === 'covers' ? (
+  const view = libraryRoute.useSearch().view
+  return view === 'covers' || view === 'duplicates' ? (
     <Suspense fallback={<RoutePending title="Library" />}>
-      <CoversView />
+      {view === 'covers' ? <CoversView /> : <DuplicatesView />}
     </Suspense>
   ) : (
     <LibraryWorksRoute showListing={showListing} />
@@ -1046,7 +1059,7 @@ export const libraryRoute = createRoute({
   validateSearch: normalizeLibrarySearch,
   // Each route component preloads its page chunk on intent through the lazy wrapper.
   component: Object.assign(LibraryRouteComponent, {
-    preload: () => (LibraryPage.preload?.(), CoversView.preload?.()),
+    preload: () => (LibraryPage.preload?.(), CoversView.preload?.(), DuplicatesView.preload?.()),
   }),
 })
 export const detailRoute = createRoute({

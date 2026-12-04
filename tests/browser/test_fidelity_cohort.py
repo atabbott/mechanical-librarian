@@ -23,6 +23,7 @@ from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
 from mechanical_librarian.domain.value_flags import value_flags
 from mechanical_librarian.interfaces.web.app import (
+    _DuplicatesResponse,
     _LibraryProgressResponse,
     _LibraryResponse,
     _PreparationResponse,
@@ -452,3 +453,39 @@ def test_the_cohort_link_view_is_one_the_server_could_answer() -> None:
         "&item=internal-case-1"
     )
     _OwnerLinkView.model_validate(view)
+
+
+def test_the_cohort_duplicates_are_ones_the_server_could_answer() -> None:
+    """The Duplicates view's read passes the wire model at both levels (#1342)."""
+    for target in (
+        "/api/v1/library/duplicates",
+        "/api/v1/library/duplicates?match=title_and_creator_exact",
+    ):
+        read = _DuplicatesResponse.model_validate(rich_payload(target))
+        assert read.match == (
+            "title_and_creator_exact" if "match=" in target else "title_and_creator"
+        )
+        # Every tier is shown, a copy is in one group only, and a
+        # recommendation names a copy of its own group.
+        assert {group.tier for group in read.groups} == {
+            "same_file",
+            "same_edition",
+            "same_work",
+        }
+        keys = [member.key for group in read.groups for member in group.members]
+        assert len(keys) == len(set(keys))
+        assert len({group.key for group in read.groups}) == len(read.groups)
+        for group in read.groups:
+            assert group.recommended in {None, *(m.key for m in group.members)}
+            assert (group.recommended is None) == (
+                group.reason in {"unread", "languages", "identical_none", "tie"}
+            )
+            # Nothing is recommended exactly when a copy was not read.
+            assert (group.reason == "unread") == (
+                not all(member.read for member in group.members)
+            )
+            assert (group.format_reason is None) == (group.reason != "format")
+            assert {
+                "audiobook" if member.running_seconds is not None else "ebook"
+                for member in group.members
+            } == {group.kind}

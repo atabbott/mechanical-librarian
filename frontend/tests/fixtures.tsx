@@ -15,6 +15,7 @@ import type {
   CaseDetailView,
   CoverTab,
   DecisionAcknowledgementView,
+  DuplicatesMatch,
   LibraryProgressView,
   LibraryView,
   OwnerLinkView,
@@ -442,6 +443,14 @@ export const createHttp = (): ReviewHttp => ({
     schema_version: 'review-covers-v3' as const,
     view,
   })),
+  getDuplicates: vi.fn(async (match: DuplicatesMatch) => ({
+    schema_version: 'review-duplicates-v1' as const,
+    match,
+    groups: [],
+    pairs: [],
+    resolved: [],
+    left_out: 0,
+  })),
   getCoverCalibration: vi.fn(async () => ({
     items: [],
     schema_version: 'review-cover-calibration-v3' as const,
@@ -615,6 +624,7 @@ export const loadRouteModules = async () => {
   await Promise.all([
     import('../src/routes/LibraryPage'),
     import('../src/routes/CoversView'),
+    import('../src/routes/DuplicatesView'),
     import('../src/routes/DetailPage'),
     import('../src/routes/PolicyPage'),
     import('../src/routes/ActivityPage'),

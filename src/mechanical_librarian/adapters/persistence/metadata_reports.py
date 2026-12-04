@@ -49,6 +49,9 @@ from mechanical_librarian.adapters.persistence.decisions import (
 from mechanical_librarian.adapters.persistence.description_advice import (
     SQLiteDescriptionAdviceRepository,
 )
+from mechanical_librarian.adapters.persistence.duplicate_candidates import (
+    read_duplicate_candidates,
+)
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     SQLiteFieldEffectActivityRepository,
 )
@@ -158,6 +161,7 @@ from mechanical_librarian.application.cover_consideration import (
     cover_currentness_facts,
     cover_currentness_from_facts,
 )
+from mechanical_librarian.application.duplicate_works import DuplicateCandidates
 from mechanical_librarian.application.identifier_import import (
     IdentifierImportRecord,
     IdentifierImportRefused,
@@ -1823,6 +1827,29 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             ):
                 return self._review_projections.read_review_library(
                     search, limit, offset, lens, library_labels, validated, now
+                )
+        except (CatalogueError, OSError, sqlite3.Error) as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_duplicate_candidates(self) -> DuplicateCandidates:
+        """The Duplicates view's copies, over the catalogue attached as
+        `read_review_library` attaches it; none while there is no catalogue."""
+        try:
+            with (
+                self.browse_observation(),
+                (
+                    self._library_catalogue.attach(self._connection)
+                    if self._library_catalogue is not None
+                    else nullcontext()
+                ),
+            ):
+                if (
+                    self._library_catalogue is None
+                    or not self._library_catalogue.active
+                ):
+                    return DuplicateCandidates((), (), ())
+                return read_duplicate_candidates(
+                    self._connection, self._library_catalogue.fingerprint
                 )
         except (CatalogueError, OSError, sqlite3.Error) as error:
             raise MetadataReportError("review library is unavailable") from error

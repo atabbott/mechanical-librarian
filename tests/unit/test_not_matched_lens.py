@@ -16,6 +16,7 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from pydantic import TypeAdapter
 
 from mechanical_librarian.adapters.persistence.catalogue import open_catalogue
 from mechanical_librarian.adapters.persistence.metadata_reports import (
@@ -96,6 +97,7 @@ from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     work_query_ladder,
 )
+from mechanical_librarian.interfaces.web.app import _MediaKind
 from tests.support.audiobook_providers import (
     audio_target,
     target_title_claim,
@@ -816,6 +818,83 @@ def test_a_terminal_preparation_failure_is_counted_as_failed(tmp_path: Path) -> 
         progress = repository.review_pipeline_progress("primary", "fiction")
         assert progress is not None
         assert (progress.blocked, progress.not_matched) == (1, 0)
+    finally:
+        repository.close()
+        catalogue.close()
+
+
+def test_a_failed_work_whose_item_became_a_pdf_reads_an_unknown_kind(
+    tmp_path: Path,
+) -> None:
+    """The catalogue keeps a needs-attention PDF's format for Duplicates
+    (#1342); a failed work over it still reads as an unknown media kind,
+    which the Library response accepts."""
+    (tmp_path / "catalogue").mkdir(mode=0o700)
+    catalogue = open_catalogue(tmp_path / "catalogue" / "catalogue.sqlite", create=True)
+    entry = CatalogueEntry(
+        "primary",
+        "fiction",
+        "lib-1",
+        "terminal-item",
+        1,
+        "Stopped terminal title",
+        ("Terminal Writer",),
+        True,
+        False,
+        "singular-supported",
+        "1" * 64,
+        "/synthetic.epub",
+        "epub",
+        "/media",
+    )
+    catalogue.acquire_refresh()
+    generation = catalogue.publish("a" * 64, (entry,))
+    repository = open_repository(tmp_path / "review.sqlite")
+    try:
+        repository.bind_library_catalogue(
+            tmp_path / "catalogue" / "catalogue.sqlite", "a" * 64
+        )
+        repository.request_review_scan("primary", "fiction", "lib-1", "f" * 64, 10)
+        discovery = repository.claim_review_pipeline_action(11)
+        assert discovery is not None
+        repository.complete_review_discovery(
+            discovery, generation, "a" * 64, (entry,), 12
+        )
+        action = repository.claim_review_pipeline_action(13)
+        assert action is not None
+        repository.fail_review_pipeline_action(
+            action, "unreadable_media", False, 14, "track_1"
+        )
+        # The owner replaced the EPUB with a PDF, and the catalogue was
+        # refreshed before the next discovery.
+        catalogue.acquire_refresh()
+        catalogue.publish(
+            "a" * 64,
+            (
+                CatalogueEntry(
+                    "primary",
+                    "fiction",
+                    "lib-1",
+                    "terminal-item",
+                    2,
+                    "Stopped terminal title",
+                    ("Terminal Writer",),
+                    True,
+                    False,
+                    "needs-attention",
+                    format="pdf",
+                    mount="/media",
+                    item_path="Stopped terminal title",
+                    size=7,
+                ),
+            ),
+        )
+        page = BrowseReviewLibrary(repository).library(
+            lens="all", search=None, limit=50, cursor=None
+        )
+        (item,) = cast("list[dict[str, object]]", page["items"])
+        assert item["media_kind"] == "unknown"
+        TypeAdapter(_MediaKind).validate_python(item["media_kind"])
     finally:
         repository.close()
         catalogue.close()

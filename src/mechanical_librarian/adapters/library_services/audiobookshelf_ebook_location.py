@@ -17,6 +17,7 @@ class EbookLocation:
     relative_path: str
     format: str
     identity: str
+    size: int
 
 
 def normalize_ebook_location(
@@ -91,7 +92,7 @@ def normalize_ebook_location(
             {"format": format_value, "inode": inode, "relative": relative, "size": size}
         ).encode()
     ).hexdigest()
-    return EbookLocation(relative, format_value, identity)
+    return EbookLocation(relative, format_value, identity, size)
 
 
 def _item_coordinates(

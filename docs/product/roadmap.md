@@ -42,7 +42,8 @@ The [changelog](../../CHANGELOG.md) lists each change you can see.
 - 0.33.0 First library. On a first install with thousands of works, Mechanical
   Librarian shows the real problems first. You can follow progress through the
   backlog and check what write permission covers at that scale. Ebooks held
-  only as AZW3 or MOBI files become works.
+  only as AZW3 or MOBI files become works. A read-only view lists the works
+  held more than once and the copy to keep.
 - 0.36.0 Standing owner instructions. You can stop new proposals for one field
   of one work. You can also keep a genre list for each library, and Mechanical
   Librarian maps each source's genres onto it.
@@ -58,9 +59,8 @@ The [changelog](../../CHANGELOG.md) lists each change you can see.
   view shows what each series is missing.
 - 0.34.0 Living library. When works arrive after the first install, Mechanical
   Librarian tells you what happened to them.
-- 0.35.0 Library health findings. Mechanical Librarian reports duplicate works,
-  unreadable files and files the library never indexed. It changes none of
-  them.
+- 0.35.0 Library health findings. Mechanical Librarian reports unreadable
+  files and files the library never indexed. It changes none of them.
 - 0.38.0 Owner-directed matching. From a work in Library, you can search one
   source and choose which of its books the work is. After one search, a work
   that Library lists as Not matched becomes an ordinary review case.

@@ -226,6 +226,7 @@ CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str
 
 
 if TYPE_CHECKING:
+    from mechanical_librarian.application.duplicate_works import DuplicateCandidates
     from mechanical_librarian.application.review_covers import (
         CalibrationRow,
         CoverKey,
@@ -790,6 +791,7 @@ class ReviewLibraryStore(Protocol):
     ) -> CoverPageSnapshot: ...
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]: ...
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
+    def read_duplicate_candidates(self) -> DuplicateCandidates: ...
 
 
 class HumanDecisionStore(CurrentReviewCaseStore, Protocol):

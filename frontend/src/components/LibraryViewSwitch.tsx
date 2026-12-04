@@ -2,10 +2,10 @@ import { useNavigate } from '@tanstack/react-router'
 
 import { SegmentedControl } from './SegmentedControl'
 
-// Library's Works | Covers switch (#1633), above each view's heading. Each view
+// Library's Works | Covers | Duplicates switch (#1633, #1342), beside each view's heading. Each view
 // keeps its own search, so switching starts the other view at its default, and
 // focus moves to the view that replaced the page.
-export function LibraryViewSwitch({ view }: { view: 'works' | 'covers' }) {
+export function LibraryViewSwitch({ view }: { view: 'works' | 'covers' | 'duplicates' }) {
   const navigate = useNavigate({ from: '/library' })
   return (
     <div className="library-view-switch">
@@ -15,11 +15,16 @@ export function LibraryViewSwitch({ view }: { view: 'works' | 'covers' }) {
         options={[
           { value: 'works', label: 'Works' },
           { value: 'covers', label: 'Covers' },
+          { value: 'duplicates', label: 'Duplicates' },
         ]}
         onChange={(next) =>
           void navigate({
             search:
-              next === 'covers' ? { lens: 'all', view: 'covers', tab: 'decide' } : { lens: 'all' },
+              next === 'covers'
+                ? { lens: 'all', view: 'covers', tab: 'decide' }
+                : next === 'duplicates'
+                  ? { lens: 'all', view: 'duplicates' }
+                  : { lens: 'all' },
           }).then(() =>
             requestAnimationFrame(() =>
               document

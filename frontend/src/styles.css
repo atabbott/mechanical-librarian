@@ -2402,3 +2402,94 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .taste-judge-status:focus { outline-offset:4px; }
 .taste-judge-status:empty { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); }
 .taste-confirmed { margin:-.5rem 0 0; color:var(--soft); font-size:.85rem; }
+
+/* Library → Duplicates (#1342), the compare layout. */
+.dup-page { width:100%; max-width:1180px; margin-inline:auto; }
+.dup-summary { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:.6rem 1.5rem; margin-bottom:1.5rem; }
+.dup-summary-text { display:grid; flex:1 1 30rem; gap:.6rem; min-width:0; }
+.dup-summary-text:empty { display:none; }
+.dup-summary p { max-width:70ch; margin:0; color:var(--soft); font-size:.9rem; line-height:1.55; }
+.dup-tier-counts { display:flex; flex-wrap:wrap; gap:.5rem 1.5rem; margin:0; padding:0; list-style:none; font-size:.85rem; }
+.dup-tier { display:inline-flex; align-items:center; padding:.15rem .5rem; border-radius:999px; font-size:.75rem; font-weight:650; white-space:nowrap; color:var(--soft); background:color-mix(in srgb,var(--line) 55%,transparent); }
+.dup-tier[data-tier="same_file"] { color:var(--accent-strong); background:var(--accent-soft); }
+.dup-tier[data-tier="same_edition"] { color:var(--ink); background:color-mix(in srgb,var(--accent-soft) 45%,var(--line)); }
+.dup-tier[data-tier="same_work"] { color:var(--notice); background:var(--notice-soft); }
+.dup-match { display:flex; flex-direction:column; align-items:flex-start; gap:.2rem; max-width:100%; font-size:.85rem; line-height:1.2; color:var(--soft); }
+.dup-match .cm-segmented { display:inline-flex; flex-wrap:wrap; max-width:100%; }
+.dup-match .cm-segmented button { flex:1 1 auto; padding-inline:.75rem; }
+.dup-match-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:.2rem .6rem; }
+.dup-match-status { color:var(--soft); font-size:.78rem; }
+.dup-match-status:empty { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); }
+.dup-group-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:.4rem .75rem; }
+.dup-group-head h2 { min-width:0; margin:0; overflow-wrap:anywhere; font-family:Georgia,"Times New Roman",serif; font-size:1.2rem; line-height:1.25; }
+.dup-author { color:var(--soft); font-family:Inter,ui-sans-serif,system-ui,sans-serif; font-size:.85rem; font-weight:500; }
+.dup-count { color:var(--soft); font-size:.8rem; }
+.dup-reason { margin:.35rem 0 .75rem; color:var(--soft); font-size:.85rem; }
+.dup-path { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; min-width:0; }
+.dup-path code { min-width:0; overflow-wrap:anywhere; font-size:.78rem; color:var(--soft); }
+.dup-copy-path { min-height:2.25rem; padding:.3rem .6rem; font-size:.78rem; }
+.dup-others { margin-top:2.5rem; padding-top:1.25rem; border-top:1px solid var(--line); font-size:.88rem; }
+.dup-others h2 { margin:0 0 .3rem; font-size:1rem; }
+.dup-others p { margin:.2rem 0; color:var(--soft); }
+.dup-others ul { margin:.5rem 0; padding-left:1.1rem; }
+.dup-resolved { margin-top:.75rem !important; }
+.dup-compare { display:grid; grid-template-columns:minmax(15rem,20rem) minmax(0,1fr); gap:1.5rem; align-items:start; }
+.dup-side { display:grid; gap:.75rem; min-width:0; }
+.dup-batch { display:grid; gap:.5rem; padding:.65rem .75rem; border:1px solid var(--line); border-radius:.75rem; background:var(--surface); font-size:.85rem; }
+.dup-batch-line { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5rem; }
+.dup-select-all { min-height:2.25rem; padding:.3rem .65rem; font-size:.8rem; }
+.dup-batch-note { margin:0; color:var(--soft); font-size:.8rem; }
+.dup-batch-note:empty { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); }
+.dup-paths { width:100%; min-width:0; padding:.4rem .5rem; font-family:ui-monospace,monospace; font-size:.76rem; color:var(--ink); background:var(--surface-strong); border:1px solid var(--line-strong); border-radius:.4rem; resize:vertical; }
+.dup-list { margin:0; padding:0; list-style:none; border:1px solid var(--line); border-radius:.75rem; overflow:hidden; background:var(--surface-strong); }
+.dup-list li { display:grid; grid-template-columns:2.5rem minmax(0,1fr); align-items:stretch; }
+.dup-list li + li { border-top:1px solid var(--line); }
+.dup-list li.is-current { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
+.dup-list button { display:grid; gap:.15rem; width:100%; min-height:3.25rem; padding:.6rem .8rem; text-align:left; border:0; border-radius:0; background:transparent; overflow-wrap:anywhere; }
+.dup-list input[type="checkbox"] { width:1.1rem; height:1.1rem; margin:auto; accent-color:var(--accent-strong); }
+.dup-list-title { font-weight:650; }
+.dup-list-meta { color:var(--soft); font-size:.78rem; }
+.dup-list-why { color:var(--soft); font-size:.75rem; font-style:italic; }
+.dup-detail { min-width:0; padding:1rem 1.1rem; background:var(--surface-strong); border:1px solid var(--line); border-radius:.75rem; }
+.dup-back { display:none; margin-bottom:.75rem; }
+.dup-keep-set { min-width:0; margin:0; padding:0; border:0; }
+.dup-grid-scroll { overflow-x:auto; }
+.dup-grid { width:100%; border-collapse:collapse; font-size:.83rem; }
+.dup-grid th, .dup-grid td { padding:.45rem .55rem; text-align:left; vertical-align:top; border-bottom:1px solid var(--line); }
+.dup-grid thead th { font-size:.8rem; }
+.dup-grid thead th.is-keep { background:color-mix(in srgb,var(--accent-soft) 55%,transparent); }
+.dup-grid tbody th { width:8rem; color:var(--soft); font-size:.75rem; font-weight:650; }
+.dup-grid tr.differs th { color:var(--notice); }
+.dup-differs { font-weight:500; }
+.dup-grid tr.differs td { background:color-mix(in srgb,var(--notice-soft) 55%,transparent); }
+.dup-keep-choice { display:flex; align-items:center; gap:.35rem; margin-top:.35rem; font-weight:500; font-size:.8rem; cursor:pointer; }
+.dup-keep-choice input { accent-color:var(--accent-strong); }
+.dup-recommended { display:inline-flex; margin-top:.25rem; padding:.05rem .4rem; border-radius:999px; color:var(--accent-strong); background:var(--accent-soft); font-size:.75rem; font-weight:650; }
+.dup-differs-key { margin:.6rem 0 0; color:var(--soft); font-size:.78rem; }
+@media (max-width:760px) {
+  .dup-compare { grid-template-columns:minmax(0,1fr); }
+  .dup-compare.has-selection .dup-side { display:none; }
+  .dup-compare:not(.has-selection) .dup-detail { display:none; }
+  .dup-list li.is-current { background:transparent; box-shadow:none; }
+  .dup-back { display:inline-flex; }
+  /* Below the list, the Match control takes one row when it fits. */
+  .dup-others .dup-match { flex-direction:row; flex-wrap:wrap; align-items:center; gap:.4rem .75rem; margin-bottom:1rem; }
+  .dup-others .dup-match .cm-segmented button { flex:0 1 auto; }
+  /* The row labels take at most a third of the box, so a whole copy shows
+     beside them and the next one starts at the box's edge. */
+  .dup-grid-scroll { container-type:inline-size; }
+  .dup-grid { width:auto; min-width:100%; }
+  .dup-grid td, .dup-grid thead th { overflow-wrap:anywhere; }
+  .dup-grid tbody th, .dup-grid thead td { width:auto; max-width:30cqi; overflow-wrap:break-word; }
+  .dup-grid thead th, .dup-grid tbody td { width:58cqi; min-width:58cqi; max-width:58cqi; }
+  .dup-recommended { white-space:normal; }
+}
+/* A box too narrow for a label beside a copy (320 px at 200% text): each
+   label sits above its row, and each copy takes most of the box. */
+@container (max-width:12rem) {
+  .dup-grid, .dup-grid thead, .dup-grid tbody { display:block; width:max-content; min-width:0; }
+  .dup-grid tr { display:grid; grid-template-columns:repeat(var(--dup-copies, 2), 85cqi); }
+  .dup-grid thead td { display:none; }
+  .dup-grid tbody th { grid-column:1 / -1; justify-self:start; box-sizing:border-box; width:100cqi; max-width:100cqi; padding-bottom:0; border-bottom:0; }
+  .dup-grid thead th, .dup-grid tbody td { width:auto; min-width:0; max-width:none; }
+}
