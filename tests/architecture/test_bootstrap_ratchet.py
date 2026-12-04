@@ -111,10 +111,10 @@ CEILING = {
     # 3503 since #2033 closes the pipeline's two private stores when its
     # composition fails: one ExitStack around the body and the re-wraps
     # its indent forced (owner's instruction, 2026-11-24). 3276 since #2056
-    # removed Codex: its sign-in manager, lease, bindings and runners. 3282
+    # removed Codex: its sign-in manager, lease, bindings and runners. 3278
     # since #1342 passed each mount's service path to both review
-    # applications: one keyword argument each, straight-line wiring.
-    "composition.py": 3282,
+    # applications: one keyword argument line each, straight-line wiring.
+    "composition.py": 3278,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -189,9 +189,9 @@ RESIDUAL: dict[str, int | None] = {
     # 256 since #1336 passed the write plan's export reader to it.
     # 266 since #1477 built the pacers once for the pipeline and the owner
     # search, and passed the owner search to it. 267 since #1477 passed it the
-    # activation's owner search limits. 262 since #2056 removed Codex. 265
+    # activation's owner search limits. 262 since #2056 removed Codex. 263
     # since #1342 passed the mounts' service paths to it.
-    _C + "compose_store_runtime_generation": 265,
+    _C + "compose_store_runtime_generation": 263,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file-authority branch still duplicates
@@ -199,8 +199,7 @@ RESIDUAL: dict[str, int | None] = {
     # 360 since #1372 passed the taste build service to the review application.
     # 363 since #1336 passed the write plan's export reader to it.
     # 373 since #1477 built the pacers once and passed the owner search to it.
-    # 374 since #1342 passed the mounts' service paths to it.
-    _C + "run_review_server": 374,
+    _C + "run_review_server": 373,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments.
