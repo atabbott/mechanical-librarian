@@ -1040,6 +1040,9 @@ brackets are GitHub issues.
   instead of the file failing as an internal error. An audiobook whose report
   still cannot hold its facts fails on its own, as too large to read as one
   book, instead of stopping the run (#1798).
+- With writes off, the write worker reads pending decisions a hundred at a
+  time, rests once it has read them all, then checks only the works you
+  decide on, so Library reads no longer wait behind it (#2115).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
