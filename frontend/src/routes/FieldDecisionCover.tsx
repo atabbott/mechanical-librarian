@@ -1,5 +1,6 @@
 import { Link, useNavigate } from '@tanstack/react-router'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
+import { labsKey } from '../reviewerAccess'
 import { useId, useLayoutEffect, useRef } from 'react'
 import type { SyntheticEvent } from 'react'
 
@@ -276,6 +277,14 @@ const useCanRetryReviewer = () => {
     queryFn: (context) => http.getReviewerAccess(context.signal, queryWorkClass(context)),
     retry: false,
   })
+  // A lab cover reviewer counts while its key is saved (ADR-0109).
+  const labs = useQuery({
+    queryKey: labsKey,
+    queryFn: (context) => http.getReviewerLabAccess(context.signal, queryWorkClass(context)),
+    retry: false,
+  })
+  const lab = labs.isSuccess ? labs.data.mappings.cover_observation : null
+  if (lab !== null && labs.isSuccess && labs.data.keys_configured[lab.engine]) return true
   const mapping = access.isSuccess ? access.data.mapping : null
   const currentReviewer = mapping && access.isSuccess ? access.data.openrouter : null
   return (

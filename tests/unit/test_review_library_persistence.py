@@ -910,6 +910,7 @@ def test_cover_retry_stops_after_an_owner_outcome() -> None:
 
 def test_cover_observer_runs_outside_the_global_application_gate() -> None:
     application = object.__new__(ReviewApplication)
+    application._field_application = None
     application._gate = threading.RLock()
     application._admission = OperationAdmission()
     # A deliberate patch of the bound method on a bare instance.
@@ -962,6 +963,7 @@ def test_cover_observer_runs_outside_the_global_application_gate() -> None:
 
 def test_cover_retry_allows_a_successor_after_stale_retirement() -> None:
     application = object.__new__(ReviewApplication)
+    application._field_application = None
     application._cover_considerations = Mock()
     application._cases = Mock()
     application._cases._read.return_value = (

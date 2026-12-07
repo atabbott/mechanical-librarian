@@ -76,14 +76,12 @@ SETUP_CSS += (
     # The summary stays a list item so it keeps its disclosure triangle.
     ".reviewer-detail summary{display:list-item;min-height:44px;padding:.65rem 0;cursor:pointer;"
     "color:var(--teal);font-weight:750}"
-    # Reviewer cards space their lines as the source cards do, and their
-    # buttons are sized to their words like the rest of setup.
-    ".reviewer-option{gap:.6rem;align-content:start}"
-    ".reviewer-option h3,.reviewer-option p,.reviewer-detail p{margin:0}"
-    ".reviewer-option button{justify-self:start;max-width:100%;overflow-wrap:break-word}"
-    ".reviewer-detail{display:grid;gap:.4rem}"
-    ".reviewer-models:not([hidden]){display:grid;gap:.7rem}"
-    ".reviewer-models ul{display:grid;gap:.7rem;margin:0;padding:0;list-style:none}"
+    # The AI step's Check key sits beside Get a key, whose links open under it.
+    ".reviewer-check{display:flex;flex-wrap:wrap;align-items:flex-start;gap:.5rem 1.25rem}"
+    ".reviewer-check button{max-width:100%;overflow-wrap:break-word}"
+    ".reviewer-detail ul{display:grid;margin:0;padding-left:1.15rem}"
+    ".reviewer-detail a{min-height:44px;display:inline-flex;align-items:center}"
+    "[data-reviewer-configured]{margin:0;font-weight:700}"
     # A pending or unavailable button mixes its own colours toward the sheet
     # rather than fading, so a focused one keeps an unmixed outline (#1698).
     "button:is(:disabled,[aria-disabled=true]){cursor:not-allowed;"
@@ -94,8 +92,6 @@ SETUP_CSS += (
     "color:color-mix(in srgb,var(--primary-text) 55%,var(--sheet));"
     "border-color:color-mix(in srgb,var(--teal) 55%,var(--sheet))}"
     ".rules .rule-refused{color:var(--red);font-weight:700}"
-    ".reviewer-detail p{color:var(--quiet);font-size:.8rem}"
-    ".reviewer-detail p+p{margin-top:.5rem}"
     ".reveal-row,.summary-row>*,.rules>*{min-width:0}"
     ".field-label{font-size:.75rem;font-weight:800}"
     ".reveal-row{display:flex;flex-wrap:wrap;align-items:stretch;gap:.5rem}"
@@ -127,8 +123,8 @@ SETUP_CSS += (
     # their line (#1491).
     ".setup-shell{container:setup-shell/inline-size}"
     "@container setup-shell (max-width:12rem){.step-card{padding:.5rem}"
-    ".provider-cards .option,.reviewer-option{padding-inline:.5rem}"
-    ".reviewer-option button{padding-inline:.5rem}}"
+    ".provider-cards .option{padding-inline:.5rem}"
+    ".reviewer-check button{padding-inline:.5rem}}"
     # A step list too narrow to hold its longest word beside a Change button, as
     # enlarged text makes it beside the step or on a phone, drops the button
     # under the step's name (#1491, #1508).
@@ -147,7 +143,7 @@ _VOCABULARY = json.loads(
 _SETUP_JS_HEAD = r"""const main=document.querySelector('#setup-main');
 const ledger=document.querySelector('#setup-ledger');
 const status=document.querySelector('#setup-status');
-const steps=[['claim','Create your password'],['connect','Connect Audiobookshelf'],['libraries','Choose libraries'],['mounts','Find library folders'],['providers','Choose metadata sources'],['reviewer','Cover reviewer (optional)'],['kick_off','Start']];
+const steps=[['claim','Create your password'],['connect','Connect Audiobookshelf'],['libraries','Choose libraries'],['mounts','Find library folders'],['providers','Choose metadata sources'],['reviewer','AI advice (optional)'],['kick_off','Start']];
 const mountState={matched:'Found',missing:'Not found',ambiguous:'Not found',unavailable:'Not found'};
 const mountRemedy={missing:'Mechanical Librarian can’t see this library’s folder. Add it to the container as a read-only volume, then check again.',ambiguous:'More than one read-only volume matches this library’s folders. Keep one, then check again.',unavailable:'Audiobookshelf reported no folder for this library. Enter its folder, then check again.'};
 const mountGuide='https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/deployment.md#media-mounts';
@@ -330,7 +326,11 @@ const recovery=(code,address)=>{
   const origin=address?originOf(address):null;
   return origin&&reachCopy[code]?reachCopy[code](origin):recoveryCopy(code)
 };
-const recoveryCopy=code=>({reviewer_unconfigured:'The chosen reviewer is not ready any more. Choose it again, or skip for now.',reviewer_unchosen:'Check a key and use OpenRouter, or skip for now.',invalid_key:'OpenRouter rejected this key. Replace it and check it again.',quota_exhausted:'OpenRouter credits are used up. Add credits, then try again.',rate_limited:'OpenRouter is rate limited. Wait, then try again.',model_unavailable:'That model is unavailable. Choose another model.',model_text_only:'That model cannot inspect covers. Choose a model with image input.',malformed_response:'OpenRouter’s answer could not be read. Retry later, or choose another model.',timed_out:'OpenRouter did not answer in time. Check network access, then retry.',response_too_large:'OpenRouter returned an answer too large to read. Retry later, or choose another model.',unreachable:'OpenRouter could not be reached. Check network access, then retry.',access_changed:'Reviewer settings changed elsewhere. Reload, then try again.',reviewer_access_stale:'Reviewer settings changed elsewhere. Reload, then try again.',reviewer_access_unavailable:'Reviewer settings could not be loaded. Try again.',unauthorized:'Audiobookshelf did not accept that API key. Create a key that can read your libraries, then paste it.',invalid_endpoint:'Enter only the address and port, such as http://192.168.1.10:13378, with no path, user name or password.',tls:'The certificate for that address could not be verified. Use an address with a trusted certificate, or its http:// address on your own network.',timeout:'Audiobookshelf did not answer in time. Check that Mechanical Librarian can reach it, then try again.',redirect:'That address redirects somewhere else. Enter Audiobookshelf’s own address.',oversize:'Audiobookshelf sent more data than setup can read. Check that the address points at Audiobookshelf itself.',malformed:'That address did not answer like Audiobookshelf. Check that it points at Audiobookshelf itself.',unavailable:'That step was not saved. Wait a moment, then try again.',invalid_origin:settingsVocabulary.errors.invalid_origin,session_expired:'Your sign-in expired, so that step was not saved. Reload the page and sign in again.',activation_failed:'Mechanical Librarian could not start. Press Start again. If it fails again, the container log says why.',invalid_mounts:'Those folders could not be checked. Reload the page, then check again.',invalid_providers:'A source could not be saved. Check the email and API key on each ticked source.',invalid_credentials:'That owner password was not accepted. Check it and try again.',throttled:'Too many sign-in attempts from this device. Wait five minutes, then try again.',invalid_password:settingsVocabulary.errors.owner_password,invalid_password_long:settingsVocabulary.errors.owner_password_long,invalid_password_empty:settingsVocabulary.errors.owner_password_empty,invalid_password_mismatch:settingsVocabulary.errors.owner_password_mismatch,claimed:'This workspace was claimed in another tab. Sign in with its owner password.',claim_token:'That setup claim token was not accepted. Copy the newest one from the container log.',csrf:'This setup form expired. Reload it and try again.',invalid_secret:settingsVocabulary.errors.secret,invalid_provider_email:settingsVocabulary.errors.open_library_email,missing_provider_key:settingsVocabulary.errors.provider_key,stale:'Setup changed in another tab. The latest recorded step has been restored.',csrf_renewed:'Your session was refreshed. Press again.',no_answer:'No answer came back. Check whether the reviewer change was saved before trying again.',invalid_libraries:settingsVocabulary.errors.libraries,invalid_library_name:settingsVocabulary.errors.library_name,invalid_library_display_name_duplicate:'Two of these libraries have the same name. Rename one in Audiobookshelf, or untick one.',mounts_unready:'A library’s folder was not found. Find it before you start.'}[code]||'That was not saved. Check the fields, then try again.');
+// The service the AI step's last key check went to, which its refusals name,
+// and the preset models that key would use.
+let reviewerService='OpenRouter';
+const reviewerModels={Anthropic:'Claude Sonnet',OpenAI:'GPT Luna',OpenRouter:'GPT-6 Luna and Claude Sonnet 5.5'};
+const recoveryCopy=code=>({reviewer_unconfigured:'AI advice is not set up any more. Check a key again, or skip for now.',reviewer_unchosen:'Check a key, or skip for now.',key_unrecognised:'Paste a key from Anthropic, OpenAI or OpenRouter. Their keys start with sk-.',invalid_key:`${reviewerService} rejected this key. Replace it and check it again.`,quota_exhausted:`${reviewerService} credits are used up. Add credits, then try again.`,rate_limited:`${reviewerService} is rate limited. Wait, then try again.`,model_unavailable:`This key cannot use ${reviewerModels[reviewerService]}. Skip for now, then choose another model in Settings.`,model_text_only:`This key cannot use ${reviewerModels[reviewerService]}. Skip for now, then choose another model in Settings.`,image_limit_exceeded:`This key cannot use ${reviewerModels[reviewerService]}. Skip for now, then choose another model in Settings.`,data_policy_refused:'No provider for this model accepts your OpenRouter data policy. Change your privacy settings on OpenRouter, then check the key again.',malformed_response:`${reviewerService}’s answer could not be read. Retry later.`,timed_out:`${reviewerService} did not answer in time. Check network access, then retry.`,response_too_large:`${reviewerService} returned an answer too large to read. Retry later.`,unreachable:`${reviewerService} could not be reached. Check network access, then retry.`,access_changed:'Reviewer settings changed elsewhere. Reload, then try again.',reviewer_access_stale:'Reviewer settings changed elsewhere. Reload, then try again.',reviewer_access_unavailable:'Reviewer settings could not be loaded. Try again.',unauthorized:'Audiobookshelf did not accept that API key. Create a key that can read your libraries, then paste it.',invalid_endpoint:'Enter only the address and port, such as http://192.168.1.10:13378, with no path, user name or password.',tls:'The certificate for that address could not be verified. Use an address with a trusted certificate, or its http:// address on your own network.',timeout:'Audiobookshelf did not answer in time. Check that Mechanical Librarian can reach it, then try again.',redirect:'That address redirects somewhere else. Enter Audiobookshelf’s own address.',oversize:'Audiobookshelf sent more data than setup can read. Check that the address points at Audiobookshelf itself.',malformed:'That address did not answer like Audiobookshelf. Check that it points at Audiobookshelf itself.',unavailable:'That step was not saved. Wait a moment, then try again.',invalid_origin:settingsVocabulary.errors.invalid_origin,session_expired:'Your sign-in expired, so that step was not saved. Reload the page and sign in again.',activation_failed:'Mechanical Librarian could not start. Press Start again. If it fails again, the container log says why.',invalid_mounts:'Those folders could not be checked. Reload the page, then check again.',invalid_providers:'A source could not be saved. Check the email and API key on each ticked source.',invalid_credentials:'That owner password was not accepted. Check it and try again.',throttled:'Too many sign-in attempts from this device. Wait five minutes, then try again.',invalid_password:settingsVocabulary.errors.owner_password,invalid_password_long:settingsVocabulary.errors.owner_password_long,invalid_password_empty:settingsVocabulary.errors.owner_password_empty,invalid_password_mismatch:settingsVocabulary.errors.owner_password_mismatch,claimed:'This workspace was claimed in another tab. Sign in with its owner password.',claim_token:'That setup claim token was not accepted. Copy the newest one from the container log.',csrf:'This setup form expired. Reload it and try again.',invalid_secret:settingsVocabulary.errors.secret,invalid_provider_email:settingsVocabulary.errors.open_library_email,missing_provider_key:settingsVocabulary.errors.provider_key,stale:'Setup changed in another tab. The latest recorded step has been restored.',csrf_renewed:'Your session was refreshed. Press again.',no_answer:'No answer came back. Check whether the reviewer change was saved before trying again.',invalid_libraries:settingsVocabulary.errors.libraries,invalid_library_name:settingsVocabulary.errors.library_name,invalid_library_display_name_duplicate:'Two of these libraries have the same name. Rename one in Audiobookshelf, or untick one.',mounts_unready:'A library’s folder was not found. Find it before you start.'}[code]||'That was not saved. Check the fields, then try again.');
 // `control` names the field a refusal is about and `submitted` the button
 // pressed; `address` is the Audiobookshelf address a reach failure names;
 // `confirm` says what the recorded step found. A field refusal sits after its
@@ -987,11 +987,10 @@ const land=async()=>{
 };
 const renderStart=async()=>{
   const section=card('Start','Check your choices, then start. Mechanical Librarian will read your library and suggest changes for you to review.');
-  let reviewerChoice='No reviewer';
+  let reviewerChoice='Off';
   try{
-    const access=await api('/api/setup/reviewer-access');
-    const mapping=access.mapping;
-    reviewerChoice=mapping?`${reviewerLabel(mapping.model)} on OpenRouter`:'No reviewer'
+    const [access,labs]=await Promise.all([api('/api/setup/reviewer-access'),api('/api/setup/reviewer-access/labs')]);
+    reviewerChoice={anthropic:'Claude Sonnet on Anthropic',openai:'GPT Luna on OpenAI',openrouter:'GPT-6 Luna and Claude Sonnet 5.5 on OpenRouter',other:'Set up'}[reviewerPreset(access,labs)]||'Off'
   }catch{reviewerChoice='Not loaded. Reload the page to see it.'}
   const sourceNames=(state.providers||[]).filter(item=>item.enabled).map(item=>settingsVocabulary.provider_labels[item.adapter]||humanName(item.adapter));
   const libraryLines=(state.libraries||[]).map(library=>{
@@ -1000,7 +999,7 @@ const renderStart=async()=>{
   });
   const summary=document.createElement('dl');
   summary.className='summary';
-  for(const [label,step,lines,action] of [['Audiobookshelf address','connect',[state.connection?.endpoint||'Not connected'],'Change the Audiobookshelf address'],['Libraries','libraries',libraryLines.length?libraryLines:['None selected'],'Change the selected libraries'],['Metadata sources','providers',[sourceNames.length?sourceNames.join(', '):'None'],'Change the metadata sources'],['Cover reviewer','reviewer',[reviewerChoice],'Change the cover reviewer']]){
+  for(const [label,step,lines,action] of [['Audiobookshelf address','connect',[state.connection?.endpoint||'Not connected'],'Change the Audiobookshelf address'],['Libraries','libraries',libraryLines.length?libraryLines:['None selected'],'Change the selected libraries'],['Metadata sources','providers',[sourceNames.length?sourceNames.join(', '):'None'],'Change the metadata sources'],['AI advice','reviewer',[reviewerChoice],'Change AI advice']]){
     const row=document.createElement('div');
     row.className='summary-row';
     const term=document.createElement('dt');

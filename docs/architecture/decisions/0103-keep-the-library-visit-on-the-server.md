@@ -1,6 +1,6 @@
 # ADR-0103: Keep the owner's Library visit on the server
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-16
 - Owners: project maintainers
 - Issues: #1351

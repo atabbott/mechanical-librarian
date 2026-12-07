@@ -1,6 +1,6 @@
 # ADR-0095: Learn the owner's cover taste as a readable profile and let a closed judge verdict choose covers
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-07
 - Owners: project maintainers
 - Issues: #1372, with the cover review section #1633
@@ -324,7 +324,7 @@ They cost more at this size and scored 3.6 points lower than a full rebuild.
 
 ## Note (builder, #1372 PR 1)
 
-The status stays proposed. The first slice writes and shows the profile and
+The first slice writes and shows the profile and
 nothing reads it. Three decisions made while building it amend the text above:
 
 - **Transport (R1).** The builder receives each normalised 320×480 preview as
@@ -332,19 +332,12 @@ nothing reads it. Three decisions made while building it amend the text above:
   sealed packet and re-derived and compared byte for byte before sending. A
   build request is at most 24 MB and 100 images. The judge keeps PNG, as the
   cover observer does.
-- **Either engine (Amendment 1).** The builder is one task mapping that the
-  owner points at the contained Codex reviewer or an OpenRouter model, one
-  engine at a time with no fallback. Codex receives the same admitted request:
-  the pinned instruction, the sealed packet and the same JPEG previews in
-  packet order, each re-checked and bound to its digest and mounted read-only
-  as `/images/NN.jpg`. A Codex build is one attempt, so one build is one
-  counted request. Codex reports no per-request cost, so a Codex reply counts
-  as usage reported and a Codex failure ends the build `unavailable` without
-  stopping the day; `unknown_charge` stays OpenRouter only.
-  A Codex mapping counts as configured, so builds are scheduled, only
-  while the Codex profile is provisioned and its sign-in is usable, read from
-  the recorded sign-in flow or the installed sign-in files without starting a
-  process or calling the network.
+- **One engine (Amendment 1, revised for ADR-0109).** The builder is one
+  task mapping that the owner points at an Anthropic, OpenAI or OpenRouter
+  model, one at a time with no fallback. A build is one attempt and one
+  counted request, and is scheduled only while a model is mapped to the
+  builder. A request whose charge cannot be known ends the build
+  `unknown_charge` and stops building for the day, whatever the engine.
 - **Closed facts (S5).** Per image: the original's decoded width and height,
   shape `fits` or `wrong_shape` against the medium, an opaque same-art group
   letter, role `chosen` or `passed_over` and the current marker; per decision,
@@ -377,13 +370,12 @@ nothing reads it. Three decisions made while building it amend the text above:
 
 ## Note: the judge (#1372 PR 4)
 
-The status stays proposed. The judge runs and stores its verdicts, and since
+The judge runs and stores its verdicts, and since
 PR 4b a `choose` verdict is a suggestion the owner sees.
 
-- **Either engine.** The judge is its own task mapping, Codex or an OpenRouter
-  model, chosen apart from the builder. Each request is one attempt and one
-  counted request; Codex receives the same admitted request with its PNGs
-  mounted read-only as `/images/NN.png` in packet order.
+- **One engine.** The judge is its own task mapping, an Anthropic, OpenAI or
+  OpenRouter model chosen apart from the builder. Each request is one attempt
+  and one counted request.
 - **Where it is asked (Q9).** Besides a fault-free kept cover beside another
   art, the judge is asked where the stage would cure a fault of the current
   cover (`wrong_shape`, `below_floor`, `edition_language`, `sharper_copy`,
@@ -427,7 +419,7 @@ PR 4b a `choose` verdict is a suggestion the owner sees.
 
 ## Note: automatic switching (#1372 PR 5)
 
-The status stays proposed. A `choose` verdict can become an automatic
+A `choose` verdict can become an automatic
 decision once switching by taste is qualified; until #1418 records that
 qualification, every verdict stays a suggestion.
 

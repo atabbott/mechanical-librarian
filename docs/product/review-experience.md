@@ -54,8 +54,8 @@ retries show as preparation status, never as a metadata choice.
 ## First run
 
 An empty data volume opens a six-step setup: your password, the
-Audiobookshelf connection, libraries, metadata sources, an optional cover
-reviewer and Start. A seventh step, Find library folders, appears only when
+Audiobookshelf connection, libraries, metadata sources, optional AI advice
+and Start. A seventh step, Find library folders, appears only when
 setup cannot find a library's folder. [Deployment](../operations/deployment.md)
 covers the claim token and container.
 
@@ -87,12 +87,9 @@ covers the claim token and container.
   unticked before Continue. Hardcover and Google Books need an API key while
   they are on. Without either, setup says most ebooks will wait for your
   review, and lets you continue.
-- The reviewer step offers OpenRouter, or Skip for now. It starts on the
-  recommended model with
-  its cost per 1,000 works; other models wait behind Choose another model, and
-  prices and data use sit in a closed section. A chosen model folds the card
-  behind Change model or key. You set up description advice later, in
-  Settings.
+- The AI advice step takes one Anthropic, OpenAI or OpenRouter key, names
+  its service from the prefix, and on Check key points all four tasks at
+  its recommended models. Other choices wait for Settings.
 - Secrets live only in their inputs, each with an accessible reveal control.
   A refused reviewer key stays in its input. An expired session keeps
   every recorded step.
@@ -607,9 +604,11 @@ libraries. On again, its covers turn on, not its libraries.
 Each library lists its languages by name, the first marked Preferred, with
 buttons to move or remove each and a picker to add one, up to eight.
 
-Reviewer key checks and tests apply at once, outside Save
-settings. Cover and description pickers show cost per 1,000 works. One
-OpenRouter key serves all three tasks; replacing it keeps every choice.
+Reviewer key checks and tests apply at once, outside Save settings. Services
+holds one key per service; Remove first names the tasks it turns off. Tasks
+gives each task one model: off, a lab family with its prices, or an OpenRouter
+model with its picker and cost per 1,000 works. Replacing a key keeps every
+choice.
 Reviewer advice allows no write
 ([ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md)).
 

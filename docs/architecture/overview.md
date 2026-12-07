@@ -90,8 +90,12 @@ Background work runs as threads in the same process:
   cover considerations and description advice, and drive provider recovery
   ([preparation](../operations/review-case.md#preparation)).
 - **Guarded application.** One loop claims and executes guarded field effects
-  and their cleanup obligations. A decision or preparation event wakes it at
-  once; otherwise it checks every two seconds.
+  and their cleanup obligations. It reads pending decisions in pages of 100
+  and rests once it has read them all. Recording a decision, or a work
+  finishing preparation, makes it read that case's decisions alone; a
+  restart such as a policy or consent change makes it read them all again,
+  and it reads them all unprompted at most every ten minutes, only when the
+  database has changed.
 - **Activity projection.** A projector keeps the in-memory Activity facts
   current.
 

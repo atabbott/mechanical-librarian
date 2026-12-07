@@ -178,7 +178,9 @@ decision, plan, write or deletion.
   that also retries that library's failed items. Advice requested while a scan
   runs, or left waiting by a Book matching check, gets one more scan once that
   scan ends, even one that ended with failures, as long as the run has not
-  already scanned the library three times. Fix the cause and use Retry;
+  already scanned the library three times. So does a Current covers save made
+  while a scan runs, while a finished book's cover still waits to be compared
+  under the new setting. Fix the cause and use Retry;
   never edit SQLite.
 - **Pause** stops new admissions without cancelling committed work.
 

@@ -51,6 +51,7 @@ from tests.support.owner_field_record import (
     resume,
 )
 from tests.support.owner_values import CAPABILITY, OwnerStore, rewritten
+from tests.support.pending_case_reads import assert_case_reads_partition
 from tests.support.prepared_library import (
     PRODUCER,
     Library,
@@ -168,6 +169,7 @@ def test_an_owner_cover_keep_revokes_automatics_switch_until_resume(
             for document in repository.pending_field_effect_decision_documents(100)
         ]
         assert switch["decision_id"] not in pending
+        assert_case_reads_partition(repository)
 
         _resume_case(repository, prepared.review_case_id, "cover", 20)
 
@@ -178,6 +180,7 @@ def test_an_owner_cover_keep_revokes_automatics_switch_until_resume(
             json.loads(document)["decision_id"]
             for document in repository.pending_field_effect_decision_documents(100)
         ]
+        assert_case_reads_partition(repository)
         assert_record_recomputes(repository._connection)
 
 
@@ -466,6 +469,7 @@ def test_cover_resume_is_asked_before_it_releases_anything(
             json.loads(document)["decision_id"]
             for document in repository.pending_field_effect_decision_documents(100)
         ]
+        assert_case_reads_partition(repository)
         assert_record_recomputes(repository._connection)
 
 
@@ -550,12 +554,14 @@ def test_automatic_description_waits_for_resume_under_either_owner_source(
             ]
 
         assert decision.decision_id not in pending()
+        assert_case_reads_partition(repository)
         with pytest.raises(FieldEffectError):
             authority.resolve(decision)
 
         assert resume(repository, fresh.review_case_id, "description", 18)
 
         assert pending() == [decision.decision_id]
+        assert_case_reads_partition(repository)
         assert authority.resolve(decision) is not None
         assert_record_recomputes(repository._connection)
     finally:
@@ -1833,6 +1839,8 @@ def _pending_reads(store: OwnerStore) -> list[str]:
     repository.pending_field_effect_decision_counts()
     repository.pending_field_effect_plan_entries(None, 100, ("ebooks",))
     repository.pending_owner_field_resumes(100)
+    # The worker's read of one changed case finds what this read finds (#2115).
+    assert_case_reads_partition(repository)
     return [
         json.loads(document)["decision_id"]
         for document in repository.pending_field_effect_decision_documents(100)

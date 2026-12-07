@@ -487,7 +487,7 @@ the same source for the same choice.
 
 ## Amendment: the levels also group library items (2026-12-01, #1342)
 
-- Status: proposed. Only the owner's own answer accepts it.
+- Status: accepted (accepted by the owner on 2026-12-07).
 
 The Duplicates view groups copies of one work in the owner's library with the
 same two predicates. Two items of one kind (ebook or audiobook) are one work

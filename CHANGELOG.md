@@ -214,6 +214,12 @@ brackets are GitHub issues.
   waiting with no scan to serve it, and a request for a case since replaced, or
   for a work with no description to advise on, was never cleared. Scan now
   pressed during a run's third rediscovery waits for the next poll (#2062).
+- Saving Current covers while a library's scan runs now compares its covers
+  again even when that scan ends with failures. Before, the scan the save asked
+  for was dropped and the covers waited for Retry or Scan now (#2078).
+- Library and Attention wait about a second, not a quarter of a minute, while
+  a 10,000-book library's scan finishes finding its works. Startup recovery and
+  a Book matching change no longer spend the same time on that library (#919).
 - Choosing the description adviser, or a description it finishes, no longer
   fails with "review preparation producer changed during active work" when an
   earlier scan of the library ran under different settings (#2080).
@@ -232,6 +238,17 @@ brackets are GitHub issues.
   service; OpenRouter choices stay and a saved Codex choice turns off (#2097).
 - **Derived regeneration required.** Description advice and taste suggestions
   can record Anthropic or OpenAI as the service that wrote them (#2097).
+- Setup's reviewer step is now AI advice (optional): one box for an
+  Anthropic, OpenAI or OpenRouter key. Setup names the service from the key,
+  checks it and points all four tasks at that service's recommended models
+  (on OpenRouter, GPT-6 Luna, with Claude Sonnet 5.5 for the taste profile),
+  so advice preparation starts for all four tasks after Start. Skip for now
+  turns all four off and keeps saved keys. Settings → Reviewer lists Services,
+  one key each, and Tasks, one model choice each: off, a Claude or GPT family
+  with its model and prices, or an OpenRouter model (#2056).
+- A library whose Activity history takes more than five seconds to load starts
+  normally; startup no longer fails with "book matching alignment failed"
+  (#2122).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 
@@ -1026,6 +1043,9 @@ brackets are GitHub issues.
   instead of the file failing as an internal error. An audiobook whose report
   still cannot hold its facts fails on its own, as too large to read as one
   book, instead of stopping the run (#1798).
+- With writes off, the write worker reads pending decisions a hundred at a
+  time, rests once it has read them all, then checks only the works you
+  decide on, so Library reads no longer wait behind it (#2115).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

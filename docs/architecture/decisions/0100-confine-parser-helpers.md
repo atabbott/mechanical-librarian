@@ -1,6 +1,6 @@
 # ADR-0100: Confine parser helpers, and keep parsing where Landlock is missing
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-15
 - Owners: project maintainers
 - Supersedes: none

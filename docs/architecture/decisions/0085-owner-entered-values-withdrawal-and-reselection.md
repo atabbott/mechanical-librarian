@@ -5,9 +5,9 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: none
-- Amended by: [ADR-0105](0105-going-back-after-a-write.md) (proposed: the
-  owner may clear four fields and enter names, the written value is current on
-  the writing case, and a clear holds its field and can be pinned);
+- Amended by: [ADR-0105](0105-going-back-after-a-write.md) (accepted
+  2026-12-07: the owner may clear four fields and enter names, the written
+  value is current on the writing case, and a clear holds its field and can be pinned);
   [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26: from C-minus stage
   C2 one ledger record of the owner's answer per field, covers included,
   replaces the manual hold, its carry and its Resume, Amendments 1 to 6 are
@@ -176,8 +176,7 @@ and motion setting. The installed idle-load replay counts are unchanged.
 
 ## Amendment 1: every owner answer holds its field (2026-11-15)
 
-- Status: proposed. Only the owner's own answer makes this amendment
-  accepted; until then the body above stays the accepted record.
+- Status: accepted (accepted by the owner on 2026-12-07).
 
 An audit of the automatic decision paths found that an owner's answer was not
 kept once Automatic could act on its field. A hold was created only where an
@@ -235,9 +234,7 @@ failed before this amendment, and the recurring-case tests in
 
 ## Amendment 2: a pin keeps one field's value and stops the question (2026-11-15)
 
-- Status: proposed. Only the owner's own answer makes this amendment
-  accepted; until then the body above and Amendment 1 stay the accepted
-  record.
+- Status: accepted (accepted by the owner on 2026-12-07).
 
 Amendment 1 made every owner answer hold its field against Automatic's
 writes. It did not stop the question. A work gets a new case whenever a
@@ -347,9 +344,7 @@ and `test_offer_change_closes_a_pinned_choice`; by
 
 ## Amendment 3: cover Resume where Automatic would switch (2026-11-18)
 
-- Status: proposed. Only the owner's own answer makes this amendment
-  accepted. Until then, the body above and Amendments 1 and 2 stay the
-  accepted record.
+- Status: accepted (accepted by the owner on 2026-12-07).
 
 Before this amendment a cover never offered Resume. A cover's automatic
 decision is shown only while it is the work's current selection, and an owner
@@ -399,9 +394,7 @@ Proof: `test_cover_resume_shows_only_where_the_stage_would_switch_but_for_the_ow
 
 ## Amendment 4: a held field keeps its hold after Automatic is left and turned on (2026-11-19)
 
-- Status: proposed. Only the owner's own answer makes this amendment
-  accepted. Until then, the body above and Amendments 1 to 3 stay the
-  accepted record.
+- Status: accepted (accepted by the owner on 2026-12-07).
 
 Leaving Automatic and turning it on again admits the same case under a new
 policy generation, and Automatic's decision of the earlier generation decides
@@ -445,9 +438,7 @@ gives the field back to an earlier hold.
 
 ## Amendment 5: a held field says so in Preview (2026-11-19)
 
-- Status: proposed. Only the owner's own answer makes this amendment
-  accepted. Until then, the body above and Amendments 1 to 4 stay the
-  accepted record.
+- Status: accepted (accepted by the owner on 2026-12-07).
 
 In Preview, a field whose answer or taken-back pin still holds it read No
 change with no line, or with "No source offered a different value." while a
@@ -485,9 +476,7 @@ and `test_a_pin_taken_back_in_preview_holds_a_field_automatic_never_decided` in
 
 ## Amendment 6: a pin taken back leaves a hold Automatic decides under (2026-11-19)
 
-- Status: proposed. Only the owner's own answer makes this amendment
-  accepted. Until then, the body above and the earlier amendments stay the
-  accepted record.
+- Status: accepted (accepted by the owner on 2026-12-07).
 
 Amendment 2 keeps the hold after Unpin, so Automatic stays off the field until
 Resume automatic handling. Where the owner pinned a field and took the pin back

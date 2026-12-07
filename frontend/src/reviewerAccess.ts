@@ -1,19 +1,42 @@
-// Reviewer access's controller: the access read, the owner's draft key and
-// model, the confirmation steps, and the one command they all share, with the
+// Reviewer access's controller: both access reads, the revision gate between
+// them, and the one command every Services and Tasks control shares, with the
 // words for its failure. Split out of the reviewer access panel under the
 // function-size rule (#1571).
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { ApiError, CsrfRenewedError, sessionRefreshedCopy, uncertainWriteOutcome } from './api/http'
-import type { ReviewHttp, ReviewerAccessView } from './api/http'
+import type {
+  LabEngine,
+  ModelFamily,
+  ReviewHttp,
+  ReviewerAccessView,
+  ReviewerLabAccessView,
+  ReviewerTask,
+} from './api/http'
+import { modelFamilyLabels } from './labels'
 import { queryWorkClass, useRequiredQuery as useQuery } from './queryWork'
 
-type Action =
-  | { kind: 'without'; revision: number }
-  | { kind: 'openrouter'; revision: number; key: string; model: string }
-  | { kind: 'openrouter-clear'; revision: number }
-  | { kind: 'openrouter-refresh' }
+export type ReviewerService = LabEngine | 'openrouter'
+export const reviewerServiceNames = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  openrouter: 'OpenRouter',
+} satisfies Record<ReviewerService, string>
+// Each task's choice is one of these; `openrouter` opens the task's own
+// OpenRouter controls.
+export type TaskChoice = 'off' | 'openrouter' | ModelFamily
+
+export type Action =
+  | { kind: 'key'; service: ReviewerService; key: string }
+  | { kind: 'remove'; service: ReviewerService }
+  | { kind: 'family'; task: ReviewerTask; engine: LabEngine; family: ModelFamily }
+  | { kind: 'off'; task: ReviewerTask }
+
+export const labsKey = ['reviewer-access', 'labs'] as const
+// Covers → Taste profile reads whether a model is chosen, so a change to
+// either taste task makes its cached view stale.
+export const tasteProfileKey = ['covers', 'taste'] as const
 
 export const failureCopy: Readonly<Record<string, string>> = {
   invalid_key: 'OpenRouter rejected this key. Replace it and validate again.',
@@ -35,22 +58,67 @@ export const failureCopy: Readonly<Record<string, string>> = {
   reviewer_access_stale: 'Reviewer settings changed elsewhere. Reload, then try again.',
 }
 
-// The words for a failed reviewer command, in precedence order: a renewed
-// session, OpenRouter's pre-save probe, an uncertain write, then the server's
-// refusal code. Split out of the hook under the function-size rule (#1617).
-const reviewerMutationFailure = (error: Error | null, action: Action | undefined) =>
-  error instanceof CsrfRenewedError
-    ? sessionRefreshedCopy
-    : // OpenRouter's probe raises these before anything is saved.
-      error instanceof ApiError &&
-        action?.kind === 'openrouter' &&
-        (error.code === 'unreachable' || error.code === 'timed_out')
-      ? (failureCopy[error.code] ?? 'The reviewer change was refused. Reload and try again.')
-      : uncertainWriteOutcome(error)
-        ? 'No answer came back. Check whether the reviewer change was saved before trying again.'
-        : error instanceof ApiError
-          ? (failureCopy[error.code] ?? 'The reviewer change was refused. Reload and try again.')
-          : 'The reviewer change was not applied. Reload and try again.'
+// A lab's refusal of a key check, naming the lab and, where it is about the
+// model, the family that was checked.
+const labFailureCopy = (code: string, service: string, family: string) =>
+  ({
+    invalid_key: `${service} rejected this key. Replace it and check it again.`,
+    quota_exhausted: `${service} credits are used up. Add credits, then check the key again.`,
+    rate_limited: `${service} is rate limited. Wait, then try again.`,
+    model_unavailable: `${service} does not offer ${family} to this key. Choose another model.`,
+    unreachable: `${service} could not be reached. Check network access, then retry.`,
+    timed_out: `${service} did not answer in time. Check network access, then retry.`,
+    malformed_response: `${service}’s answer could not be read. Retry later.`,
+    response_too_large: `${service} returned an answer too large to read. Retry later.`,
+  })[code]
+
+export const staleCopy =
+  'Reviewer settings changed elsewhere. Check the choices shown, then try again.'
+const lostCopy =
+  'No answer came back. Check whether the reviewer change was saved before trying again.'
+
+// The family a lab's key is checked on: the family named, else one a task
+// already uses on that lab, else the lab's setup family (as the server picks).
+export const checkedFamily = (labs: ReviewerLabAccessView, action: Action): ModelFamily => {
+  if (action.kind === 'family') return action.family
+  const engine = action.kind === 'key' || action.kind === 'remove' ? action.service : null
+  const used = Object.values(labs.mappings).find((mapping) => mapping?.engine === engine)
+  return used?.family ?? (engine === 'anthropic' ? 'claude_sonnet' : 'gpt_luna')
+}
+
+// The words for a failed command, in precedence order: a renewed session, a
+// stale revision, an uncertain write, then the service's refusal (#1617).
+export const reviewerMutationFailure = (
+  error: Error | null,
+  action: Action | undefined,
+  labs: ReviewerLabAccessView | undefined,
+) => {
+  if (error instanceof CsrfRenewedError) return sessionRefreshedCopy
+  if (error instanceof ApiError && error.code === 'reviewer_access_stale') return staleCopy
+  const service =
+    action?.kind === 'family'
+      ? action.engine
+      : action?.kind === 'key' || action?.kind === 'remove'
+        ? action.service
+        : 'openrouter'
+  // A key check raises these before anything is saved.
+  const checked =
+    error instanceof ApiError &&
+    (action?.kind === 'key' || action?.kind === 'family') &&
+    (error.code === 'unreachable' || error.code === 'timed_out')
+  if (!checked && uncertainWriteOutcome(error)) return lostCopy
+  if (!(error instanceof ApiError))
+    return 'The reviewer change was not applied. Reload and try again.'
+  const lab =
+    service !== 'openrouter' && labs !== undefined && action !== undefined
+      ? labFailureCopy(
+          error.code,
+          reviewerServiceNames[service],
+          modelFamilyLabels[checkedFamily(labs, action)],
+        )
+      : undefined
+  return lab ?? failureCopy[error.code] ?? 'The reviewer change was refused. Reload and try again.'
+}
 
 export const useReviewerAccess = (http: ReviewHttp) => {
   const queryClient = useQueryClient()
@@ -60,59 +128,91 @@ export const useReviewerAccess = (http: ReviewHttp) => {
       http.getReviewerAccess(queryContext.signal, queryWorkClass(queryContext)),
     retry: false,
   })
-  const [model, setModel] = useState('')
-  const [key, setKey] = useState('')
-  const [confirmClear, setConfirmClear] = useState<'openrouter' | null>(null)
-  const [confirmReplace, setConfirmReplace] = useState<'openrouter' | null>(null)
-  const openrouterClearTrigger = useRef<HTMLButtonElement>(null)
-  const openrouterReplaceTrigger = useRef<HTMLButtonElement>(null)
+  const labs = useQuery({
+    queryKey: labsKey,
+    queryFn: (queryContext) =>
+      http.getReviewerLabAccess(queryContext.signal, queryWorkClass(queryContext)),
+    retry: false,
+  })
   const accessRetryTrigger = useRef<HTMLButtonElement>(null)
-  const cancelClear = () => {
-    setConfirmClear(null)
-    window.setTimeout(() => openrouterClearTrigger.current?.focus(), 0)
-  }
-  const cancelReplace = () => {
-    setConfirmReplace(null)
-    window.setTimeout(() => openrouterReplaceTrigger.current?.focus(), 0)
-  }
+  // Writes are offered only while both views read the same revision. The
+  // older one is read again while they differ and nothing is reading, once
+  // for each pair of revisions, so a server that keeps answering the same
+  // pair cannot start a loop.
+  const viewRevision = query.data?.revision
+  const labsRevision = labs.data?.revision
+  const reading = query.isFetching || labs.isFetching
+  const reread = useRef('')
+  useEffect(() => {
+    if (viewRevision === undefined || labsRevision === undefined) return
+    const pair = `${String(viewRevision)}:${String(labsRevision)}`
+    if (viewRevision === labsRevision || reading || reread.current === pair) return
+    reread.current = pair
+    void (viewRevision < labsRevision ? query.refetch() : labs.refetch())
+  }, [viewRevision, labsRevision, reading, query, labs])
+  const inSync = viewRevision !== undefined && viewRevision === labsRevision
+  const readBoth = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['reviewer-access'] }),
+      queryClient.invalidateQueries({ queryKey: tasteProfileKey }),
+    ])
   const mutation = useMutation({
-    mutationFn: async (action: Action): Promise<ReviewerAccessView> => {
-      if (action.kind === 'without') return http.selectReviewer(null, action.revision)
-      if (action.kind === 'openrouter-clear') return http.clearOpenRouter(action.revision)
-      if (action.kind === 'openrouter-refresh') return http.refreshOpenRouter()
-      return http.configureOpenRouter({
-        expected_revision: action.revision,
-        api_key: action.key,
-        model: action.model,
-      })
+    mutationFn: async (
+      action: Action,
+    ): Promise<{ view: ReviewerAccessView } | { labs: ReviewerLabAccessView }> => {
+      const revision = viewRevision ?? 0
+      if (action.kind === 'off')
+        return { view: await http.selectReviewer(null, revision, undefined, action.task) }
+      if (action.kind === 'family')
+        return {
+          labs: await http.configureLab(action.engine, {
+            expected_revision: revision,
+            api_key: '',
+            family: action.family,
+            task: action.task,
+          }),
+        }
+      if (action.service === 'openrouter')
+        return {
+          view: await (action.kind === 'remove'
+            ? http.clearOpenRouter(revision)
+            : http.configureOpenRouter({ expected_revision: revision, api_key: action.key })),
+        }
+      return {
+        labs: await (action.kind === 'remove'
+          ? http.clearLab(action.service, revision)
+          : http.configureLab(action.service, {
+              expected_revision: revision,
+              api_key: action.key,
+            })),
+      }
     },
+    retry: false,
+    // A stale refusal or a lost answer reads both views again.
     onError: async (error) => {
-      // The change may have been saved; reload the authoritative access.
-      if (uncertainWriteOutcome(error)) await query.refetch()
+      if (
+        uncertainWriteOutcome(error) ||
+        (error instanceof ApiError && error.code === 'reviewer_access_stale')
+      )
+        await readBoth()
     },
     onSuccess: (result) => {
-      setKey('')
-      setConfirmClear(null)
-      setConfirmReplace(null)
-      queryClient.setQueryData(['reviewer-access'], result)
+      if ('view' in result) {
+        queryClient.setQueryData(['reviewer-access'], result.view)
+        void queryClient.invalidateQueries({ queryKey: labsKey })
+      } else {
+        queryClient.setQueryData(labsKey, result.labs)
+        void queryClient.invalidateQueries({ queryKey: ['reviewer-access'], exact: true })
+      }
+      void queryClient.invalidateQueries({ queryKey: tasteProfileKey })
     },
   })
   return {
     query,
+    labs,
+    inSync,
     mutation,
-    mutationFailure: reviewerMutationFailure(mutation.error, mutation.variables),
-    model,
-    setModel,
-    key,
-    setKey,
-    confirmClear,
-    setConfirmClear,
-    confirmReplace,
-    setConfirmReplace,
-    cancelClear,
-    cancelReplace,
-    openrouterClearTrigger,
-    openrouterReplaceTrigger,
+    mutationFailure: reviewerMutationFailure(mutation.error, mutation.variables, labs.data),
     accessRetryTrigger,
   }
 }

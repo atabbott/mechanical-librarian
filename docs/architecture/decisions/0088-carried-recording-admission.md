@@ -175,7 +175,7 @@ a local ASIN. `tests/unit/test_provider_retry_successor.py` proves the retry
 rebuilds the carried lane, and `tests/unit/test_audiosilo_provider.py` proves
 one recording reached through two regional ASINs is kept once.
 
-## Amendment: an owner's link (#1477, ADR-0104, proposed)
+## Amendment: an owner's link (#1477, ADR-0104)
 
 While an audiobook has a standing owner link of any scope
 ([ADR-0104](0104-owner-identity-links.md)), clause 1 carries nothing and

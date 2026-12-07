@@ -826,6 +826,7 @@ def _run_qualified_cover_pipeline(
     repository_factory=None,
     cover_policy_reference: str | None = None,
     first_boot: bool = False,
+    clock: Callable[[], int] = lambda: 10,
 ) -> ReviewPreparationPipeline:
     database = root / "reports.sqlite"
 
@@ -893,7 +894,7 @@ def _run_qualified_cover_pipeline(
         project=project,
         before_projection=supervisor._pipeline._before_projection,
         after_advance=supervisor._pipeline._after_advance,
-        clock=lambda: 10,
+        clock=clock,
         cover_policy_reference=cover_policy_reference,
         first_boot=first_boot,
     )

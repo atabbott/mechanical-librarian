@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import tempfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -867,6 +868,7 @@ def test_export_reader_partial_construction_closes_both_readers() -> None:
 
 def test_export_reader_has_its_own_window_and_closes_first() -> None:
     order: list[str] = []
+    admitted = threading.Event()
     readers = [
         (Mock(name=name), Mock(side_effect=lambda n=name: order.append(n)))
         for name in ("history", "permissions", "export")
@@ -876,7 +878,7 @@ def test_export_reader_has_its_own_window_and_closes_first() -> None:
         side_effect=readers,
     ) as opened:
         history, permissions, export, close = open_field_effect_activity_readers(
-            Mock(), Path("/database.sqlite3"), object()
+            Mock(), Path("/database.sqlite3"), object(), admitted=admitted
         )
     assert (history, permissions, export) == tuple(reader for reader, _ in readers)
     windows = [
@@ -886,5 +888,11 @@ def test_export_reader_has_its_own_window_and_closes_first() -> None:
         for call in opened.call_args_list
     ]
     assert windows[0] is windows[1] is not None and windows[2] is None
+    # Only the history reader projects, so only it waits for admission (#2122).
+    gates = [
+        call.kwargs.get("admitted", call.args[7] if len(call.args) > 7 else None)
+        for call in opened.call_args_list
+    ]
+    assert gates == [admitted, None, None]
     close()
     assert order == ["export", "permissions", "history"]

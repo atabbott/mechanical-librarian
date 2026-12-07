@@ -355,7 +355,10 @@ authority and never feeds a write path. Its rules:
   step is one read transaction under the reader's own admission, never the
   root's, and runs only when no request holds the reader. It waits for
   nothing, so a request, a stop or a writer waits at most for the step in
-  progress.
+  progress. It takes no step until its generation is admitted, after Book
+  matching alignment commits, because its first step's full witness is not
+  bounded and could otherwise hold the database past alignment's busy
+  timeout (#2122).
 - Overflow or schema drift falls back to the canonical query path.
 
 The trigger classification it relies on is read from the live schema with

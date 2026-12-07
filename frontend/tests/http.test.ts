@@ -34,6 +34,7 @@ import {
 import activationCapture from './wire/post-metadata-policy-activate.200.json'
 import libraryProgressCapture from './wire/get-library-progress.200.json'
 import upgradeNoticeCapture from './wire/get-upgrade-notice.200.json'
+import labsCapture from './wire/get-reviewer-access-labs.200.json'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 
 import {
@@ -5540,6 +5541,23 @@ describe('reviewer-access write decoding (#1690)', () => {
       access,
     ],
     ['PUT /api/v1/reviewer-access/selection', (client) => client.selectReviewer(null, 3), access],
+    // A lab write answers the labs view (#2056).
+    [
+      'PUT /api/v1/reviewer-access/anthropic',
+      (client) =>
+        client.configureLab('anthropic', {
+          expected_revision: 3,
+          api_key: '',
+          family: 'claude_sonnet',
+          task: 'cover_observation',
+        }),
+      labsCapture.body,
+    ],
+    [
+      'DELETE /api/v1/reviewer-access/openai',
+      (client) => client.clearLab('openai', 3),
+      labsCapture.body,
+    ],
     // The test writes nothing, but it is not marked as writing nothing, so it
     // reads as uncertain too (stage-3 Q4).
     [

@@ -1021,6 +1021,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             limit, after
         )
 
+    def pending_field_effect_case_decision_documents(
+        self, review_case_id: str
+    ) -> tuple[str, ...]:
+        return self._field_effect_activity.pending_field_effect_case_decision_documents(
+            review_case_id
+        )
+
+    def field_effect_revision(self) -> tuple[int, int]:
+        return self._field_effect_activity.field_effect_revision()
+
     def pending_field_effect_plan_entries(
         self, per_group: int | None, limit: int, library_order: tuple[str, ...]
     ) -> tuple[tuple[str, str, str, str, str, str], ...]:
@@ -1181,9 +1191,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             facts, readiness_window=readiness_window, documents=documents
         )
 
-    def run_activity_fact_projector(self, stop: Event) -> None:
+    def run_activity_fact_projector(
+        self, stop: Event, admitted: Event | None = None
+    ) -> None:
         """Keep Activity facts caught up off the request path until ``stop``."""
-        self._field_effect_activity.run_activity_fact_projector(stop)
+        self._field_effect_activity.run_activity_fact_projector(stop, admitted)
 
     def initialize_activity_facts(self) -> None:
         """Admit initial readable history before this reader becomes ready."""
@@ -1679,6 +1691,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         publication_guard: Callable[[], AbstractContextManager[bool]] | None = None,
     ) -> None:
         self._review_preparation.bind_review_pipeline_owner(owner, publication_guard)
+
+    def bind_review_pipeline_cover_policy(self, reference: str | None) -> None:
+        self._review_preparation.bind_review_pipeline_cover_policy(reference)
 
     def rollback_review_pipeline_output(self) -> None:
         self._review_preparation.rollback_review_pipeline_output()

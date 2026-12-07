@@ -12,6 +12,7 @@ import {
   UncertainMutationError,
   mapCoverConsideration,
 } from '../src/api/http'
+import labsWire from './wire/get-reviewer-access-labs.200.json'
 import descriptionAdviceFixture from './descriptionAdviceFixture.json'
 import { coalesceMilliseconds, libraryRefreshMilliseconds } from '../src/liveInvalidation'
 import { UNOFFERED_DISSENT_TEXT } from '../src/fieldReasons'
@@ -32,6 +33,7 @@ import type {
   ProviderThrottlingView,
   ReviewHttp,
   ReviewerAccessView,
+  ReviewerLabAccessView,
   TargetDestination,
 } from '../src/api/http'
 import { createApplicationRouter, normalizeLibrarySearch } from '../src/router'
@@ -7127,6 +7129,8 @@ describe('Library route', () => {
           'null',
           'unconfigured',
           'changed-engine',
+          'lab',
+          'lab-without-key',
         ] as const) {
           cleanup()
           const access: ReviewerAccessView = {
@@ -7145,7 +7149,9 @@ describe('Library route', () => {
             },
             revision: 9,
             mapping:
-              capability === 'null' ? null : { engine: 'openrouter', model: 'synthetic/model' },
+              capability === 'null' || capability.startsWith('lab')
+                ? null
+                : { engine: 'openrouter', model: 'synthetic/model' },
             description_mapping: null,
             description_metadata: null,
             description: null,
@@ -7169,6 +7175,24 @@ describe('Library route', () => {
               fields: [coverField],
             })),
             getReviewerAccess: vi.fn(async () => access),
+            // A lab cover reviewer counts while its key is saved (ADR-0109).
+            getReviewerLabAccess: vi.fn<ReviewHttp['getReviewerLabAccess']>(async () => ({
+              ...(labsWire.body as ReviewerLabAccessView),
+              revision: 9,
+              keys_configured: {
+                anthropic: capability === 'lab',
+                openai: false,
+                openrouter: false,
+              },
+              mappings: {
+                cover_observation: capability.startsWith('lab')
+                  ? { engine: 'anthropic', family: 'claude_sonnet' }
+                  : null,
+                description_rewrite: null,
+                cover_taste_build: null,
+                cover_taste_judge: null,
+              },
+            })),
             retryCoverConsideration: vi.fn<ReviewHttp['retryCoverConsideration']>(async () => {
               throw new ApiError(409, 'stale_cover')
             }),
@@ -7176,7 +7200,7 @@ describe('Library route', () => {
           renderRoute('/library?lens=all&preview=case-1&field=cover', capabilityHttp)
           await screen.findByRole('radio', { name: /Open Library cover/u })
           await waitFor(() => expect(capabilityHttp.getReviewerAccess).toHaveBeenCalledOnce())
-          if (capability === 'configured') {
+          if (capability === 'configured' || capability === 'lab') {
             await user.click(await screen.findByRole('button', { name: 'Retry visual review' }))
             expect(await screen.findByText(/The visual review could not be retried/u)).toBeVisible()
             expect(capabilityHttp.retryCoverConsideration).toHaveBeenCalledOnce()

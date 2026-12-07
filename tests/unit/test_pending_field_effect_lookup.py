@@ -54,6 +54,7 @@ from mechanical_librarian.domain.description_advice import DescriptionAdviceBind
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support.pending_case_reads import assert_case_reads_partition
 from tests.unit.test_review_read_indexes import (
     _plan,
     _representative_database,
@@ -323,6 +324,7 @@ def test_current_statements_equal_the_original_across_effect_shapes(
     before = repository.pending_field_effect_decision_counts()
     assert sum(int(str(row["count"])) for row in before) >= len(pending)
     _assert_oracle(connection)
+    assert_case_reads_partition(repository)
 
     # Effect naming a decision as its own authority, no companion.
     _effect(connection, "own", pending[0], json.dumps({"plan": {}}))
@@ -361,6 +363,7 @@ def test_current_statements_equal_the_original_across_effect_shapes(
         _effect(connection, label, "human_decision_" + label, document)
     connection.commit()
     _assert_oracle(connection)
+    assert_case_reads_partition(repository)
 
     after = {
         json.loads(document)["decision_id"]
@@ -1777,6 +1780,7 @@ def test_lineage_membership_equals_the_correlated_test_across_lineage_shapes(
     repository = SQLiteMetadataReportRepository(connection)
     statements = _statements(connection)
     before = _assert_lineage_oracle(connection, statements)
+    assert_case_reads_partition(repository)
     automatic = [value for value in pending if value.startswith("automatic_")]
     cases = dict(
         connection.execute(
@@ -1858,6 +1862,7 @@ def test_lineage_membership_equals_the_correlated_test_across_lineage_shapes(
     connection.commit()
     after = _assert_lineage_oracle(connection, statements)
     assert after != before
+    assert_case_reads_partition(repository)
     ids = _pending_ids(connection, statements["documents"])
     assert len(ids) == len(set(ids))
     assert cover_id in ids
@@ -1946,6 +1951,19 @@ def test_lineage_membership_refuses_malformed_documents_as_before(
         "counts",
         "plan",
     ]
+    # A case read refuses the corrupted document of its own case and never
+    # reaches another case's (#2115).
+    repository = SQLiteMetadataReportRepository(connection)
+    with pytest.raises(FieldEffectError, match="persistence"):
+        repository.pending_field_effect_case_decision_documents(case_id)
+    others = connection.execute(
+        "SELECT DISTINCT review_case_id FROM automatic_decisions "
+        "WHERE review_case_id<>?",
+        (case_id,),
+    ).fetchall()
+    assert others
+    for (other,) in others:
+        repository.pending_field_effect_case_decision_documents(other)
 
 
 def _plan_tree(connection: sqlite3.Connection, statement: str) -> list[tuple[str, ...]]:
@@ -2113,3 +2131,81 @@ def test_an_earlier_generation_automatic_decision_is_not_pending(
     assert origins() == {"human"}
     connection.execute("UPDATE metadata_policy_state SET generation=generation-1")
     assert documents() == before
+
+
+def _case_statement(connection: sqlite3.Connection, review_case_id: str) -> str:
+    repository = SQLiteMetadataReportRepository(connection)
+    (statement,) = (
+        traced
+        for traced in _traced_selects(
+            connection,
+            lambda: repository.pending_field_effect_case_decision_documents(
+                review_case_id
+            ),
+        )
+        if "field_effects" in traced
+    )
+    return statement
+
+
+def test_the_case_read_reaches_each_arm_by_its_case_index(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """A case read searches each arm by case, never scanning a decision table:
+    it costs one case, not the library (#2115)."""
+    connection, _ = store
+    (case_id,) = connection.execute(
+        "SELECT review_case_id FROM automatic_decisions LIMIT 1"
+    ).fetchone()
+    statement = _case_statement(connection, case_id)
+    plan = _plan(connection, statement, ())
+    # The current description pointer has no decision index, so it may be
+    # scanned, as SQLite 3.40.1 does for both description arms: it holds at
+    # most one narrow row per case, and each description is then found by key.
+    assert not [
+        step
+        for step in plan
+        if re.match(
+            r"SCAN (human|automatic(_decisions)?|selection|consideration|current|d)\b",
+            step,
+        )
+    ], plan
+    for arm in (
+        "SEARCH human USING INDEX human_decisions_case_destination (review_case_id=?)",
+        "SEARCH automatic USING INTEGER PRIMARY KEY (rowid=?)",
+        "SEARCH automatic_decisions USING COVERING INDEX "
+        "sqlite_autoindex_automatic_decisions_3 (review_case_id=?)",
+        "SEARCH lineage USING INDEX current_review_case_lineages_case "
+        "(review_case_id=?)",
+    ):
+        assert arm in plan, arm
+    assert sum(step.startswith("SEARCH d USING INDEX ") for step in plan) == 2, plan
+    # The published list is still built once, beside the case's own rowids.
+    assert _lineage_memberships(connection, statement) == (2, 1)
+
+
+@pytest.mark.parametrize(
+    "review_case_id",
+    ["", "review_case_" + "A" * 64, "review_case_" + "a" * 63, None, b"review_case_"],
+)
+def test_the_case_read_refuses_anything_but_a_case_id(
+    store: tuple[sqlite3.Connection, list[str]], review_case_id: object
+) -> None:
+    connection, _ = store
+    repository = SQLiteMetadataReportRepository(connection)
+    with pytest.raises(FieldEffectError, match="invalid_limit"):
+        repository.pending_field_effect_case_decision_documents(
+            review_case_id  # type: ignore[arg-type]  # reason: the refusal of a non-text case id is the contract under test.
+        )
+
+
+def test_the_revision_moves_with_a_committed_change(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    connection, pending = store
+    repository = SQLiteMetadataReportRepository(connection)
+    before = repository.field_effect_revision()
+    assert repository.field_effect_revision() == before
+    _effect(connection, "revision", pending[0], "{}")
+    connection.commit()
+    assert repository.field_effect_revision() != before

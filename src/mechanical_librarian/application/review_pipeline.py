@@ -601,6 +601,8 @@ class ReviewPipelineRepository(Protocol):
         publication_guard: Callable[[], AbstractContextManager[bool]] | None = None,
     ) -> None: ...
 
+    def bind_review_pipeline_cover_policy(self, reference: str | None) -> None: ...
+
     def require_current(self) -> None: ...
 
     def request_review_scan(
@@ -1207,6 +1209,11 @@ class ReviewPreparationPipeline:
             try:
                 repository.bind_review_pipeline_owner(
                     self._own, self._publication_claim_guard
+                )
+                # Settling a scan with failures asks whether a cover waits to
+                # be compared under this generation's policy (#2078).
+                repository.bind_review_pipeline_cover_policy(
+                    self._cover_policy_reference
                 )
                 with self._claim_lock:
                     if self._draining.is_set():

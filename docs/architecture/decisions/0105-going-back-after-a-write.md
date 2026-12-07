@@ -1,6 +1,6 @@
 # ADR-0105: Going back after a write
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-16
 - Owners: project maintainers
 - Issues: #1523
