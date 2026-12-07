@@ -217,6 +217,9 @@ brackets are GitHub issues.
 - Saving Current covers while a library's scan runs now compares its covers
   again even when that scan ends with failures. Before, the scan the save asked
   for was dropped and the covers waited for Retry or Scan now (#2078).
+- Library and Attention wait about a second, not a quarter of a minute, while
+  a 10,000-book library's scan finishes finding its works. Startup recovery and
+  a Book matching change no longer spend the same time on that library (#919).
 - Choosing the description adviser, or a description it finishes, no longer
   fails with "review preparation producer changed during active work" when an
   earlier scan of the library ran under different settings (#2080).
