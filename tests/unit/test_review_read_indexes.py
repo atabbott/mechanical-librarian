@@ -17,6 +17,9 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
+from mechanical_librarian.adapters.persistence.review_projections import (
+    _CASE_NO_CHANGE_DECISIONS_SQL,
+)
 from mechanical_librarian.adapters.persistence.review_sql import (
     _CURRENT_REVIEW_CASE_COUNT_SQL,
     _LATEST_PREPARATION_WORK_SQL,
@@ -1479,3 +1482,84 @@ def test_combined_browse_preserves_package_and_case_report_disagreement(
                 repository.read_current_attention_page(None, 50, 0)
     finally:
         repository.close()
+
+
+def test_a_cases_no_change_decisions_are_the_ones_its_no_changes_name() -> None:
+    """The case-led no-change read returns what the no-change-led one did (#2116)."""
+    connection = sqlite3.connect(":memory:")
+    try:
+        _create_schema(connection)
+        cases = ("review_case_" + "a" * 64, "review_case_" + "b" * 64)
+
+        def digest(value: str) -> str:
+            return hashlib.sha256(value.encode()).hexdigest()
+
+        def decision(number: int, case_id: str) -> str:
+            decision_id = "human_decision_" + digest(f"decision-{number}")
+            connection.execute(
+                "INSERT INTO human_decisions(decision_id,review_case_id,proposal_id,"
+                "target_fingerprint,destination,actor,outcome,"
+                "selected_value_document,idempotency_digest,request_digest,"
+                "occurred_at,document,connection_name,library_name,item_id,"
+                "target_field_document) VALUES(?,?,?,?,'title','owner','accept',"
+                "'null',?,?,0,'{}','primary','books','item','null')",
+                (
+                    decision_id,
+                    case_id,
+                    "review_proposal_" + digest(f"proposal-{number}"),
+                    digest("target"),
+                    digest(f"idempotency-{number}"),
+                    digest(f"request-{number}"),
+                ),
+            )
+            return decision_id
+
+        def no_change(decision_id: str, case_id: str, origin: str) -> None:
+            connection.execute(
+                "INSERT INTO field_effect_no_changes(decision_id,review_case_id,"
+                "report_id,connection_name,library_name,work_id,destination,"
+                "target_fingerprint,target_version,origin,occurred_at,event_id) "
+                "VALUES(?,?,?,'primary','books','item','title','target','1',?,0,?)",
+                (
+                    decision_id,
+                    case_id,
+                    "report_" + "0" * 64,
+                    origin,
+                    "event-" + decision_id,
+                ),
+            )
+
+        first = decision(1, cases[0])
+        decision(2, cases[0])
+        no_change(first, cases[0], "human")
+        no_change(decision(3, cases[1]), cases[1], "human")
+        no_change(
+            "automatic_decision_" + digest("automatic"), cases[0], "automatic_policy"
+        )
+
+        before = (
+            "SELECT no_change.decision_id FROM field_effect_no_changes "
+            "no_change JOIN human_decisions human "
+            "ON human.decision_id=no_change.decision_id "
+            "WHERE no_change.review_case_id=?"
+        )
+        results = {
+            case_id: (
+                set(connection.execute(before, (case_id,))),
+                set(connection.execute(_CASE_NO_CHANGE_DECISIONS_SQL, (case_id,))),
+            )
+            for case_id in (*cases, "review_case_" + "c" * 64)
+        }
+        assert results == {
+            cases[0]: ({(first,)}, {(first,)}),
+            cases[1]: (results[cases[1]][0], results[cases[1]][0]),
+            "review_case_" + "c" * 64: (set(), set()),
+        }
+        assert len(results[cases[1]][0]) == 1
+        assert _plan(connection, _CASE_NO_CHANGE_DECISIONS_SQL, (cases[0],)) == (
+            "SEARCH human USING INDEX human_decisions_case_destination "
+            "(review_case_id=?)",
+            "SEARCH no_change USING PRIMARY KEY (decision_id=?)",
+        )
+    finally:
+        connection.close()
