@@ -3613,13 +3613,15 @@ def _serve_cohort(
     writes_off_handoff: bool = False,
     held_library: list[Route] | None = None,
     library_requests: list[str] | None = None,
+    held_attention: list[Route] | None = None,
 ) -> None:
     """Serve the exact built shell over the mocked cohort, under the production CSP.
 
     `stylesheet` is appended to the served CSS, `writes_off_handoff` serves a
     consent state and connections that show the writes-off handoff, `held_library` keeps every
     `/api/v1/library` request until the test fulfils it, and `library_requests`
-    records each one's query string.
+    records each one's query string. `held_attention` keeps every
+    `/api/v1/attention` request the same way.
     """
 
     bundle = load_react_asset_bundle(Path(os.environ["ML_REACT_ASSET_DIR"]))
@@ -3639,6 +3641,8 @@ def _serve_cohort(
             route.fulfill(
                 content_type="application/json", body=json.dumps(_WRITES_OFF_CONSENT)
             )
+        elif path == "/api/v1/attention" and held_attention is not None:
+            held_attention.append(route)
         elif path == "/api/v1/library" and (
             library_requests is not None or held_library is not None
         ):
@@ -3695,6 +3699,62 @@ def _serve_cohort(
             route.fulfill(status=404, body="")
 
     page.route("**/*", fulfill)
+
+
+# Resolves once every finite animation on the page has finished, two frames on.
+_FINITE_MOTION_SETTLED = """() => Promise.all(
+  document.getAnimations()
+    .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+    .map(animation => animation.finished.catch(() => undefined)),
+).then(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))"""
+
+
+def test_the_open_work_is_asked_for_first_and_its_choice_waits_for_nothing_else() -> (
+    None
+):
+    """A fresh load asks for the open work before Library, shows its choice
+    while Library and Attention are held, and their arrival never moves it
+    (#2117, #1291)."""
+    held_library: list[Route] = []
+    held_attention: list[Route] = []
+    reads: list[str] = []
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 1440, "height": 900}, locale="en-US")
+        page.add_init_script(_LIVE_UPDATE_STREAM)
+        page.on(
+            "request",
+            lambda request: reads.append(urlsplit(request.url).path),
+        )
+        _serve_cohort(page, held_library=held_library, held_attention=held_attention)
+        page.goto(
+            "https://react-platform.invalid/library?lens=all&preview=case-1&field=title"
+        )
+        choice = page.locator(".workspace-detail [role=radio]").first
+        expect(choice).to_be_visible()
+        assert held_library and held_attention
+        expect(page.locator(".library-works-heading [role='status']")).to_have_text(
+            "Loading count…"
+        )
+        detail = reads.index("/api/v1/review-cases/case-1")
+        assert detail < reads.index("/api/v1/library"), reads
+        assert detail < reads.index("/api/v1/attention"), reads
+        # The workspace's entrance motion settles first: only layout is compared.
+        page.evaluate(_FINITE_MOTION_SETTLED)
+        before = choice.bounding_box()
+        for route in (*held_library, *held_attention):
+            route.fulfill(
+                content_type="application/json",
+                body=json.dumps(rich_payload(route.request.url)),
+            )
+        expect(page.locator(".attention-toggle strong")).to_have_text("5 works")
+        expect(page.locator(".library-works-heading [role='status']")).not_to_have_text(
+            "Loading count…"
+        )
+        page.evaluate(_FINITE_MOTION_SETTLED)
+        assert choice.bounding_box() == before
 
 
 def test_library_attention_groups_works_and_counts_never_read_zero_while_loading() -> (
