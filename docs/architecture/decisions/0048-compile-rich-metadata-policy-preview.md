@@ -50,9 +50,9 @@ private/no-store and CLI output must be handled as private application data.
 The bounded replay costs no network access and creates no database or target
 write.
 
-## Amendment: the other six fields and the cover (proposed, #1524)
+## Amendment: the other six fields and the cover (#1524)
 
-Status: proposed. Only the owner's own answer accepts it.
+Status: accepted (accepted by the owner on 2026-12-07).
 
 The preview also compares title, authors, narrators, publication date,
 publisher and language, and describes the cover. For those six text fields it

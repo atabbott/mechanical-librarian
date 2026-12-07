@@ -235,6 +235,14 @@ brackets are GitHub issues.
   service; OpenRouter choices stay and a saved Codex choice turns off (#2097).
 - **Derived regeneration required.** Description advice and taste suggestions
   can record Anthropic or OpenAI as the service that wrote them (#2097).
+- Setup's reviewer step is now AI advice (optional): one box for an
+  Anthropic, OpenAI or OpenRouter key. Setup names the service from the key,
+  checks it and points all four tasks at that service's recommended models
+  (on OpenRouter, GPT-6 Luna, with Claude Sonnet 5.5 for the taste profile),
+  so advice preparation starts for all four tasks after Start. Skip for now
+  turns all four off and keeps saved keys. Settings → Reviewer lists Services,
+  one key each, and Tasks, one model choice each: off, a Claude or GPT family
+  with its model and prices, or an OpenRouter model (#2056).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 

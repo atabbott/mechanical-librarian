@@ -22,6 +22,7 @@ from mechanical_librarian.application.configuration import (
 )
 from mechanical_librarian.application.review_web import OwnerSessionService
 from mechanical_librarian.application.reviewer_access import (
+    REVIEWER_LAB_ACCESS_VIEW_SCHEMA,
     ReviewerAccessApplicationError,
     ReviewerAccessOperations,
     ReviewerAccessRepositoryError,
@@ -175,6 +176,110 @@ def test_setup_generation_serializes_reviewer_local_operations(
         first.join(timeout=5)
         if second.ident is not None:
             second.join(timeout=5)
+        repository.close()
+
+
+class _SetupLab:
+    """A lab adapter that records each key check; it runs nothing."""
+
+    def __init__(self, calls: list[tuple[str, str]], engine: str, model: str) -> None:
+        self._calls = calls
+        self._engine = engine
+        self._model = model
+
+    def check(self) -> None:
+        self._calls.append((self._engine, self._model))
+
+    def close(self) -> None:
+        return None
+
+
+def test_setup_key_box_recognises_the_service_then_reads_both_views(
+    tmp_path: Path,
+) -> None:
+    """Setup's one key: an unrecognised key is refused before any adapter
+    is built, a recognised one is checked once and points all four tasks at
+    its preset, and setup reads the labs view beside the OpenRouter one."""
+    repository = open_repository(tmp_path / "review.sqlite", cross_thread=True)
+    store = repository.reviewer_access_store()
+    built: list[str] = []
+    calls: list[tuple[str, str]] = []
+
+    def lab(engine: str, key: str, model: str) -> Any:
+        built.append(key)
+        return _SetupLab(calls, engine, model)
+
+    def openrouter(_key: str, _model: str) -> Any:
+        raise AssertionError("an Anthropic key never reaches OpenRouter")
+
+    reviewer = ReviewerAccessOperations(
+        store, openrouter_factory=openrouter, lab_factory=cast(Any, lab)
+    )
+    client, _state, _connection = _client(reviewer)
+    login = _claim(client)
+    headers = {
+        "cookie": _session_cookie(login),
+        "origin": "https://setup.invalid",
+        "x-csrf-token": login.json()["csrf_token"],
+    }
+    try:
+        labs = client.get(
+            "/api/setup/reviewer-access/labs", headers={"cookie": headers["cookie"]}
+        )
+        assert labs.status_code == 200
+        assert labs.json()["schema_version"] == REVIEWER_LAB_ACCESS_VIEW_SCHEMA
+        assert labs.json()["recommendations"] == {
+            "cover_observation": "gpt_luna",
+            "description_rewrite": "gpt_luna",
+            "cover_taste_build": "claude_sonnet",
+            "cover_taste_judge": "gpt_luna",
+        }
+        refused = client.post(
+            "/api/setup/reviewer/key",
+            json={"expected_revision": 1, "api_key": "pk-synthetic"},
+            headers=headers,
+        )
+        assert refused.status_code == 422
+        assert refused.json() == {"detail": {"error": "key_unrecognised"}}
+        # The body names no engine; one that does is refused as a body.
+        named = client.post(
+            "/api/setup/reviewer/key",
+            json={
+                "expected_revision": 1,
+                "api_key": "sk-ant-synthetic",
+                "engine": "openai",
+            },
+            headers=headers,
+        )
+        assert named.status_code == 422
+        assert built == [] and store.snapshot()[0].revision == 1
+        saved = client.post(
+            "/api/setup/reviewer/key",
+            json={"expected_revision": 1, "api_key": "sk-ant-synthetic"},
+            headers=headers,
+        )
+        assert saved.status_code == 200
+        assert "sk-ant-synthetic" not in saved.text
+        assert calls == [("anthropic", "claude-sonnet-5-5")]
+        assert saved.json()["mappings"] == dict.fromkeys(
+            (
+                "cover_observation",
+                "description_rewrite",
+                "cover_taste_build",
+                "cover_taste_judge",
+            ),
+            {"engine": "anthropic", "family": "claude_sonnet"},
+        )
+        assert reviewer.setup_reviewer_state() == (2, True)
+        stale = client.post(
+            "/api/setup/reviewer/key",
+            json={"expected_revision": 1, "api_key": "sk-ant-synthetic"},
+            headers=headers,
+        )
+        assert stale.status_code == 409
+        assert stale.json() == {"detail": {"error": "reviewer_access_stale"}}
+        assert store.snapshot()[0].revision == 2
+    finally:
         repository.close()
 
 
@@ -706,6 +811,7 @@ def test_session_failure_after_owner_claim_is_retryable_unavailability() -> None
         "/api/setup/mounts",
         "/api/setup/change",
         "/api/setup/kick-off",
+        "/api/setup/reviewer/key",
     ),
 )
 def test_setup_json_bodies_are_bounded_before_parsing_or_authentication(
@@ -736,7 +842,11 @@ def test_every_unsafe_setup_route_is_bounded_before_parsing_or_authentication() 
         for method in (route.methods or set()) - {"GET", "HEAD", "OPTIONS"}
     )
     assert ("POST", "/api/setup/reviewer/selection") in unsafe
+    assert ("POST", "/api/setup/reviewer/key") in unsafe
+    assert limits.limit_for("/api/setup/reviewer/key") == 4_096
     assert not any("codex" in path for _method, path in unsafe)
+    # Setup's one key box replaced its OpenRouter-only route.
+    assert not any(path.endswith("/openrouter") for _method, path in unsafe)
     for method, path in unsafe:
         response = client.request(
             method,
@@ -1401,10 +1511,7 @@ def test_library_selection_refuses_an_owner_display_name(
 
 def test_seven_step_journey_closes_setup_routes_after_exact_kickoff_copy() -> None:
     reviewer_access = Mock(spec=ReviewerAccessOperations)
-    reviewer_access.read.return_value = SimpleNamespace(
-        revision=7,
-        mapping=SimpleNamespace(engine="openrouter"),
-    )
+    reviewer_access.setup_reviewer_state.return_value = (7, True)
     client, state, _connection = _client(reviewer_access)
     login = _claim(client)
     headers = {
@@ -1538,7 +1645,7 @@ def _ready_to_start(
 ) -> tuple[TestClient, _State, dict[str, str], int]:
     """Drive setup to the point where only Start is left."""
     reviewer_access = Mock(spec=ReviewerAccessOperations)
-    reviewer_access.read.return_value = SimpleNamespace(revision=7, mapping=None)
+    reviewer_access.setup_reviewer_state.return_value = (7, False)
     client, state, _connection = _client(reviewer_access, mode=mode)
     origin = "http://setup.invalid" if mode == "http" else "https://setup.invalid"
     nonce = client.get("/api/setup/claim")
@@ -1713,7 +1820,8 @@ def test_setup_library_step_uses_audiobookshelf_book_kind_without_owner_choice()
     assert "codex" not in SETUP_JS.lower()
     assert "Sign in with ChatGPT" not in SETUP_JS
     assert "reviewer_access_stale:'Reviewer settings changed elsewhere." in SETUP_JS
-    assert "invalid_key:'OpenRouter rejected this key." in SETUP_JS
+    # A refused key names the service it is for (#2056).
+    assert "invalid_key:`${reviewerService} rejected this key." in SETUP_JS
 
 
 def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes() -> (
@@ -1883,8 +1991,8 @@ def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes()
     assert "one X-Forwarded-Host and one X-Forwarded-Proto" in SETUP_JS
     assert "Mechanical Librarian never skips verification." not in SETUP_JS
     assert (
-        "reviewer_unconfigured:'The chosen reviewer is not ready any more. "
-        "Choose it again, or skip for now.'" in SETUP_JS
+        "reviewer_unconfigured:'AI advice is not set up any more. "
+        "Check a key again, or skip for now.'" in SETUP_JS
     )
 
     # UX-006: per-provider relevance and disambiguated credential labels.
@@ -1909,7 +2017,7 @@ def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes()
     assert "change.addEventListener('click',()=>reopen(step))" in SETUP_JS
     assert "change.addEventListener('click',()=>reopen(id))" in SETUP_JS
     assert "'Change the Audiobookshelf address'" in SETUP_JS
-    assert "'Change the cover reviewer'" in SETUP_JS
+    assert "'Change AI advice'" in SETUP_JS
     assert "summary.className='summary'" in SETUP_JS
     # Kickoff stays focusable while it runs: marked, not natively disabled.
     assert (

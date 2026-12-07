@@ -952,6 +952,96 @@
         "title": "LabMappingsView",
         "type": "object"
       },
+      "LabRecommendationsView": {
+        "additionalProperties": false,
+        "description": "Each task's measured family, or null when none is measured.",
+        "properties": {
+          "cover_observation": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude_haiku",
+                  "claude_sonnet",
+                  "claude_opus",
+                  "gpt_luna",
+                  "gpt_terra",
+                  "gpt_sol"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Observation"
+          },
+          "cover_taste_build": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude_haiku",
+                  "claude_sonnet",
+                  "claude_opus",
+                  "gpt_luna",
+                  "gpt_terra",
+                  "gpt_sol"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Taste Build"
+          },
+          "cover_taste_judge": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude_haiku",
+                  "claude_sonnet",
+                  "claude_opus",
+                  "gpt_luna",
+                  "gpt_terra",
+                  "gpt_sol"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Taste Judge"
+          },
+          "description_rewrite": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude_haiku",
+                  "claude_sonnet",
+                  "claude_opus",
+                  "gpt_luna",
+                  "gpt_terra",
+                  "gpt_sol"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description Rewrite"
+          }
+        },
+        "required": [
+          "cover_observation",
+          "description_rewrite",
+          "cover_taste_build",
+          "cover_taste_judge"
+        ],
+        "title": "LabRecommendationsView",
+        "type": "object"
+      },
       "LibrarySettings": {
         "additionalProperties": false,
         "properties": {
@@ -1966,13 +2056,22 @@
           "mappings": {
             "$ref": "#/components/schemas/LabMappingsView"
           },
+          "recommendations": {
+            "$ref": "#/components/schemas/LabRecommendationsView",
+            "default": {
+              "cover_observation": "gpt_luna",
+              "cover_taste_build": "claude_sonnet",
+              "cover_taste_judge": "gpt_luna",
+              "description_rewrite": "gpt_luna"
+            }
+          },
           "revision": {
             "title": "Revision",
             "type": "integer"
           },
           "schema_version": {
-            "const": "reviewer-lab-access-view-v1",
-            "default": "reviewer-lab-access-view-v1",
+            "const": "reviewer-lab-access-view-v2",
+            "default": "reviewer-lab-access-view-v2",
             "title": "Schema Version",
             "type": "string"
           }
@@ -3442,30 +3541,42 @@
             "type": "integer"
           },
           "family": {
-            "enum": [
-              "claude_haiku",
-              "claude_sonnet",
-              "claude_opus"
+            "anyOf": [
+              {
+                "enum": [
+                  "claude_haiku",
+                  "claude_sonnet",
+                  "claude_opus"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Family",
-            "type": "string"
+            "title": "Family"
           },
           "task": {
-            "default": "cover_observation",
-            "enum": [
-              "cover_observation",
-              "description_rewrite",
-              "cover_taste_build",
-              "cover_taste_judge"
+            "anyOf": [
+              {
+                "enum": [
+                  "cover_observation",
+                  "description_rewrite",
+                  "cover_taste_build",
+                  "cover_taste_judge"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Task",
-            "type": "string"
+            "title": "Task"
           }
         },
         "required": [
           "expected_revision",
-          "api_key",
-          "family"
+          "api_key"
         ],
         "title": "_AnthropicWriteRequest",
         "type": "object"
@@ -9927,35 +10038,47 @@
             "type": "integer"
           },
           "family": {
-            "enum": [
-              "gpt_luna",
-              "gpt_terra",
-              "gpt_sol"
+            "anyOf": [
+              {
+                "enum": [
+                  "gpt_luna",
+                  "gpt_terra",
+                  "gpt_sol"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Family",
-            "type": "string"
+            "title": "Family"
           },
           "task": {
-            "default": "cover_observation",
-            "enum": [
-              "cover_observation",
-              "description_rewrite",
-              "cover_taste_build",
-              "cover_taste_judge"
+            "anyOf": [
+              {
+                "enum": [
+                  "cover_observation",
+                  "description_rewrite",
+                  "cover_taste_build",
+                  "cover_taste_judge"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Task",
-            "type": "string"
+            "title": "Task"
           }
         },
         "required": [
           "expected_revision",
-          "api_key",
-          "family"
+          "api_key"
         ],
         "title": "_OpenAIWriteRequest",
         "type": "object"
       },
-      "_OpenRouterWriteRequest": {
+      "_OpenRouterModelRequest": {
         "additionalProperties": false,
         "properties": {
           "api_key": {
@@ -9992,6 +10115,53 @@
           "expected_revision",
           "api_key",
           "model"
+        ],
+        "title": "_OpenRouterModelRequest",
+        "type": "object"
+      },
+      "_OpenRouterWriteRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "format": "password",
+            "title": "Api Key",
+            "type": "string",
+            "writeOnly": true
+          },
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 3,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,190}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,31})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "task": {
+            "default": "cover_observation",
+            "enum": [
+              "cover_observation",
+              "description_rewrite",
+              "cover_taste_build",
+              "cover_taste_judge"
+            ],
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "api_key"
         ],
         "title": "_OpenRouterWriteRequest",
         "type": "object"
@@ -24332,7 +24502,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/_OpenRouterWriteRequest"
+                "$ref": "#/components/schemas/_OpenRouterModelRequest"
               }
             }
           },
@@ -24447,7 +24617,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/_OpenRouterWriteRequest"
+                "$ref": "#/components/schemas/_OpenRouterModelRequest"
               }
             }
           },
@@ -25288,7 +25458,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/_OpenRouterWriteRequest"
+                "$ref": "#/components/schemas/_OpenRouterModelRequest"
               }
             }
           },
