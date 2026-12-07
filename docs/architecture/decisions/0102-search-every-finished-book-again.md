@@ -1,6 +1,6 @@
 # ADR-0102: Search every finished book again
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-15
 - Owners: project maintainers
 - Issues: #1916, #747

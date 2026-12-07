@@ -1,6 +1,6 @@
 # ADR-0106: Show a description's formatting from a closed set of tags
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-18
 - Owners: project maintainers
 - Issues: #1992

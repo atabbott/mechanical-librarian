@@ -1,6 +1,6 @@
 # ADR-0101: Reuse stored provider answers, with live fallback
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-15
 - Owners: project maintainers
 - Issues: #1064
@@ -200,7 +200,7 @@ evict a full library's oldest answers and defeat reuse.
   an unsafe `private/` fails closed; a real kept store still serves its
   answer after setup has started.
 
-## Amendment: a scheduled search asks live (#747, ADR-0102, proposed)
+## Amendment: a scheduled search asks live (#747, ADR-0102)
 
 Decision 5 gains a third thing that asks live: every finished book's search
 at its 90-day slot (ADR-0102), which replaces what is held like ADR-0089's
