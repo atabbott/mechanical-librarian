@@ -2993,6 +2993,62 @@ def test_a_buffered_decision_withdrawn_unannounced_is_not_a_failure(
         assert service._last_failure == code
 
 
+def test_a_changed_case_that_fails_is_read_again_not_replayed() -> None:
+    """A queued decision that raises is dropped and its case read again on
+    the next pass, so the worker proceeds once the case changes (#2115)."""
+    decisions = _decisions(2)
+    noticed = decisions[0]
+    service, repository, _, authority, _ = _walk_service(decisions[1:])
+    service._run_until_idle()
+    repository.decisions = decisions
+    authority.failing[noticed.decision_id] = RuntimeError("unexpected")
+    service.case_changed(noticed.review_case_id)
+
+    for reads in (1, 2):
+        with pytest.raises(RuntimeError):
+            service.run_cycle()
+        assert repository.case_reads == [noticed.review_case_id] * reads
+        assert service._case_queue == []
+        assert service._noticed_cases == {noticed.review_case_id}
+
+    repository.decisions = decisions[1:]
+    service._run_until_idle()
+    assert repository.case_reads == [noticed.review_case_id] * 3
+    assert service._noticed_cases == set()
+    assert authority.resolved.count(noticed.decision_id) == 2
+
+
+@pytest.mark.parametrize(
+    ("change", "afters"),
+    [
+        ("wake", [None, None]),
+        ("restart", [None, None]),
+        ("notice", [None, "first"]),
+        ("aged", [None, "first"]),
+        ("fresh", [None]),
+    ],
+)
+def test_a_buffered_page_is_dropped_when_it_may_be_stale(
+    change: str, afters: list[object]
+) -> None:
+    """A page is read again after a restart, any notice, or 30 seconds (#2115)."""
+    decisions = _decisions(150)
+    service, repository, _, _, now = _walk_service(decisions)
+    assert service.run_cycle()
+    {
+        "wake": service.wake,
+        "restart": lambda: service._restart_schedule("cleanup"),
+        "notice": lambda: service.case_changed("review_case_" + "f" * 64),
+        "aged": lambda: now.__setitem__(0, 31),
+        "fresh": lambda: now.__setitem__(0, 30),
+    }[change]()
+    assert service.run_cycle()
+    first = (decisions[0].occurred_at, decisions[0].decision_id)
+    assert repository.afters == [
+        first if value == "first" else value for value in afters
+    ]
+
+
 @pytest.mark.parametrize("named", [True, False], ids=["case", "no-case"])
 @pytest.mark.parametrize(
     "state", ["unplanned_probes", "revives_awaiting_cleanup", "replans_waiting"]

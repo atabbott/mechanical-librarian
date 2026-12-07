@@ -1401,7 +1401,13 @@ class ContinuousGuardedApplication:
                     affected_review_case_ids,
                 )
             except BaseException:
-                self._case_queue.insert(0, entry)
+                # Read the case again rather than replay a document that may
+                # be what failed.
+                self._case_queue = [
+                    queued for queued in self._case_queue if queued[0] != entry[0]
+                ]
+                with self._schedule_lock:
+                    self._noticed_cases.add(entry[0])
                 raise
             if planned and not affected_review_case_ids:
                 self._announce("activity", None)
