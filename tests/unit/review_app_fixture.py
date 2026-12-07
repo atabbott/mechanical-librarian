@@ -127,6 +127,7 @@ def create_transport_test_app(
     provider_throttling: Callable[[], dict[str, object]] | None = None,
     owner_password: StoreOwnerPassword | None = None,
     owner_search: OwnerSearchService | None = None,
+    mount_paths: dict[str, str] | None = None,
 ):
     """Wire synthetic store capabilities before creating the HTTP adapter.
 
@@ -181,6 +182,7 @@ def create_transport_test_app(
         acknowledge_first_boot=acknowledge_first_boot,
         provider_throttling=provider_throttling,
         owner_search=owner_search,
+        mount_paths=mount_paths,
     )
     with patch(
         "mechanical_librarian.interfaces.web.app.ReactAssetLoader",

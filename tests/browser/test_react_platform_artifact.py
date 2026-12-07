@@ -2153,10 +2153,11 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(page.locator(".field-apply-context")).to_have_count(0)
         assert page.get_by_role("button", name="Previous").count() == 0
         assert page.get_by_role("button", name="Next").count() == 0
-        # One toolbar in both states, the Library title's Works and Covers
-        # switch beside the Attention toggle and Keys (#1337); Back to works
-        # leads the workspace (#1284). The closed key list's button is not shown.
-        expect(page.locator(".library-header button:visible")).to_have_count(4)
+        # One toolbar in both states, the Library title's Works, Covers and
+        # Duplicates switch (#1337, #1342) beside the Attention toggle and Keys;
+        # Back to works leads the workspace (#1284). The closed key list's
+        # button is not shown.
+        expect(page.locator(".library-header button:visible")).to_have_count(5)
         expect(
             page.locator(".library-header .library-title").get_by_role(
                 "heading", level=1, name="Library", exact=True

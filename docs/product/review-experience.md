@@ -193,6 +193,7 @@ or raw source response. Once the catalogue no longer matches, the row reads
 Library is the complete work list and the only place you make decisions. It
 opens with its write handoff in place, so the notice never moves the works.
 Finished runs show [Library progress](library-progress.md).
+[Duplicates](duplicates.md) lists works held more than once.
 
 ### Counts and lenses
 
@@ -223,9 +224,9 @@ found books, but none matched this work. "Sources unavailable" reads
 "Failed in Mechanical Librarian" is never retried. Otherwise the status reads
 "No source matched".
 
-An audiobook's iTunes listing is only its cover, so an audiobook only iTunes
-found reads "No source matched". An iTunes failure never makes its sources unavailable or puts it under "Some
-lookups gave no usable answer".
+iTunes gives an audiobook only its cover, so one only iTunes found reads "No
+source matched". An iTunes failure never makes its sources unavailable or puts
+it under "Some lookups gave no usable answer".
 
 A work whose latest preparation could not finish reads Could not finish,
 counted beside Works as `2 could not finish`. This holds even with an earlier
@@ -658,5 +659,5 @@ time still ahead is never relative.
 - A strict content-security policy and React's text rendering stop
   metadata, source content and URLs from becoming markup; descriptions
   keep bold, italics, paragraphs and lists, shown and written.
-- Review endpoints never expose library paths, raw source responses or
-  copyrighted content.
+- Review endpoints never expose raw source responses or copyrighted
+  content; Duplicates shows each copy's path.

@@ -18,6 +18,7 @@ import type {
   ReviewerState,
   ReviewerTask,
   ScanState,
+  SettingsView,
   PreviewDisposition,
   SuspensionReason,
   TargetDestination,
@@ -74,6 +75,13 @@ export const clearedSentence = (destination: TargetDestination, already = false)
 // `A, B, and C`.
 export const listPhrase = (values: readonly string[]) =>
   new Intl.ListFormat('en', { type: 'conjunction' }).format(values)
+// Book matching's levels in the owner's words. Library → Duplicates offers the
+// two title levels by the same words (#1342).
+export const workIdentityLabels = {
+  identifier: 'Confirmed matches only',
+  title_and_creator_exact: 'Same title and every author',
+  title_and_creator: 'Same title and any author',
+} as const satisfies Record<SettingsView['document']['matching']['work_identity'], string>
 // Names entered, said by their count in History, which lists them below.
 export const namesEnteredSentence = (count: number) =>
   `You entered ${String(count)} ${count === 1 ? 'name' : 'names'}.`

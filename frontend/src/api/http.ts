@@ -33,6 +33,12 @@ type AttentionDto = ResponseSchema<'_AttentionResponse'>
 // The Covers view reads its page as decoded: every member is already the
 // closed shape a tab renders, so nothing is renamed (#1633).
 export type CoversView = ResponseSchema<'_CoversResponse'>
+// Duplicates (#1342): one group per work held more than once.
+export type DuplicatesView = ResponseSchema<'_DuplicatesResponse'>
+export type DuplicatesMatch = DuplicatesView['match']
+export type DuplicateGroup = DuplicatesView['groups'][number]
+export type DuplicateMember = DuplicateGroup['members'][number]
+export type DuplicateTier = DuplicateGroup['tier']
 export type CoverWorkView = CoversView['items'][number]
 export type CoverTab = CoversView['view']
 // Taste profile is a Covers tab with no page of books (#1372). Picks is the
@@ -225,8 +231,11 @@ export type DecisionAction = Extract<DecisionOutcome, 'accept' | 'keep_current'>
 
 export interface LibrarySearch {
   lens: LibraryLens
-  /** Library's Covers view (#1633); absent is Works. */
-  view?: 'covers'
+  /** Library's Covers (#1633) or Duplicates (#1342) view; absent is Works. */
+  view?: 'covers' | 'duplicates'
+  /** Duplicates: the open group's key, and the match level when not the default. */
+  group?: string
+  match?: DuplicatesMatch
   /** The Covers tab, and the book whose covers are open in it. */
   tab?: CoversTab
   cover?: string
@@ -1515,6 +1524,12 @@ export interface ReviewHttp {
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<CoversView>
+  /** Library → Duplicates: every work held more than once, at one match level. */
+  getDuplicates(
+    match: DuplicatesMatch,
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<DuplicatesView>
   /** Covers → picks: up to 25 works whose cover the owner can pick now. */
   getCoverCalibration(
     signal?: AbortSignal,
@@ -2068,6 +2083,14 @@ export class ReviewApiClient implements ReviewHttp {
     if (at.cursor) p.set('cursor', at.cursor)
     if (at.cover) p.set('cover', at.cover)
     return await this.read(`/api/v1/covers?${p}`, signal, workClass)
+  }
+  async getDuplicates(
+    match: DuplicatesMatch,
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const p = new URLSearchParams({ match })
+    return await this.read(`/api/v1/library/duplicates?${p}`, signal, workClass)
   }
   async getCoverCalibration(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
     return await this.read('/api/v1/covers/calibration', signal, workClass)

@@ -6,15 +6,14 @@ import { BuildMismatchError, refusalCopy, uncertainWriteOutcome } from '../api/h
 import type { ReviewHttp, SettingsView } from '../api/http'
 import type { Segment } from '../fieldControls'
 import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
+import { workIdentityLabels } from '../labels'
 import { SegmentedControl } from './SegmentedControl'
 import { StaleBuildRead } from './StaleBuildRead'
 
 type Level = SettingsView['document']['matching']['work_identity']
-const options: readonly Segment<Level>[] = [
-  { value: 'identifier', label: 'Confirmed matches only' },
-  { value: 'title_and_creator_exact', label: 'Same title and every author' },
-  { value: 'title_and_creator', label: 'Same title and any author' },
-]
+const options: readonly Segment<Level>[] = (
+  ['identifier', 'title_and_creator_exact', 'title_and_creator'] as const
+).map((value) => ({ value, label: workIdentityLabels[value] }))
 
 // While current cover comparisons are being checked against a saved level,
 // the setting is read again until the check settles (#1355).

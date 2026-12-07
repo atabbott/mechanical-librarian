@@ -2499,6 +2499,7 @@ def compose_store_runtime_generation(
                     "available",
                     None if activation is None else activation.owner_search_limits,
                 ),
+                mount_paths={m.name: m.service_path for m in configuration.mounts},
             )
             review_app = create_review_app(review_application, review)
         except BaseException:
@@ -3040,6 +3041,7 @@ def run_review_server(
                         provider_recovery,
                         "managed_by_file",
                     ),
+                    mount_paths={m.name: m.service_path for m in configuration.mounts},
                     align_book_matching=partial(
                         repository.align_book_matching, review.work_identity.value
                     ),
