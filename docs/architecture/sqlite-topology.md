@@ -246,13 +246,23 @@ mismatched report fails closed.
 A report document is at most 2 MiB and an expanded consideration at most
 12 MiB. `currentness_document` (at most 4 KiB) is validated at publication
 and at open, so currentness checks do not parse the whole packet.
+`cover_considerations_currentness` holds it beside the consideration id, so
+Attention's live cover check reads the index and never the packet's row.
 
 ### Indexes
 
 Primary and unique keys provide most indexes, and open validates those
 automatic indexes too. Every named index serves a current query: cover-artifact
 lookups, preparation claims and the progress view, case navigation, decision
-and policy lookups, and the live field-effect queues.
+and policy lookups, the live field-effect queues, and a case's cover
+comparisons, their selections and events, and its description candidates, so
+opening a work reads only that work's rows.
+`review_cases_listing` and `cover_considerations_currentness` cover the narrow
+columns Library, Attention, their counts and progress join on, so those reads
+never load a wide case or comparison row. The SQLite the image ships keeps the
+primary-key index for those joins unless told otherwise, so the joins name
+these two with `INDEXED BY`; open refuses a schema that lacks them, so such a
+statement never meets a database without its index.
 `field_effects_companion_decision` is a partial expression index using
 `json_extract`, so a `field_effects` document that is not well-formed JSON is
 refused at write time.
