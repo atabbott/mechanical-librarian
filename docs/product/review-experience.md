@@ -173,10 +173,8 @@ A failure before a report has no automatic retry
 ([provider recovery](../operations/provider-recovery.md)).
 
 The background-work control marks lookups waiting to retry: its popover
-lists each source and library with the reason, the number waiting (a throttled
-source with none states no count) and the next automatic retry, offers Retry
-now, and says what it did. A source with no automatic retry left and nothing
-waiting is not listed, since Retry now has nothing to retry. Library and Settings show a notice only when lookups will not be retried
+lists each source and library with the reason, the number waiting and the next
+automatic retry, offers Retry now, and says what it did. Library and Settings show a notice only when lookups will not be retried
 unless the owner acts, or a source's lookups have waited 24 hours. A
 refused key is never retried on its own: fix it, then use Retry now. An entry
 that needs an API key added or checked links to Settings › Metadata sources. A
