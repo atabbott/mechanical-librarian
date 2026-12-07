@@ -459,7 +459,12 @@ def provider_throttling_view(
     """
     groups: dict[tuple[str, str], list[Mapping[str, object]]] = {}
     for row in rows:
-        if cast("int", row["deferred"]) > 0 or row["reason"] in _THROTTLE_REASONS:
+        # A throttled source shows while nothing waits, since its next lookups
+        # wait too; once its retries are used up with nothing waiting, nothing
+        # retries and Retry now has nothing to retry, so it is not shown.
+        if cast("int", row["deferred"]) > 0 or (
+            row["reason"] in _THROTTLE_REASONS and row["state"] != "exhausted"
+        ):
             key = (cast("str", row["scope"]), cast("str", row["adapter"]))
             groups.setdefault(key, []).append(row)
     entries: list[dict[str, object]] = []

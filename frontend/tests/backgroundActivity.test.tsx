@@ -177,7 +177,7 @@ describe('BackgroundActivity popover (#1494 acceptance 5)', () => {
       'Google Books · Synthetic ebooks',
       'Inventaire · Synthetic ebooks',
     ])
-    expect(first).toHaveTextContent('It is limiting requests. 214 lookups waiting. Retry due now.')
+    expect(first).toHaveTextContent('Limiting requests. 214 lookups waiting. Retry due now.')
     expect(within(first).getByRole('link', { name: 'Add a Google Books API key' })).toHaveAttribute(
       'href',
       '/settings?group=providers',

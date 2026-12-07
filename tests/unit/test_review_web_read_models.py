@@ -5226,6 +5226,19 @@ def _throttle_row(
             [],
             id="nothing-deferred-and-not-throttled-is-dropped",
         ),
+        pytest.param(
+            (
+                _throttle_row(
+                    "google", "google_books", "books", "exhausted", "rate_limited", 0
+                ),
+                _throttle_row(
+                    "hc", "hardcover", "books", "exhausted", "burst_throttled", 1
+                ),
+            ),
+            {"google": True, "hc": True},
+            [("books", "hardcover", "exhausted", 1, None, None)],
+            id="exhausted-throttle-with-nothing-deferred-is-dropped",
+        ),
     ),
 )
 def test_provider_throttling_view_totals_each_library_and_source(

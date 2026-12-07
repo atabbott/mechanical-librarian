@@ -16525,13 +16525,13 @@ describe('library provider throttling notice (#1282)', () => {
       month: 'short',
     }).format(tomorrow)
     expect(items.map((item) => item.querySelector('span')?.textContent)).toEqual([
-      `Google Books · Synthetic ebooks: It is limiting requests. 214 lookups waiting. Next automatic retry ${clock(today)}.`,
-      'Hardcover · Synthetic ebooks: It refused the API key. 1 lookup waiting. No automatic retry. Fix the source, then retry.',
-      `Open Library · Synthetic audiobooks with a long library name: It did not answer. ${(10_000).toLocaleString()} lookups waiting. No automatic retry remains.`,
-      `Google Books · Second shelf: Its request quota is used up. 3 lookups waiting. Next automatic retry ${day}, ${clock(tomorrow)}.`,
-      'iTunes · Synthetic ebooks: It is limiting requests. 214 lookups waiting. Retrying now.',
+      `Google Books · Synthetic ebooks: Limiting requests. 214 lookups waiting. Next automatic retry ${clock(today)}.`,
+      'Hardcover · Synthetic ebooks: Refused the API key. 1 lookup waiting. No automatic retry. Fix the source, then retry.',
+      `Open Library · Synthetic audiobooks with a long library name: Did not answer. ${(10_000).toLocaleString()} lookups waiting. No automatic retry remains.`,
+      `Google Books · Second shelf: Request quota used up. 3 lookups waiting. Next automatic retry ${day}, ${clock(tomorrow)}.`,
+      'iTunes · Synthetic ebooks: Limiting requests. 214 lookups waiting. Retrying now.',
       'Audnexus · Synthetic ebooks: 214 lookups waiting. Retry due now.',
-      'Inventaire · Synthetic ebooks: Its settings need checking. 2 lookups waiting. Retry due now.',
+      'Inventaire · Synthetic ebooks: Settings need checking. 2 lookups waiting. Retry due now.',
     ])
     // Only the first two entries carry a remedy, each one link to Metadata sources.
     expect(

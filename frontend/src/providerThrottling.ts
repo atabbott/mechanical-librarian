@@ -17,14 +17,15 @@ import { invalidateForegroundQueries, useRequiredQuery as useQuery } from './que
 type Reason = ProviderThrottleEntry['reasons'][number]
 
 // One sentence per recovery reason, in the order an entry names the first.
+// Each follows the source's name in its heading, so it names no subject.
 export const throttleReasonCopy: readonly (readonly [Reason, string])[] = [
-  ['quota_exhausted', 'Its request quota is used up.'],
-  ['burst_throttled', 'It is limiting requests.'],
-  ['rate_limited', 'It is limiting requests.'],
-  ['authentication', 'It refused the API key.'],
-  ['authorization', 'It refused access for this API key.'],
-  ['configuration', 'Its settings need checking.'],
-  ['transient', 'It did not answer.'],
+  ['quota_exhausted', 'Request quota used up.'],
+  ['burst_throttled', 'Limiting requests.'],
+  ['rate_limited', 'Limiting requests.'],
+  ['authentication', 'Refused the API key.'],
+  ['authorization', 'Refused access for this API key.'],
+  ['configuration', 'Settings need checking.'],
+  ['transient', 'Did not answer.'],
 ]
 export const providerLabels: Readonly<Record<string, string>> = settingsVocabulary.provider_labels
 export const throttleWhen = (entry: ProviderThrottleEntry, now: Date) =>
@@ -37,11 +38,17 @@ export const throttleWhen = (entry: ProviderThrottleEntry, now: Date) =>
         : entry.next_retry_at === null || entry.next_retry_at * 1000 <= now.getTime()
           ? 'Retry due now.'
           : `Next automatic retry ${formatWhen(entry.next_retry_at, now)}.`
-/** The entry's sentences after its heading, as the notice and the popover both say them. */
+/**
+ * The entry's sentences after its heading, as the notice and the popover both
+ * say them. A throttled source with nothing waiting yet states no count.
+ */
 export const throttleLine = (entry: ProviderThrottleEntry, now: Date) => {
   const reason = throttleReasonCopy.find(([code]) => entry.reasons.includes(code))
-  const count = `${entry.deferred.toLocaleString()} ${entry.deferred === 1 ? 'lookup' : 'lookups'}`
-  return `${reason ? `${reason[1]} ` : ''}${count} waiting. ${throttleWhen(entry, now)}`
+  const count =
+    entry.deferred > 0
+      ? `${entry.deferred.toLocaleString()} ${entry.deferred === 1 ? 'lookup' : 'lookups'} waiting. `
+      : ''
+  return `${reason ? `${reason[1]} ` : ''}${count}${throttleWhen(entry, now)}`
 }
 export const remedyLabel = (remedy: NonNullable<ProviderThrottleEntry['remedy']>) =>
   remedy === 'add_api_key' ? 'Add a Google Books API key' : 'Check the source’s API key'
