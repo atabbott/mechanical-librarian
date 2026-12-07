@@ -697,3 +697,84 @@ def test_a_profile_is_kept_after_a_regeneration(tmp_path) -> None:
         assert [version for version, *_ in store.read()["versions"]] == [1]
     finally:
         repository.close()
+
+
+@dataclass
+class _TasteLab(_TasteOpenRouter):
+    """A lab adapter for one pinned model: its key check passes, and it
+    records the profile each build sends."""
+
+    engine: str = ""
+    profiles: list[bytes] = field(default_factory=list)
+
+    def check(self) -> None:
+        return None
+
+    def run_taste_build(
+        self, profile: bytes, request: AdmittedTasteBuildRequest
+    ) -> TasteBuildReply:
+        self.profiles.append(profile)
+        return super().run_taste_build(profile, request)
+
+
+def test_a_profile_is_written_by_a_lab_family_and_names_its_pinned_model(
+    tmp_path,
+) -> None:
+    """A taste build on a lab runs the family's exact model with the lab
+    profile, and the profile records that model (ADR-0109 s2)."""
+    from mechanical_librarian.application.reviewer_contracts import lab_profile
+
+    repository = open_repository(tmp_path / "reports.sqlite", cross_thread=True)
+    labs: list[_TasteLab] = []
+
+    def lab_factory(engine: str, key: str, model: str) -> _TasteLab:
+        labs.append(_TasteLab(key, model, engine=engine))
+        return labs[-1]
+
+    def no_openrouter(*_args: object) -> object:
+        raise AssertionError("a lab build opens no OpenRouter client")
+
+    access = ReviewerAccessOperations(
+        repository.reviewer_access_store(),
+        openrouter_factory=cast("OpenRouterFactory", no_openrouter),
+        lab_factory=cast("Any", lab_factory),
+    )
+    try:
+        record_owner_cover_decisions(tmp_path, repository, 25)
+        access.configure_lab(
+            "anthropic",
+            access.read().revision,
+            "synthetic-lab-key",
+            "claude_sonnet",
+            "cover_taste_build",
+        )
+        labs.clear()
+        service = CoverTasteBuildService(
+            repository.cover_taste_store,
+            access,
+            CoverArtifactStore(
+                tmp_path / "artifacts", create=False
+            ).read_preview_digest,
+            daily_limit=8,
+            clock=lambda: NOW,
+        )
+        assert service.read()["configured"] is True
+        service.wake(NOW)
+        [lab] = labs
+        assert (lab.engine, lab.key, lab.model) == (
+            "anthropic",
+            "synthetic-lab-key",
+            "claude-sonnet-5-5",
+        )
+        [request] = lab.requests
+        assert len(request.images) == 50
+        assert lab.profiles == [
+            lab_profile("anthropic", "claude-sonnet-5-5", "cover_taste_build")
+        ]
+        [(_version, _created, document)] = cast(
+            "list[tuple[int, int, dict[str, Any]]]", service.read()["versions"]
+        )
+        assert document["model"] == "claude-sonnet-5-5"
+        assert document["rules"][0]["text"] == SENTINEL
+    finally:
+        repository.close()

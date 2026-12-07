@@ -135,7 +135,12 @@ _AUTOMATIC_ON_IN_FILE = (
     "description_automatic_application to false, restart the service, then "
     "copy the database and the file again."
 )
-_ENGINES = {"codex": "Codex", "openrouter": "OpenRouter"}
+_ENGINES = {
+    "anthropic": "Anthropic",
+    "codex": "Codex",
+    "openai": "OpenAI",
+    "openrouter": "OpenRouter",
+}
 _CLEANUP = (
     ("remove_marketing", "marketing"),
     ("remove_sales_boasts", "sales boasts"),

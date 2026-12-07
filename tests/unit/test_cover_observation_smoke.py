@@ -32,7 +32,7 @@ from mechanical_librarian.application.cover_observation import (
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
-    CodexTaskSelection,
+    AnthropicTaskSelection,
     OpenRouterTaskSelection,
     ReviewerAccessDocument,
 )
@@ -93,7 +93,7 @@ def _write_library(
                     cover_observation=selection,  # type: ignore[arg-type]
                 ),
                 1,
-                openrouter_key=key,
+                None if key is None else ("openrouter", key),
             )
     finally:
         connection.close()
@@ -618,11 +618,18 @@ def test_options_change_the_code(library: Any) -> None:
     assert len(codes) == 3
 
 
-def test_a_saved_codex_selection_is_no_reviewer_and_needs_a_model(
+def test_a_saved_lab_selection_is_no_openrouter_reviewer_and_needs_a_model(
     tmp_path: Path,
 ) -> None:
+    """The smoke run measures OpenRouter only: a lab cover choice is not a
+    saved OpenRouter reviewer."""
     database, artifacts = tmp_path / "db.sqlite3", tmp_path / "artifacts"
-    _write_library(database, artifacts, CodexTaskSelection(engine="codex"), KEY)
+    _write_library(
+        database,
+        artifacts,
+        AnthropicTaskSelection(engine="anthropic", family="claude_haiku"),
+        KEY,
+    )
     args = ["preflight", "--database", str(database), "--artifacts", str(artifacts)]
     with pytest.raises(smoke.SmokeRefused, match="No cover reviewer is saved"):
         _main(args, Fake())

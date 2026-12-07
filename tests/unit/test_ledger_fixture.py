@@ -58,6 +58,7 @@ EMPTY = frozenset(
 # `write_fixture` at that format}
 FIXTURE_SHA256 = {
     1: "1b939510faf6b9661a980d8f867a92df1121096c1390ac4d4775085a2ba6869f",
+    2: "730dfab347cb9f5ff8be8bfa838ffb289a4eb4e786ca9e2c88040a4848d33881",
 }
 # Ledger rows a regeneration without the flag writes (its record and every
 # current authority revoked); every other ledger row stays.
@@ -281,10 +282,11 @@ def test_each_older_fixture_migrates_through_the_command(tmp_path: Path) -> None
 def test_an_older_fixture_migrates_through_a_synthetic_chain(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The generic test's own proof, before any real step exists: this
-    build as format 2 with an identity step, and v1 as the older fixture."""
-    chain(monkeypatch, identity(1), current=2)
-    _migrates_through_the_command(FIXTURE, tmp_path / "v1")
+    """The generic test's own proof over this format's fixture: this build
+    as the next format with an identity step."""
+    current = schema.LEDGER_FORMAT_VERSION
+    chain(monkeypatch, identity(current), current=current + 1)
+    _migrates_through_the_command(FIXTURE, tmp_path / f"v{current}")
 
 
 def test_the_generator_writes_a_ledger_of_the_frozen_shape(tmp_path: Path) -> None:

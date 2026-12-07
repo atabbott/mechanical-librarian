@@ -390,7 +390,7 @@ def taste_verdict_document(
     verdict: TasteVerdict,
     *,
     consideration_id: str,
-    engine: Literal["codex", "openrouter"],
+    engine: Literal["anthropic", "openai", "openrouter"],
     model: str,
 ) -> str:
     """The stored `cover-taste-verdict-v1`: its bindings and outcome (J4)."""

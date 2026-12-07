@@ -4272,7 +4272,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 or raw["attempt_id"] != row.event_id
                 or raw["state"] != row.state
                 or raw["updated_at"] != row.occurred_at
-                or raw["engine"] not in {"codex", "openrouter"}
+                or raw["engine"] not in {"anthropic", "openai", "openrouter"}
                 or row.state
                 not in {
                     "requested",

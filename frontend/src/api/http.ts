@@ -954,7 +954,7 @@ export interface CoverConsiderationView {
     readonly preferMinimalComposition: boolean
   }
   policyReference: string
-  reviewerEngine: 'codex' | 'openrouter' | null
+  reviewerEngine: 'codex' | 'anthropic' | 'openai' | 'openrouter' | null
   reviewerModel: string | null
   reviewerAccessRevision: number | null
   reviewerStatus: string

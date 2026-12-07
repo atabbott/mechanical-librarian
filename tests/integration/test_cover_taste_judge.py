@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -444,3 +444,83 @@ def test_judge_content_never_reaches_operational_output(
         for verdict in verdicts:
             assert verdict not in text, name
     assert '"unavailable"' in failures and '"invalid_output"' in failures
+
+
+@dataclass
+class _JudgeLab(_JudgeOpenRouter):
+    """A lab adapter for one pinned model; it records each profile sent."""
+
+    engine: str = ""
+    profiles: list[bytes] = field(default_factory=list)
+
+    def check(self) -> None:
+        return None
+
+    def run_taste_judge(
+        self, profile: bytes, request: AdmittedTasteJudgeRequest
+    ) -> TasteJudgeReply:
+        self.profiles.append(profile)
+        return super().run_taste_judge(profile, request)
+
+
+def test_a_lab_judge_records_its_engine_and_pinned_model(tmp_path: Path) -> None:
+    """Each verdict names the lab and the family's exact model, and every
+    request carries the lab profile (ADR-0109 s2, s4)."""
+    from mechanical_librarian.application.reviewer_contracts import lab_profile
+
+    library = _library(
+        tmp_path, {name: WORKS[name] for name in ("keep", "wrong_shape", "unreadable")}
+    )
+    labs: list[_JudgeLab] = []
+
+    def lab_factory(engine: str, key: str, model: str) -> _JudgeLab:
+        labs.append(_JudgeLab(key, model, engine=engine))
+        return labs[-1]
+
+    def no_openrouter(*_args: object) -> object:
+        raise AssertionError("a lab judgement opens no OpenRouter client")
+
+    access = ReviewerAccessOperations(
+        library.repository.reviewer_access_store(),
+        openrouter_factory=cast("OpenRouterFactory", no_openrouter),
+        lab_factory=cast("Any", lab_factory),
+    )
+    try:
+        access.configure_lab(
+            "openai",
+            access.read().revision,
+            "synthetic-lab-key",
+            "gpt_luna",
+            "cover_taste_judge",
+        )
+        labs.clear()
+        _first_version(library, "Calm colour.")
+        store = library.repository.cover_taste_judge_store()
+        service = CoverTasteJudgeService(
+            lambda: store,
+            access,
+            library.artifacts.read_preview_digest,
+            daily_limit=50,
+            clock=lambda: NOW,
+        )
+        while service.wake(NOW):
+            pass
+        assert len(labs) == 3
+        assert {(lab.engine, lab.key, lab.model) for lab in labs} == {
+            ("openai", "synthetic-lab-key", "gpt-6-luna")
+        }
+        assert {profile for lab in labs for profile in lab.profiles} == {
+            lab_profile("openai", "gpt-6-luna", "cover_taste_judge")
+        }
+        verdicts = [
+            json.loads(cast(str, document))
+            for (document,) in library.repository._connection.execute(
+                "SELECT document FROM cover_taste_verdicts ORDER BY rowid"
+            )
+        ]
+        assert len(verdicts) == 3
+        assert {(verdict["engine"], verdict["model"]) for verdict in verdicts} == {
+            ("openai", "gpt-6-luna")
+        }
+    finally:
+        library.repository.close()

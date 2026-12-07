@@ -321,7 +321,7 @@ def _verdict_valid(
         and 1 <= len(rules) <= TASTE_JUDGE_MAX_RULES
         and all(type(rule) is int and rule in numbers for rule in rules)
         and len(set(rules)) == len(rules)
-        and value["engine"] in {"codex", "openrouter"}
+        and value["engine"] in {"anthropic", "openai", "openrouter"}
         and type(value["model"]) is str
         and 1 <= len(value["model"]) <= 256
         and all(

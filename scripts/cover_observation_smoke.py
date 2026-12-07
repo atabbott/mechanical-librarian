@@ -266,7 +266,7 @@ def reviewer_access(database: Path) -> tuple[str | None, str | None]:
     """Return the saved OpenRouter cover model and the key."""
     connection = _read_only_connection(database)
     try:
-        document, key = ReviewerAccessStore(connection).snapshot()
+        document, keys = ReviewerAccessStore(connection).snapshot()
     except Exception as error:
         raise SmokeRefused(
             "This copy's reviewer settings could not be read. Copy the database "
@@ -276,7 +276,7 @@ def reviewer_access(database: Path) -> tuple[str | None, str | None]:
         connection.close()
     selection = document.cover_observation
     model = selection.model if isinstance(selection, OpenRouterTaskSelection) else None
-    return model, key
+    return model, keys.get("openrouter")
 
 
 def load_population(database: Path, artifacts: Path, limit: int) -> Population:

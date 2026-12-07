@@ -342,7 +342,7 @@ def _configured_reviewer(store: ReviewerAccessStore) -> ReviewerAccessDocument:
             ),
         ),
         1,
-        openrouter_key="reusable-secret",
+        secret=("openrouter", "reusable-secret"),
     )[0]
 
 
@@ -383,12 +383,12 @@ def test_reviewer_transition_rejects_independent_connection_clear(
     assert setup.read().revision == state.revision
 
 
-def test_a_stored_codex_cover_selection_cannot_configure_the_reviewer_step(
+def test_a_lab_cover_selection_does_not_configure_the_reviewer_step(
     tmp_path: Path,
 ) -> None:
-    """A Codex choice saved before Codex was removed is off, so it cannot
-    finish the reviewer step as configured (#2056 A3)."""
-    from mechanical_librarian.domain.reviewer_access import CodexTaskSelection
+    """Setup's reviewer step saves an OpenRouter cover reviewer; a lab choice
+    made in Settings does not finish it as configured (ADR-0109)."""
+    from mechanical_librarian.domain.reviewer_access import AnthropicTaskSelection
 
     database = tmp_path / "setup.db"
     connection = sqlite3.connect(database, isolation_level=None)
@@ -399,10 +399,12 @@ def test_a_stored_codex_cover_selection_cannot_configure_the_reviewer_step(
         ReviewerAccessDocument(
             schema_version=REVIEWER_ACCESS_SCHEMA,
             revision=2,
-            cover_observation=CodexTaskSelection(engine="codex"),
+            cover_observation=AnthropicTaskSelection(
+                engine="anthropic", family="claude_haiku"
+            ),
         ),
         1,
-        openrouter_key="reusable-secret",
+        secret=("anthropic", "reusable-secret"),
     )[0]
 
     with pytest.raises(SetupStateError):
@@ -413,7 +415,10 @@ def test_a_stored_codex_cover_selection_cannot_configure_the_reviewer_step(
             "configured",
         )
     assert setup.read().revision == state.revision
-    assert ReviewerAccessStore(connection).snapshot() == (reviewer, "reusable-secret")
+    assert ReviewerAccessStore(connection).snapshot() == (
+        reviewer,
+        {"anthropic": "reusable-secret"},
+    )
 
 
 def test_stale_skip_changes_neither_authority_and_preserves_key(tmp_path: Path) -> None:
@@ -433,7 +438,7 @@ def test_stale_skip_changes_neither_authority_and_preserves_key(tmp_path: Path) 
     document, key = ReviewerAccessStore(first).snapshot()
     assert document.cover_observation is not None
     assert document.cover_metadata is not None
-    assert key == "reusable-secret"
+    assert key == {"openrouter": "reusable-secret"}
 
 
 def test_reviewer_transition_failure_rolls_back_both_authorities(
@@ -458,7 +463,7 @@ def test_reviewer_transition_failure_rolls_back_both_authorities(
     document, key = ReviewerAccessStore(connection).snapshot()
     assert document.cover_observation is not None
     assert document.cover_metadata is not None
-    assert key == "reusable-secret"
+    assert key == {"openrouter": "reusable-secret"}
 
 
 @pytest.mark.parametrize("owner", ("setup", "reviewer"))
@@ -1396,5 +1401,5 @@ def test_direct_setup_skip_clears_saved_cover_prices(request_price):
     assert current.description_metadata == sibling
     assert current.description_rewrite == configured.description_rewrite
     assert current.revision == configured.revision + 1
-    assert key == "reusable-secret"
+    assert key == {"openrouter": "reusable-secret"}
     connection.close()

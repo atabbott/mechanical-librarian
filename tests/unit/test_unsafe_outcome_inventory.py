@@ -332,6 +332,12 @@ INVENTORY: dict[tuple[str, str], Row] = {
     # built outside the post-commit catch (`_refresh_openrouter` `else:`).
     ("POST", "/api/v1/reviewer-access/openrouter/refresh"): _REVIEWER_COMMIT,
     ("PUT", "/api/v1/reviewer-access/selection"): _REVIEWER_COMMIT,
+    # A lab's key check runs before its one write; the view after the commit
+    # is built from that write's answer (`configure_lab`, `clear_lab`).
+    ("PUT", "/api/v1/reviewer-access/anthropic"): _REVIEWER_COMMIT,
+    ("DELETE", "/api/v1/reviewer-access/anthropic"): _REVIEWER_COMMIT,
+    ("PUT", "/api/v1/reviewer-access/openai"): _REVIEWER_COMMIT,
+    ("DELETE", "/api/v1/reviewer-access/openai"): _REVIEWER_COMMIT,
     # Price probes never write (`test_description_model`).
     ("POST", "/api/v1/reviewer-access/description-model/test"): _REVIEWER_NO_COMMIT,
     # `ReviewerAccessOperations.test_taste_model` probes and stores nothing,

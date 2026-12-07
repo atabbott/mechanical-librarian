@@ -32,6 +32,8 @@ from tests.support.ledger_chain import chain, identity
 from tests.support.ledger_partition import _derived_setup, opens, rewrite
 
 _TODAY = "database is unavailable or incompatible"
+# This build's ledger format: a fresh store is written at it.
+_FORMAT = schema.LEDGER_FORMAT_VERSION
 _REGENERATION = (
     "This database was prepared by another build. Stop the container, run "
     "docker compose run --rm mechanical-librarian regenerate-derived, then "
@@ -81,7 +83,11 @@ def test_an_absent_file_is_created_with_the_ledger_record(tmp_path: Path) -> Non
             "SELECT singleton,ledger_format_version,derived_epoch,derived_version,"
             "derived_schema_digest FROM ledger_meta"
         ).fetchall() == [schema.setup_ledger_meta_row()]
-        assert schema.setup_ledger_meta_row()[1:4] == (1, 0, schema.DERIVED_VERSION)
+        assert schema.setup_ledger_meta_row()[1:4] == (
+            _FORMAT,
+            0,
+            schema.DERIVED_VERSION,
+        )
         assert connection.execute(
             "SELECT count(*) FROM derived_regenerations"
         ).fetchone() == (0,)
@@ -115,13 +121,13 @@ def test_another_builds_derived_partition_asks_for_a_regeneration(
     [
         "DROP TABLE ledger_meta",
         "DELETE FROM ledger_meta",
-        "UPDATE ledger_meta SET ledger_format_version=2",
+        f"UPDATE ledger_meta SET ledger_format_version={_FORMAT + 1}",
         # Another format comes first even when the derived partition is
         # another build's too.
-        "UPDATE ledger_meta SET ledger_format_version=2,"
+        f"UPDATE ledger_meta SET ledger_format_version={_FORMAT + 1},"
         f"derived_version={schema.DERIVED_VERSION + 1}",
     ],
-    ids=["no_table", "no_row", "format_2", "format_2_and_derived"],
+    ids=["no_table", "no_row", "next_format", "next_format_and_derived"],
 )
 def test_no_ledger_record_or_another_format_needs_a_clean_rebuild(
     store: Path, change: str
@@ -170,7 +176,10 @@ def test_an_extra_or_altered_object_refuses_as_today(store: Path, change: str) -
             f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}",
             DerivedRegenerationRequired,
         ),
-        ("UPDATE ledger_meta SET ledger_format_version=2", LedgerRebuildRequired),
+        (
+            f"UPDATE ledger_meta SET ledger_format_version={_FORMAT + 1}",
+            LedgerRebuildRequired,
+        ),
     ],
     ids=["derived", "ledger"],
 )
@@ -206,7 +215,7 @@ def test_an_earlier_ledger_the_chain_reaches_asks_for_a_regeneration(
         connection.executescript(change)
     finally:
         connection.close()
-    chain(monkeypatch, identity(1), current=2)
+    chain(monkeypatch, identity(_FORMAT), current=_FORMAT + 1)
     refusal = _refusal(store)
     assert type(refusal) is LedgerMigrationRequired
     assert isinstance(refusal, DerivedRegenerationRequired)

@@ -1,0 +1,328 @@
+"""What the direct Anthropic and OpenAI adapters share (ADR-0109 s4).
+
+Each mirrors the OpenRouter adapter's boundary: one fixed origin through the
+bounded transport, one attempt, strict structured output with the lab's
+schema rendering, the lowest effort the model accepts, the same output
+ceilings, images inline as base64 after the text, and a model lookup as the
+key check. A subclass names its origin, headers, request body, reply reading
+and model lookup path; the four tasks are the same for both labs.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import ClassVar
+
+import httpx
+
+from mechanical_librarian.adapters.reviewers.envelope import cover_envelope
+from mechanical_librarian.adapters.reviewers.schema_subset import (
+    SchemaSubset,
+    render_schema,
+)
+from mechanical_librarian.adapters.reviewers.transport import BoundedTransport
+from mechanical_librarian.application.contained_reviewer_contract import (
+    ContainedReviewRequest,
+    admit_cover_review_request,
+    canonical_json,
+    unique_json_object,
+)
+from mechanical_librarian.application.cover_taste_contract import (
+    AdmittedTasteBuildRequest,
+    TasteBuildReply,
+)
+from mechanical_librarian.application.cover_taste_judge_contract import (
+    AdmittedTasteJudgeRequest,
+    TasteJudgeReply,
+)
+from mechanical_librarian.application.reviewer_contracts import (
+    LAB_OUTPUT_TOKENS,
+    OpenRouterReviewerError,
+    lab_profile,
+)
+from mechanical_librarian.application.reviewer_model_families import (
+    ModelFamilyEntry,
+    model_entry,
+)
+from mechanical_librarian.domain.description_advice import (
+    DESCRIPTION_INSTRUCTION,
+    DESCRIPTION_OUTPUT_SCHEMA,
+    DescriptionAdviceInput,
+    DescriptionAdviceOutput,
+)
+from mechanical_librarian.domain.reviewer_access import LabEngine, ReviewerTask
+
+# The reply envelope: the 8,192-token ceiling bounds the text itself (checked
+# at 64 KiB); the margin covers JSON escaping and the lab's envelope.
+_MAX_REPLY = 1_048_576
+_MAX_REPLY_TEXT = 65_536
+_MAX_MODEL_RESPONSE = 65_536
+# One taste build sends up to 100 images; its completion gets OpenRouter's
+# longer bound.
+_TASTE_SECONDS = 300.0
+# (media type, bytes) of each image, in packet order.
+Images = tuple[tuple[str, bytes], ...]
+
+
+class LabReviewer:
+    """One lab's adapter for one pinned model of the family table."""
+
+    engine: ClassVar[LabEngine]
+    origin: ClassVar[str]
+    completion_path: ClassVar[str]
+    schema_subset: ClassVar[SchemaSubset]
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        timeout_seconds: float = 30.0,
+    ) -> None:
+        if type(api_key) is not str or not api_key or api_key.strip() != api_key:
+            raise OpenRouterReviewerError("invalid_key")
+        entry = model_entry(self.engine, model) if type(model) is str else None
+        if entry is None:
+            raise OpenRouterReviewerError("model_unavailable")
+        self._entry: ModelFamilyEntry = entry
+        self._model = entry.model
+        self._http = BoundedTransport(
+            self.origin,
+            self.headers(api_key),
+            transport=transport,
+            timeout_seconds=timeout_seconds,
+        )
+
+    # --- What each lab defines ------------------------------------------------
+
+    @staticmethod
+    def headers(api_key: str) -> dict[str, str]:
+        raise NotImplementedError
+
+    def model_path(self) -> str:
+        raise NotImplementedError
+
+    def body(
+        self,
+        text: str,
+        images: Images,
+        max_tokens: int,
+        schema_name: str,
+        schema: object,
+    ) -> dict[str, object]:
+        raise NotImplementedError
+
+    def reply_text(self, response: dict[str, object]) -> str | None:
+        """The reply's one text, or None when it is unusable."""
+        raise NotImplementedError
+
+    # --- The shared boundary --------------------------------------------------
+
+    def close(self) -> None:
+        self._http.close()
+
+    def check(self) -> None:
+        """Confirm the key and that the model is available: one model lookup,
+        no book data, not billed."""
+        response = self._http.json_request(
+            "GET", self.model_path(), _MAX_MODEL_RESPONSE, self._http.deadline()
+        )
+        if response.get("id") != self._model:
+            raise OpenRouterReviewerError("model_unavailable")
+
+    def _profile(self, profile: bytes, task: ReviewerTask) -> None:
+        if profile != lab_profile(self.engine, self._model, task):
+            raise OpenRouterReviewerError("profile_mismatch")
+
+    def _request(
+        self,
+        text: str,
+        images: Images,
+        task: ReviewerTask,
+        schema_name: str,
+        schema: str,
+    ) -> dict[str, object]:
+        return self.body(
+            text,
+            images,
+            LAB_OUTPUT_TOKENS[task],
+            schema_name,
+            render_schema(json.loads(schema), self.schema_subset),
+        )
+
+    def _completion(self, body: dict[str, object]) -> str:
+        """One completion whose unusable reply is a malformed response."""
+        response = self._http.json_request(
+            "POST",
+            self.completion_path,
+            _MAX_REPLY,
+            self._http.deadline(),
+            json_body=body,
+        )
+        text = self._usable(response)
+        if text is None:
+            raise OpenRouterReviewerError("malformed_response")
+        return text
+
+    def _usable(self, response: dict[str, object]) -> str | None:
+        if response.get("model") != self._model:
+            return None
+        text = self.reply_text(response)
+        if text is None or len(text.encode("utf-8")) > _MAX_REPLY_TEXT:
+            return None
+        return text
+
+    def run(
+        self,
+        profile: bytes,
+        instruction: bytes,
+        packet: bytes,
+        schema: bytes,
+        images: tuple[tuple[str, str, bytes], ...],
+    ) -> str:
+        self._profile(profile, "cover_observation")
+        try:
+            instruction_text = instruction.decode("utf-8", "strict")
+            packet_text = packet.decode("utf-8", "strict")
+            schema_text = schema.decode("utf-8", "strict")
+            json.loads(schema_text)
+        except (UnicodeError, ValueError) as error:
+            raise OpenRouterReviewerError("malformed_request") from error
+        request = admit_cover_review_request(
+            instruction_text, packet_text, schema_text, images
+        )
+        text = self._completion(
+            self._request(
+                instruction_text + "\nSealed packet:\n" + packet_text,
+                tuple(("image/png", payload) for _, _, payload in images),
+                "cover_observation",
+                "cover_observation",
+                schema_text,
+            )
+        )
+        try:
+            result = json.loads(text, object_pairs_hook=unique_json_object)
+            if type(result) is not dict:
+                raise ValueError
+        except (ValueError, RecursionError) as error:
+            raise OpenRouterReviewerError("malformed_response") from error
+        return cover_envelope(profile, request.digest, packet, images, result)
+
+    def run_description(
+        self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
+    ) -> str:
+        self._profile(profile, "description_rewrite")
+        try:
+            request = ContainedReviewRequest(
+                instruction.decode("utf-8"),
+                packet.decode("utf-8"),
+                schema.decode("utf-8"),
+            )
+            if (
+                request.instruction != DESCRIPTION_INSTRUCTION
+                or request.output_schema != DESCRIPTION_OUTPUT_SCHEMA
+            ):
+                raise ValueError
+            DescriptionAdviceInput.model_validate_json(request.input_document)
+        except (ValueError, UnicodeError):
+            raise OpenRouterReviewerError("malformed_request") from None
+        text = self._completion(
+            self._request(
+                request.instruction
+                + "\nSealed descriptions:\n"
+                + request.input_document,
+                (),
+                "description_rewrite",
+                "description_rewrite",
+                request.output_schema,
+            )
+        )
+        try:
+            result = DescriptionAdviceOutput.model_validate(
+                json.loads(text, object_pairs_hook=unique_json_object)
+            )
+        except (ValueError, RecursionError):
+            raise OpenRouterReviewerError("malformed_response") from None
+        return canonical_json(
+            {"request_sha256": request.digest, "result": result.model_dump()}
+        )
+
+    def run_taste_build(
+        self, profile: bytes, request: AdmittedTasteBuildRequest
+    ) -> TasteBuildReply:
+        """One admitted taste build; a reply that is not one JSON object from
+        the pinned model has no result (#1372 S7)."""
+        self._profile(profile, "cover_taste_build")
+        if type(request) is not AdmittedTasteBuildRequest:
+            raise OpenRouterReviewerError("malformed_request")
+        text, usage_reported = self._taste(
+            request.instruction,
+            request.packet_document,
+            tuple(("image/jpeg", jpeg) for _, jpeg in request.images),
+            "cover_taste_build",
+            "cover_taste_profile",
+            request.output_schema,
+        )
+        try:
+            result = (
+                None
+                if text is None
+                else json.loads(text, object_pairs_hook=unique_json_object)
+            )
+        except (ValueError, RecursionError):
+            result = None
+        return TasteBuildReply(result if type(result) is dict else None, usage_reported)
+
+    def run_taste_judge(
+        self, profile: bytes, request: AdmittedTasteJudgeRequest
+    ) -> TasteJudgeReply:
+        """One admitted taste judgement and its reply text, admitted by the
+        caller (#1372 PR 4, J4)."""
+        self._profile(profile, "cover_taste_judge")
+        if type(request) is not AdmittedTasteJudgeRequest:
+            raise OpenRouterReviewerError("malformed_request")
+        return TasteJudgeReply(
+            *self._taste(
+                request.instruction,
+                request.packet_document,
+                tuple(("image/png", png) for _, png in request.images),
+                "cover_taste_judge",
+                "cover_taste_verdict",
+                request.output_schema,
+            )
+        )
+
+    def _taste(
+        self,
+        instruction: str,
+        packet_document: str,
+        images: Images,
+        task: ReviewerTask,
+        schema_name: str,
+        output_schema: str,
+    ) -> tuple[str | None, bool]:
+        """One taste completion: its text or None, and whether the lab
+        reported usage. A completion that may have been charged without a
+        readable answer raises `TasteChargeUnknownError`."""
+        deadline = time.monotonic() + max(self._http.timeout_seconds, _TASTE_SECONDS)
+        response = self._http.charged_request(
+            self.completion_path,
+            _MAX_REPLY,
+            deadline,
+            self._request(
+                instruction + "\nSealed packet:\n" + packet_document,
+                images,
+                task,
+                schema_name,
+                output_schema,
+            ),
+            _TASTE_SECONDS,
+        )
+        # The lab answered: a reply that is not usable is an unusable reply,
+        # never a provider failure.
+        return self._usable(response), type(response.get("usage")) is dict
+
+
+__all__ = ["Images", "LabReviewer"]

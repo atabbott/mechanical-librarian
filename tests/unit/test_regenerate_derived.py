@@ -67,6 +67,8 @@ from tests.unit.test_field_effects import audiobook_pair  # noqa: F401  # reason
 
 GENRES = {"kind": "list", "value": ["Fantasy"]}
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "derived" / "pre-cutover-mutated.sql"
+# This build's ledger format: a fresh store is written at it.
+_FORMAT = schema.LEDGER_FORMAT_VERSION
 # Ledger rows the regeneration itself writes; every other ledger row stays.
 _WRITTEN_BY_THE_RUN = {
     "ledger_meta",
@@ -332,7 +334,10 @@ def test_a_running_server_refuses_with_its_own_message(tmp_path: Path) -> None:
     ("statement", "refusal"),
     [
         ("DROP TABLE ledger_meta", LedgerRebuildRequired),
-        ("UPDATE ledger_meta SET ledger_format_version=2", LedgerRebuildRequired),
+        (
+            f"UPDATE ledger_meta SET ledger_format_version={_FORMAT + 1}",
+            LedgerRebuildRequired,
+        ),
     ],
     ids=["no_ledger_record", "another_ledger_format"],
 )
@@ -347,7 +352,7 @@ def test_another_ledger_needs_a_clean_rebuild(
 
 @pytest.mark.parametrize(
     ("sources", "current"),
-    [((2,), 3), ((1,), 3)],
+    [((_FORMAT + 1,), _FORMAT + 2), ((_FORMAT,), _FORMAT + 2)],
     ids=["first_step_missing", "last_step_missing"],
 )
 def test_an_earlier_ledger_the_chain_does_not_reach_needs_a_clean_rebuild(
@@ -962,7 +967,7 @@ def test_the_regeneration_recreates_derived_state_and_keeps_the_ledger(
             "SELECT ledger_format_version,derived_epoch,derived_version,"
             "derived_schema_digest FROM ledger_meta"
         ).fetchone() == (
-            1,
+            _FORMAT,
             1,
             schema.DERIVED_VERSION,
             schema.build_partition().derived_schema_digest,
@@ -988,8 +993,8 @@ def test_the_regeneration_recreates_derived_state_and_keeps_the_ledger(
         schema.DERIVED_VERSION,
         before_meta[2],
         schema.build_partition().derived_schema_digest,
-        1,
-        1,
+        _FORMAT,
+        _FORMAT,
     )
     assert row[8:13] == (1_700_000_000, 1_700_000_000, _sha(backup), hwm, 0)
     counts = json.loads(row[13])

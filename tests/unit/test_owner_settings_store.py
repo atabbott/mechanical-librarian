@@ -274,7 +274,7 @@ def test_composed_settings_and_reviewer_aliases_serialize_transactions(
         try:
             reviewer_results.append(
                 reviewer.replace(
-                    _reviewer_document(), 1, openrouter_key="reviewer-secret"
+                    _reviewer_document(), 1, secret=("openrouter", "reviewer-secret")
                 )
             )
         except BaseException as error:
@@ -310,7 +310,7 @@ def test_composed_settings_and_reviewer_aliases_serialize_transactions(
     assert not first.is_alive() and not second.is_alive()
     assert errors == []
     assert len(settings_results) == len(reviewer_results) == 1
-    assert reviewer.read() == (_reviewer_document(), True)
+    assert reviewer.read() == (_reviewer_document(), frozenset({"openrouter"}))
     independent = sqlite3.connect(database, isolation_level=None)
     assert independent.execute(
         "SELECT revision FROM reviewer_access WHERE singleton=1"
