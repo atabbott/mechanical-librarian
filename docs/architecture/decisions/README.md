@@ -87,7 +87,7 @@ status line that says who accepted it and when.
 | [0074](0074-headers-only-media-health-facts.md) | accepted | State media health from header facts |
 | [0075](0075-independent-evidence-led-titles.md) | accepted | Elect ISBN-linked ebook titles independently |
 | [0076](0076-dependency-build-provenance.md) | accepted; partly superseded by 0087 | Separate dependency build provenance from qualification |
-| [0077](0077-owned-responsive-review-reads.md) | accepted | Own responsive review reads with compact currentness checks |
+| [0077](0077-owned-responsive-review-reads.md) | accepted; #2117 amendment proposed | Own responsive review reads with compact currentness checks |
 | [0078](0078-preparation-claim-and-crash-recovery.md) | accepted | Keep preparation ownership and recover from crashes |
 | [0079](0079-supported-title-preservation-and-recovery.md) | accepted | Preserve supported titles and requeue explicit recovery |
 | [0080](0080-isbn-evidence-without-image.md) | accepted | Verify ebook ISBNs without image retrieval |

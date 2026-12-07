@@ -329,6 +329,10 @@ and at most 32 live-update streams. Each stream:
 - ends after at most 10 minutes, after which the browser reconnects;
 - is refused with `503` (`capacity`) when 32 streams are already open.
 
+A page names the stream position it was served at, so its first connect
+replays only what changed since, or asks for a full re-read when that position
+is gone. A reconnect resumes from the last frame it saw.
+
 A proxy that buffers or times out idle responses turns live pages into polling
 ones; the pages say so. Freshness suffers but correctness does not. Shutdown
 ends every open stream inside the graceful-shutdown deadline.

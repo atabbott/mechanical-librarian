@@ -193,7 +193,8 @@ The preparation panel's book names (at most five current and eight recent)
 never enter update-stream frames, logs, audit identifiers, diagnostics,
 support bundles or reviewer input. `GET /api/v1/updates` streams
 invalidation, never state: each frame is a sequence, a topic and an optional
-case identity, and the session is re-checked while the stream runs.
+case identity, and the session is re-checked throughout. Only an
+authenticated shell names its starting stream position (#2117).
 
 ### Settings API
 
