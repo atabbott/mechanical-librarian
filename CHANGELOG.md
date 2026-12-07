@@ -1023,6 +1023,9 @@ brackets are GitHub issues.
   instead of the file failing as an internal error. An audiobook whose report
   still cannot hold its facts fails on its own, as too large to read as one
   book, instead of stopping the run (#1798).
+- The source-limit notice no longer lists a source with no automatic retry
+  left and nothing waiting, never says "0 lookups waiting", and names each
+  reason after the source without "It" (#2111).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
