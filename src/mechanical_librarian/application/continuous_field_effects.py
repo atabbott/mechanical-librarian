@@ -1112,13 +1112,21 @@ class ContinuousGuardedApplication:
             # it propagates instead. The resolver only began naming this
             # code when its storage faults stopped escaping untyped.
             code = getattr(error, "code", None)
-            if (
-                code != "persistence"
-                and decision.destination == "cover"
-                and self._repository.retire_stale_cover_decision(
+            if code == "persistence":
+                raise
+            if decision.destination == "cover" and (
+                self._repository.retire_stale_cover_decision(
                     decision.decision_id, self._clock()
                 )
             ):
+                return False
+            # A buffered document may have been withdrawn since its page was
+            # read, with no notice to say so: discovery's own retirements,
+            # or another process. A decision no longer pending has nothing
+            # left to fail; one still pending fails as before (#2115).
+            if (
+                decision.destination == "cover" or type(error) is FieldEffectError
+            ) and self._withdrawn(decision):
                 return False
             # One decision that cannot bind is a fact about that decision,
             # not about the queue behind it. The pending order is a single
@@ -1127,11 +1135,7 @@ class ContinuousGuardedApplication:
             # meets the same row again. Name the failure and move on; a
             # storage fault still propagates, because it says nothing
             # about this decision and the next read would fault too.
-            if (
-                code != "persistence"
-                and decision.destination != "cover"
-                and type(error) is FieldEffectError
-            ):
+            if decision.destination != "cover" and type(error) is FieldEffectError:
                 self._failed_decision = (
                     decision.decision_id,
                     code or "unavailable",
@@ -1329,6 +1333,22 @@ class ContinuousGuardedApplication:
             sibling,
             title_capability_digest=capability_digest,
             subtitle_capability_digest=companion_digest,
+        )
+
+    def _withdrawn(
+        self,
+        decision: AutomaticDecision
+        | CoverAutomaticDecision
+        | HumanDecision
+        | AuthoredDescriptionDecision,
+    ) -> bool:
+        """Whether a decision that failed is no longer pending at all."""
+        documents = self._repository.pending_field_effect_case_decision_documents(
+            decision.review_case_id
+        )
+        return len(documents) < _PAGE and all(
+            self._decision(document).decision_id != decision.decision_id
+            for document in documents
         )
 
     def _schedule_next(self, affected_review_case_ids: set[str]) -> bool:

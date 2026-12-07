@@ -2720,7 +2720,7 @@ def test_wake_during_a_cycle_keeps_the_reset_cursor_and_reports_progress() -> No
     assert repository.afters == [None, None]
 
 
-def _decisions(count: int):
+def _decisions(count: int, destination: str = "title"):
     def digest(value) -> str:
         document = json.dumps(
             value, ensure_ascii=True, separators=(",", ":"), sort_keys=True
@@ -2730,12 +2730,16 @@ def _decisions(count: int):
     def make_decision(index: int) -> HumanDecision:
         review_case_id = "review_case_" + f"{index:064x}"
         proposal_id = "review_proposal_" + f"{index:064x}"
-        selected = {"kind": "text", "value": "After"}
+        selected = (
+            {"kind": "cover", "value": "cover_" + "f" * 64}
+            if destination == "cover"
+            else {"kind": "text", "value": "After"}
+        )
         idempotency_digest = hashlib.sha256(f"key-{index}".encode()).hexdigest()
         request = {
             "actor": "owner",
             "application": "apply",
-            "destination": "title",
+            "destination": destination,
             "idempotency_digest": idempotency_digest,
             "outcome": "accept",
             "proposal_id": proposal_id,
@@ -2757,7 +2761,7 @@ def _decisions(count: int):
             review_case_id,
             proposal_id,
             "b" * 64,
-            "title",
+            destination,
             "owner",
             "accept",
             selected,
@@ -2792,6 +2796,9 @@ class _WalkRepository(_PagedRepository):
 
     def field_effect_cleanup_pending(self, plan_id):
         return self.cleanup_pending
+
+    def retire_stale_cover_decision(self, decision_id, changed_at):
+        return False
 
     def current_field_effect_consent(self, connection, library, destination):
         if library != "beta":
@@ -2928,6 +2935,62 @@ def test_a_retirement_named_for_no_case_drops_the_buffered_page() -> None:
     first = (decisions[0].occurred_at, decisions[0].decision_id)
     assert repository.afters[:2] == [None, first]
     assert len(authority.resolved) == 149
+
+
+@pytest.mark.parametrize(
+    ("destination", "withdrawn", "code"),
+    [
+        ("title", True, "authority_binding"),
+        ("title", False, "authority_binding"),
+        ("cover", True, "authority_binding"),
+        ("cover", False, "authority_binding"),
+        ("title", False, "persistence"),
+        ("cover", False, "persistence"),
+    ],
+    ids=[
+        "withdrawn",
+        "pending",
+        "cover-withdrawn",
+        "cover-pending",
+        "persistence",
+        "cover-persistence",
+    ],
+)
+def test_a_buffered_decision_withdrawn_unannounced_is_not_a_failure(
+    destination: str, withdrawn: bool, code: str
+) -> None:
+    """A page may outlive a decision withdrawn with no notice: discovery's own
+    retirements, or another process. Its failure is checked against one read
+    of its case; a decision still pending fails as before (#2115)."""
+    decisions = _decisions(150, destination)
+    stale = decisions[1]
+    service, repository, _, authority, _ = _walk_service(
+        decisions, destination=destination
+    )
+    assert service.run_cycle()
+    if withdrawn:
+        repository.decisions = [value for value in decisions if value is not stale]
+    authority.failing[stale.decision_id] = FieldEffectError(code)
+
+    if code == "persistence" or (destination == "cover" and not withdrawn):
+        with pytest.raises(FieldEffectError) as raised:
+            service.run_cycle()
+        assert raised.value.code == code
+        assert repository.case_reads == (
+            [] if code == "persistence" else [stale.review_case_id]
+        )
+        return
+    service._run_until_idle()
+
+    assert repository.case_reads == [stale.review_case_id]
+    assert len(authority.resolved) == 150
+    assert repository.whole_reads == 2
+    if withdrawn:
+        assert service._failed_decision is None
+        assert service._last_failure is None
+    else:
+        assert service._failed_decision == (stale.decision_id, code)
+        assert service._last_failure == code
 
 
 @pytest.mark.parametrize("named", [True, False], ids=["case", "no-case"])
