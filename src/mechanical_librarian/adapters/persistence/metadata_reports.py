@@ -1680,6 +1680,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     ) -> None:
         self._review_preparation.bind_review_pipeline_owner(owner, publication_guard)
 
+    def bind_review_pipeline_cover_policy(self, reference: str | None) -> None:
+        self._review_preparation.bind_review_pipeline_cover_policy(reference)
+
     def rollback_review_pipeline_output(self) -> None:
         self._review_preparation.rollback_review_pipeline_output()
 
