@@ -57,6 +57,7 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase, ReviewTransition
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 from tests.support.proposal_evidence import (
     _claim as _proposal_claim,
 )
@@ -1482,6 +1483,87 @@ def test_combined_browse_preserves_package_and_case_report_disagreement(
                 repository.read_current_attention_page(None, 50, 0)
     finally:
         repository.close()
+
+
+# The derived tables a preview read reaches rows of, which no preview read may
+# walk whole (#2116).
+_PREVIEW_TABLES = (
+    "cover_considerations",
+    "automatic_cover_selections",
+    "cover_consideration_events",
+    "description_advice_candidates",
+    "field_effect_no_changes",
+    "review_cases",
+    "human_decisions",
+)
+
+
+def test_preview_reads_reach_each_derived_row_by_index(tmp_path: Path) -> None:
+    """Opening a work, Library, Attention and progress read only their rows (#2116).
+
+    Each Library row's automatic decisions scanned every cover selection, each
+    detail its comparisons' events, no-changes and description candidates,
+    and the listing joins read each wide case and comparison row for a few
+    narrow columns. The listing joins name their covering indexes, because
+    the planner keeps the wide rows' primary-key indexes otherwise.
+    """
+    fixture = OwnerResponsivenessFixture(tmp_path, 30, mixed=True)
+    try:
+        application = fixture.application
+        connection = fixture.repository._connection
+        case_id = fixture.cases[2].review_case_id
+        reads: dict[str, Callable[[], object]] = {
+            "detail": lambda: application.case_detail(case_id),
+            "library": lambda: application.library(
+                lens="all", search=None, limit=25, cursor=None
+            ),
+            "attention": lambda: application.attention(
+                search=None, limit=25, cursor=None
+            ),
+            "progress": lambda: application.library_progress(),
+        }
+        steps: set[str] = set()
+        for name, read in reads.items():
+            for statement in _traced_selects(connection, read):
+                aliases = {
+                    *_PREVIEW_TABLES,
+                    *(
+                        alias
+                        for table in _PREVIEW_TABLES
+                        for alias in re.findall(rf"\b{table} (\w+)", statement)
+                    ),
+                }
+                plan = _plan(connection, statement, ())
+                # Attention's search matches list every current work by
+                # design; the planner may walk them from the narrow listing
+                # index, which reads no case row.
+                assert not [
+                    step
+                    for step in plan
+                    for alias in aliases
+                    if re.match(rf"SCAN {alias}\b", step)
+                    and step != "SCAN rc USING COVERING INDEX review_cases_listing"
+                ], (name, statement[:120])
+                steps.update(plan)
+        assert {
+            "SEARCH consideration USING COVERING INDEX cover_considerations_case "
+            "(review_case_id=?)",
+            "SEARCH selection USING INDEX automatic_cover_selections_consideration "
+            "(consideration_id=?)",
+            "SEARCH event USING COVERING INDEX "
+            "cover_consideration_events_consideration_kind "
+            "(consideration_id=? AND kind=?)",
+            "SEARCH human USING INDEX human_decisions_case_destination "
+            "(review_case_id=?)",
+            "SEARCH no_change USING PRIMARY KEY (decision_id=?)",
+            "SEARCH c USING INDEX description_advice_candidates_attempt "
+            "(attempt_id=?) LEFT-JOIN",
+            "SEARCH rc USING COVERING INDEX review_cases_listing (review_case_id=?)",
+            "SEARCH pointed USING COVERING INDEX cover_considerations_currentness "
+            "(consideration_id=?)",
+        } <= steps
+    finally:
+        fixture.close()
 
 
 def test_a_cases_no_change_decisions_are_the_ones_its_no_changes_name() -> None:

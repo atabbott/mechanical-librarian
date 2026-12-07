@@ -15,6 +15,7 @@ from mechanical_librarian.application.review_web import (
     BrowseReviewLibrary,
     _encode_cursor,
 )
+from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 from tests.unit import test_review_read_indexes as support
 
 # A work's attention facts by its key; where the case's ids come from their
@@ -384,3 +385,35 @@ def test_deep_browse_pages_sort_thin_keys_before_loading_documents() -> None:
         finally:
             repository.close()
 
+
+def test_opening_a_work_reads_no_more_as_the_library_grows(tmp_path: Path) -> None:
+    """Opening the same work takes the same VM steps at 200 and 800 works (#2116).
+
+    Each detail read walked every cover selection, cover event, no-change and
+    description candidate in the library, so its steps grew with the library.
+    """
+    steps: list[int] = []
+    for works in (200, 800):
+        root = tmp_path / str(works)
+        root.mkdir(mode=0o700)
+        fixture = OwnerResponsivenessFixture(root, works, mixed=True)
+        try:
+            case_id = fixture.cases[2].review_case_id
+            fixture.application.case_detail(case_id)
+            connection = fixture.repository._connection
+            counted = 0
+
+            def count() -> int:
+                nonlocal counted
+                counted += 1
+                return 0
+
+            connection.set_progress_handler(count, 1)
+            try:
+                fixture.application.case_detail(case_id)
+            finally:
+                connection.set_progress_handler(None, 0)
+            steps.append(counted)
+        finally:
+            fixture.close()
+    assert steps[1] <= steps[0] * 11 // 10, steps
