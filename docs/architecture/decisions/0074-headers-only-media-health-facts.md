@@ -21,8 +21,8 @@ AAC, and a container that states no running time are all invisible to an owner
 even though the headers said so and the probe already read them.
 
 Second, whether an encryption marker survives the stripped probe the image
-ships. That build enables the `mov` and `mp3` demuxers and the `aac`, `mp3`,
-`mjpeg` and `png` decoders and nothing else. The contract admitted the class
+ships. That build enables the `mov` and `mp3` demuxers and the `aac`, `mp3`
+and `mjpeg` decoders and nothing else. The contract admitted the class
 only if a bounded dry probe proved a marker readable from headers, and said to
 drop it rather than approximate it.
 
