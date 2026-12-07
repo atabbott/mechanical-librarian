@@ -138,7 +138,7 @@ found 250 audiobooks:
   searched again weekly. The 2026-10-28 probe found a fresh search reaches three
   of the five.
 
-## Amendment: every finished book is searched again (#747, ADR-0102, proposed)
+## Amendment: every finished book is searched again (#747, ADR-0102)
 
 Every finished work, not only an unmatched audiobook, now carries a mark and
 is searched again at a slot fixed by its work id in a 90-day period. An

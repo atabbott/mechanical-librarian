@@ -1,6 +1,6 @@
 # ADR-0107: Write a description's formatting from a closed set of tags
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-19
 - Owners: project maintainers
 - Issues: #1995, #2003

@@ -51,17 +51,20 @@ provider means to the review pipeline.
    interpretation module itself imports only `json` and `re` and touches no
    filesystem, socket, or process.
 2. **`ffprobe` is built from a checksum-pinned upstream release.** A builder
-   stage fetches FFmpeg 7.1.5, verifies its SHA-256 against a pinned value and
-   hard-fails on mismatch, configures with `--disable-everything` plus exactly
-   the `mov` and `mp3` demuxers -- the two container grammars behind the `m4b`,
-   `m4a` and `mp3` files this library admits -- the `aac`, `mp3`, `mjpeg` and
-   `png` decoders and parsers those containers carry, and the `file`, `pipe`
-   and `fd` protocols, builds the `ffprobe` target alone, and strips it.
+   stage fetches the FFmpeg release the Dockerfile pins, verifies its SHA-256
+   against a pinned value and hard-fails on mismatch, configures with
+   `--disable-everything` plus exactly the `mov` and `mp3` demuxers -- the two
+   container grammars behind the `m4b`, `m4a` and `mp3` files this library
+   admits -- the `aac`, `mp3` and `mjpeg` decoders, the `aac`, `mpegaudio`,
+   `mjpeg` and `png` parsers those containers carry, and the `file`, `pipe`
+   and `fd` protocols, builds the `ffprobe` target alone, and strips it. There
+   is no PNG decoder: FFmpeg's needs zlib, which `--disable-autodetect` keeps
+   out of the probe, and the inspector reads a cover's codec name from the
+   stream header without decoding it (#1933).
    `--disable-x86asm` keeps an assembler out of the build's supply chain --
    header reading uses no SIMD decode path, and the flag is a no-op on arm64 --
-   so both architectures build from the same inputs. The result is a
-   1,845,864-byte binary on arm64 and a 1,858,088-byte one on x86-64,
-   copied into the final image at `/usr/local/bin/ffprobe`; the parent resolves
+   so both architectures build from the same inputs. The result is a stripped
+   binary of about 2 MB, copied into the final image at `/usr/local/bin/ffprobe`; the parent resolves
    it from a closed path list rather than an inherited `PATH`, which the child
    environment does not carry. `--disable-network` makes the zero-network
    invariant a property of the binary rather than of the sandbox around it, and

@@ -57,7 +57,7 @@ both layers survive the exec.
 
 ## Hosts without Landlock
 
-This behaviour is proposed in
+This behaviour is decided in
 [ADR-0100](decisions/0100-confine-parser-helpers.md).
 
 Landlock needs Linux 5.13 or newer with it enabled, and a container profile

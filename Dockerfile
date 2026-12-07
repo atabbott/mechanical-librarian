@@ -25,7 +25,9 @@ RUN curl -fsSLO "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
 WORKDIR /src/ffmpeg-${FFMPEG_VERSION}
 # `--disable-x86asm` keeps an assembler out of the build's supply chain: reading
 # container headers uses no SIMD decode path, and the flag is a no-op on arm64,
-# so both architectures build from the same inputs.
+# so both architectures build from the same inputs. There is no PNG decoder: it
+# needs zlib, which `--disable-autodetect` leaves out, and reading a cover's
+# codec name needs no decoder. The PNG parser needs neither.
 RUN ./configure \
         --disable-everything --disable-network --disable-autodetect --disable-doc \
         --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample \
@@ -35,7 +37,7 @@ RUN ./configure \
         --disable-x86asm \
         --enable-ffprobe \
         --enable-demuxer=mov,mp3 \
-        --enable-decoder=aac,mp3,mjpeg,png \
+        --enable-decoder=aac,mp3,mjpeg \
         --enable-parser=aac,mpegaudio,mjpeg,png \
         --enable-protocol=file,pipe,fd \
     && make -j"$(nproc)" ffprobe \
@@ -58,7 +60,7 @@ RUN cd frontend \
     && npm run typecheck \
     && npm run build
 
-FROM python:3.15.2-slim-bookworm@sha256:96599df822d0e1c6bb700014a05c7f3c8cabc6e0f7ff3c4f9f69cee033b4b5d9 AS build
+FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c AS build
 COPY --from=ghcr.io/astral-sh/uv:0.12.23@sha256:61d393e44e249f2e4b526b6c7ddcecce245946826e608e11c93ad4f5bba55b21 /uv /usr/local/bin/uv
 WORKDIR /build
 COPY pyproject.toml setup.py uv.lock README.md LICENSE ./
@@ -70,7 +72,7 @@ RUN ML_FRONTEND_PREBUILT_DIR=/frontend-dist \
     UV_PROJECT_ENVIRONMENT=/opt/mechanical-librarian \
     uv sync --frozen --no-dev --no-editable
 
-FROM python:3.15.2-slim-bookworm@sha256:96599df822d0e1c6bb700014a05c7f3c8cabc6e0f7ff3c4f9f69cee033b4b5d9
+FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
 COPY --from=probe-build /usr/local/bin/ffprobe /usr/local/bin/ffprobe
 RUN /usr/local/bin/ffprobe -version \
     && groupadd --system --gid 65532 librarian \
