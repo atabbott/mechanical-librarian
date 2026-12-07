@@ -295,12 +295,12 @@ gives its value and reason, unchanged rows a pin.
 The canvas shows the question, one line under it with the field's own reason,
 and its choices under Keep current value and Choose a new value: one panel, or
 two boxes on a phone. A proposed card adds its sources when known. Each card's
-foot holds its Evidence control and its pin. `Recommended` and its reason
-appear only on the value your settings choose, and nowhere when they choose
-none. Other source values appear only when the field has some or
+foot holds its Evidence control and its pin. `Recommended` (or,
+once Automatic chooses it, `Chosen automatically`) and its reason appear only
+on the value your settings choose. Other source values appear only when the field has some or
 they could not be read. The Writing to the library box appears only when a
-change for the field is recorded. A notice never restates the reason already
-shown, and a decision carries no reminder that writes are protected. A
+change for the field is recorded. A notice never restates a shown
+reason, and a decision carries no reminder that writes are protected. A
 disclosure never chooses a value.
 
 At a wider [Book matching](../reference/configuration.md#book-matching) value,

@@ -1249,7 +1249,9 @@ def series_claim_pairs(
 
     ``kinds`` are one candidate's series and sequence claim kinds in raw
     order. Each pair indexes a name and the sequence directly before it, else
-    the one directly after, or None.
+    the one directly after, or None. The slot directly after a name is its
+    own even when it already has one before it, so in ``seq, name, seq,
+    name`` the second name pairs with nothing.
     """
     pairs: list[tuple[int, int | None]] = []
     index = 0
