@@ -162,6 +162,9 @@ class _BrowserActivityApplication(FakeActivityApplication):
     def wake(self) -> None:
         return None
 
+    def case_changed(self, review_case_id: str | None) -> None:
+        return None
+
 
 def _certificate(root: Path) -> tuple[Path, Path]:
     certificate = root / "browser-test.crt"
