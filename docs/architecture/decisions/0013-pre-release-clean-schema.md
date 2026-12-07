@@ -731,3 +731,10 @@ is refused. `review-preparation-v3`, `review-library-v13` and
 `operational-status-v2` carry the new codes. No report, proposal or decision
 version moves. Every earlier application and catalogue database is rejected
 before mutation and needs a clean rebuild; no adoption is supplied.
+
+Issue #1342 moves only the catalogue. `catalogue-v5` keeps each entry's media
+size and the service's added time, read to compare copies of one work and kept
+out of the source fingerprint, so a `catalogue-v4` database is refused. The
+application database and every report, proposal and decision version are
+unchanged. The catalogue is reconstructible: the owner moves
+`/data/catalogue.sqlite3` aside and restarts, and the next refresh rebuilds it.

@@ -23,6 +23,7 @@ from mechanical_librarian.application.cover_taste_build import (
     CoverTasteBuildService,
     CoverTasteRetryError,
 )
+from mechanical_librarian.application.duplicate_works import DuplicateWorks
 from mechanical_librarian.application.failure_diagnostics import (
     emit_owner_events,
     owner_link_event,
@@ -705,6 +706,7 @@ class ReviewApplication:
         align_book_matching: Callable[[int], object] | None = None,
         owner_search: OwnerSearchService | None = None,
         identifier_import: IdentifierImportService | None = None,
+        duplicates: DuplicateWorks | None = None,
     ) -> None:
         self._updates = updates
         self._state_owner = state_owner
@@ -749,6 +751,7 @@ class ReviewApplication:
         self._align_book_matching = align_book_matching
         self._owner_search = owner_search
         self._identifier_import = identifier_import
+        self._duplicates = duplicates
 
     @property
     def owner_search(self) -> OwnerSearchService | None:
@@ -1690,6 +1693,21 @@ class ReviewApplication:
         if moved:
             self._updates.publish("library")
 
+    def duplicates(
+        self,
+        match: WorkIdentityLevel,
+        *,
+        check_active: Callable[[], None] | None = None,
+    ) -> dict[str, object]:
+        """Works held more than once, read-only (#1342)."""
+        duplicates = self._duplicates
+        if duplicates is None:
+            raise ReviewApplicationError("unavailable")
+        return self._browse_serialized(
+            lambda: duplicates.read(match, self._library_labels()),
+            check_active,
+        )
+
     def library_progress(
         self, *, check_active: Callable[[], None] | None = None
     ) -> dict[str, object]:
@@ -2588,6 +2606,7 @@ def compose_review_application(
     provider_recovery: ProviderRecoverySchedule | None = None,
     align_book_matching: Callable[[int], object] | None = None,
     owner_search: OwnerSearchService | None = None,
+    mount_paths: Mapping[str, str] | None = None,
 ) -> ReviewApplication:
     """Compose every operation before the HTTP adapter is created."""
     gate = operation_lock or RLock()
@@ -2679,6 +2698,9 @@ def compose_review_application(
         provider_throttling=provider_throttling,
         align_book_matching=align_book_matching,
         owner_search=owner_search,
+        # Each mount's service path, so a copy's path reads as the service
+        # names it (#1342).
+        duplicates=DuplicateWorks(library_store, mount_paths or {}),
         identifier_import=None
         if owner_search is None
         else IdentifierImportService(

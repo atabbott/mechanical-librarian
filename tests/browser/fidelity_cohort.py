@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import struct
 import time
 import zlib
@@ -20,6 +21,7 @@ from mechanical_librarian.adapters.persistence.owner_settings import _settings_v
 from mechanical_librarian.application.continuous_field_effects import (
     CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
 )
+from mechanical_librarian.application.duplicate_works import REVIEW_DUPLICATES_SCHEMA
 from mechanical_librarian.application.metadata_policy import (
     PREVIEW_OUTCOME_SAMPLE_SCHEMA,
     rich_qualification,
@@ -2461,6 +2463,224 @@ def _owner_link_view(query: dict[str, list[str]]) -> dict[str, object]:
     }
 
 
+def _duplicate_key(name: str) -> str:
+    """A 64-character key of the shape the server's group and copy keys have."""
+    return hashlib.sha256(f"synthetic-duplicate-{name}".encode()).hexdigest()
+
+
+def _duplicate_copy(name: str, path: str, **facts: object) -> dict[str, object]:
+    return {
+        "asin": None,
+        "format": "EPUB",
+        "isbn": None,
+        "key": _duplicate_key(name),
+        "language": "English",
+        "library": "ebooks",
+        "library_display_name": "Household ebooks",
+        "narrators": [],
+        "path": path,
+        "publisher": None,
+        "read": True,
+        "running_seconds": None,
+        "size_bytes": 1_800_000,
+        "tracks": 1,
+        "year": None,
+    } | facts
+
+
+def _duplicate_group(
+    name: str,
+    title: str,
+    tier: str,
+    reason: str,
+    members: list[dict[str, object]],
+    *,
+    recommended: int | None = 0,
+    kind: str = "ebook",
+) -> dict[str, object]:
+    return {
+        "authors": [DUPLICATE_AUTHORS[name]],
+        "format_reason": None,
+        "key": _duplicate_key(name),
+        "kind": kind,
+        "members": members,
+        "reason": reason,
+        "recommended": None if recommended is None else members[recommended]["key"],
+        "tier": tier,
+        "title": title,
+    }
+
+
+DUPLICATE_AUTHORS = {
+    "salt": "Mara Venn",
+    "lanterns": "Petra Lund",
+    "ferry": "Hal Okafor",
+    "cartographer": "Lena Moreau",
+    "orchard": "Tomas Reyes",
+}
+_AUDIO = {
+    "format": "M4B",
+    "language": None,
+    "library": "audiobooks",
+    "library_display_name": "Spoken stories",
+}
+
+
+def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
+    """`GET /api/v1/library/duplicates` (#1342): one group per keep outcome
+    the view words differently, across every tier. Two groups recommend a
+    copy; the tie, the translation pair and Lanterns, whose AZW3 was never
+    read, recommend none, so each waits for a Keep. 1,287 items are not
+    compared."""
+    assert set(query) <= {"match"}, query
+    match = query.get("match", ["title_and_creator"])[0]
+    assert match in {"title_and_creator", "title_and_creator_exact"}, match
+    groups = [
+        _duplicate_group(
+            "salt",
+            "The Salt Road",
+            "same_file",
+            "added_first",
+            [
+                _duplicate_copy(
+                    "salt-1",
+                    "/books/Mara Venn/The Salt Road",
+                    isbn="9781914000123",
+                    publisher="Hollin Press",
+                    year="2021",
+                ),
+                _duplicate_copy(
+                    "salt-2",
+                    "/books/Downloads/The Salt Road",
+                    isbn="9781914000123",
+                    publisher="Hollin Press",
+                    year="2021",
+                ),
+            ],
+        ),
+        _duplicate_group(
+            "orchard",
+            "Winter Orchard",
+            "same_edition",
+            "tie",
+            [
+                _duplicate_copy(
+                    "orchard-1",
+                    "/books/Tomas Reyes/Winter Orchard",
+                    size_bytes=4_200_000,
+                    isbn="9781529100457",
+                    publisher="Corrie & Lowe",
+                    year="2020",
+                ),
+                _duplicate_copy(
+                    "orchard-2",
+                    "/books/Tomas Reyes/Winter Orchard (1)",
+                    size_bytes=4_200_000,
+                    isbn="9781529100457",
+                    publisher="Corrie & Lowe",
+                    year="2020",
+                ),
+            ],
+            recommended=None,
+        ),
+        _duplicate_group(
+            "lanterns",
+            "A Field Guide to Lanterns",
+            "same_work",
+            "unread",
+            [
+                _duplicate_copy(
+                    "lanterns-1",
+                    "/books/Petra Lund/A Field Guide to Lanterns",
+                    size_bytes=6_400_000,
+                    isbn="9780857521880",
+                    publisher="Larkspur",
+                    year="2019",
+                ),
+                _duplicate_copy(
+                    "lanterns-2",
+                    "/books/Petra Lund/Field Guide to Lanterns, A",
+                    size_bytes=2_100_000,
+                    isbn="9780857521880",
+                ),
+                # An AZW3 is never read, so it states only the catalogue's
+                # facts and nothing is recommended.
+                _duplicate_copy(
+                    "lanterns-3",
+                    "/books/Kindle/A Field Guide to Lanterns",
+                    format="AZW3",
+                    size_bytes=3_000_000,
+                    language=None,
+                    read=False,
+                ),
+            ],
+            recommended=None,
+        ),
+        _duplicate_group(
+            "ferry",
+            "Night Ferry",
+            "same_work",
+            "longer",
+            [
+                _duplicate_copy(
+                    "ferry-1",
+                    "/audiobooks/Hal Okafor/Night Ferry",
+                    **_AUDIO,
+                    size_bytes=286_000_000,
+                    running_seconds=35_880,
+                    narrators=["Dev Patel-Rhodes"],
+                ),
+                _duplicate_copy(
+                    "ferry-2",
+                    "/audiobooks/Hal Okafor/Night Ferry (MP3)",
+                    **_AUDIO | {"format": "MP3"},
+                    tracks=75,
+                    size_bytes=341_000_000,
+                    running_seconds=22_200,
+                    narrators=["Sam Whitlow"],
+                ),
+            ],
+            kind="audiobook",
+        ),
+        _duplicate_group(
+            "cartographer",
+            "The Cartographer's Daughter",
+            "same_work",
+            "languages",
+            [
+                _duplicate_copy(
+                    "cartographer-1",
+                    "/books/Lena Moreau/The Cartographer's Daughter",
+                    size_bytes=2_600_000,
+                    isbn="9781787330412",
+                ),
+                _duplicate_copy(
+                    "cartographer-2",
+                    "/books/Lena Moreau/The Cartographer's Daughter (FR)",
+                    size_bytes=2_900_000,
+                    isbn="9782253241010",
+                    language="French",
+                ),
+            ],
+            recommended=None,
+        ),
+    ]
+    return {
+        "groups": groups,
+        "left_out": 1_287,
+        "match": match,
+        "pairs": [
+            {
+                "authors": ["June Asare"],
+                "formats": ["EPUB", "M4B"],
+                "title": "The Quiet Engine",
+            }
+        ],
+        "resolved": [{"authors": ["Iris Vale"], "title": "Paper Moons"}],
+        "schema_version": REVIEW_DUPLICATES_SCHEMA,
+    }
+
+
 _TARGET_FIELD_KEYS = frozenset({"destination", "state", "value"})
 
 
@@ -2584,6 +2804,8 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
         return _library(query)
     if path == "/api/v1/library/link":
         return _owner_link_view(query)
+    if path == "/api/v1/library/duplicates":
+        return _duplicates(query)
     if path == "/api/v1/library/progress":
         return _library_progress()
     if path == "/api/v1/attention":
@@ -3204,6 +3426,7 @@ class RichFidelityApiMiddleware(BaseHTTPMiddleware):
 
 __all__ = [
     "BUILD_IDENTITY",
+    "DUPLICATE_AUTHORS",
     "HOSTILE_TEXT",
     "LIBRARY_COVER_PREVIEW",
     "LIBRARY_WORKS",

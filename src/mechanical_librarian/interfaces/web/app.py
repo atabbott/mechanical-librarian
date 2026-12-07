@@ -79,6 +79,9 @@ from mechanical_librarian.application.cover_taste_switching import (
     PREVIEW_SWITCHES,
     ReviewTastePreviewSchemaVersion,
 )
+from mechanical_librarian.application.duplicate_works import (
+    ReviewDuplicatesSchemaVersion,
+)
 from mechanical_librarian.application.field_effects import GuardedApplicationError
 from mechanical_librarian.application.live_updates import (
     LiveUpdateCapacityError,
@@ -142,6 +145,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceBinding,
     DescriptionAdviceCandidate,
 )
+from mechanical_librarian.domain.duplicate_works import DEFAULT_DUPLICATE_LEVEL
 from mechanical_librarian.domain.field_effect import (
     SUPPORTED_DESTINATIONS,
     FieldEffectError,
@@ -174,6 +178,7 @@ from mechanical_librarian.domain.upgrade_notice import (
     UpgradeNoticeSchemaVersion,
 )
 from mechanical_librarian.domain.value_flags import ValueFlagDestination, ValueFlagRule
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from mechanical_librarian.interfaces.web import (
     find_this_book,
     identifier_import,
@@ -2128,6 +2133,89 @@ class _CoversResponse(_ClosedModel):
     next_cursor: str | None
     schema_version: ReviewCoversSchemaVersion
     view: Literal["decide", "kept", "switched", "all"]
+
+
+_DuplicateText = Annotated[str, Field(max_length=2048)]
+_DuplicateName = Annotated[str, Field(max_length=256)]
+_DuplicateKey = Annotated[str, Field(min_length=64, max_length=64)]
+_DuplicateFormat = Annotated[str, Field(max_length=16)]
+
+
+class _DuplicateMember(_ClosedModel):
+    """One copy, with the facts the comparison shows (#1342)."""
+
+    asin: _DuplicateText | None
+    format: _DuplicateFormat
+    isbn: _DuplicateText | None
+    key: _DuplicateKey
+    language: _DuplicateText | None
+    library: str = Field(max_length=512)
+    library_display_name: str = Field(max_length=512)
+    narrators: list[_DuplicateText] = Field(max_length=128)
+    # The copy's folder as the service names it; the owner moves it.
+    path: str = Field(max_length=4096)
+    publisher: _DuplicateText | None
+    # True only when a current report for the copy's current file stated
+    # its facts; a copy not read states none of them.
+    read: bool
+    running_seconds: int | None = Field(ge=0)
+    size_bytes: int | None = Field(ge=0)
+    tracks: int = Field(ge=1)
+    year: _DuplicateText | None
+
+
+class _DuplicateGroup(_ClosedModel):
+    authors: list[_DuplicateName] = Field(max_length=32)
+    # Null unless `reason` is `format`.
+    format_reason: _DuplicateFormat | None
+    key: _DuplicateKey
+    kind: Literal["ebook", "audiobook"]
+    members: list[_DuplicateMember] = Field(min_length=2, max_length=5_000)
+    reason: Literal[
+        "added_first",
+        "identical_none",
+        "unread",
+        "languages",
+        "fullest_edition",
+        "format",
+        "longer",
+        "larger",
+        "tie",
+    ]
+    # A member's key, or null when nothing is recommended.
+    recommended: _DuplicateKey | None
+    tier: Literal["same_file", "same_edition", "same_work"]
+    title: str = Field(max_length=512)
+
+
+class _DuplicatePair(_ClosedModel):
+    """An ebook and an audiobook of one work, kept apart from the groups."""
+
+    authors: list[_DuplicateName] = Field(max_length=32)
+    # The ebook's format, then the audiobook's.
+    formats: list[_DuplicateFormat] = Field(min_length=2, max_length=2)
+    title: str = Field(max_length=512)
+
+
+class _DuplicateResolved(_ClosedModel):
+    authors: list[_DuplicateName] = Field(max_length=32)
+    title: str = Field(max_length=512)
+
+
+class _DuplicatesResponse(_ClosedModel):
+    """Works held more than once, computed on each read (#1342).
+
+    Per-tier counts are the browser's, from `groups`, so they always match
+    the groups shown. Nothing here writes or stores anything.
+    """
+
+    groups: list[_DuplicateGroup] = Field(max_length=5_000)
+    # Current catalogue entries not compared: no report for their file yet.
+    left_out: int = Field(ge=0)
+    match: Literal["title_and_creator_exact", "title_and_creator"]
+    pairs: list[_DuplicatePair] = Field(max_length=5_000)
+    resolved: list[_DuplicateResolved] = Field(max_length=5_000)
+    schema_version: ReviewDuplicatesSchemaVersion
 
 
 class _CoverCalibrationResponse(_ClosedModel):
@@ -6034,6 +6122,32 @@ def _register_browse_and_preparation_routes(
             return _LibraryProgressResponse.model_validate(
                 _query_call(
                     lambda: application.library_progress(check_active=check_active)
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/duplicates",
+        response_model=_DuplicatesResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 422, 503)},
+    )
+    async def library_duplicates(
+        request: Request,
+        match: Literal["title_and_creator_exact", "title_and_creator"] = Query(
+            default=DEFAULT_DUPLICATE_LEVEL.value
+        ),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _DuplicatesResponse | Response:
+        """Read-only: works held more than once, and which copy to keep (#1342)."""
+
+        def read(check_active: Callable[[], None]) -> _DuplicatesResponse:
+            _require_session(sessions, ml_session)
+            return _DuplicatesResponse.model_validate(
+                _query_call(
+                    lambda: application.duplicates(
+                        WorkIdentityLevel(match), check_active=check_active
+                    )
                 )
             )
 

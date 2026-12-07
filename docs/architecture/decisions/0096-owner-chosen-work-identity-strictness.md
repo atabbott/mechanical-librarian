@@ -484,3 +484,25 @@ bound, and from a retained refused answer it reads the provider's name only.
 It reads no other part of the record and offers nothing. What is written, and
 whether it may be written, do not depend on it. The review page already names
 the same source for the same choice.
+
+## Amendment: the levels also group library items (2026-12-01, #1342)
+
+- Status: proposed. Only the owner's own answer accepts it.
+
+The Duplicates view groups copies of one work in the owner's library with the
+same two predicates. Two items of one kind (ebook or audiobook) are one work
+when the chosen level's predicate joins their catalogue titles and authors.
+At `title_and_creator` this amendment's earlier rule holds: one author list
+must contain the other, and two lists that each name an author the other
+lacks do not join. At both levels the omnibus-against-volume refusal and the
+variant-marker veto apply. No provider record, contradiction or identifier
+takes part, because both sides are the owner's own items.
+
+The view's level is its own, separate from Book matching
+(`matching.work_identity`), with its own default, `title_and_creator`. It is
+chosen in the view and held in the page address, never stored, so changing it
+prepares nothing again. `identifier` has no predicate and is not offered.
+Grouping is disjoint: a set of items the predicate does not join pairwise
+splits into its exact classes, so no item is in two groups. The tiers and the
+copy to keep are product rules, stated in
+[Duplicates](../../product/duplicates.md), not part of this decision.

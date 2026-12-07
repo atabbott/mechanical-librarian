@@ -91,7 +91,9 @@ alone; any other non-empty, malformed or store-mode state fails closed.
 Connection setup stores endpoint and key only after one bounded
 `GET /api/libraries` under the [egress rules](#credentials-and-egress)
 succeeds, and failures echo no key or userinfo. Service folder paths are kept
-only to compare with mount mappings, and those checks never read media.
+to compare with mount mappings, and those checks never read media. They also
+build each copy's path in the signed-in Duplicates read
+([data privacy](data-privacy.md)).
 
 ### Sign-in and sessions
 
