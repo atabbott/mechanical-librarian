@@ -826,6 +826,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A Series choice states each evidence fact once and each membership with its
+  position, `The Cosmere (35)`, on the card and in Evidence. The chosen card's
+  edge stays whole with Evidence open, and says `Chosen automatically` (#2112).
 - Activity notes when a row's result no longer tells the whole story. An
   owner choice the field is asking about again reads "Asked again", and a
   planned automatic write reads "Held back" while Automatic is off, so it
