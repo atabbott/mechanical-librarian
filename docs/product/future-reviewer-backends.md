@@ -5,10 +5,12 @@ and neither is scheduled or approved for work.
 
 ## What exists today
 
-Today a reviewer gives advice on two jobs only. The cover reviewer looks at
-covers (`cover_observation`), and the description adviser suggests a
-rewritten description (`description_rewrite`). For each, you can choose one
-OpenRouter model, or none
+Today a reviewer gives advice on four jobs. The cover reviewer looks at
+covers (`cover_observation`), the description adviser suggests a rewritten
+description (`description_rewrite`), and two jobs build and apply your cover
+taste (`cover_taste_build`, `cover_taste_judge`). For each, you can choose one
+OpenRouter model, an Anthropic or OpenAI model family that each release pins
+to one exact model, or none
 ([ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md),
 [ADR-0109](../architecture/decisions/0109-direct-lab-reviewer-access.md)).
 No reviewer runs inside the image
@@ -20,9 +22,9 @@ backend would use.
 
 After 1.0, two optional backends are possible. Neither depends on the other.
 
-1. An OpenRouter reviewer for more jobs than today's two. It uses your own
-   OpenRouter account and one exact, qualified model configuration, free or
-   paid.
+1. A reviewer for more jobs than today's four. It uses your own account
+   with one of today's engines and one exact, qualified model configuration,
+   free or paid.
 2. A compatible model server that you install and run yourself, outside
    Mechanical Librarian.
 

@@ -13,6 +13,7 @@ the shipped build can write:
 - owner cover choices, one written (its pointer and cleanup), and the taste
   profile built from them;
 - an identifiers file import with its link, and an authored description;
+- Anthropic and OpenAI selected for two tasks, with all three engines' keys;
 - a write waiting to be sent.
 
 It then runs the real `regenerate-derived --retire-pending` over the store,
@@ -72,6 +73,7 @@ from mechanical_librarian.application.cover_taste_contract import (
 from mechanical_librarian.application.description_advice import DescriptionAdviceService
 from mechanical_librarian.application.identifier_import import preview_digest
 from mechanical_librarian.application.reviewer_access import (
+    LabFactory,
     OpenRouterFactory,
     ReviewerAccessOperations,
 )
@@ -91,8 +93,11 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.owner_link import OwnerLinkScope, OwnerLinkTarget
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
+    LabEngine,
+    ModelFamily,
     OpenRouterTaskSelection,
     ReviewerAccessDocument,
+    ReviewerTask,
 )
 from mechanical_librarian.domain.setup_state import (
     SetupStateDocument,
@@ -160,6 +165,8 @@ _OWNER_VERIFIER = "$argon2id$v=19$m=65536,t=3,p=4$c3ludGhldGlj$synthetic"
 _BOOTSTRAP_VERIFIER = "$argon2id$v=19$m=65536,t=3,p=4$Ym9vdHN0cmFw$synthetic"
 _CONNECTION_KEY = "synthetic-audiobookshelf-key-0000"
 _REVIEWER_KEY = "synthetic-openrouter-key-0000"
+_ANTHROPIC_KEY = "synthetic-anthropic-key-0000"
+_OPENAI_KEY = "synthetic-openai-key-0000"
 _ENTERED = ["Ōwner Named Author"]
 # Facts of the build that generated the store rather than of its ledger: the
 # derived partition it names, the build that ran the regeneration, the bytes
@@ -411,6 +418,35 @@ def _author_description(library: Library) -> None:
     )
 
 
+class _CheckedLab:
+    """A lab adapter whose key check passes; it is never asked to review."""
+
+    def __init__(self, _engine: str, _key: str, _model: str) -> None:
+        return None
+
+    def check(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+
+def _select_labs(repository: SQLiteMetadataReportRepository) -> None:
+    """Move descriptions to OpenAI and taste judgements to Anthropic through
+    the real command, which saves each lab's key beside OpenRouter's."""
+    access = ReviewerAccessOperations(
+        repository.reviewer_access_store(),
+        openrouter_factory=cast(OpenRouterFactory, _TasteBuilder),
+        lab_factory=cast(LabFactory, _CheckedLab),
+    )
+    labs: tuple[tuple[LabEngine, str, ModelFamily, ReviewerTask], ...] = (
+        ("openai", _OPENAI_KEY, "gpt_luna", "description_rewrite"),
+        ("anthropic", _ANTHROPIC_KEY, "claude_sonnet", "cover_taste_judge"),
+    )
+    for engine, key, family, task in labs:
+        access.configure_lab(engine, access.read_labs().revision, key, family, task)
+
+
 def _next(state: SetupStateDocument, **changes: object) -> SetupStateDocument:
     return SetupStateDocument.model_validate(
         {**state.model_dump(), "revision": state.revision + 1, **changes}
@@ -471,7 +507,7 @@ def _owner_settings(database: Path) -> None:
                 ),
             ),
             1,
-            openrouter_key=_REVIEWER_KEY,
+            secret=("openrouter", _REVIEWER_KEY),
         )
         state = store.transition_reviewer(
             _next(
@@ -561,6 +597,8 @@ def generate(root: Path) -> Path:
         _write_pending(
             library, root / "description", ADVISED_AT + 3, send=True, work="item-70"
         )
+        # The owner then picks a lab for descriptions and for suggestions.
+        _select_labs(library.root)
         # Find this book links that work to a record the owner chose.
         library.root.choose_owner_link(
             "primary",

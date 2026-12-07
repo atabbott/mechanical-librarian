@@ -32,6 +32,8 @@ from tests.support.cover_retention import retained_cover_case
 from tests.support.metadata_report_schemas import (
     PRE_2038_COVER_SELECTION_AUTHORITIES_SQL,
     PRE_2038_SCHEMA,
+    PRE_2097_DESCRIPTION_ADVICE_ATTEMPTS_SQL,
+    PRE_2097_REVIEWER_ACCESS_SECRETS_SQL,
     PRIOR_ATTENTION_FACT_OBJECTS,
     PRIOR_ATTENTION_FACT_SOURCE_SQL,
     PRIOR_AUTOMATIC_DECISIONS_SQL,
@@ -239,6 +241,17 @@ def test_actual_embedded_predecessor_refused_without_mutation(
             schema._REVIEWER_ACCESS_SQL.replace(
                 f"'{REVIEWER_ACCESS_SCHEMA}'", "'reviewer-access-v3'"
             ),
+        ),
+        # Its key table held OpenRouter's key only, and a description ran on
+        # Codex or OpenRouter (#2097).
+        patch.object(
+            schema,
+            "_REVIEWER_ACCESS_SECRETS_SQL",
+            PRE_2097_REVIEWER_ACCESS_SECRETS_SQL,
+        ),
+        patch.dict(
+            schema._DESCRIPTION_ADVICE_TABLES,
+            {"description_advice_attempts": PRE_2097_DESCRIPTION_ADVICE_ATTEMPTS_SQL},
         ),
     ):
         schema._create_schema(connection)

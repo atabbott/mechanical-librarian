@@ -1,4 +1,4 @@
-"""Closed owner-managed access selection for the installed cover reviewer."""
+"""Closed owner-managed reviewer access: one engine per task (ADR-0109)."""
 
 from __future__ import annotations
 
@@ -16,13 +16,19 @@ from pydantic import (
     model_validator,
 )
 
-ReviewerAccessSchemaVersion = Literal["reviewer-access-v6"]
-REVIEWER_ACCESS_SCHEMA: Final[ReviewerAccessSchemaVersion] = "reviewer-access-v6"
+ReviewerAccessSchemaVersion = Literal["reviewer-access-v7"]
+REVIEWER_ACCESS_SCHEMA: Final[ReviewerAccessSchemaVersion] = "reviewer-access-v7"
 
 ReviewerTask = Literal[
     "cover_observation", "description_rewrite", "cover_taste_build", "cover_taste_judge"
 ]
-ReviewerEngine = Literal["codex", "openrouter"]
+ReviewerEngine = Literal["anthropic", "openai", "openrouter"]
+LabEngine = Literal["anthropic", "openai"]
+# A lab plus a named tier; the pinned family table resolves each to its
+# current model ID (ADR-0109 s2).
+AnthropicFamily = Literal["claude_haiku", "claude_sonnet", "claude_opus"]
+OpenAIFamily = Literal["gpt_luna", "gpt_terra", "gpt_sol"]
+ModelFamily = Literal[AnthropicFamily, OpenAIFamily]
 _OPENROUTER_MODEL_ID = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/"
     r"[A-Za-z0-9][A-Za-z0-9._-]{0,190}"
@@ -47,12 +53,19 @@ class OpenRouterTaskSelection(_Closed):
     model: OpenRouterModelId
 
 
-class CodexTaskSelection(_Closed):
-    engine: Literal["codex"]
+class AnthropicTaskSelection(_Closed):
+    engine: Literal["anthropic"]
+    family: AnthropicFamily
 
 
+class OpenAITaskSelection(_Closed):
+    engine: Literal["openai"]
+    family: OpenAIFamily
+
+
+LabTaskSelection = AnthropicTaskSelection | OpenAITaskSelection
 ReviewerTaskSelection = Annotated[
-    CodexTaskSelection | OpenRouterTaskSelection,
+    AnthropicTaskSelection | OpenAITaskSelection | OpenRouterTaskSelection,
     Field(discriminator="engine"),
 ]
 
@@ -135,7 +148,13 @@ class ReviewerAccessDocument(_Closed):
 
 
 __all__ = [
-    "CodexTaskSelection",
+    "AnthropicFamily",
+    "AnthropicTaskSelection",
+    "LabEngine",
+    "LabTaskSelection",
+    "ModelFamily",
+    "OpenAIFamily",
+    "OpenAITaskSelection",
     "OpenRouterTaskSelection",
     "OpenRouterModelId",
     "ReviewerAccessDocument",

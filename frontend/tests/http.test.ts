@@ -3839,7 +3839,7 @@ it('maps an actual persisted authored description separately from provider alter
 
 // Codex is no longer a reviewer, but advice it wrote stays in the record and
 // still reads, in a case and in its history (#2056).
-it('reads description advice and history that Codex wrote', async () => {
+it('reads description advice a lab wrote and history Codex wrote', async () => {
   const { default: payload } = await import('./descriptionAdviceFixture.json')
   const written = structuredClone(payload) as unknown as {
     fields: { destination: string; description_advice?: Record<string, unknown> | null }[]
@@ -3848,14 +3848,18 @@ it('reads description advice and history that Codex wrote', async () => {
   const advice = field?.description_advice as
     (Record<string, unknown> & { candidate: Record<string, unknown> }) | undefined
   if (!advice) throw new Error('description fixture requires its advice')
-  Object.assign(advice, { engine: 'codex', model: 'gpt-5.6-sol' })
-  Object.assign(advice.candidate, { engine: 'codex', model: 'gpt-5.6-sol' })
+  Object.assign(advice, { engine: 'openai', model: 'gpt-6-luna' })
+  Object.assign(advice.candidate, { engine: 'openai', model: 'gpt-6-luna' })
   const mapped = (await readCase(written)).fields.find((item) => item.destination === 'description')
   expect(mapped?.descriptionAdvice).toMatchObject({
-    engine: 'codex',
-    model: 'gpt-5.6-sol',
-    candidate: { engine: 'codex', model: 'gpt-5.6-sol' },
+    engine: 'openai',
+    model: 'gpt-6-luna',
+    candidate: { engine: 'openai', model: 'gpt-6-luna' },
   })
+  // Current advice runs only on a live engine; Codex's is history (ADR-0109).
+  Object.assign(advice, { engine: 'codex', model: 'gpt-5.6-sol' })
+  Object.assign(advice.candidate, { engine: 'codex', model: 'gpt-5.6-sol' })
+  await expect(readCase(written)).rejects.toThrow(ResponseDecodeError)
   const recorded = {
     schema_version: 'description-advice-history-v1',
     kind: 'description_advice_recorded',

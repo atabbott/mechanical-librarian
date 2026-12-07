@@ -5,8 +5,9 @@ from pydantic import ValidationError
 
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
-    CodexTaskSelection,
+    AnthropicTaskSelection,
     DescriptionModelMetadata,
+    OpenAITaskSelection,
     OpenRouterTaskSelection,
     ReviewerAccessDocument,
 )
@@ -193,21 +194,23 @@ def test_taste_build_takes_either_engine_with_prices_only_for_openrouter() -> No
     assert document.cover_taste_build == OpenRouterTaskSelection(
         engine="openrouter", model="example/vision"
     )
-    codex = ReviewerAccessDocument.model_validate(
+    lab = ReviewerAccessDocument.model_validate(
         {
             "schema_version": REVIEWER_ACCESS_SCHEMA,
             "revision": 1,
-            "cover_taste_build": {"engine": "codex"},
+            "cover_taste_build": {"engine": "openai", "family": "gpt_sol"},
         }
     )
-    assert codex.cover_taste_build == CodexTaskSelection(engine="codex")
-    assert codex.taste_metadata is None
-    # The judge is a separate task on either engine (#1372 PR 4, A1).
+    assert lab.cover_taste_build == OpenAITaskSelection(
+        engine="openai", family="gpt_sol"
+    )
+    assert lab.taste_metadata is None
+    # The judge is a separate task on any engine (#1372 PR 4, A1).
     judge = ReviewerAccessDocument.model_validate(
         {
             "schema_version": REVIEWER_ACCESS_SCHEMA,
             "revision": 1,
-            "cover_taste_build": {"engine": "codex"},
+            "cover_taste_build": {"engine": "anthropic", "family": "claude_opus"},
             "cover_taste_judge": {"engine": "openrouter", "model": "example/vision"},
             "judge_metadata": _TASTE_PRICES,
         }
@@ -216,8 +219,12 @@ def test_taste_build_takes_either_engine_with_prices_only_for_openrouter() -> No
         engine="openrouter", model="example/vision"
     )
     for refused in (
-        {"cover_taste_build": {"engine": "codex"}, "taste_metadata": _TASTE_PRICES},
-        {"cover_taste_build": {"engine": "codex", "model": "gpt-5.6-sol"}},
+        {
+            "cover_taste_build": {"engine": "openai", "family": "gpt_sol"},
+            "taste_metadata": _TASTE_PRICES,
+        },
+        {"cover_taste_build": {"engine": "codex"}},
+        {"cover_taste_build": {"engine": "openai", "model": "gpt-6.2-sol"}},
         {
             "cover_taste_build": {
                 "engine": "openrouter",
@@ -233,15 +240,15 @@ def test_taste_build_takes_either_engine_with_prices_only_for_openrouter() -> No
         # The judge's prices are its own: never the builder's model's.
         {
             "cover_taste_build": {"engine": "openrouter", "model": "example/vision"},
-            "cover_taste_judge": {"engine": "codex"},
+            "cover_taste_judge": {"engine": "anthropic", "family": "claude_haiku"},
             "judge_metadata": _TASTE_PRICES,
         },
         {
             "cover_taste_judge": {"engine": "openrouter", "model": "example/other"},
             "judge_metadata": _TASTE_PRICES,
         },
-        {"cover_taste_judge": {"engine": "codex", "model": "gpt-5.6-sol"}},
-        {"cover_taste_suggest": {"engine": "codex"}},
+        {"cover_taste_judge": {"engine": "codex"}},
+        {"cover_taste_suggest": {"engine": "openai", "family": "gpt_luna"}},
     ):
         with pytest.raises(ValidationError):
             ReviewerAccessDocument.model_validate(
@@ -254,4 +261,50 @@ def test_frozen_v3_document_is_rejected() -> None:
         ReviewerAccessDocument.model_validate_json(
             '{"cover_metadata":null,"cover_observation":null,"description_metadata":null,'
             '"description_rewrite":null,"revision":1,"schema_version":"reviewer-access-v3"}'
+        )
+
+
+def test_each_lab_names_only_its_own_families() -> None:
+    """A lab task names a family of the table, never a model (ADR-0109 s2)."""
+    for engine, families, selection in (
+        (
+            "anthropic",
+            ("claude_haiku", "claude_sonnet", "claude_opus"),
+            AnthropicTaskSelection,
+        ),
+        ("openai", ("gpt_luna", "gpt_terra", "gpt_sol"), OpenAITaskSelection),
+    ):
+        for family in families:
+            document = ReviewerAccessDocument.model_validate(
+                {
+                    "schema_version": REVIEWER_ACCESS_SCHEMA,
+                    "revision": 1,
+                    "description_rewrite": {"engine": engine, "family": family},
+                }
+            )
+            assert document.description_rewrite == selection.model_validate(
+                {"engine": engine, "family": family}
+            )
+    for refused in (
+        {"engine": "anthropic", "family": "gpt_luna"},
+        {"engine": "openai", "family": "claude_haiku"},
+        {"engine": "anthropic", "family": "claude_haiku", "model": "claude-haiku-5-5"},
+        {"engine": "openai", "model": "gpt-6-luna"},
+        {"engine": "anthropic"},
+        {"engine": "codex"},
+    ):
+        with pytest.raises(ValidationError):
+            ReviewerAccessDocument.model_validate(
+                {
+                    "schema_version": REVIEWER_ACCESS_SCHEMA,
+                    "revision": 1,
+                    "description_rewrite": refused,
+                }
+            )
+
+
+def test_a_v6_document_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        ReviewerAccessDocument.model_validate(
+            {"schema_version": "reviewer-access-v6", "revision": 1}
         )

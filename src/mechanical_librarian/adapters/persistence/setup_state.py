@@ -290,8 +290,8 @@ class SetupStateStore(ConnectionScoped):
                 reviewer = ReviewerAccessDocument.model_validate_json(row[1])
                 if reviewer.revision != row[0]:
                     raise SetupStateError("setup state is unavailable")
-            # A stored Codex selection is off, so only OpenRouter configures
-            # the reviewer (ADR-0109).
+            # Setup's reviewer step saves an OpenRouter cover reviewer; only
+            # that finishes it as configured (ADR-0109).
             if reviewer.revision != reviewer_revision or (
                 outcome == "configured"
                 and not isinstance(reviewer.cover_observation, OpenRouterTaskSelection)

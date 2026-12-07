@@ -1691,6 +1691,10 @@ def test_base_produced_observation_is_refused_and_current_semantics_create_one_s
         ("openrouter", "image_limit_exceeded", "image_limit_exceeded"),
         ("openrouter", "response_too_large", "response_too_large"),
         ("openrouter", "transport", None),
+        # A direct lab's failure is the same closed code (ADR-0109 s4).
+        ("lab", "invalid_key", "invalid_key"),
+        ("lab", "rate_limited", "rate_limited"),
+        ("lab", "transport", None),
         ("untyped", "timeout", None),
     ),
 )
@@ -1705,14 +1709,14 @@ def test_chat_time_reviewer_failure_exposes_only_a_closed_code(
     profile = b"reviewer-profile"
 
     def reviewer(*_args: object) -> str:
-        if kind == "openrouter":
+        if kind in {"openrouter", "lab"}:
             raise OpenRouterReviewerError(cast("OpenRouterFailure", code))
         error = RuntimeError("private reviewer canary")
         error.code = code
         raise error
 
-    engine = "openrouter"
-    model = "example/vision"
+    engine = "anthropic" if kind == "lab" else "openrouter"
+    model = "claude-haiku-5-5" if kind == "lab" else "example/vision"
     service = CoverConsiderationService(
         case.store,
         read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],

@@ -152,7 +152,7 @@ def _tied_attempt(ledger: _Ledger, event_id: str, case: ReviewCase, at: int) -> 
     nor a candidate-less attempt's validation requires that form.
     """
     ledger.root._connection.execute(
-        "INSERT INTO description_advice_attempts VALUES(?,?,?,'codex','oracle',"
+        "INSERT INTO description_advice_attempts VALUES(?,?,?,'openai','oracle',"
         "'failed','unavailable',?,?)",
         (
             event_id,
@@ -893,7 +893,7 @@ def test_fact_bytes_stay_the_sum_of_the_facts_through_every_refresh(
         # falls back to the canonical page; removing it lets a new
         # generation re-admit the retained facts.
         ledger.root._connection.execute(
-            "INSERT INTO description_advice_attempts VALUES(?,?,?,'codex','oracle',"
+            "INSERT INTO description_advice_attempts VALUES(?,?,?,'openai','oracle',"
             "'failed','unavailable',?,?)",
             (
                 b"description_attempt_" + b"a" * 32,

@@ -1137,13 +1137,10 @@ def test_a_report_with_nothing_to_advise_removes_its_pending_request(tmp_path):
     repository.close()
 
 
-def _store_codex_description(repository) -> None:
-    """Leave a v6 Codex description selection, as an earlier build saved it."""
+def _store_description(repository, selection: object) -> None:
+    """Save a description selection directly, prices off."""
     from mechanical_librarian.adapters.persistence.documents import _canonical_json
-    from mechanical_librarian.domain.reviewer_access import (
-        CodexTaskSelection,
-        ReviewerAccessDocument,
-    )
+    from mechanical_librarian.domain.reviewer_access import ReviewerAccessDocument
 
     revision, document = repository._connection.execute(
         "SELECT revision,document FROM reviewer_access WHERE singleton=1"
@@ -1151,7 +1148,7 @@ def _store_codex_description(repository) -> None:
     stored = ReviewerAccessDocument.model_validate_json(document).model_copy(
         update={
             "revision": revision + 1,
-            "description_rewrite": CodexTaskSelection(engine="codex"),
+            "description_rewrite": selection,
             "description_metadata": None,
         }
     )
@@ -1174,16 +1171,15 @@ def _revision(repository) -> int:
     ).fetchone()[0]
 
 
-def test_a_stored_codex_description_is_unconfigured_where_the_store_reads_it(
-    tmp_path,
-):
-    """A stored Codex description selection is off in the advice store and the
-    reviewer-access store alike: pending work is consumed, a retry is refused
-    and another task's write asks for no description work (#2056 A2). With the
-    OpenRouter adviser still saved, the same calls ask and accept."""
+def test_a_lab_description_is_configured_and_an_off_one_is_not(tmp_path):
+    """A lab description selection asks for description work like an
+    OpenRouter one: another task's write asks, a retry is accepted and
+    pending work stays. With the task off, the same calls ask for nothing,
+    refuse the retry and consume what was pending (ADR-0109 s2)."""
     from mechanical_librarian.adapters.persistence.description_advice import (
         request_description_preparation,
     )
+    from mechanical_librarian.domain.reviewer_access import OpenAITaskSelection
     from tests.support.description_advice import _prepared
 
     captured = []
@@ -1196,7 +1192,9 @@ def test_a_stored_codex_description_is_unconfigured_where_the_store_reads_it(
     access = captured[0]
     case_id = binding.review_case_id
 
-    # Negative control: the OpenRouter adviser is configured.
+    _store_description(
+        repository, OpenAITaskSelection(engine="openai", family="gpt_luna")
+    )
     repository._connection.execute("DELETE FROM description_preparation_pending")
     access.select_none(expected_revision=_revision(repository))
     assert _pending(repository) >= 1
@@ -1204,7 +1202,7 @@ def test_a_stored_codex_description_is_unconfigured_where_the_store_reads_it(
     store.consume_pending_if_unconfigured(case_id)
     assert _pending(repository) >= 1
 
-    _store_codex_description(repository)
+    _store_description(repository, None)
     # Another task's write asks for no description work.
     repository._connection.execute("DELETE FROM description_preparation_pending")
     access.select_none(expected_revision=_revision(repository))

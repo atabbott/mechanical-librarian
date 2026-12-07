@@ -30,6 +30,7 @@ from mechanical_librarian.adapters.persistence.transactions import (
     local_operation,
 )
 from mechanical_librarian.adapters.providers.visible_text import read_description
+from mechanical_librarian.application.reviewer_model_families import family_entry
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
 )
@@ -214,16 +215,24 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         access = ReviewerAccessDocument.model_validate_json(access_row[0])
         selection = access.description_rewrite
         settings = self.current_settings()
+        # A lab selection names a family, which runs its pinned model.
+        selected = (
+            None
+            if selection is None
+            else selection.model
+            if selection.engine == "openrouter"
+            else family_entry(selection.family).model
+        )
         if (
             selection is None
             or selection.engine != engine
             or access.revision != binding.access_revision
             or description_digest(settings.model_dump()) != binding.preferences_digest
-            or (selection.engine == "openrouter" and selection.model != model)
+            or selected != model
         ):
             return None
         try:
-            identity = self._identity(engine, getattr(selection, "model", None))
+            identity = self._identity(engine, selected)
             if identity is None or identity[0] != model:
                 return None
             preferences = settings.cleanup()
@@ -869,19 +878,16 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             raise
 
     def _task_configured(self) -> bool:
-        """Only an OpenRouter selection configures the task: a stored Codex
-        selection is off wherever it is read (#2056)."""
-        from mechanical_librarian.domain.reviewer_access import (
-            OpenRouterTaskSelection,
-            ReviewerAccessDocument,
-        )
+        """Any engine's selection configures the task (ADR-0109)."""
+        from mechanical_librarian.domain.reviewer_access import ReviewerAccessDocument
 
         row = self._connection.execute(
             "SELECT document FROM reviewer_access WHERE singleton=1"
         ).fetchone()
-        return row is not None and isinstance(
-            ReviewerAccessDocument.model_validate_json(row[0]).description_rewrite,
-            OpenRouterTaskSelection,
+        return (
+            row is not None
+            and ReviewerAccessDocument.model_validate_json(row[0]).description_rewrite
+            is not None
         )
 
     @local_operation

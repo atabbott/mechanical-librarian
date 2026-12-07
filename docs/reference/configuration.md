@@ -517,16 +517,22 @@ the path. You may delete the field and the file it names, and the
 
 ### Reviewer access
 
-Which reviewer serves each task is application state (`reviewer-access-v6`),
+Which reviewer serves each task is application state (`reviewer-access-v7`),
 not configuration. Cover review, description advice, the taste profile
-and its suggestion model each select an OpenRouter model or none; the models
-share one write-only key that is never returned. A task an earlier build gave
-to Codex reads as none until an OpenRouter model is chosen for it.
+and its suggestion model each select one engine or none: an OpenRouter model,
+or an Anthropic or OpenAI model family. Each engine has one write-only key,
+shared by its tasks and never returned; saving a lab task checks its key by
+looking up the family's model, and clearing a key turns off every task on that
+engine. A task an earlier build gave to Codex reads as none until another
+engine is chosen for it.
 
-A model is accepted only if it supports structured outputs, returns text and
-takes the task's input: images for cover review, the taste profile and its suggestion model, text
-for description advice.
-A description model also needs prompt and completion prices. Pricing and the
+A lab family is Claude Haiku, Sonnet or Opus, or GPT Luna, Terra or Sol. Each
+release pins every family's exact model ID, prices and effort; the request
+names that model, and provenance records it. An OpenRouter model is accepted
+only if it supports structured outputs, returns text and takes the task's
+input: images for cover review, the taste profile and its suggestion model,
+text for description advice.
+A description model on OpenRouter also needs prompt and completion prices. Pricing and the
 cost estimate are described in
 [ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md) and
 [reviewer cost measurement](../development/reviewer-cost-measurement.md).
@@ -543,9 +549,9 @@ pending cover effects until the owner chooses again.
 ### Taste profile
 
 `cover_taste_build_daily_requests` is how many taste profile requests
-Mechanical Librarian sends in one UTC day to OpenRouter. Every
+Mechanical Librarian sends in one UTC day to the selected engine. Every
 request counts: scheduled builds, failed builds and the owner's Try again.
-When the limit is reached, or OpenRouter does not confirm what
+When the limit is reached, or the engine does not confirm what
 a request cost, no build starts until the next UTC day. At most 4 builds are scheduled a day whatever the
 limit. Settings → Reviewer shows the limit read-only; in store mode it is 8.
 
