@@ -112,6 +112,7 @@ from mechanical_librarian.domain.metadata_report import (
     FileFacts,
     LocalClaim,
     MetadataReport,
+    ProviderClaim,
     ProviderObservation,
     ProviderStatus,
     ReportValueError,
@@ -2061,6 +2062,139 @@ def test_choice_contexts_classifies_local_identifier_evidence_as_local_presence(
             "source": "Local library record",
         }
     ] == evidence
+
+
+def _series_choice_evidence(
+    *candidates: tuple[tuple[ClaimKind, str], ...],
+) -> tuple[dict[str, dict[str, str | None]], list[list[str]]]:
+    """Hardcover candidates' claims in raw order, indexed as the API reads them.
+
+    Returns the evidence index and each candidate's claim references.
+    """
+    evidence: dict[str, dict[str, str | None]] = {}
+    references: list[list[str]] = []
+    for number, claims in enumerate(candidates):
+        identity = f"hardcover-work-{number}"
+        stated = tuple(
+            ProviderClaim(
+                "provider_"
+                + hashlib.sha256(f"{identity}:{order}".encode()).hexdigest(),
+                kind,
+                value,
+                FieldState.VALID,
+                ClaimScope.WORK,
+                "not_applicable",
+                raw_order=order,
+            )
+            for order, (kind, value) in enumerate(claims)
+        )
+        for claim in stated:
+            evidence[claim.reference] = {
+                "candidate": identity,
+                "fact": json.dumps(claim.to_data(), sort_keys=True),
+                "kind": claim.kind.value,
+                "provider": "hardcover",
+                "reference": claim.reference,
+                "source": "provider_claim",
+            }
+        references.append([claim.reference for claim in stated])
+    return evidence, references
+
+
+def _series_choice_observations(
+    evidence: dict[str, dict[str, str | None]],
+    cited: list[str],
+) -> tuple[list[object], list[object]]:
+    """The current-value and proposed contexts' evidence sentences."""
+    alternatives: list[dict[str, object]] = [
+        {
+            "alternative_id": "current",
+            "assessment": "preserves_target",
+            "evidence_references": cited,
+        },
+        {
+            "alternative_id": "proposed",
+            "assessment": "proposed",
+            "evidence_references": cited,
+        },
+    ]
+    contexts = _choice_contexts(
+        alternatives,
+        {"alternatives": alternatives, "reasons": []},
+        # The evidence index is given, so the report is never read.
+        cast("MetadataReport", None),
+        {"state": "missing", "value": None},
+        evidence=evidence,
+    )
+    current, proposed = (
+        [
+            row["observation"]
+            for row in cast("list[dict[str, object]]", context["evidence"])
+        ]
+        for context in (contexts[0], contexts[2])
+    )
+    return current, proposed
+
+
+def test_choice_contexts_state_each_identical_evidence_row_once() -> None:
+    """Two candidates stating the same facts read once per choice."""
+    evidence, (first, second) = _series_choice_evidence(
+        ((ClaimKind.PUBLISHER, "Tor"), (ClaimKind.TITLE, "Arcanum Unbounded")),
+        ((ClaimKind.PUBLISHER, "Tor"), (ClaimKind.TITLE, "Arcanum Unbounded")),
+    )
+    cited = [*first, *second, *first]
+    expected = ["Publisher: Tor", "Title: Arcanum Unbounded"]
+
+    assert (expected, expected) == _series_choice_observations(evidence, cited)
+
+
+def test_choice_contexts_state_a_series_with_its_paired_position() -> None:
+    """A series name reads with its position as one row (the Cosmere case)."""
+    stated = (
+        (ClaimKind.SERIES, "The Cosmere"),
+        (ClaimKind.SERIES_SEQUENCE, "35"),
+        (ClaimKind.SERIES, "Arcanum Unbounded"),
+        (ClaimKind.SERIES_SEQUENCE, "1"),
+    )
+    evidence, (first, second) = _series_choice_evidence(stated, stated)
+    # Cited out of raw order and twice, as the owner saw it.
+    cited = [first[1], first[2], first[0], first[3], *second]
+    expected = ["Series: Arcanum Unbounded (1)", "Series: The Cosmere (35)"]
+
+    assert (expected, expected) == _series_choice_observations(evidence, cited)
+
+
+def test_choice_contexts_pair_a_series_with_the_position_before_it_first() -> None:
+    """The domain's rule: the preceding position, else the following one."""
+    evidence, (first, second) = _series_choice_evidence(
+        (
+            (ClaimKind.SERIES_SEQUENCE, "0.5"),
+            (ClaimKind.SERIES, "The Mistborn Saga"),
+            (ClaimKind.SERIES_SEQUENCE, "7"),
+        ),
+        ((ClaimKind.SERIES, "Elsecaller"), (ClaimKind.SERIES_SEQUENCE, "2")),
+    )
+
+    # The position after a paired name is no one's, so it keeps its own row;
+    # a position never pairs across candidates.
+    assert [
+        "Series: The Mistborn Saga (0.5)",
+        "Series position: 7",
+        "Series: Elsecaller (2)",
+    ] == _series_choice_observations(evidence, [*first, *second])[1]
+
+
+def test_choice_contexts_keep_an_unpaired_series_or_position_alone() -> None:
+    evidence, (first, second) = _series_choice_evidence(
+        ((ClaimKind.SERIES, "The Cosmere"), (ClaimKind.TITLE, "Arcanum Unbounded")),
+        ((ClaimKind.SERIES_SEQUENCE, "35"),),
+    )
+
+    assert [
+        "Series: The Cosmere",
+        "Title: Arcanum Unbounded",
+        "Series position: 35",
+    ] == _series_choice_observations(evidence, [*first, *second])[1]
 
 
 @pytest.mark.parametrize(

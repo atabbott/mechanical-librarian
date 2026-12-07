@@ -490,7 +490,7 @@ same pin beside the field's name, and says "Pinned" when it is on. A field's
 choices are one radio group: each states its state with a 20px ring in the
 field-line colour, set in a gutter and centred on the value's first line, which hover previews with a dot. The recorded choice fills
 the ring, takes the Archive Teal Wash with a 2px inner accent edge, and says
-"Your choice" in words; a recommendation is stated in its label, not by a wash.
+"Your choice" or "Chosen automatically" in words; a recommendation is stated in its label, not by a wash.
 Keyboard focus is a 3px focus-colour outline drawn just inside the whole choice, and inside each field tab, so no edge cuts it off. Automatic,
 resolved, or stale fields must not present a false choice. A choice that is refused or not confirmed is
 said in Correction Red right under the choices, in Works and in Covers, with its Try the same decision again or Reload current

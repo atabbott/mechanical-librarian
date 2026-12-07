@@ -148,6 +148,7 @@ from mechanical_librarian.domain.review_field_classification import (
     ReviewFieldClassification,
     classify_review_field,
 )
+from mechanical_librarian.domain.rich_metadata_preview import series_claim_pairs
 from mechanical_librarian.domain.shadow_outcome import (
     ShadowFieldOutcome,
     ShadowOutcomeSet,
@@ -3995,13 +3996,50 @@ def _choice_contexts(
         item for item in alternatives if item.get("assessment") == "preserves_target"
     ]
     evidence = _evidence_by_reference(report) if evidence is None else evidence
-    current_rows = [
-        _choice_evidence(row)
-        for item in preserves
-        for reference in cast("list[object]", item.get("evidence_references", []))
-        if type(reference) is str and reference in evidence
-        for row in [evidence[reference]]
-    ]
+    # Only a field citing a series name pairs positions.
+    series = (
+        _series_observations(evidence)
+        if any(
+            evidence[reference]["kind"] == ClaimKind.SERIES
+            for item in alternatives
+            for reference in cast("list[object]", item.get("evidence_references", []))
+            if type(reference) is str and reference in evidence
+        )
+        else {}
+    )
+
+    def rows_for(references: list[object]) -> list[dict[str, object]]:
+        """Each cited fact once, a series name carrying its paired position."""
+        cited = [
+            reference
+            for reference in references
+            if type(reference) is str and reference in evidence
+        ]
+        absorbed = {
+            position
+            for reference in cited
+            if reference in series
+            for position in [series[reference][1]]
+            if position is not None
+        }
+        rows: list[dict[str, object]] = []
+        for reference in cited:
+            if reference in absorbed:
+                continue
+            row = _choice_evidence(evidence[reference])
+            if reference in series:
+                row["observation"] = series[reference][0]
+            if row not in rows:
+                rows.append(row)
+        return rows
+
+    current_rows = rows_for(
+        [
+            reference
+            for item in preserves
+            for reference in cast("list[object]", item.get("evidence_references", []))
+        ]
+    )
     current_recommended = automatic_decision is not None and automatic_decision.get(
         "outcome"
     ) in {"keep_current", "preserves_target"}
@@ -4039,11 +4077,7 @@ def _choice_contexts(
     for alternative in alternatives:
         references = alternative["evidence_references"]
         assert type(references) is list
-        rows = [
-            _choice_evidence(evidence[reference])
-            for reference in references
-            if reference in evidence
-        ]
+        rows = rows_for(references)
         alternative_id = alternative["alternative_id"]
         assert type(alternative_id) is str
         automatic_candidate = (
@@ -4070,6 +4104,53 @@ def _choice_contexts(
             }
         )
     return contexts
+
+
+def _series_observations(
+    evidence: dict[str, dict[str, str | None]],
+) -> dict[str, tuple[str, str | None]]:
+    """Each valid provider series name as one sentence with its position.
+
+    A name's position is the sequence claim the domain pairs with it among its
+    candidate's claims in raw order (``series_claim_pairs``); its reference is
+    returned so the card does not state it again. An unreadable position keeps
+    a row of its own. Local claims carry no raw order and keep their rows.
+    """
+    by_candidate: dict[tuple[str | None, str | None], list[dict[str, object]]] = {}
+    for row in evidence.values():
+        if row["source"] != "provider_claim" or row["kind"] not in {
+            ClaimKind.SERIES,
+            ClaimKind.SERIES_SEQUENCE,
+        }:
+            continue
+        fact = json.loads(row["fact"] or "{}")
+        if type(fact) is dict and type(fact.get("raw_order")) is int:
+            by_candidate.setdefault((row["provider"], row["candidate"]), []).append(
+                fact
+            )
+    sentences: dict[str, tuple[str, str | None]] = {}
+    for facts in by_candidate.values():
+        facts.sort(key=lambda fact: cast(int, fact["raw_order"]))
+        for name_index, position_index in series_claim_pairs(
+            tuple(ClaimKind(cast(str, fact["kind"])) for fact in facts)
+        ):
+            name = facts[name_index]
+            position = None if position_index is None else facts[position_index]
+            if name["state"] != FieldState.VALID or type(name["value"]) is not str:
+                continue
+            text = f"Series: {_choice_text(name['value'])}"
+            if (
+                position is None
+                or position["state"] != FieldState.VALID
+                or type(position["value"]) is not str
+            ):
+                sentences[cast(str, name["reference"])] = (text, None)
+                continue
+            sentences[cast(str, name["reference"])] = (
+                f"{text} ({_choice_text(position['value'])})",
+                cast(str, position["reference"]),
+            )
+    return sentences
 
 
 def _choice_limitations(

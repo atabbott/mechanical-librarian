@@ -4370,7 +4370,7 @@ describe('Library route', () => {
     const automaticField = {
       ...titleField,
       destination: 'series' as const,
-      currentValue: 'Atlas Cycle 2.5',
+      currentValue: 'Atlas Cycle (2.5)',
       currentRaw: { name: 'Atlas Cycle', sequence: '2.5' },
       proposedValues: [],
       proposalId: 'proposal-series',
@@ -5387,11 +5387,11 @@ describe('Library route', () => {
       expect(card).toHaveAttribute('aria-checked', 'true')
       const badge = card.querySelector('.choice-chosen')
       expect(badge).toHaveTextContent(
-        chooser === 'automatic' ? /^Automatic’s choice$/u : /^Your choice$/u,
+        chooser === 'automatic' ? /^Chosen automatically$/u : /^Your choice$/u,
       )
       // A screen reader hears who chose it too, not only that it is checked.
       expect(card).toHaveAccessibleDescription(
-        chooser === 'automatic' ? 'Automatic’s choice' : 'Your choice',
+        chooser === 'automatic' ? 'Chosen automatically' : 'Your choice',
       )
       expect(
         screen

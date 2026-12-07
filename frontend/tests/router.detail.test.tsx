@@ -729,7 +729,7 @@ describe('Library review ownership', () => {
     const typedIdentical = screen.getByRole('heading', { name: 'Series' }).closest('article')
     if (!typedIdentical) throw new Error('typed identical history article required')
     expect(typedIdentical).toHaveTextContent('Automatic kept the current value.')
-    expect(typedIdentical).toHaveTextContent('Existing series · 2')
+    expect(typedIdentical).toHaveTextContent('Existing series (2)')
     expect(typedIdentical).not.toHaveTextContent('From')
     expect(typedIdentical).not.toHaveTextContent('To')
     const rejected = screen.getByRole('heading', { name: 'ISBN' }).closest('article')

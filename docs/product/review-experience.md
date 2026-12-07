@@ -297,8 +297,11 @@ and its choices under Keep current value and Choose a new value: one panel, or
 two boxes on a phone. A proposed card adds its sources when known. Each card's
 foot holds its Evidence control and its pin. `Recommended` and its reason
 appear only on the value your settings choose, and the canvas says nothing when
-they choose none. Other source values appear only when the field has some or
-they could not be read. The Writing to the library box appears only when a
+they choose none; once Automatic has chosen that value, its card says `Chosen
+automatically` in place of `Recommended`. A series reads `Name (position)`
+for each membership. A card's Evidence states each fact once, with a source's
+series name and its position on one row: `Series: Name (position)`. Other
+source values appear only when the field has some or they could not be read. The Writing to the library box appears only when a
 change for the field is recorded. A notice never restates the reason already
 shown, and a decision carries no reminder that writes are protected. A
 disclosure never chooses a value.
@@ -319,7 +322,8 @@ the request.
 A field's choices, and a cover comparison's cards, form one radio group with
 one Tab stop and no submit step. Arrow keys move without recording. Space,
 Enter or a tap records the choice once and moves to the next field. A recorded
-choice says "Your choice". [Review keys](review-keys.md) lists single keys for
+choice says "Your choice", or "Chosen automatically" when Automatic chose it.
+[Review keys](review-keys.md) lists single keys for
 the same steps.
 
 The canvas moves on only once a fresh read of the case confirms the decision.

@@ -1242,43 +1242,63 @@ def _automatic_series_abstention(
     return None
 
 
-def _series_membership_positions(
-    claims: tuple[ProviderClaim, ...],
-) -> tuple[tuple[str, FieldState | None], ...]:
-    """Pair each series name with only its adjacent sequence slot."""
-    values: list[tuple[str, FieldState | None]] = []
+def series_claim_pairs(
+    kinds: tuple[ClaimKind, ...],
+) -> tuple[tuple[int, int | None], ...]:
+    """Pair each series name with only its adjacent sequence slot.
+
+    ``kinds`` are one candidate's series and sequence claim kinds in raw
+    order. Each pair indexes a name and the sequence directly before it, else
+    the one directly after, or None.
+    """
+    pairs: list[tuple[int, int | None]] = []
     index = 0
-    while index < len(claims):
-        prior = claims[index] if claims[index].kind is ClaimKind.SERIES_SEQUENCE else None
+    while index < len(kinds):
+        prior = index if kinds[index] is ClaimKind.SERIES_SEQUENCE else None
         if prior is not None:
             index += 1
-        if index >= len(claims) or claims[index].kind is not ClaimKind.SERIES:
+        if index >= len(kinds) or kinds[index] is not ClaimKind.SERIES:
             index += 1
             continue
-        series = claims[index]
+        series = index
         index += 1
         following = (
-            claims[index]
-            if index < len(claims) and claims[index].kind is ClaimKind.SERIES_SEQUENCE
+            index
+            if index < len(kinds) and kinds[index] is ClaimKind.SERIES_SEQUENCE
             else None
         )
         if following is not None:
             index += 1
-        sequence = prior or following
-        if series.state is FieldState.VALID and series.value is not None:
-            values.append(
-                (
-                    series_name_equivalence_key(series.value),
-                    (
-                        FieldState.VALID
-                        if sequence is not None
-                        and sequence.state is FieldState.VALID
-                        and sequence.value is not None
-                        else None if sequence is None else sequence.state
-                    ),
-                )
+        pairs.append((series, following if prior is None else prior))
+    return tuple(pairs)
+
+
+def _series_membership_positions(
+    claims: tuple[ProviderClaim, ...],
+) -> tuple[tuple[str, FieldState | None], ...]:
+    """Each valid series name with the state of its paired sequence slot."""
+    return tuple(
+        (
+            series_name_equivalence_key(series.value),
+            (
+                FieldState.VALID
+                if sequence is not None
+                and sequence.state is FieldState.VALID
+                and sequence.value is not None
+                else None if sequence is None else sequence.state
+            ),
+        )
+        for series_index, sequence_index in series_claim_pairs(
+            tuple(claim.kind for claim in claims)
+        )
+        for series, sequence in [
+            (
+                claims[series_index],
+                None if sequence_index is None else claims[sequence_index],
             )
-    return tuple(values)
+        ]
+        if series.state is FieldState.VALID and series.value is not None
+    )
 
 
 def audiobook_tag_union_candidate(
@@ -2181,4 +2201,5 @@ __all__ = [
     "compile_rich_metadata_preview",
     "project_f20_automatic_decision_value",
     "select_isbn_representation",
+    "series_claim_pairs",
 ]
