@@ -662,6 +662,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         )
         self._publication_admitted = False
         self._output_lease: LocalOperationLease | None = None
+        self._cover_policy_reference: str | None = None
 
     def bind_review_pipeline_owner(
         self,
@@ -672,6 +673,15 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         self._claim_owner = owner
         self._publication_guard = publication_guard
         self._pending_claim = None
+
+    def bind_review_pipeline_cover_policy(self, reference: str | None) -> None:
+        """Bind the cover policy the claiming pipeline compares under (#2078)."""
+        if reference is not None and (
+            type(reference) is not str
+            or re.fullmatch(r"cover_policy_[0-9a-f]{64}", reference) is None
+        ):
+            raise MetadataReportError("review preparation state is invalid")
+        self._cover_policy_reference = reference
 
     @contextmanager
     def publication_claim_guard(self) -> Iterator[bool]:
@@ -893,9 +903,10 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         completes with failures. Description work asked for while the scan
         ran outlives its failures: the scan is queued again, within the
         run's three rediscoveries, because the poll never scans a library
-        whose scan ended with failures (#2062). Description requests whose
-        case has since been replaced are then removed, since no reader looks
-        them up again.
+        whose scan ended with failures (#2062). So does a cover the next
+        discovery would compare under the bound policy, which a Current covers
+        save asks for (#2078). Description requests whose case has since been
+        replaced are then removed, since no reader looks them up again.
         """
         scans = self._connection.execute(
             "SELECT scan_id,rescan_requested,connection_name,library_name,"
@@ -937,14 +948,17 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             elif failures and not (
                 rescan_requested
                 and refresh_count < 3
-                and self._connection.execute(
-                    "SELECT 1 FROM description_preparation_pending p "
-                    "JOIN current_review_case_lineages c "
-                    "ON c.review_case_id=p.review_case_id "
-                    "WHERE c.connection_name=? AND c.library_name=? LIMIT 1",
-                    (target, library),
-                ).fetchone()
-                is not None
+                and (
+                    self._connection.execute(
+                        "SELECT 1 FROM description_preparation_pending p "
+                        "JOIN current_review_case_lineages c "
+                        "ON c.review_case_id=p.review_case_id "
+                        "WHERE c.connection_name=? AND c.library_name=? LIMIT 1",
+                        (target, library),
+                    ).fetchone()
+                    is not None
+                    or self._cover_comparison_waiting(target, library)
+                )
             ):
                 self._connection.execute(
                     "DELETE FROM review_preparation_absences WHERE scan_id=?",
@@ -1648,6 +1662,32 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             (proposal_set_id,),
         ).fetchone()
         return row is not None and is_actionable(ProposalSet.from_json(row[0]))
+
+    def _cover_comparison_waiting(self, connection_name: str, library: str) -> bool:
+        """Whether the next discovery would compare a finished work's cover again.
+
+        Asks what `_settled_work_stage` asks of each work: its current case's
+        cover was compared under another policy than the bound one, and its
+        ProposalSet has anything actionable, so a kept case or a failed work
+        never counts. Without a bound policy nothing is known to wait (#2078).
+        """
+        if self._cover_policy_reference is None:
+            return False
+        rows = self._connection.execute(
+            "SELECT w.proposal_set_id FROM review_preparation_work w "
+            "JOIN current_review_case_lineages c "
+            "ON c.connection_name=w.connection_name "
+            "AND c.library_name=w.library_name "
+            "AND c.review_case_id=w.review_case_id "
+            "JOIN current_cover_considerations pointer "
+            "ON pointer.review_case_id=w.review_case_id "
+            "JOIN cover_considerations consideration "
+            "ON consideration.consideration_id=pointer.consideration_id "
+            "WHERE w.connection_name=? AND w.library_name=? AND w.state='complete' "
+            "AND json_extract(consideration.document,'$.policy_reference') IS NOT ?",
+            (connection_name, library, self._cover_policy_reference),
+        )
+        return any(self._proposal_actionable(row[0]) for row in rows)
 
     def _settled_work_stage(
         self,

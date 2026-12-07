@@ -1,6 +1,6 @@
 # ADR-0099: Qualify automatic description advice on the owner's decisions
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-15
 - Owners: project maintainers
 - Issues: #1886
@@ -47,9 +47,9 @@ advice repeats it.
 The authored decision's `qualification_manifest_sha256` binds this checkout's
 instruction, output schema and cleanup choices, not the engine or model. The
 advice records the engine, model, instruction, schema and cleanup digests and
-the profile digest. An OpenRouter profile is the engine and model alone; a
-Codex profile digest comes from the image's build and cannot be reproduced
-from a checkout.
+the profile digest. The engine is Anthropic, OpenAI or OpenRouter (ADR-0109).
+Advice that Codex wrote before ADR-0109 removed it stays in history, and no
+new Codex advice is made.
 
 The advice choice on the work's page is enabled only when the field is
 editable. Before #1905 that needed a source description that differed from
@@ -114,8 +114,7 @@ field offers the adviser's text and Keep current while its advice is shown.
    `description_qualification_manifest(preferences)`, the value every authored
    decision records, and is reported only where the instruction and schema
    are this checkout's and the cleanup combination is known. The profile
-   digest is reported but is not part of the identity, so a Codex build does
-   not reset the labels.
+   digest is reported but is not part of the identity.
 8. **The bar.** An identity passes when the Wilson 95% lower limit of its
    pooled labels is at least 0.90: 35 labels with no error, 53 with one, 69
    with two. Strata get their own counts and limits but no bar. The owner
@@ -183,10 +182,6 @@ Rejected: there is no reference description to agree with.
 
 Rejected: the floor checks the text's shape, not whether it is the right
 description.
-
-### Binding the Codex build into the identity
-
-Rejected: it changes with every CLI update and would reset the labels.
 
 ## Validation
 

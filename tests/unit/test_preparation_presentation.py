@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+    open_repository,
+)
+from mechanical_librarian.adapters.persistence.preparation_presentation import (
+    refresh_preparation_presentation,
+)
 from mechanical_librarian.domain.preparation_presentation import (
     PreparationActiveBook,
     PreparationCompletion,
@@ -15,6 +23,7 @@ from mechanical_librarian.domain.preparation_presentation import (
     PreparationTrigger,
     PreparationTriggerRecord,
 )
+from tests.support.preparation_pipeline import PRODUCER, entry
 
 
 class _IntSubclass(int):
@@ -166,3 +175,130 @@ def test_the_presentation_table_admits_a_book_link_trigger_row() -> None:
     text = schema._REVIEW_PREPARATION_PRESENTATION_SQL
     assert "'matching_changed','book_linked')" in text
     assert "trigger_ordinal BETWEEN 0 AND 6" in text
+
+
+def _discovered_run(
+    path: Path, libraries: tuple[tuple[str, str, int], ...]
+) -> SQLiteMetadataReportRepository:
+    """A repository whose owner-triggered run has discovered each library."""
+
+    repository = open_repository(path)
+    for index, (library, library_id, _works) in enumerate(libraries):
+        repository.request_review_scan(
+            "primary",
+            library,
+            library_id,
+            PRODUCER,
+            10 + index,
+            trigger=PreparationTrigger.MANUAL_SCAN,
+        )
+    for index, (library, library_id, works) in enumerate(libraries):
+        discovery = repository.claim_review_pipeline_action(20 + index * 2)
+        assert discovery is not None and discovery.library == library
+        repository.complete_review_discovery(
+            discovery,
+            1,
+            f"{index + 1:064x}",
+            tuple(
+                replace(
+                    entry(f"{library}-{item:05d}", f"{index:032x}{item:032x}"),
+                    library=library,
+                    library_id=library_id,
+                )
+                for item in range(works)
+            ),
+            21 + index * 2,
+        )
+    return repository
+
+
+def test_discovery_presentation_refresh_grows_linearly(tmp_path: Path) -> None:
+    """Completing a discovery under a visible run costs VM steps linear in its
+    works: the refresh once matched each work's enrollment by scanning every
+    presentation row, so doubling a library nearly tripled the cost (#919).
+    """
+
+    def steps(works: int) -> int:
+        repository = open_repository(tmp_path / f"{works}.sqlite3")
+        repository.request_review_scan(
+            "primary",
+            "fiction",
+            "lib-1",
+            PRODUCER,
+            10,
+            trigger=PreparationTrigger.MANUAL_SCAN,
+        )
+        discovery = repository.claim_review_pipeline_action(11)
+        assert discovery is not None
+        entries = tuple(
+            entry(f"item-{item:05d}", f"{item:064x}") for item in range(works)
+        )
+        count = 0
+
+        def tick() -> int:
+            nonlocal count
+            count += 1
+            return 0
+
+        repository._connection.set_progress_handler(tick, 1)
+        repository.complete_review_discovery(discovery, 1, "a" * 64, entries, 12)
+        repository._connection.set_progress_handler(None, 0)
+        rows = repository._connection.execute(
+            "SELECT COUNT(*) FROM review_preparation_presentation WHERE row_kind='work'"
+        ).fetchone()
+        repository.close()
+        assert rows == (works,)
+        return count
+
+    assert steps(500) / steps(250) <= 2.3
+
+
+def test_refresh_leaves_a_completed_enrollments_works_alone(tmp_path: Path) -> None:
+    """A run's refresh observes only works under an open enrollment; a
+    completed library keeps the observations it finished with.
+    """
+
+    repository = _discovered_run(
+        tmp_path / "application.sqlite3",
+        (("fiction", "lib-1", 2), ("history", "lib-2", 2)),
+    )
+    connection = repository._connection
+    connection.execute(
+        "UPDATE review_preparation_scans SET state='completed',updated_at=30 "
+        "WHERE library_name='fiction'"
+    )
+    refresh_preparation_presentation(connection, 30)
+    connection.commit()
+    assert connection.execute(
+        "SELECT scan.library_name,enrollment.cycle_state "
+        "FROM review_preparation_presentation AS enrollment "
+        "JOIN review_preparation_scans AS scan ON scan.scan_id=enrollment.scan_id "
+        "WHERE enrollment.row_kind='enrollment' ORDER BY scan.library_name"
+    ).fetchall() == [("fiction", "completed"), ("history", "processing")]
+
+    def work_rows() -> dict[str, list[tuple[object, ...]]]:
+        rows: dict[str, list[tuple[object, ...]]] = {}
+        for library, *row in connection.execute(
+            "SELECT scan.library_name,presentation.row_id,presentation.work_stage,"
+            "presentation.current_work_state,presentation.work_outcome,"
+            "presentation.updated_at,presentation.completion_sequence "
+            "FROM review_preparation_presentation AS presentation "
+            "JOIN review_preparation_scans AS scan ON scan.scan_id=presentation.scan_id "
+            "WHERE presentation.row_kind='work' ORDER BY presentation.row_id"
+        ):
+            rows.setdefault(library, []).append(tuple(row))
+        return rows
+
+    before = work_rows()
+    connection.execute(
+        "UPDATE review_preparation_work SET state='running',updated_at=40"
+    )
+    refresh_preparation_presentation(connection, 41)
+    connection.commit()
+    after = work_rows()
+    repository.close()
+
+    assert len(before["fiction"]) == len(before["history"]) == 2
+    assert after["fiction"] == before["fiction"]
+    assert all(row[2] != "running" for row in before["history"])
+    assert [row[2:5] for row in after["history"]] == [("running", None, 40)] * 2

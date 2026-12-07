@@ -72,9 +72,11 @@ from mechanical_librarian.application.review_application import (
 )
 from mechanical_librarian.application.reviewer_access import (
     REVIEWER_ACCESS_VIEW_SCHEMA,
+    REVIEWER_LAB_ACCESS_VIEW_SCHEMA,
     ReviewerAccessOperations,
     ReviewerAccessView,
     ReviewerEngineStatus,
+    ReviewerLabAccessView,
 )
 from mechanical_librarian.application.reviewer_contracts import (
     openrouter_profile,
@@ -158,6 +160,9 @@ _CLAIM_TOKEN = "synthetic-browser-claim-token-0123456789"
 
 class _BrowserActivityApplication(FakeActivityApplication):
     def wake(self) -> None:
+        return None
+
+    def case_changed(self, review_case_id: str | None) -> None:
         return None
 
 
@@ -1513,6 +1518,12 @@ def _server(
         mapping=None,
         openrouter_key_configured=False,
         openrouter=ReviewerEngineStatus(engine="openrouter", state="unconfigured"),
+    )
+    # No lab key and no task on a lab, at the same revision (#2056).
+    unconfigured_reviewer.read_labs.return_value = (
+        ReviewerLabAccessView.model_validate_json(
+            json.dumps({**_LABS_WIRE, "revision": 1})
+        )
     )
     if reviewer_access is None:
         reviewer_access = unconfigured_reviewer
@@ -5297,8 +5308,19 @@ def test_configured_cover_reviewer_keeps_failed_advice_retryable() -> None:
                     == 0
                 )
                 page.goto(f"{origin}/settings?group=reviewer")
-                page.get_by_role("button", name="Continue without a reviewer").click()
-                page.get_by_text("No reviewer", exact=True).wait_for()
+                cover_model = page.get_by_role(
+                    "combobox", name="Model for Cover reviewer"
+                )
+                expect(cover_model).to_have_value("openrouter")
+                expect(cover_model).not_to_have_attribute("aria-disabled", "true")
+                with page.expect_response(
+                    lambda response: response.url.endswith(
+                        "/api/v1/reviewer-access/selection"
+                    )
+                ) as cleared:
+                    cover_model.select_option("off")
+                assert cleared.value.status == 200
+                expect(cover_model).to_have_value("off")
                 page.goto(f"{origin}/library?lens=all&preview={case_id}&field=cover")
                 page.get_by_role("button", name="Prepare cover comparison").click()
                 expect(retry).to_have_count(0)
@@ -5329,9 +5351,10 @@ def test_configured_cover_reviewer_keeps_failed_advice_retryable() -> None:
 
 
 def test_reviewer_access_failure_sits_under_its_focused_button() -> None:
-    """#1584: a pending Continue without a reviewer keeps real focus, ignores a
-    second press, and its unconfirmed failure renders directly under it inside
-    the row's inset at 1440 and 390 px and at 200% text."""
+    """#1584: a pending key check (Settings > Reviewer > Services, #2056) keeps
+    real focus, ignores a second press, and its unconfirmed failure renders
+    directly under it inside the row's inset at 1440 and 390 px and at 200%
+    text."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         hash_path = root / "owner.hash"
@@ -5360,11 +5383,15 @@ def test_reviewer_access_failure_sits_under_its_focused_button() -> None:
                 _login(page, origin)
                 held: list[Route] = []
                 page.route(
-                    "**/api/v1/reviewer-access/selection",
+                    "**/api/v1/reviewer-access/anthropic",
                     lambda route: held.append(route),
                 )
                 page.goto(f"{origin}/settings?group=reviewer")
-                button = page.get_by_role("button", name="Continue without a reviewer")
+                page.get_by_label("Anthropic API key").fill("sk-ant-synthetic")
+                # Its name changes while it runs, so it is held by position.
+                button = page.locator("#reviewer-anthropic-key ~ button").first
+                expect(button).to_have_text("Check and save")
+                expect(button).not_to_have_attribute("aria-disabled", "true")
                 button.focus()
                 page.keyboard.press("Enter")
                 expect(button).to_have_attribute("aria-disabled", "true")
@@ -7445,11 +7472,43 @@ def test_z_compact_uncached_library_detail_keeps_visible_focus() -> None:
             browser.close()
 
 
+_SETUP_TASKS = (
+    "cover_observation",
+    "description_rewrite",
+    "cover_taste_build",
+    "cover_taste_judge",
+)
+# The labs view as the server answers it, from the shared wire fixture.
+_LABS_WIRE = json.loads(
+    (
+        Path(__file__).resolve().parents[2]
+        / "frontend/tests/wire/get-reviewer-access-labs.200.json"
+    ).read_text(encoding="utf-8")
+)["body"]
+
+
+def _setup_labs(family: dict[str, str] | None = None) -> dict[str, object]:
+    """The setup step's labs view: no key, or every task on one lab family."""
+    return {
+        "schema_version": REVIEWER_LAB_ACCESS_VIEW_SCHEMA,
+        "revision": 3,
+        "keys_configured": {
+            "anthropic": family is not None,
+            "openai": False,
+            "openrouter": False,
+        },
+        "mappings": dict.fromkeys(_SETUP_TASKS, family),
+    }
+
+
+_SONNET = {"engine": "anthropic", "family": "claude_sonnet"}
+
+
 @pytest.mark.parametrize("outcome", ["invalid_key", "csrf", "success"])
-def test_refused_openrouter_validation_is_shown_beside_its_button_on_a_phone(
+def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
     outcome: str,
 ) -> None:
-    """A long reviewer form must not leave its result above a phone viewport."""
+    """The key box's result stays in view beside Check key on a phone (#2056)."""
 
     class State:
         def read(self, _verifier: str) -> SetupStateDocument:
@@ -7468,23 +7527,20 @@ def test_refused_openrouter_validation_is_shown_beside_its_button_on_a_phone(
     access: dict[str, object] = {
         "schema_version": REVIEWER_ACCESS_VIEW_SCHEMA,
         "cover_metadata": None,
-        "cost_evidence": {
-            "models": [],
-        },
+        "cost_evidence": {"models": []},
         "revision": 3,
         "mapping": None,
         "recommendations": ["openai/gpt-6-luna"],
-        "candidates": [
-            {"model": f"synthetic/vision-{index}", "tier": "paid", "suggested": False}
-            for index in range(12)
-        ],
+        "candidates": [],
         "free_tier_caveat": "Account limits apply.",
         "data_use_caveat": "Cover previews are sent to the selected provider.",
     }
-
+    labs = _setup_labs()
     reads: list[str] = []
+    sent: list[object] = []
 
     def setup_api(route: Any) -> None:
+        nonlocal labs
         path = urlparse(route.request.url).path
         if path == "/api/setup/state":
             # Each read issues a fresh form token, as the server does.
@@ -7508,15 +7564,18 @@ def test_refused_openrouter_validation_is_shown_beside_its_button_on_a_phone(
             )
         elif path == "/api/setup/reviewer-access":
             route.fulfill(json=access)
-        elif path == "/api/setup/reviewer/openrouter" and outcome == "success":
-            access["mapping"] = {"engine": "openrouter", "model": "synthetic/vision-1"}
-            # The check's own answer says usable; later reads say configured.
-            route.fulfill(json={**access, "openrouter": {"state": "usable"}})
-        elif path == "/api/setup/reviewer/openrouter":
-            route.fulfill(
-                status=403 if outcome == "csrf" else 422,
-                json={"detail": {"error": outcome}},
-            )
+        elif path == "/api/setup/reviewer-access/labs":
+            route.fulfill(json=labs)
+        elif path == "/api/setup/reviewer/key":
+            sent.append(route.request.post_data_json)
+            if outcome == "success":
+                labs = _setup_labs(_SONNET)
+                route.fulfill(json=labs)
+            else:
+                route.fulfill(
+                    status=403 if outcome == "csrf" else 422,
+                    json={"detail": {"error": outcome}},
+                )
         else:
             route.fulfill(status=404, json={"error": "not_found"})
 
@@ -7530,49 +7589,52 @@ def test_refused_openrouter_validation_is_shown_beside_its_button_on_a_phone(
             page.route(origin + "/**", partial(_serve_setup_asset, setup_client))
             page.route(origin + "/api/setup/**", setup_api)
             page.goto(origin + "/")
-            # The other models wait behind one toggle; opened, they make the
-            # form long at this width.
-            page.get_by_role("button", name="Choose another model").click()
-            page.get_by_role("textbox", name="Model ID").fill("synthetic/vision-1")
-            page.get_by_label("OpenRouter API key").fill("synthetic-openrouter-key")
-            save = page.get_by_role("button", name="Check key and use OpenRouter")
+            key_field = page.get_by_label(
+                "API key from Anthropic, OpenAI or OpenRouter"
+            )
+            key_field.fill("sk-ant-synthetic")
+            expect(
+                page.get_by_text(
+                    "Anthropic key. All four tasks will use Claude Sonnet."
+                )
+            ).to_be_visible()
+            save = page.get_by_role("button", name="Check key")
             save.click()
-            key_field = page.get_by_label("OpenRouter API key")
             if outcome == "success":
-                # The card folds to the chosen model; Continue is next.
                 result = page.locator("#setup-main").get_by_text(
-                    "Selected: synthetic/vision-1"
+                    "Anthropic key saved. All four tasks use Claude Sonnet."
                 )
                 proceed = page.get_by_role("button", name="Continue")
                 expect(proceed).to_be_focused()
-                expect(key_field).to_be_hidden()
-                expect(save).to_be_hidden()
-                expect(page.get_by_text("Status: ready to use")).to_be_in_viewport()
+                expect(key_field).to_have_value("")
                 expect(result).to_be_in_viewport()
                 expect(proceed).to_be_in_viewport()
-                page.get_by_role("button", name="Change model or key").click()
-                expect(key_field).to_have_value("")
-                expect(save).to_be_visible()
             else:
                 alert = page.get_by_role("alert")
                 expect(alert).to_have_text(
                     "Your session was refreshed. Press again."
                     if outcome == "csrf"
-                    else "OpenRouter rejected this key. Replace it and check it again."
+                    else "Anthropic rejected this key. Replace it and check it again."
                 )
                 # A refusal keeps what was typed (#2011).
-                expect(key_field).to_have_value("synthetic-openrouter-key")
+                expect(key_field).to_have_value("sk-ant-synthetic")
                 expect(save if outcome == "csrf" else key_field).to_be_focused()
                 expect(alert).to_be_in_viewport()
                 expect(save).to_be_in_viewport()
                 assert len(reads) == (2 if outcome == "csrf" else 1)
-                # The form is long enough at this width that its top is off screen.
-                assert page.evaluate(
-                    "document.querySelector('#setup-main form')"
-                    ".getBoundingClientRect().top < 0"
-                )
+            assert sent[0] == {"expected_revision": 3, "api_key": "sk-ant-synthetic"}
             assert page.evaluate("document.activeElement !== document.body")
-            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            # The key box, its hint and Get a key fit a phone at 100% and 200%
+            # text, with the Get a key list open.
+            page.get_by_text("Get a key", exact=True).click()
+            for width in (375, 390):
+                page.set_viewport_size({"width": width, "height": 844})
+                for size in ("", "200%"):
+                    set_root_text(page, size)
+                    assert page.evaluate(
+                        "document.documentElement.scrollWidth <= innerWidth"
+                    ), (width, size)
+            set_root_text(page, "")
             assert page_errors == []
         browser.close()
 
@@ -7676,6 +7738,8 @@ def test_setup_to_library_preparation_handoff_focuses_and_announces_destination(
                     elif path == "/api/setup/reviewer-access":
                         # The kickoff summary states the recorded reviewer choice.
                         route.fulfill(json={"revision": 7, "mapping": None})
+                    elif path == "/api/setup/reviewer-access/labs":
+                        route.fulfill(json={**_setup_labs(), "revision": 7})
                     elif path == "/api/setup/kick-off":
                         route.fulfill(
                             json={
@@ -8180,6 +8244,8 @@ def test_a_skipped_setup_handoff_transition_raises_no_page_error(event: str) -> 
                         )
                     elif path == "/api/setup/reviewer-access":
                         route.fulfill(json={"revision": 7, "mapping": None})
+                    elif path == "/api/setup/reviewer-access/labs":
+                        route.fulfill(json={**_setup_labs(), "revision": 7})
                     elif path == "/api/setup/kick-off":
                         route.fulfill(json={"message": "Started."})
                     else:
@@ -8316,6 +8382,8 @@ def test_first_review_guide_follows_setup_once_and_opens_the_first_field() -> No
                         )
                     elif path == "/api/setup/reviewer-access":
                         route.fulfill(json={"revision": 7, "mapping": None})
+                    elif path == "/api/setup/reviewer-access/labs":
+                        route.fulfill(json={**_setup_labs(), "revision": 7})
                     elif path == "/api/setup/kick-off":
                         route.fulfill(
                             status=202,
@@ -9109,7 +9177,7 @@ def test_setup_connection_failures_name_the_address_and_remedy() -> None:
                 ).to_be_visible()
                 page.get_by_role("button", name="Continue").click()
                 expect(
-                    page.get_by_role("heading", name="Cover reviewer (optional)")
+                    page.get_by_role("heading", name="AI advice (optional)")
                 ).to_be_visible()
                 assert errors == []
             browser.close()
@@ -9829,6 +9897,9 @@ def test_first_run_installed_semantics_responsiveness_and_handoff() -> None:
                         ).model_dump(mode="json")
                     )
                     return
+                if path == "/api/setup/reviewer-access/labs":
+                    route.fulfill(json={**_setup_labs(), "revision": 1})
+                    return
                 if path == "/api/setup/reviewer" and method == "POST":
                     assert route.request.post_data_json == {
                         "expected_revision": 6,
@@ -10313,32 +10384,36 @@ def test_first_run_installed_semantics_responsiveness_and_handoff() -> None:
                     ticked.first.uncheck()
                 page.get_by_role("button", name="Continue").click()
                 expect(
-                    page.get_by_role("heading", name="Cover reviewer (optional)")
+                    page.get_by_role("heading", name="AI advice (optional)")
                 ).to_be_visible()
-                # The recommended model is chosen; the others wait.
-                expect(page.get_by_text("GPT-6 Luna: ", exact=False)).to_contain_text(
-                    "per 1,000 works"
+                # One key box; the hint names the service a key is for, and
+                # OpenRouter's data use is said under its hint (#2056).
+                key_box = page.get_by_label(
+                    "API key from Anthropic, OpenAI or OpenRouter"
                 )
-                page.get_by_role("button", name="Choose another model").click()
-                page.get_by_role("button", name="Use GPT-6 Luna (Paid)").click()
-                expect(page.get_by_label("Model ID", exact=True)).to_have_value(
-                    "openai/gpt-6-luna"
-                )
-                expect(page.get_by_label("Model ID", exact=True)).to_be_focused()
-                # Data use and limits are reference detail, read on demand (#1287).
                 caveat = page.get_by_text(
                     "Cover requests go only to OpenRouter providers", exact=False
                 )
                 expect(caveat).to_be_hidden()
-                page.get_by_text("Prices and data use", exact=True).click()
+                key_box.fill("sk-or-synthetic")
+                expect(
+                    page.get_by_text(
+                        "OpenRouter key. Every task will use GPT-6 Luna, except "
+                        "Taste profile, which uses Claude Sonnet 5.5."
+                    )
+                ).to_be_visible()
                 expect(caveat).to_be_visible()
+                key_box.fill("")
+                expect(caveat).to_be_hidden()
                 page.get_by_role("button", name="Skip for now").click()
                 expect(page.get_by_role("heading", name="Start")).to_be_visible()
                 summary = page.locator(".summary")
                 expect(summary).to_be_visible()
                 expect(summary).to_contain_text("https://library.invalid")
                 expect(summary).to_contain_text("Books: files found")
-                expect(summary).to_contain_text("No reviewer")
+                expect(
+                    summary.locator(".summary-row").filter(has_text="AI advice")
+                ).to_contain_text("Off")
                 summary_text = summary.inner_text()
                 assert "None" in summary_text
                 assert "/owner/typed/books" not in summary_text
@@ -10351,7 +10426,7 @@ def test_first_run_installed_semantics_responsiveness_and_handoff() -> None:
                     "Change Connect Audiobookshelf",
                     "Change Choose libraries",
                     "Change Choose metadata sources",
-                    "Change Cover reviewer (optional)",
+                    "Change AI advice (optional)",
                 ):
                     expect(page.get_by_role("button", name=action)).to_be_visible()
                 expect(
@@ -10379,9 +10454,11 @@ def test_first_run_installed_semantics_responsiveness_and_handoff() -> None:
                     "Change the Audiobookshelf address",
                     "Change the selected libraries",
                     "Change the metadata sources",
-                    "Change the cover reviewer",
+                    "Change AI advice",
                 ):
-                    expect(page.get_by_role("button", name=action)).to_be_visible()
+                    expect(
+                        page.get_by_role("button", name=action, exact=True)
+                    ).to_be_visible()
                 expect(
                     page.get_by_text(
                         "Writes stay off until you turn them on in Activity."
@@ -10484,23 +10561,17 @@ def test_setup_reviewer_buttons_dim_and_announce_while_pending(
     color_scheme: Literal["light", "dark"],
 ) -> None:
     """Pending reviewer-step buttons look pending and say so (#1698)."""
-    mapping: dict[str, dict[str, str] | None] = {"value": None}
+    labs: dict[str, dict[str, object]] = {"value": _setup_labs()}
     held: dict[str, Route] = {}
     errors: list[str] = []
 
     def access() -> dict[str, object]:
-        return {
-            **ReviewerAccessView(
-                revision=1,
-                mapping=None,
-                openrouter_key_configured=mapping["value"] is not None,
-                openrouter=ReviewerEngineStatus(
-                    engine="openrouter",
-                    state="configured" if mapping["value"] else "unconfigured",
-                ),
-            ).model_dump(mode="json"),
-            "mapping": mapping["value"],
-        }
+        return ReviewerAccessView(
+            revision=3,
+            mapping=None,
+            openrouter_key_configured=False,
+            openrouter=ReviewerEngineStatus(engine="openrouter", state="unconfigured"),
+        ).model_dump(mode="json")
 
     def setup_api(route: Route) -> None:
         path = urlparse(route.request.url).path
@@ -10537,6 +10608,8 @@ def test_setup_reviewer_buttons_dim_and_announce_while_pending(
             )
         elif path == "/api/setup/reviewer-access":
             route.fulfill(json=access())
+        elif path == "/api/setup/reviewer-access/labs":
+            route.fulfill(json=labs["value"])
         elif method == "POST":
             held[path] = route
         else:
@@ -10565,12 +10638,12 @@ def test_setup_reviewer_buttons_dim_and_announce_while_pending(
                 # A phone with 200% text, where the card runs below the fold.
                 page.set_viewport_size({"width": 390, "height": 844})
                 set_root_text(page, "200%")
-                page.get_by_label("OpenRouter API key").fill("synthetic-key")
-                expect(
-                    page.get_by_role("button", name="Check key and use OpenRouter")
-                ).to_be_visible()
+                page.get_by_label("API key from Anthropic, OpenAI or OpenRouter").fill(
+                    "sk-ant-synthetic"
+                )
+                expect(page.get_by_role("button", name="Check key")).to_be_visible()
                 # Its name changes while it runs, so it is held by position.
-                save = page.locator("#setup-openrouter-change > button:last-of-type")
+                save = page.locator(".reviewer-check > button")
                 idle = save.evaluate(_PENDING_STYLE)
                 save.focus()
                 save.press("Enter")
@@ -10578,21 +10651,12 @@ def test_setup_reviewer_buttons_dim_and_announce_while_pending(
                 expect(save).to_have_text("Checking key…")
                 expect(save).to_have_attribute("aria-live", "polite")
                 _assert_pending(save, idle)
-                mapping["value"] = {
-                    "engine": "openrouter",
-                    "model": "openai/gpt-6-luna",
-                }
-                _release(
-                    page,
-                    held,
-                    "/api/setup/reviewer/openrouter",
-                    {
-                        **access(),
-                        "openrouter": {"engine": "openrouter", "state": "usable"},
-                    },
-                )
+                labs["value"] = _setup_labs(_SONNET)
+                _release(page, held, "/api/setup/reviewer/key", labs["value"])
                 expect(
-                    page.locator("#setup-main").get_by_text("Selected: GPT-6 Luna")
+                    page.locator("#setup-main").get_by_text(
+                        "Anthropic key saved. All four tasks use Claude Sonnet."
+                    )
                 ).to_be_visible()
 
                 # The primary button dims its fill too, over either theme's.
@@ -11234,12 +11298,33 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 expect(page.locator(".settings-tray")).to_have_count(0)
                 expect(timeout_input).to_have_value("30")
 
+                # The OpenRouter controls open from the cover row once a key
+                # is saved, so the read reports one (#2056).
+                def keyed_access(route) -> None:
+                    if route.request.method != "GET":
+                        route.continue_()
+                        return
+                    response = route.fetch()
+                    route.fulfill(
+                        response=response,
+                        json={**response.json(), "openrouter_key_configured": True},
+                    )
+
+                page.route("**/api/v1/reviewer-access", keyed_access)
                 choose_section("Reviewer")
                 expect(
                     page.get_by_text(
                         "Changes here apply at once and are not part of Save settings."
                     )
                 ).to_be_visible()
+                cover_task = page.get_by_role(
+                    "combobox", name="Model for Cover reviewer"
+                )
+                task_metrics = cover_task.evaluate(
+                    "element => element.getBoundingClientRect().toJSON()"
+                )
+                assert task_metrics["height"] >= 44
+                cover_task.select_option("openrouter")
                 reviewer_choice = page.get_by_role("combobox", name="Cover model")
                 reviewer_metrics = reviewer_choice.evaluate(
                     "element => element.getBoundingClientRect().toJSON()"
@@ -11258,6 +11343,7 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                 expect(
                     page.get_by_role("textbox", name="Cover model ID")
                 ).to_be_visible()
+                page.unroute("**/api/v1/reviewer-access", keyed_access)
                 choose_section("Access and diagnostics")
                 diagnostic_metrics = page.get_by_role(
                     "group", name="Diagnostic timings"
@@ -12280,15 +12366,19 @@ def test_description_unavailable_inputs_and_explicit_metadata_recovery(state):
                         )
                     ).to_be_enabled()
                 page.goto(f"{origin}/settings?group=reviewer")
-                adviser = page.get_by_role(
-                    "region", name="Description adviser", exact=True
-                )
-                if state == "no_alternatives":
-                    expect(adviser).to_contain_text(
-                        "Selected: synthetic/description-a on OpenRouter."
+                adviser = page.locator(".settings-reviewer-task").filter(
+                    has=page.get_by_role(
+                        "heading", level=4, name="Description adviser", exact=True
                     )
+                )
+                adviser_model = page.get_by_role(
+                    "combobox", name="Model for Description adviser", exact=True
+                )
+                expect(adviser_model).to_have_value("openrouter")
+                if state == "no_alternatives":
+                    expect(adviser).to_contain_text("Status: ")
                 else:
-                    expect(adviser).to_contain_text("Status: model unavailable.")
+                    expect(adviser).to_contain_text("Status: model unavailable")
                     expect(adviser).to_contain_text("Test this model to see its prices")
                     with page.expect_response(
                         lambda response: urlparse(response.url).path.endswith(
@@ -12299,9 +12389,7 @@ def test_description_unavailable_inputs_and_explicit_metadata_recovery(state):
                             "button", name="Refresh description model status and prices"
                         ).click()
                     assert refreshed.value.status == 200
-                    expect(adviser).to_contain_text(
-                        "Selected: synthetic/description-b on OpenRouter. Status: ready to use."
-                    )
+                    expect(adviser).to_contain_text("Status: ready to use")
                     prices = adviser.locator("dt").filter(
                         has_text=re.compile(r"^Prices in USD$")
                     )
@@ -12319,11 +12407,14 @@ def test_description_unavailable_inputs_and_explicit_metadata_recovery(state):
                             "/api/v1/reviewer-access/selection"
                         )
                     ) as removed:
-                        adviser.get_by_role(
-                            "button", name="Continue without description advice"
-                        ).click()
+                        adviser_model.select_option("off")
                     assert removed.value.status == 200
-                    expect(adviser).to_contain_text("No description adviser selected.")
+                    expect(adviser_model).to_have_value("off")
+                    expect(
+                        adviser.get_by_role(
+                            "button", name="Refresh description model status and prices"
+                        )
+                    ).to_have_count(0)
                     expect(
                         page.get_by_role("textbox", name="Cover model ID", exact=True)
                     ).to_have_value("synthetic/cover-a")
@@ -15432,7 +15523,7 @@ def test_recorded_refusal_and_populated_policy_results_use_document_flow(tmp_pat
 
 
 @pytest.mark.parametrize("width", (1440, 390))
-def test_packaged_description_cost_in_settings_and_cover_only_setup(width: int) -> None:
+def test_packaged_description_cost_in_settings_and_none_in_setup(width: int) -> None:
     from mechanical_librarian.domain.reviewer_access import OpenRouterTaskSelection
 
     access = ReviewerAccessView(
@@ -15466,6 +15557,18 @@ def test_packaged_description_cost_in_settings_and_cover_only_setup(width: int) 
                     "**/api/v1/reviewer-access",
                     lambda route: route.fulfill(json=access.model_dump(mode="json")),
                 )
+                # The labs view at the same revision, so the two views agree.
+                page.route(
+                    "**/api/v1/reviewer-access/labs",
+                    lambda route: route.fulfill(
+                        json={
+                            **_setup_labs(),
+                            "revision": access.revision,
+                            "families": [],
+                            "recommendations": dict.fromkeys(_SETUP_TASKS, None),
+                        }
+                    ),
+                )
                 with (
                     closing(ReservedPort()) as port,
                     _server(
@@ -15478,9 +15581,15 @@ def test_packaged_description_cost_in_settings_and_cover_only_setup(width: int) 
                 ):
                     _login(page, origin)
                     page.goto(f"{origin}/settings?group=reviewer")
-                    adviser = page.get_by_role("region", name="Description adviser")
+                    adviser = page.locator(".settings-reviewer-task").filter(
+                        has=page.get_by_role(
+                            "heading", level=4, name="Description adviser"
+                        )
+                    )
                     expect(adviser).to_contain_text("Description advice: about $0.17.")
-                    cover = page.get_by_role("region", name="Cover reviewer")
+                    cover = page.locator(".settings-reviewer-task").filter(
+                        has=page.get_by_role("heading", level=4, name="Cover reviewer")
+                    )
                     expect(cover).to_contain_text(
                         "Cover review: about $0.64, including about 2.7 cover images per work."
                     )
@@ -15527,13 +15636,14 @@ def test_packaged_description_cost_in_settings_and_cover_only_setup(width: int) 
                             full_page=True,
                         )
 
-                # The setup read's access, which a later step makes measure the
-                # same model under a cent (#1863).
-                setup_access = access.model_dump(mode="json")
-
+                # Setup's key box names no model and no price: the costs live
+                # in Settings (#2056).
                 def setup_read(route: Any) -> None:
-                    if urlparse(route.request.url).path.endswith("reviewer-access"):
-                        route.fulfill(json=setup_access)
+                    path = urlparse(route.request.url).path
+                    if path.endswith("reviewer-access"):
+                        route.fulfill(json=access.model_dump(mode="json"))
+                    elif path.endswith("reviewer-access/labs"):
+                        route.fulfill(json=_setup_labs())
                     else:
                         route.fulfill(
                             json={
@@ -15564,16 +15674,15 @@ def test_packaged_description_cost_in_settings_and_cover_only_setup(width: int) 
                     _setup_asset_server(certificate, key, port) as origin,
                 ):
                     page.goto(origin)
-                    # The recommended model's cover cost, counted in works and
-                    # rounded to the cent as Settings rounds it (#1863).
                     expect(
-                        page.get_by_text("about $0.64 per 1,000 works.", exact=False)
+                        page.get_by_label(
+                            "API key from Anthropic, OpenAI or OpenRouter"
+                        )
                     ).to_be_visible()
-                    expect(page.get_by_text("$0.6364", exact=False)).to_have_count(0)
                     expect(
-                        page.get_by_text("Optional description advice", exact=False)
+                        page.get_by_text("per 1,000 works", exact=False)
                     ).to_have_count(0)
-                    expect(page.get_by_text("$0.1713", exact=False)).to_have_count(0)
+                    expect(page.get_by_text("$0.", exact=False)).to_have_count(0)
                     assert page.evaluate(
                         "document.documentElement.scrollWidth <= innerWidth"
                     )
@@ -15582,16 +15691,6 @@ def test_packaged_description_cost_in_settings_and_cover_only_setup(width: int) 
                             path=str(Path(output) / f"reviewer-cost-setup-{width}.png"),
                             full_page=True,
                         )
-                    # A cost under a cent says so rather than "about $0.00".
-                    for row in setup_access["cost_evidence"]["models"]:
-                        if row["task"] == "cover":
-                            row["total_cost_usd"] = "0.000400000"
-                            row["per_1000_usd"] = "0.004000000"
-                    page.reload()
-                    expect(
-                        page.get_by_text("under $0.01 per 1,000 works.", exact=False)
-                    ).to_be_visible()
-                    expect(page.get_by_text("about $0.0", exact=False)).to_have_count(0)
             browser.close()
 
 

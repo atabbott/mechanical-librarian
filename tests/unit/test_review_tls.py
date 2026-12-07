@@ -7,6 +7,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import closing
@@ -479,6 +480,11 @@ def test_server_uses_validated_tls_before_opening_the_database(mode: str) -> Non
         repository.align_book_matching.assert_called_once_with(
             review.work_identity.value, 1_700_000_000
         )
+        # Admission, not composition, lets the Activity projector step (#2122).
+        gate = composed.call_args.kwargs["admit_activity_projection"]
+        assert type(gate.__self__) is threading.Event
+        assert gate == gate.__self__.set
+        assert not gate.__self__.is_set()
         # Policy reads the file's matching check from the same repository.
         file_settings = composed.call_args.kwargs["settings"]._repository
         assert file_settings._matching_check is repository.matching_check

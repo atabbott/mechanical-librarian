@@ -318,10 +318,13 @@ def test_a_lab_choice_replaces_an_openrouter_one_and_its_prices() -> None:
     assert view.keys_configured.openrouter is True
 
 
-def test_lab_rejection_precedence_is_body_credential_key_check_then_revision() -> None:
-    """As OpenRouter's write: an invalid body or credential builds no
-    adapter, a failed key check writes nothing, and a stale revision is the
-    store's refusal after a passing check (ADR-0109 s5)."""
+def test_lab_rejection_precedence_is_body_credential_revision_check_then_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An invalid body or credential builds no adapter; a stale revision is
+    refused before the key is checked, so a stale tab sends no key, even a
+    bad one; a failed key check writes nothing; and a revision that changes
+    during the check is the store's refusal at write (ADR-0109 s5, #2056)."""
     operations, calls, _keys = _lab_operations()
     for engine, family, task in (
         ("anthropic", "gpt_luna", "cover_observation"),
@@ -342,9 +345,15 @@ def test_lab_rejection_precedence_is_body_credential_key_check_then_revision() -
             operations.configure_lab("openai", 7, key, "gpt_luna", "cover_observation")
         assert refused.value.code == "reviewer_access_invalid"
     assert calls == []
-    failing, failing_calls, _ = _lab_operations("invalid_key")
+    failing, failing_calls, failing_keys = _lab_operations("invalid_key")
+    # Stale and a bad key: the stale refusal, with no adapter built.
     with pytest.raises(ReviewerAccessApplicationError) as refused:
         failing.configure_lab("openai", 7, "lab-key", "gpt_luna", "cover_observation")
+    assert refused.value.code == "access_changed"
+    assert failing_calls == []
+    assert failing_keys == []
+    with pytest.raises(ReviewerAccessApplicationError) as refused:
+        failing.configure_lab("openai", 1, "lab-key", "gpt_luna", "cover_observation")
     assert refused.value.code == "invalid_key"
     assert [call[0] for call in failing_calls] == ["check", "close"]
     assert failing._repository.snapshot() == (
@@ -362,12 +371,32 @@ def test_lab_rejection_precedence_is_body_credential_key_check_then_revision() -
                 "anthropic", 1, "lab-key", "claude_opus", "cover_observation"
             )
         assert refused.value.code == public
+    # A stale tab's key-only write is refused before any check too.
+    with pytest.raises(ReviewerAccessApplicationError) as refused:
+        operations.configure_lab("openai", 7, "lab-key")
+    assert refused.value.code == "access_changed"
+    assert calls == []
+    _race_during_check(monkeypatch, operations)
     with pytest.raises(ReviewerAccessStoreError, match="stale"):
         operations.configure_lab(
-            "openai", 7, "lab-key", "gpt_luna", "cover_observation"
+            "openai", 1, "lab-key", "gpt_luna", "cover_observation"
         )
     assert [call[0] for call in calls] == ["check", "close"]
     assert operations._repository.snapshot()[1] == {}
+
+
+def _race_during_check(
+    monkeypatch: pytest.MonkeyPatch, operations: ReviewerAccessOperations
+) -> None:
+    """Another tab clears a lab while the key check runs, so the revision
+    changes between the snapshot and the write."""
+    check = operations._check_lab
+
+    def check_then_change(*args: Any) -> None:
+        check(*args)
+        operations.clear_lab("anthropic", operations.read_labs().revision)
+
+    monkeypatch.setattr(operations, "_check_lab", check_then_change)
 
 
 def test_clearing_a_lab_forgets_its_key_and_turns_off_only_its_tasks() -> None:
@@ -1386,3 +1415,245 @@ def test_judge_model_is_tested_selected_opened_and_cleared_on_openrouter():
     cleared = operations.clear_openrouter(expected_revision=again.revision)
     assert cleared.judge_mapping is None and cleared.judge_metadata is None
     assert operations.current_taste_judge_model() is None
+
+
+@pytest.mark.parametrize(
+    ("key", "engine"),
+    (
+        ("sk-ant-api03-synthetic", "anthropic"),
+        ("sk-or-v1-synthetic", "openrouter"),
+        ("sk-proj-synthetic", "openai"),
+        ("sk-synthetic", "openai"),
+        ("sk-an-synthetic", "openai"),
+        ("pk-synthetic", None),
+        ("SK-ant-synthetic", None),
+        (" sk-ant-synthetic", None),
+        ("", None),
+    ),
+)
+def test_setup_recognises_a_key_by_its_prefix_alone(
+    key: str, engine: str | None
+) -> None:
+    """Anthropic before OpenRouter before any other `sk-`; anything else is
+    refused before an adapter is built (unit 4)."""
+    from mechanical_librarian.application.reviewer_access import recognised_engine
+
+    assert recognised_engine(key) == engine
+    if engine is not None:
+        return
+
+    def never(*_args: object) -> object:
+        raise AssertionError("an unrecognised key reaches no adapter")
+
+    from mechanical_librarian.adapters.persistence.schema import _create_schema
+
+    connection = sqlite3.connect(":memory:", isolation_level=None)
+    _create_schema(connection)
+    operations = ReviewerAccessOperations(
+        ReviewerAccessStore(connection),
+        openrouter_factory=cast("Any", never),
+        lab_factory=cast("Any", never),
+    )
+    with pytest.raises(ReviewerAccessApplicationError) as refused:
+        operations.configure_setup(expected_revision=1, api_key=key)
+    assert refused.value.code == "key_unrecognised"
+    assert operations._repository.snapshot() == (
+        ReviewerAccessDocument(schema_version=REVIEWER_ACCESS_SCHEMA, revision=1),
+        {},
+    )
+
+
+@pytest.mark.parametrize(
+    ("key", "engine", "family", "model"),
+    (
+        ("sk-ant-synthetic", "anthropic", "claude_sonnet", "claude-sonnet-5-5"),
+        ("sk-proj-synthetic", "openai", "gpt_luna", "gpt-6-luna"),
+    ),
+)
+def test_setup_points_all_four_tasks_at_a_labs_preset_in_one_write(
+    key: str, engine: str, family: str, model: str
+) -> None:
+    operations, calls, keys = _lab_operations()
+    revision = operations.configure_openrouter(
+        expected_revision=1, api_key="router-key", model="example/vision"
+    ).revision
+    view = operations.configure_setup(expected_revision=revision, api_key=key)
+    assert calls == [("check", engine, model), ("close", engine, model)]
+    assert keys == [key]
+    assert view.revision == revision + 1
+    selection = {"engine": engine, "family": family}
+    assert view.mappings.model_dump() == dict.fromkeys(
+        (
+            "cover_observation",
+            "description_rewrite",
+            "cover_taste_build",
+            "cover_taste_judge",
+        ),
+        selection,
+    )
+    document, stored = operations._repository.snapshot()
+    assert document.cover_metadata is None
+    assert stored == {engine: key, "openrouter": "router-key"}
+    assert operations.setup_reviewer_state() == (revision + 1, True)
+
+
+def test_setup_with_an_openrouter_key_probes_three_presets_then_writes_once() -> None:
+    operations, calls = _operations()
+    view = operations.configure_setup(expected_revision=1, api_key="sk-or-synthetic")
+    assert [call for call in calls if call[0] == "probe"] == [
+        ("probe", "openai/gpt-6-luna"),
+        ("probe", "openai/gpt-6-luna"),
+        ("probe", "anthropic/claude-sonnet-5.5"),
+    ]
+    assert view.revision == 2
+    assert view.keys_configured.openrouter is True
+    access = operations.read()
+    luna = OpenRouterTaskSelection(engine="openrouter", model="openai/gpt-6-luna")
+    assert access.mapping == access.description_mapping == access.judge_mapping == luna
+    assert access.taste_mapping == OpenRouterTaskSelection(
+        engine="openrouter", model="anthropic/claude-sonnet-5.5"
+    )
+    assert access.cover_metadata is not None
+    assert access.description_metadata is not None
+    assert access.taste_metadata is not None
+    assert access.judge_metadata is not None
+
+
+def test_setup_refusals_write_nothing_and_a_stale_tab_sends_no_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refusal order: body, key_unrecognised, credential, a stale revision
+    before any key check or probe, the check or probe, then a revision that
+    changed during the check at write (#2056). Nothing is written."""
+    failing, calls, keys = _lab_operations("invalid_key")
+    # Stale and a bad key: the stale refusal, with no adapter built.
+    with pytest.raises(ReviewerAccessApplicationError) as refused:
+        failing.configure_setup(expected_revision=9, api_key="sk-ant-synthetic")
+    assert refused.value.code == "access_changed"
+    assert calls == []
+    assert keys == []
+    with pytest.raises(ReviewerAccessApplicationError) as refused:
+        failing.configure_setup(expected_revision=1, api_key="sk-ant-synthetic")
+    assert refused.value.code == "invalid_key"
+    assert [call[0] for call in calls] == ["check", "close"]
+    assert failing._repository.snapshot()[0].revision == 1
+    for key in ("sk-ant-a b", "sk-or-\n"):
+        with pytest.raises(ReviewerAccessApplicationError) as refused:
+            failing.configure_setup(expected_revision=1, api_key=key)
+        assert refused.value.code == "reviewer_access_invalid"
+    stale_router, stale_router_calls = _operations(openrouter_fail=True)
+    with pytest.raises(ReviewerAccessApplicationError) as refused:
+        stale_router.configure_setup(expected_revision=9, api_key="sk-or-synthetic")
+    assert refused.value.code == "access_changed"
+    assert stale_router_calls == []
+    operations, lab_calls, _keys = _lab_operations()
+    _race_during_check(monkeypatch, operations)
+    with pytest.raises(ReviewerAccessStoreError, match="stale"):
+        operations.configure_setup(expected_revision=1, api_key="sk-ant-synthetic")
+    assert [call[0] for call in lab_calls] == ["check", "close"]
+    assert operations._repository.snapshot()[1] == {}
+    router, router_calls = _operations(openrouter_fail=False)
+
+    class _Refused(_OpenRouter):
+        def probe(self):
+            if self.model == "anthropic/claude-sonnet-5.5":
+                raise OpenRouterReviewerError("model_unavailable")
+            return super().probe()
+
+    router._openrouter_factory = lambda key, model: _Refused(key, model, router_calls)
+    with pytest.raises(ReviewerAccessApplicationError) as refused:
+        router.configure_setup(expected_revision=1, api_key="sk-or-synthetic")
+    assert refused.value.code == "model_unavailable"
+    assert router._repository.snapshot()[0].revision == 1
+
+
+def test_setup_state_counts_any_task_on_any_engine() -> None:
+    operations, _calls, _keys = _lab_operations()
+    assert operations.setup_reviewer_state() == (1, False)
+    operations.configure_lab("openai", 1, "lab-key", "gpt_terra", "cover_taste_judge")
+    assert operations.setup_reviewer_state() == (2, True)
+
+
+def test_a_lab_key_only_write_keeps_every_choice() -> None:
+    operations, calls, keys = _lab_operations()
+    with pytest.raises(ReviewerAccessApplicationError) as refused:
+        operations.configure_lab("openai", 1, "lab-key", "gpt_luna")
+    assert refused.value.code == "reviewer_access_invalid"
+    with pytest.raises(ReviewerAccessApplicationError) as refused:
+        operations.configure_lab("openai", 1, "lab-key", None, "cover_observation")
+    assert refused.value.code == "reviewer_access_invalid"
+    assert calls == []
+    view = operations.configure_lab("anthropic", 1, "first-key")
+    assert calls[0] == ("check", "anthropic", "claude-sonnet-5-5")
+    assert view.keys_configured.anthropic is True
+    assert view.mappings.model_dump() == dict.fromkeys(
+        (
+            "cover_observation",
+            "description_rewrite",
+            "cover_taste_build",
+            "cover_taste_judge",
+        )
+    )
+    revision = operations.configure_lab(
+        "anthropic", 2, "", "claude_opus", "description_rewrite"
+    ).revision
+    calls.clear()
+    view = operations.configure_lab("anthropic", revision, "second-key")
+    assert calls[0] == ("check", "anthropic", "claude-opus-5-5")
+    assert keys[-1] == "second-key"
+    assert view.mappings.description_rewrite == AnthropicTaskSelection(
+        engine="anthropic", family="claude_opus"
+    )
+    assert operations._repository.snapshot()[1] == {"anthropic": "second-key"}
+
+
+def test_an_openrouter_cover_choice_reuses_the_saved_key() -> None:
+    operations, calls = _operations()
+    revision = operations.configure_openrouter(
+        expected_revision=1, api_key="router-key", model=None
+    ).revision
+    assert calls == [("probe", "openai/gpt-6-luna"), ("close", "openai/gpt-6-luna")]
+    view = operations.configure_openrouter(
+        expected_revision=revision, api_key="", model="example/vision"
+    )
+    assert view.mapping == OpenRouterTaskSelection(
+        engine="openrouter", model="example/vision"
+    )
+    assert _openrouter_snapshot(operations._repository)[1] == "router-key"
+    calls.clear()
+    # A key-only replacement probes the model a task already uses.
+    operations.configure_openrouter(
+        expected_revision=view.revision, api_key="new-key", model=None
+    )
+    assert calls[0] == ("probe", "example/vision")
+    document, key = _openrouter_snapshot(operations._repository)
+    assert key == "new-key"
+    assert document.cover_observation == view.mapping
+    assert document.cover_metadata is not None
+
+
+def test_a_stale_openrouter_key_replace_probes_nothing() -> None:
+    """A stale tab's key-only OpenRouter write is refused before the probe,
+    so no key is sent, even a bad one; nothing is written (#2056)."""
+    for fail in (False, True):
+        operations, calls = _operations(openrouter_fail=fail)
+        with pytest.raises(ReviewerAccessApplicationError) as refused:
+            operations.configure_openrouter(
+                expected_revision=9, api_key="router-key", model=None
+            )
+        assert refused.value.code == "access_changed"
+        assert calls == []
+        assert _openrouter_snapshot(operations._repository) == (
+            ReviewerAccessDocument(schema_version=REVIEWER_ACCESS_SCHEMA, revision=1),
+            None,
+        )
+
+
+def test_the_labs_view_recommends_only_measured_families() -> None:
+    operations, _calls, _keys = _lab_operations()
+    assert operations.read_labs().recommendations.model_dump() == {
+        "cover_observation": "gpt_luna",
+        "description_rewrite": "gpt_luna",
+        "cover_taste_build": "claude_sonnet",
+        "cover_taste_judge": "gpt_luna",
+    }

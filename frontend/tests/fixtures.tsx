@@ -430,6 +430,15 @@ export const createHttp = (): ReviewHttp => ({
   clearOpenRouter: vi.fn(async () => {
     throw new Error('not configured')
   }),
+  getReviewerLabAccess: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  configureLab: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  clearLab: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
   selectReviewer: vi.fn(async () => {
     throw new Error('not configured')
   }),

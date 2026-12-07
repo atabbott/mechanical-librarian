@@ -116,7 +116,10 @@ CEILING = {
     # applications: one keyword argument line each, straight-line wiring.
     # 3296 since #2097 wired the Anthropic and OpenAI adapters: two imports,
     # the lab factory keyword and the description identity's lab profile.
-    "composition.py": 3296,
+    # 3305 since #2122 gated the Activity projector on admission: one
+    # parameter on each opener, the history reader's argument, and in each
+    # mode one Event, its reader keyword and its admit keyword.
+    "composition.py": 3305,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -192,8 +195,9 @@ RESIDUAL: dict[str, int | None] = {
     # 266 since #1477 built the pacers once for the pipeline and the owner
     # search, and passed the owner search to it. 267 since #1477 passed it the
     # activation's owner search limits. 262 since #2056 removed Codex. 263
-    # since #1342 passed the mounts' service paths to it.
-    _C + "compose_store_runtime_generation": 263,
+    # since #1342 passed the mounts' service paths to it. 266 since #2122
+    # gated its Activity projector on admission: one Event and two keywords.
+    _C + "compose_store_runtime_generation": 266,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file-authority branch still duplicates
@@ -201,7 +205,9 @@ RESIDUAL: dict[str, int | None] = {
     # 360 since #1372 passed the taste build service to the review application.
     # 363 since #1336 passed the write plan's export reader to it.
     # 373 since #1477 built the pacers once and passed the owner search to it.
-    _C + "run_review_server": 373,
+    # 375 since #2122 gated its Activity projector on admission: one Event
+    # and two keywords.
+    _C + "run_review_server": 375,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments.

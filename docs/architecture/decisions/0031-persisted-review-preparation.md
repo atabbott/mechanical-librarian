@@ -145,7 +145,7 @@ containment, completed-ledger recovery, and two-lane independence. The
 exact-artifact qualifier proves the installed review server, generated OpenAPI,
 full public suite, and static architecture boundary.
 
-## Amendment: a kept case expires through the unchanged-work branch (#1523, ADR-0105, proposed)
+## Amendment: a kept case expires through the unchanged-work branch (#1523, ADR-0105)
 
 An unchanged later scan still reuses completed state, with one exception. When
 the work's current case was kept only for a recent write (transition reason
@@ -177,7 +177,7 @@ as a new episode rather than replaying the retirement.
 
 ## Amendment: an item Audiobookshelf cannot give is present, not absent (#2013)
 
-Status: proposed (#2013)
+Status: accepted (accepted by the owner on 2026-12-07) (#2013)
 
 An item the library lists whose detail cannot be used (missing or invalid in
 Audiobookshelf, unreadable, over the response limit, or changed between the

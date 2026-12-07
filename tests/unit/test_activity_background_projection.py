@@ -49,6 +49,7 @@ from mechanical_librarian.application.configuration import (
     ReviewWebConfiguration,
     TargetConnectionConfiguration,
 )
+from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operation_admission import OperationAdmission
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.bootstrap.composition import (
@@ -73,6 +74,7 @@ from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.description_advice import _prepared
 from tests.support.field_effects import _EffectEnvironment, effects  # noqa: F401
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
+from tests.support.store_runtime import quiet_store_runtime
 from tests.unit.test_activity_catch_up import (
     _bound,
     _page,
@@ -1638,3 +1640,132 @@ def test_a_proposal_row_unlike_its_cases_bytes_is_parsed_on_its_own(
     # It refuses exactly as the cold canonical path does.
     assert refused == _whole_history(owner)
     assert refused == ("refused", FieldEffectError, "persistence")
+
+
+def _held_first_read(
+    monkeypatch: pytest.MonkeyPatch, order: list[str]
+) -> tuple[threading.Event, threading.Event]:
+    """Hold the projector's read open once entered, as a long first witness does."""
+    entered, release = threading.Event(), threading.Event()
+    refresh = ActivityFactStore.refresh
+
+    def held(store: ActivityFactStore, *args: object, **kwargs: object) -> object:
+        if threading.current_thread().name == "activity-fact-projector":
+            order.append("step")
+            entered.set()
+            release.wait(30)
+        return refresh(store, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ActivityFactStore, "refresh", held)
+    return entered, release
+
+
+def test_the_projector_steps_only_after_its_generation_is_admitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Alignment commits before the projector's first read (#2122).
+
+    A first full witness longer than the busy timeout once held its read
+    across admission, so Book matching alignment failed as locked and the
+    store never started.
+    """
+    _poll(monkeypatch)
+    order: list[str] = []
+    entered, release = _held_first_read(monkeypatch, order)
+    align = SQLiteMetadataReportRepository.align_book_matching
+    waited: list[bool] = []
+
+    def aligning(repository: SQLiteMetadataReportRepository, *args: object) -> None:
+        order.append("align")
+        # Long enough for an ungated projector to enter its first read.
+        waited.append(entered.wait(1))
+        try:
+            align(repository, *args)  # type: ignore[arg-type]
+        finally:
+            release.set()
+
+    monkeypatch.setattr(SQLiteMetadataReportRepository, "align_book_matching", aligning)
+    with quiet_store_runtime(tmp_path, 1) as runtime:
+        runtime.start()
+        assert waited == [False]
+        assert entered.wait(10)
+        assert order[:2] == ["align", "step"]
+
+
+def test_an_unadmitted_projector_takes_no_step_and_stops_at_once(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Waiting for admission it takes no lock, lease, window or read (#2122)."""
+    _poll(monkeypatch)
+    reader = _reader(ledger)
+    activity = reader._field_effect_activity
+    leases: list[None] = []
+    lease = activity._operation_lease
+
+    def leased() -> object:
+        leases.append(None)
+        return lease()
+
+    monkeypatch.setattr(activity, "_operation_lease", leased)
+    steps: list[None] = []
+    monkeypatch.setattr(activity, "_activity_fact_step", lambda: steps.append(None))
+    ledger.commit()
+    stop, admitted = threading.Event(), threading.Event()
+    thread = threading.Thread(
+        target=reader.run_activity_fact_projector, args=(stop, admitted), daemon=True
+    )
+    try:
+        thread.start()
+        time.sleep(0.2)
+        assert activity._readiness_window.acquire(blocking=False)
+        activity._readiness_window.release()
+        capsys.readouterr()
+        stopped = time.monotonic()
+        stop.set()
+        thread.join(1)
+        assert not thread.is_alive()
+        assert time.monotonic() - stopped < 0.5
+        assert (steps, leases) == ([], [])
+        assert _events(capsys) == [
+            {"code": "stopped", "event": "activity_projector", "level": "info"}
+        ]
+    finally:
+        stop.set()
+        thread.join(10)
+        reader.close()
+
+
+def test_a_generation_never_admitted_stops_its_projector_without_a_step(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A failed alignment leaves no projector behind, nor any step it took."""
+    _poll(monkeypatch)
+    order: list[str] = []
+    _held_first_read(monkeypatch, order)
+    failure = MetadataReportError("book matching alignment failed")
+
+    def failing(*_args: object) -> None:
+        # Long enough for an ungated projector to step.
+        time.sleep(0.2)
+        raise failure
+
+    monkeypatch.setattr(SQLiteMetadataReportRepository, "align_book_matching", failing)
+    with quiet_store_runtime(tmp_path, 1) as runtime:
+        capsys.readouterr()
+        started = time.monotonic()
+        with pytest.raises(MetadataReportError) as raised:
+            runtime.start()
+        assert raised.value is failure
+        assert time.monotonic() - started < 5
+        assert order == []
+        assert not any(
+            thread.name == "activity-fact-projector" and thread.is_alive()
+            for thread in threading.enumerate()
+        )
+        assert _events(capsys) == [
+            {"code": "stopped", "event": "activity_projector", "level": "info"}
+        ]

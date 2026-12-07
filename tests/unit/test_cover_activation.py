@@ -90,6 +90,7 @@ from tests.support.cover_selections import ALL_COVER_POINTERS, ALL_COVER_SELECTI
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.ledger_copies import assert_ledger_copies
 from tests.support.ledger_partition import reopen_without_derived_rows
+from tests.support.pending_case_reads import assert_case_reads_partition
 from tests.unit.test_cover_packets import _preview, _report, _source
 from tests.unit.test_shadow_outcome_persistence import (
     _measured_record,
@@ -770,6 +771,19 @@ def test_an_automatic_cover_selection_writes_only_in_the_automatic_posture(
             assert (pending(), counted()) == ((), [])
             repository.activate_qualified_automatic(now)
             assert (pending(), counted()) == ((automatic.to_json(),), ["automatic"])
+            # The case read finds the cover through its work's pointer, which
+            # the selection's writer keys by the case's own item (#2115): a
+            # pointer on another item than its case's lineage is not found.
+            assert_case_reads_partition(repository)
+            repository._connection.execute("SAVEPOINT elsewhere")
+            repository._connection.execute(
+                "UPDATE current_review_case_lineages SET item_id='another-item'"
+            )
+            with pytest.raises(AssertionError):
+                assert_case_reads_partition(repository)
+            repository._connection.execute("ROLLBACK TO elsewhere")
+            repository._connection.execute("RELEASE elsewhere")
+            assert_case_reads_partition(repository)
 
             # The pipeline wrote under the default Current covers; this process
             # binds the same live cover policy, as composition does (#1363).

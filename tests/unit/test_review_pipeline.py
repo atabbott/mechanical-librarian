@@ -9874,6 +9874,9 @@ class _ConcurrentRepository:
     def bind_review_pipeline_owner(self, owner, publication_guard=None) -> None:
         self.owner = owner
 
+    def bind_review_pipeline_cover_policy(self, reference) -> None:
+        return None
+
     def __init__(self, actions: list[PipelineAction]) -> None:
         self.actions = actions
         self.lock = threading.Lock()
