@@ -2160,7 +2160,8 @@ def test_the_case_read_reaches_each_arm_by_its_case_index(
     statement = _case_statement(connection, case_id)
     plan = _plan(connection, statement, ())
     # The current description pointer has no decision index, so it may be
-    # scanned: it holds at most one narrow row per case.
+    # scanned, as SQLite 3.40.1 does for both description arms: it holds at
+    # most one narrow row per case, and each description is then found by key.
     assert not [
         step
         for step in plan
@@ -2176,9 +2177,9 @@ def test_the_case_read_reaches_each_arm_by_its_case_index(
         "sqlite_autoindex_automatic_decisions_3 (review_case_id=?)",
         "SEARCH lineage USING INDEX current_review_case_lineages_case "
         "(review_case_id=?)",
-        "SEARCH d USING INDEX owner_authored_descriptions_case (review_case_id=?)",
     ):
         assert arm in plan, arm
+    assert sum(step.startswith("SEARCH d USING INDEX ") for step in plan) == 2, plan
     # The published list is still built once, beside the case's own rowids.
     assert _lineage_memberships(connection, statement) == (2, 1)
 
