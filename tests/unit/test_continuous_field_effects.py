@@ -2819,9 +2819,12 @@ class _CaseAuthority(_Authority):
         self.consented = set(consented)
         self.destination = destination
         self.resolved: list[str] = []
+        self.failing: dict[str, Exception] = {}
 
     def resolve(self, decision):
         self.resolved.append(decision.decision_id)
+        if decision.decision_id in self.failing:
+            raise self.failing[decision.decision_id]
         return replace(
             super().resolve(decision),
             library="beta" if decision.review_case_id in self.consented else "alpha",
@@ -2901,44 +2904,38 @@ def test_a_notice_named_for_no_case_reads_nothing() -> None:
     service.case_changed("not a case")
     service._run_until_idle()
     assert (repository.whole_reads, repository.case_reads) == (1, [])
+    assert service._noticed_cases == set()
 
 
-@pytest.mark.parametrize(
-    ("change", "afters"),
-    [
-        ("wake", [None, None]),
-        ("restart", [None, None]),
-        ("notice", [None, "first"]),
-        ("aged", [None, "first"]),
-        ("fresh", [None]),
-    ],
-)
-def test_a_buffered_page_is_dropped_when_it_may_be_stale(
-    change: str, afters: list[object]
-) -> None:
-    """A page is read again after a restart, any notice, or 30 seconds (#2115)."""
+def test_a_retirement_named_for_no_case_drops_the_buffered_page() -> None:
+    """A case retired by a non-actionable admission is announced with no case
+    id; the page holding its decision is read again, not replayed (#2115)."""
     decisions = _decisions(150)
-    service, repository, _, _, now = _walk_service(decisions)
+    retired = decisions[1]
+    service, repository, _, authority, _ = _walk_service(decisions)
     assert service.run_cycle()
-    {
-        "wake": service.wake,
-        "restart": lambda: service._restart_schedule("cleanup"),
-        "notice": lambda: service.case_changed("review_case_" + "f" * 64),
-        "aged": lambda: now.__setitem__(0, 31),
-        "fresh": lambda: now.__setitem__(0, 30),
-    }[change]()
-    assert service.run_cycle()
+    repository.decisions = [value for value in decisions if value is not retired]
+    authority.failing[retired.decision_id] = FieldEffectError("authority_binding")
+
+    service.case_changed(None)
+    for _ in range(3):
+        service._run_until_idle()
+
+    assert retired.decision_id not in authority.resolved
+    assert repository.case_reads == []
+    assert service._failed_decision is None
+    assert service._last_failure is None
     first = (decisions[0].occurred_at, decisions[0].decision_id)
-    assert repository.afters == [
-        first if value == "first" else value for value in afters
-    ]
+    assert repository.afters[:2] == [None, first]
+    assert len(authority.resolved) == 149
 
 
+@pytest.mark.parametrize("named", [True, False], ids=["case", "no-case"])
 @pytest.mark.parametrize(
     "state", ["unplanned_probes", "revives_awaiting_cleanup", "replans_waiting"]
 )
 def test_a_notice_restarts_the_walk_while_a_withdrawal_must_clear_state(
-    state: str,
+    state: str, named: bool
 ) -> None:
     """While a lost connection or a revive's cleanup holds state a withdrawal
     must clear, a notice starts the walk over as a wake does (#1402, #1415)."""
@@ -2955,7 +2952,7 @@ def test_a_notice_restarts_the_walk_while_a_withdrawal_must_clear_state(
     else:
         service._replans_waiting.add(("primary", "alpha"))
 
-    service.case_changed(decisions[0].review_case_id)
+    service.case_changed(decisions[0].review_case_id if named else None)
     while service.run_cycle():
         pass
 

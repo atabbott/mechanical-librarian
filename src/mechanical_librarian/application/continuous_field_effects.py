@@ -613,20 +613,22 @@ class ContinuousGuardedApplication:
         A notice costs one read of that case, not a walk of the library, and
         takes no admission here. While a lost connection or a revive's
         cleanup holds state a withdrawal must clear, it starts the walk over
-        as `wake` does (#1402, #1415, #1423). A change named for no case is
-        found by the unsolicited walk (#2115).
+        as `wake` does (#1402, #1415, #1423), whatever case it names. A
+        change named for no case, such as a retirement, reads nothing: it
+        drops the buffered page, which may hold a withdrawn decision, and
+        the unsolicited walk finds anything else (#2115).
         """
         with self._schedule_lock:
-            if _REVIEW_CASE_ID(review_case_id):
-                if (
-                    self._unplanned_probes
-                    or self._revives_awaiting_cleanup
-                    or self._replans_waiting
-                ):
-                    self._reset_schedule("notice")
-                else:
+            if (
+                self._unplanned_probes
+                or self._revives_awaiting_cleanup
+                or self._replans_waiting
+            ):
+                self._reset_schedule("notice")
+            else:
+                if _REVIEW_CASE_ID(review_case_id):
                     self._noticed_cases.add(cast(str, review_case_id))
-                    self._notice_epoch += 1
+                self._notice_epoch += 1
         self._wake.set()
 
     def _restart_schedule(self, cause: _WalkCause) -> None:
