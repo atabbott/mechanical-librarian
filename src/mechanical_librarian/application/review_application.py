@@ -1871,8 +1871,10 @@ class ReviewApplication:
             result = self.serialized(record)
         except CoverConsiderationError as error:
             raise ReviewApplicationError(error.code) from error
+        # The worker reads this case's pending decisions now that the record
+        # has committed, not every pending decision (#2115).
         if isinstance(self._field_application, ContinuousGuardedApplication):
-            self._field_application.wake()
+            self._field_application.case_changed(review_case_id)
         # A recorded decision changes this work's package and can queue a
         # guarded write. Both are announced so a second tab, and the Library row
         # behind this one, see it without waiting for a poll.
@@ -1944,7 +1946,7 @@ class ReviewApplication:
 
         result = self.serialized(record)
         if isinstance(self._field_application, ContinuousGuardedApplication):
-            self._field_application.wake()
+            self._field_application.case_changed(review_case_id)
         return {
             **result,
             "invalidation_sequences": self._announce_decision(review_case_id),
@@ -1970,13 +1972,17 @@ class ReviewApplication:
     def prepare_cover_consideration(
         self, review_case_id: str, *, retry: bool = False
     ) -> dict[str, object]:
-        return prepare_cover_consideration(
+        result = prepare_cover_consideration(
             self._cases,
             self._cover_considerations,
             review_case_id,
             serialized=self.serialized,
             retry=retry,
         )
+        # A consideration can admit an automatic cover decision (#2115).
+        if isinstance(self._field_application, ContinuousGuardedApplication):
+            self._field_application.case_changed(review_case_id)
+        return result
 
     @property
     def policy(self) -> PolicyOperations:
@@ -2634,10 +2640,12 @@ def compose_review_application(
 
         def announce_preparation(topic: str, review_case_id: str | None) -> None:
             updates.publish(topic, review_case_id)
+            # A published work names its case, which the worker reads; a
+            # change named for no case waits for its unsolicited walk (#2115).
             if topic == "library" and isinstance(
                 field_application, ContinuousGuardedApplication
             ):
-                field_application.wake()
+                field_application.case_changed(review_case_id)
 
         preparation.attach_updates(announce_preparation)
     operations = (

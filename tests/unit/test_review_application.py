@@ -11,6 +11,9 @@ from typing import cast, get_protocol_members, get_type_hints
 
 import pytest
 
+from mechanical_librarian.application import (
+    review_application as review_application_module,
+)
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
@@ -43,8 +46,10 @@ from mechanical_librarian.application.review_web import (
     REVIEW_ATTENTION_SCHEMA,
     REVIEW_CASE_DETAIL_SCHEMA,
     REVIEW_LIBRARY_SCHEMA,
+    RecordHumanDecision,
     ReviewWebError,
 )
+from mechanical_librarian.domain.description_advice import DescriptionAdviceBinding
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.owner_settings import (
     OWNER_SETTINGS_SCHEMA,
@@ -658,9 +663,11 @@ def test_shutdown_closes_activity_projection_after_another_lane_fails(
     assert closed == ["activity-reader"]
 
 
-def test_published_preparation_work_wakes_the_guarded_scheduler(
+def test_published_preparation_work_notices_its_case_to_the_guarded_scheduler(
     repository: FakeReviewRepository,
 ) -> None:
+    """A published work costs the worker a read of its case, not a walk (#2115)."""
+
     class Preparation:
         recovery_required = False
         recovery_incidents = ()
@@ -671,6 +678,7 @@ def test_published_preparation_work_wakes_the_guarded_scheduler(
     class FieldApplication(ContinuousGuardedApplication):
         def __init__(self) -> None:
             self.wakes = 0
+            self.notices: list[str | None] = []
 
         def attach_timing(self, _timing) -> None:
             return None
@@ -683,6 +691,9 @@ def test_published_preparation_work_wakes_the_guarded_scheduler(
 
         def wake(self) -> None:
             self.wakes += 1
+
+        def case_changed(self, review_case_id: str | None) -> None:
+            self.notices.append(review_case_id)
 
     preparation = Preparation()
     field_application = FieldApplication()
@@ -704,9 +715,97 @@ def test_published_preparation_work_wakes_the_guarded_scheduler(
     )
 
     preparation.announce("preparation", None)
-    assert field_application.wakes == 0
+    assert field_application.notices == []
     preparation.announce("library", "review_case")
-    assert field_application.wakes == 1
+    assert field_application.notices == ["review_case"]
+    # A change named for no case is left to the worker's unsolicited walk.
+    preparation.announce("library", None)
+    assert field_application.notices == ["review_case", None]
+    assert field_application.wakes == 0
+
+
+def test_recording_or_preparing_a_case_notices_only_that_case(
+    repository: FakeReviewRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision, a description choice and a cover consideration each send
+    the worker their case once they commit, and never restart its walk (#2115)."""
+
+    class FieldApplication(ContinuousGuardedApplication):
+        def __init__(self) -> None:
+            self.wakes = 0
+            self.notices: list[str | None] = []
+
+        def attach_timing(self, _timing) -> None:
+            return None
+
+        def attach_serialization(self, _serialize) -> None:
+            return None
+
+        def attach_updates(self, _announce) -> None:
+            return None
+
+        def wake(self) -> None:
+            self.wakes += 1
+
+        def case_changed(self, review_case_id: str | None) -> None:
+            self.notices.append(review_case_id)
+
+    class Decisions:
+        def run(self, review_case_id: str, **_request: object) -> dict[str, object]:
+            return {"review_case_id": review_case_id}
+
+        def select_description(
+            self, review_case_id: str, *_selection: object
+        ) -> dict[str, object]:
+            return {"review_case_id": review_case_id}
+
+    field_application = FieldApplication()
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        field_application=field_application,
+    )
+    application._decisions = cast("RecordHumanDecision", Decisions())
+    monkeypatch.setattr(
+        review_application_module,
+        "prepare_cover_consideration",
+        lambda *_arguments, **_options: {"prepared": True},
+    )
+
+    application.record_decision(
+        "case-recorded",
+        proposal_id="proposal",
+        target_fingerprint="a" * 64,
+        destination="title",
+        actor="owner",
+        outcome="accept",
+        selected_value=None,
+        idempotency_key="recorded",
+    )
+    application.select_description_advice(
+        "case-described",
+        "candidate",
+        cast("DescriptionAdviceBinding", object()),
+        "described",
+    )
+    assert application.prepare_cover_consideration("case-covered") == {"prepared": True}
+
+    assert field_application.notices == [
+        "case-recorded",
+        "case-described",
+        "case-covered",
+    ]
+    assert field_application.wakes == 0
 
 
 @pytest.mark.parametrize("aligns", (True, False))
