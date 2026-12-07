@@ -25,7 +25,9 @@ RUN curl -fsSLO "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
 WORKDIR /src/ffmpeg-${FFMPEG_VERSION}
 # `--disable-x86asm` keeps an assembler out of the build's supply chain: reading
 # container headers uses no SIMD decode path, and the flag is a no-op on arm64,
-# so both architectures build from the same inputs.
+# so both architectures build from the same inputs. There is no PNG decoder: it
+# needs zlib, which `--disable-autodetect` leaves out, and reading a cover's
+# codec name needs no decoder. The PNG parser needs neither.
 RUN ./configure \
         --disable-everything --disable-network --disable-autodetect --disable-doc \
         --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample \
@@ -35,7 +37,7 @@ RUN ./configure \
         --disable-x86asm \
         --enable-ffprobe \
         --enable-demuxer=mov,mp3 \
-        --enable-decoder=aac,mp3,mjpeg,png \
+        --enable-decoder=aac,mp3,mjpeg \
         --enable-parser=aac,mpegaudio,mjpeg,png \
         --enable-protocol=file,pipe,fd \
     && make -j"$(nproc)" ffprobe \
