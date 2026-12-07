@@ -770,12 +770,13 @@ def open_field_effect_activity_projection(
     facts: ActivityFactStore | None = None,
     readiness_window: threading.Lock | None = None,
     documents: ActivityDocuments | None = None,
+    admitted: threading.Event | None = None,
 ) -> tuple[ContinuousGuardedApplication, Callable[[], None]]:
     """Open a generation-owned, independently admitted Activity reader.
 
-    A reader given ``facts`` keeps them caught up on a background thread,
-    started once composition has bound its authority and stopped before its
-    admission closes, which waits for the one step in progress (#1231).
+    Given ``facts``, a background thread keeps them caught up: started once
+    composition binds authority, stepping only once ``admitted`` is set (#2122),
+    and stopped before admission closes, after the step in progress (#1231).
     """
     admission = OperationAdmission()
     try:
@@ -793,7 +794,7 @@ def open_field_effect_activity_projection(
     stop = threading.Event()
     projector = threading.Thread(
         target=repository.run_activity_fact_projector,
-        args=(stop,),
+        args=(stop, admitted),
         name="activity-fact-projector",
         daemon=True,
     )
@@ -814,7 +815,7 @@ def open_field_effect_activity_projection(
         application = compose_field_effect_activity_projection(
             configuration, repository, provider_recovery
         )
-        # Steps start only once composition has bound every authority.
+        # It starts once composition binds every authority, steps once admitted.
         if facts is not None:
             projector.start()
         return application, close
@@ -830,6 +831,7 @@ def open_field_effect_activity_readers(
     provider_recovery: SQLiteProviderRecoveryStore | None = None,
     facts: ActivityFactStore | None = None,
     documents: ActivityDocuments | None = None,
+    admitted: threading.Event | None = None,
 ) -> tuple[
     ContinuousGuardedApplication,
     ContinuousGuardedApplication,
@@ -850,6 +852,7 @@ def open_field_effect_activity_readers(
             facts if facts is not None else ActivityFactStore(),
             window,
             held,
+            admitted,
         )
         activation.callback(close_history)
         # The consent read states provider recovery as Activity does (#1236).
@@ -2379,6 +2382,7 @@ def compose_store_runtime_generation(
         permission_projection = None
         export_projection = None
         close_activity_projection = None
+        activity_admitted = threading.Event()
         support_bundle = SupportBundle(
             (
                 (
@@ -2427,6 +2431,7 @@ def compose_store_runtime_generation(
                     provider_recovery,
                     activation.activity_facts if activation is not None else None,
                     activation.activity_documents if activation is not None else None,
+                    admitted=activity_admitted,
                 )
             owner_password = (
                 StoreOwnerPassword(settings_store)
@@ -2468,6 +2473,7 @@ def compose_store_runtime_generation(
                 permission_projection=permission_projection,
                 export_projection=export_projection,
                 close_activity_projection=close_activity_projection,
+                admit_activity_projection=activity_admitted.set,
                 cover_considerations=cover_considerations,
                 settings=OwnerSettingsOperations(settings_store),
                 reviewer_access=reviewer_access,
@@ -2943,6 +2949,7 @@ def run_review_server(
             permission_projection = None
             export_projection = None
             close_activity_projection = None
+            activity_admitted = threading.Event()
             support_bundle = SupportBundle(
                 (
                     (
@@ -2988,6 +2995,7 @@ def run_review_server(
                         database_path,
                         repository.authority,
                         provider_recovery,
+                        admitted=activity_admitted,
                     )
                 review_application = compose_review_application(
                     state_owner=repository,
@@ -3019,6 +3027,7 @@ def run_review_server(
                     permission_projection=permission_projection,
                     export_projection=export_projection,
                     close_activity_projection=close_activity_projection,
+                    admit_activity_projection=activity_admitted.set,
                     cover_considerations=cover_considerations,
                     settings=settings,
                     reviewer_access=reviewer_access,

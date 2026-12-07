@@ -1181,9 +1181,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             facts, readiness_window=readiness_window, documents=documents
         )
 
-    def run_activity_fact_projector(self, stop: Event) -> None:
+    def run_activity_fact_projector(
+        self, stop: Event, admitted: Event | None = None
+    ) -> None:
         """Keep Activity facts caught up off the request path until ``stop``."""
-        self._field_effect_activity.run_activity_fact_projector(stop)
+        self._field_effect_activity.run_activity_fact_projector(stop, admitted)
 
     def initialize_activity_facts(self) -> None:
         """Admit initial readable history before this reader becomes ready."""

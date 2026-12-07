@@ -709,11 +709,22 @@ def test_published_preparation_work_wakes_the_guarded_scheduler(
     assert field_application.wakes == 1
 
 
+@pytest.mark.parametrize("aligns", (True, False))
 def test_admission_aligns_book_matching_before_any_lane_opens(
-    repository: FakeReviewRepository,
+    repository: FakeReviewRepository, aligns: bool
 ) -> None:
-    """Every case follows the configured level before owner writes (#1355)."""
+    """Every case follows the configured level before owner writes (#1355).
+
+    The Activity projector is admitted last, and not at all when alignment
+    fails, so its first read never holds the database across it (#2122).
+    """
     events: list[object] = []
+    failure = RuntimeError("synthetic alignment failure")
+
+    def align(aligned_at: int) -> None:
+        events.append(("align", aligned_at))
+        if not aligns:
+            raise failure
 
     class Preparation:
         recovery_required = False
@@ -756,12 +767,23 @@ def test_admission_aligns_book_matching_before_any_lane_opens(
         graceful_shutdown_seconds=30,
         preparation=cast("ReviewPreparationSupervisor", Preparation()),
         field_application=FieldApplication(),
-        align_book_matching=lambda aligned_at: events.append(("align", aligned_at)),
+        align_book_matching=align,
+        admit_activity_projection=lambda: events.append("activity_projection"),
     )
 
-    application.admit()
-
-    assert events == [("align", _NOW), "field_application", "preparation"]
+    if aligns:
+        application.admit()
+        assert events == [
+            ("align", _NOW),
+            "field_application",
+            "preparation",
+            "activity_projection",
+        ]
+    else:
+        with pytest.raises(RuntimeError) as raised:
+            application.admit()
+        assert raised.value is failure
+        assert events == [("align", _NOW)]
 
 
 def test_confirming_automatic_wakes_the_guarded_scheduler_once(

@@ -5230,7 +5230,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 )
             )
 
-    def run_activity_fact_projector(self, stop: Event) -> None:
+    def run_activity_fact_projector(
+        self, stop: Event, admitted: Event | None = None
+    ) -> None:
         """Keep this reader's facts caught up off the request path (#1231).
 
         It takes the bounded step a request would take, and only while the
@@ -5239,6 +5241,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         for the one step in progress. A request takes the cache lock between
         steps and finishes any remainder itself. The work is derived, in memory,
         idempotent and query-only, so it is rebuilt rather than persisted.
+
+        Given ``admitted``, it takes no step, and holds no read, until its
+        generation is admitted: a long first read would otherwise hold the
+        database across the Book matching alignment that admission commits
+        first (#2122).
         """
         admission = self._admission
         code = "stopped"
@@ -5253,6 +5260,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             ):
                 while not stop.is_set():
                     pause = _ACTIVITY_PROJECTOR_POLL_SECONDS
+                    if admitted is not None and not admitted.is_set():
+                        stop.wait(pause)
+                        continue
                     try:
                         # Nothing is waited for: a request holding the cache
                         # lock or the reader's admission finishes its own
