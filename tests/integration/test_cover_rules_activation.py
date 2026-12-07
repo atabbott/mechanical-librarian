@@ -38,7 +38,10 @@ from mechanical_librarian.adapters.field_effect_fakes import (
 )
 from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
 from mechanical_librarian.adapters.operational_evidence import SupportBundle
-from mechanical_librarian.adapters.persistence import retained_covers
+from mechanical_librarian.adapters.persistence import (
+    retained_covers,
+    review_preparation,
+)
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.metadata_reports import (
@@ -556,14 +559,16 @@ def test_a_current_covers_save_during_the_first_preparation_requests_the_scan(
         ).fetchone() == ("queued", 20)
 
 
-@pytest.mark.parametrize("kind", ("covers", "scan", "exhausted", "unbound"))
+@pytest.mark.parametrize("kind", ("covers", "scan", "exhausted", "unbound", "kept"))
 def test_a_current_covers_save_during_a_scan_that_ends_with_failures_scans_the_library_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """The scan a Current covers save asked for outlives its failures (#2078).
 
-    A plain scan request, a run past its three rediscoveries and a store with
-    no live cover policy bound each end the scan with failures, as before.
+    The scan ends with failures, as before, when no cover waits under the live
+    policy: a scan requested during the run under an unchanged policy, a run
+    past its three rediscoveries, a store with no live policy bound, and a case
+    kept with nothing actionable, which is never prepared again.
     """
     monkeypatch.setattr(
         cover_qualification_policy,
@@ -636,6 +641,10 @@ def test_a_current_covers_save_during_a_scan_that_ends_with_failures_scans_the_l
                 "UPDATE review_preparation_scans SET refresh_count=3 "
                 "WHERE library_name='ebooks'"
             )
+        if kind == "kept":
+            # Item-1's ProposalSet reads as a kept case's does: nothing
+            # actionable, so its stale cover is not compared again.
+            monkeypatch.setattr(review_preparation, "is_actionable", lambda _: False)
         action = repository.claim_review_pipeline_action(21)
         assert action is not None and action.item_id == "item-2"
         repository.fail_review_pipeline_action(action, "failed", False, 22)
