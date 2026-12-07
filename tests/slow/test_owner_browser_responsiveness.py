@@ -14,7 +14,7 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import Request, expect, sync_playwright
+from playwright.sync_api import Page, Request, expect, sync_playwright
 from scripts.verify_playwright_browser import verify_playwright_browser
 
 from tests.support.owner_responsiveness import (
@@ -122,7 +122,16 @@ _OWNER_TIMING = """
             this.ready = null;
             this.from = preview();
         },
+        // Timed from the owner's press rather than from the driver's call,
+        // which first waits for the control to stop moving (#2117).
+        armOnInput(name) {
+            this.arm(name);
+            this.started = null;
+        },
     };
+    for (const type of ['pointerdown', 'keydown']) addEventListener(type, event => {
+        if (timing.name && timing.started === null) timing.started = event.timeStamp;
+    }, true);
     new MutationObserver(() => {
         const now = performance.now();
         if (exact('button', 'Sign in')) timing.navigation.sign_in ??= now;
@@ -752,27 +761,36 @@ _DETAIL_PATH = re.compile(r"/api/v1/review-cases/(review_case_[0-9a-f]{64})")
 def test_next_work_and_fresh_tab_field_choice(tmp_path: Path) -> None:
     """The field choice after moving to the next work, and on a fresh tab (#2117).
 
-    Thirty of each at 2,300 works with preparation idle: Review next work to
-    the next work's choice, and a fresh tab's time origin to its choice. Their
-    targets, 250 ms and 500 ms, are recorded as misses, not asserted. What is
-    asserted is that each navigation starts one read of the work it opens,
-    beyond any it aborted; aborted reads are reported apart.
+    Thirty of each at 2,300 works with preparation idle: the press on Review
+    next work to the next work's choice, and a fresh tab's time origin to its
+    choice. Their targets, 250 ms and 500 ms, are recorded as misses, not
+    asserted. What is asserted is that each navigation's document starts one
+    read of the work it opens, beyond any it aborted, whether that read warmed
+    it ahead or opened it; aborted reads are reported apart.
     """
     print(json.dumps(verify_playwright_browser(), sort_keys=True))
     samples: dict[str, list[float]] = {}
     misses: list[dict[str, object]] = []
-    # Per navigation: reads of the work it opened that started, and aborted.
+    # Per navigation: reads of the work it opened that started, and aborted,
+    # in the document that opened it; a page load starts a new count.
     reads: list[tuple[int, int]] = []
-    started: Counter[str] = Counter()
-    aborted: Counter[str] = Counter()
+    documents: Counter[Page] = Counter()
+    read: set[str] = set()
+    started: Counter[tuple[Page, int, str]] = Counter()
+    aborted: Counter[tuple[Page, int, str]] = Counter()
     budgets = {"next_case": 250, "fresh_tab_choice": 500}
 
-    def detail_read(request: Request, into: Counter[str]) -> None:
+    def detail_read(request: Request, into: Counter[tuple[Page, int, str]]) -> None:
+        page = request.frame.page
+        if into is started and request.is_navigation_request():
+            documents[page] += 1
         match = _DETAIL_PATH.fullmatch(urlsplit(request.url).path)
         if match is not None:
-            into[match.group(1)] += 1
+            read.add(match.group(1))
+            into[page, documents[page], match.group(1)] += 1
 
-    def record(name: str, elapsed: float, case: str) -> None:
+    def record(name: str, elapsed: float, page: Page, case: str) -> None:
+        key = (page, documents[page], case)
         values = samples.setdefault(name, [])
         values.append(elapsed)
         row = {
@@ -780,10 +798,10 @@ def test_next_work_and_fresh_tab_field_choice(tmp_path: Path) -> None:
             "sample": len(values),
             "ms": elapsed,
             "target_ms": budgets[name],
-            "detail_started": started[case],
-            "detail_aborted": aborted[case],
+            "detail_started": started[key],
+            "detail_aborted": aborted[key],
         }
-        reads.append((started[case], aborted[case]))
+        reads.append((started[key], aborted[key]))
         if elapsed > budgets[name]:
             misses.append(row)
         print(json.dumps(row, sort_keys=True), flush=True)
@@ -845,7 +863,7 @@ def test_next_work_and_fresh_tab_field_choice(tmp_path: Path) -> None:
                     expect(
                         page.get_by_role("heading", name="Review complete", exact=True)
                     ).to_be_visible()
-                    page.evaluate("() => window.__ownerTiming.arm('next_case')")
+                    page.evaluate("() => window.__ownerTiming.armOnInput('next_case')")
                     page.get_by_role(
                         "button", name="Review next work →", exact=True
                     ).click()
@@ -854,11 +872,11 @@ def test_next_work_and_fresh_tab_field_choice(tmp_path: Path) -> None:
                     # Past the bridge's coalescing and any read it would cause.
                     page.wait_for_timeout(500)
                     case = parse_qs(urlsplit(page.url).query)["preview"][0]
-                    record("next_case", state["ready"] - state["started"], case)
+                    record("next_case", state["ready"] - state["started"], page, case)
                 page.close()
 
                 # Not the work the last move warmed: each tab is a first read.
-                for case in [case for case in covers() if not started[case]][:30]:
+                for case in [case for case in covers() if case not in read][:30]:
                     fresh = context.new_page()
                     fresh.goto(f"{origin}/library?lens=all&preview={case}&field=cover")
                     fresh.wait_for_function(
@@ -868,7 +886,7 @@ def test_next_work_and_fresh_tab_field_choice(tmp_path: Path) -> None:
                         "() => window.__ownerTiming.navigation.choice"
                     )
                     fresh.wait_for_timeout(1_000)
-                    record("fresh_tab_choice", ready, case)
+                    record("fresh_tab_choice", ready, fresh, case)
                     fresh.close()
         finally:
             browser.close()
