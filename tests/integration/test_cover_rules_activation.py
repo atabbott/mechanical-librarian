@@ -46,6 +46,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
 from mechanical_librarian.adapters.retained_covers import RetainedCoverStore
+from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
 )
@@ -553,6 +554,160 @@ def test_a_current_covers_save_during_the_first_preparation_requests_the_scan(
             "SELECT state,requested_at FROM review_preparation_scans WHERE scan_id=?",
             (ordinary,),
         ).fetchone() == ("queued", 20)
+
+
+@pytest.mark.parametrize("kind", ("covers", "scan", "exhausted", "unbound"))
+def test_a_current_covers_save_during_a_scan_that_ends_with_failures_scans_the_library_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The scan a Current covers save asked for outlives its failures (#2078).
+
+    A plain scan request, a run past its three rediscoveries and a store with
+    no live cover policy bound each end the scan with failures, as before.
+    """
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    scan_sql = (
+        "SELECT state,rescan_requested,refresh_count FROM review_preparation_scans "
+        "WHERE connection_name='primary' AND library_name='ebooks'"
+    )
+    with _prepared(tmp_path) as prepared:
+        repository = prepared.repository
+        connection = repository._connection
+        before = repository.current_cover_consideration_document(
+            prepared.review_case_id
+        )
+        assert before is not None
+        assert json.loads(before)["policy_reference"] == CoverPolicy().reference
+        assert _stage(before)["outcome"] == "replace"
+        review = _owner_settings_application(repository, _service(prepared))
+        repository.request_review_scan("primary", "ebooks", "lib-1", "f" * 64, 11)
+        discovery = repository.claim_review_pipeline_action(12)
+        assert discovery is not None and discovery.stage == "discovery"
+        item_1 = CatalogueEntry(
+            "primary",
+            "ebooks",
+            "lib-1",
+            "item-1",
+            1,
+            "Synthetic cover",
+            (),
+            True,
+            False,
+            "singular-supported",
+            prepared.report.file.identity,
+            "/item-1.epub",
+            "epub",
+            "books",
+        )
+        item_2 = replace(
+            item_1,
+            item_id="item-2",
+            file_identity="2" * 64,
+            service_path="/item-2.epub",
+            source_fingerprint=None,
+        )
+        repository.complete_review_discovery(
+            discovery,
+            2,
+            prepared.report.file.content_digest,
+            (item_1, item_2),
+            13,
+            cover_policy_reference=CoverPolicy().reference,
+        )
+        assert connection.execute(
+            "SELECT item_id,stage,state FROM review_preparation_work ORDER BY item_id"
+        ).fetchall() == [
+            ("item-1", "complete", "complete"),
+            ("item-2", "extraction", "queued"),
+        ]
+
+        if kind == "scan":
+            repository.request_review_scan("primary", "ebooks", "lib-1", "f" * 64, 20)
+        else:
+            review.write_owner_settings(_settings(2, "proposals_only"), 1, ())
+
+        assert connection.execute(scan_sql).fetchall() == [("processing", 1, 1)]
+        if kind == "exhausted":
+            connection.execute(
+                "UPDATE review_preparation_scans SET refresh_count=3 "
+                "WHERE library_name='ebooks'"
+            )
+        action = repository.claim_review_pipeline_action(21)
+        assert action is not None and action.item_id == "item-2"
+        repository.fail_review_pipeline_action(action, "failed", False, 22)
+        if kind == "unbound":
+            # No live cover policy is bound, so nothing is known to wait.
+            assert repository.claim_review_pipeline_action(23) is None
+            assert connection.execute(scan_sql).fetchone()[0] == (
+                "completed_with_failures"
+            )
+        else:
+            configured = _pipeline_configuration()
+            assert configured.review is not None
+            protection = "protected" if kind == "scan" else "proposals_only"
+            configuration = replace(
+                configured,
+                review=replace(configured.review, cover_current_protection=protection),
+            )
+            reference = CoverPolicy(current_protection=protection).reference
+            recovery = composition.SQLiteProviderRecoveryStore.open(
+                tmp_path / "provider-recovery-2.sqlite"
+            )
+            supervisor = composition.create_review_pipeline(
+                configuration,
+                tmp_path / "reports.sqlite",
+                tmp_path / "catalogue.sqlite",
+                tmp_path / "artifacts",
+                _test_reviewer_access(repository),
+                database_authority=repository.authority,
+                provider_recovery=recovery,
+            )
+            try:
+                with patch.object(composition, "OpenRouterReviewer"):
+                    pipeline = _run_qualified_cover_pipeline(
+                        repository,
+                        tmp_path,
+                        prepared.report,
+                        prepared.proposal,
+                        supervisor,
+                        cover_policy_reference=reference,
+                        clock=lambda: 30,
+                    )
+                    # Settling the scan claims nothing.
+                    assert not pipeline.run_next(1)
+                    if kind != "covers":
+                        assert connection.execute(scan_sql).fetchone()[0] == (
+                            "completed_with_failures"
+                        )
+                    else:
+                        assert connection.execute(scan_sql).fetchone()[0] == "queued"
+                        (progress,), _paused = repository.review_pipeline_status(
+                            (("primary", "ebooks"),)
+                        )
+                        assert progress is not None and progress.state == "queued"
+                        for _ in range(64):
+                            if not pipeline.run_next(1):
+                                break
+                        else:
+                            pytest.fail("cover pipeline did not reach a terminal state")
+            finally:
+                supervisor.stop()
+                recovery.close()
+            if kind == "covers":
+                assert connection.execute(scan_sql).fetchall() == [("completed", 0, 2)]
+                after = repository.current_cover_consideration_document(
+                    prepared.review_case_id
+                )
+                assert after is not None
+                assert json.loads(after)["policy_reference"] == reference
+                assert _stage(after)["outcome"] == "suggest"
+        open_repository(
+            tmp_path / "reports.sqlite", create=False, authority=repository.authority
+        ).close()
 
 
 def _started(

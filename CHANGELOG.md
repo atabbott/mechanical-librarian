@@ -214,6 +214,9 @@ brackets are GitHub issues.
   waiting with no scan to serve it, and a request for a case since replaced, or
   for a work with no description to advise on, was never cleared. Scan now
   pressed during a run's third rediscovery waits for the next poll (#2062).
+- Saving Current covers while a library's scan runs now compares its covers
+  again even when that scan ends with failures. Before, the scan the save asked
+  for was dropped and the covers waited for Retry or Scan now (#2078).
 - Choosing the description adviser, or a description it finishes, no longer
   fails with "review preparation producer changed during active work" when an
   earlier scan of the library ran under different settings (#2080).
