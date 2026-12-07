@@ -727,7 +727,7 @@ def test_the_write_surfaces_reflow_rather_than_depend_on_how_wide_their_text_ren
                 # which is exactly the shape that fits on one platform's fonts
                 # and overruns on another's.
                 page.route(
-                    "**/api/v1/updates",
+                    "**/api/v1/updates*",
                     lambda route: route.fulfill(status=503, body=""),
                 )
                 page.reload()
