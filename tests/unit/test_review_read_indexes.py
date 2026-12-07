@@ -746,9 +746,8 @@ def test_case_reads_reach_lineage_and_package_by_index() -> None:
 def test_library_progress_reads_attention_facts_by_key() -> None:
     """Both progress statements reach a work's attention facts by key (#1335).
 
-    The field count joins a case's ids from their covering index (#2116), so
-    the planner may instead start from the facts it counts: one walk of the
-    facts, never one inside another loop.
+    The field count reaches a case's ids from their covering index after the
+    facts, so it searches them by the work's key alone (#2116).
     """
     with tempfile.TemporaryDirectory() as directory:
         connection = _representative_database(
@@ -762,16 +761,14 @@ def test_library_progress_reads_attention_facts_by_key() -> None:
             assert len(statements) == 2
             for statement in statements:
                 plan = _plan(connection, statement, ())
-                assert plan[0] == "SCAN f" or any(
+                assert any(
                     step.startswith(
                         "SEARCH f USING PRIMARY KEY (connection_name=? AND "
                         "library_name=? AND item_id=?"
                     )
                     for step in plan
                 ), statement[:40]
-                assert not any(
-                    re.match(r"SCAN (f|pointed)\b", step) for step in plan[1:]
-                )
+                assert not any(re.match(r"SCAN (f|pointed)\b", step) for step in plan)
         finally:
             repository.close()
 
@@ -1534,15 +1531,11 @@ def test_preview_reads_reach_each_derived_row_by_index(tmp_path: Path) -> None:
                     ),
                 }
                 plan = _plan(connection, statement, ())
-                # Attention's search matches list every current work by
-                # design; the planner may walk them from the narrow listing
-                # index, which reads no case row.
                 assert not [
                     step
                     for step in plan
                     for alias in aliases
                     if re.match(rf"SCAN {alias}\b", step)
-                    and step != "SCAN rc USING COVERING INDEX review_cases_listing"
                 ], (name, statement[:120])
                 steps.update(plan)
         assert {

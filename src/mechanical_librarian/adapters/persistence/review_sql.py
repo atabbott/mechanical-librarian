@@ -189,11 +189,14 @@ _LANDED_IN_EPISODE_SQL = (
     _LANDED_SQL + ">COALESCE((SELECT event_floor FROM review_case_episodes "
     "WHERE review_case_id=?),0) "
 )
+# `rc` is searched from each current package, never walked: review cases are
+# append-only history, so a walk would grow with every re-preparation
+# (#2116). CROSS JOIN keeps the planner from reordering it.
 _CURRENT_REVIEW_FROM_SQL = (
     "FROM current_review_packages c "
     "JOIN current_review_packages ml ON ml.connection_name=c.connection_name "
     "AND ml.library_name=c.library_name AND ml.item_id=c.item_id "
-    "JOIN review_cases rc INDEXED BY review_cases_listing "
+    "CROSS JOIN review_cases rc INDEXED BY review_cases_listing "
     "ON rc.review_case_id=c.review_case_id "
     "JOIN metadata_reports mr ON mr.report_id=rc.report_id "
 )

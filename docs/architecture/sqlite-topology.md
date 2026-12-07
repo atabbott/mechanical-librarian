@@ -262,7 +262,9 @@ columns Library, Attention, their counts and progress join on, so those reads
 never load a wide case or comparison row. The SQLite the image ships keeps the
 primary-key index for those joins unless told otherwise, so the joins name
 these two with `INDEXED BY`; open refuses a schema that lacks them, so such a
-statement never meets a database without its index.
+statement never meets a database without its index. The join from a current
+package to its case is a `CROSS JOIN`, so a case is always searched from its
+package and the append-only case history is never walked.
 `field_effects_companion_decision` is a partial expression index using
 `json_extract`, so a `field_effects` document that is not well-formed JSON is
 refused at write time.
