@@ -1069,6 +1069,11 @@ def _refresh_preparation_presentation(
         )
     )
     _delete_preparation_work_rows(connection, run_id, orphaned)
+    # Open enrollments are matched through an uncorrelated IN rather than a
+    # join: no index leads with (scan_id,cycle_id) among enrollment rows, so a
+    # join scans every presentation row once per work, quadratic in a large
+    # library's discovery (#919). An enrollment's row_id derives from its scan,
+    # so the join never multiplied rows and the IN selects the same ones.
     work_rows = connection.execute(
         "SELECT presentation.row_id,presentation.work_stage,presentation.work_outcome,presentation.updated_at,presentation.completion_sequence,"
         "presentation.recovery_high_water_stage,presentation.recovery_high_water_outcome,presentation.cycle_id,"
@@ -1076,10 +1081,10 @@ def _refresh_preparation_presentation(
         "work.presentation_recovery_cycle_id,work.presentation_recovery_stage,work.presentation_recovery_outcome "
         "FROM review_preparation_presentation AS presentation "
         "JOIN review_preparation_work AS work ON work.work_id=presentation.work_id "
-        "JOIN review_preparation_presentation AS enrollment ON enrollment.row_kind='enrollment' "
-        "AND enrollment.scan_id=presentation.scan_id AND enrollment.cycle_id=presentation.cycle_id "
-        "AND enrollment.cycle_state NOT IN ('completed','completed_with_failures') "
         "WHERE presentation.row_kind='work' AND presentation.run_id=? "
+        "AND (presentation.scan_id,presentation.cycle_id) IN ("
+        "SELECT scan_id,cycle_id FROM review_preparation_presentation WHERE row_kind='enrollment' "
+        "AND cycle_state NOT IN ('completed','completed_with_failures')) "
         "ORDER BY work.updated_at,presentation.enrollment_ordinal,presentation.ordinal,presentation.work_id",
         (run_id,),
     ).fetchall()
