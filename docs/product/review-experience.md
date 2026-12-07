@@ -170,12 +170,12 @@ A failure before a report has no automatic retry
 ([provider recovery](../operations/provider-recovery.md)).
 
 The background-work control marks lookups waiting to retry: its popover
-lists each source and library with the reason, the number waiting and the next
-automatic retry, offers Retry now, and says what it did. Library and Settings show a notice only when lookups will not be retried
+lists each source and library with the reason, any lookups waiting and the next
+automatic retry, offers Retry now while lookups wait, and says what it did. Library and Settings show a notice only when lookups will not be retried
 unless the owner acts, or a source's lookups have waited 24 hours. A
 refused key is never retried on its own: fix it, then use Retry now. An entry
-that needs an API key added or checked links to Settings › Metadata sources. A
-file-managed deployment shows the file instruction instead of Retry now.
+needing an API key added or checked links to Settings › Metadata sources. A
+file-managed deployment shows the file instruction instead.
 
 A work whose preparation could not finish, including one Audiobookshelf could
 not give, stays in Library as a row that does not open, marked Could not

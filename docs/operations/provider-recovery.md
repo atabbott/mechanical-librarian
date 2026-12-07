@@ -62,7 +62,8 @@ After fixing a dormant cause (a key, a permission, a setting), press
 lists every source and library with lookups waiting. Library and Settings show
 the same command in a notice only when a source needs you: nothing will retry
 it unless you act, its key is missing or refused, or its lookups have waited
-24 hours without recovering. Time spent waiting for a daily quota does not
+24 hours without recovering. Either place offers it only while some lookups
+wait, since with none it has nothing to retry. Time spent waiting for a daily quota does not
 count toward the 24 hours, and Retry now starts them again. Retry now raises
 `provider_recovery_generation` by exactly one through an ordinary Settings
 save:

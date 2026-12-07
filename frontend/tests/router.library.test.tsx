@@ -16501,6 +16501,29 @@ describe('library provider throttling notice (#1282)', () => {
     })
   }
 
+  it('offers Retry now only while some library has lookups waiting (#2111)', async () => {
+    freezeNoon()
+    const keyless = entry({ remedy: 'add_api_key', deferred: 0 })
+    let current = throttled([keyless])
+    const http: ReviewHttp = { ...createHttp(), getPreparation: vi.fn(async () => current) }
+    const { queryClient } = renderRoute('/library?lens=all', http)
+    const shown = await notice()
+    // The source still says why its next lookups wait, and how to fix it.
+    expect(shown).toHaveTextContent('Limiting requests. Retry due now.')
+    expect(within(shown).getByRole('link', { name: 'Add a Google Books API key' })).toBeVisible()
+    expect(within(shown).queryByRole('button', { name: 'Retry now' })).toBeNull()
+    expect(shown).not.toHaveTextContent('Retries the waiting lookups')
+    // Retry now acts on every library, so lookups waiting in a routine entry
+    // the notice does not list bring it back.
+    current = throttled([
+      keyless,
+      entry({ library: 'Second shelf', adapter: 'open_library', deferred: 5, notice_at: null }),
+    ])
+    await act(() => queryClient.invalidateQueries({ queryKey: ['review-preparation'] }))
+    expect(await within(shown).findByRole('button', { name: 'Retry now' })).toBeVisible()
+    expect(within(shown).getAllByRole('listitem')).toHaveLength(1)
+  })
+
   it('states each library and source once with its reason, count, timing and remedy', async () => {
     freezeNoon()
     const today = new Date(2026, 9, 23, 13, 30)

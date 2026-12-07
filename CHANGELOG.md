@@ -1041,8 +1041,9 @@ brackets are GitHub issues.
   still cannot hold its facts fails on its own, as too large to read as one
   book, instead of stopping the run (#1798).
 - The source-limit notice no longer lists a source with no automatic retry
-  left and nothing waiting, never says "0 lookups waiting", and names each
-  reason after the source without "It" (#2111).
+  left and nothing waiting, never says "0 lookups waiting", offers Retry now
+  only while lookups wait, and names each reason after the source without
+  "It" (#2111).
 - With writes off, the write worker reads pending decisions a hundred at a
   time, rests once it has read them all, then checks only the works you
   decide on, so Library reads no longer wait behind it (#2115).
