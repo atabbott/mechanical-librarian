@@ -22,11 +22,18 @@ import type {
   PreparationView,
   ReviewHttp,
   ReviewerAccessView,
+  ReviewerLabAccessView,
   SettingsView,
   SettingsWrite,
 } from '../src/api/http'
 import { coverReviewerLabel } from '../src/labels'
-import { createHttp, idlePreparation, renderRoute, loadRouteModules } from './fixtures'
+import {
+  createHttp as createBaseHttp,
+  idlePreparation,
+  renderRoute,
+  loadRouteModules,
+} from './fixtures'
+import labsWire from './wire/get-reviewer-access-labs.200.json'
 import { document, savedDocument, view } from './settingsFixtures'
 
 beforeAll(loadRouteModules)
@@ -70,6 +77,74 @@ const reviewerView: ReviewerAccessView = {
   free_tier_caveat: '20 requests/minute; 50 or 1000 requests/day by account tier.',
   data_use_caveat: 'Cover previews are sent to OpenRouter and its selected provider.',
 }
+
+// The direct labs view: no lab key and no task on a lab, at `revision`.
+const labsAt = (
+  revision: number,
+  overrides: Partial<ReviewerLabAccessView> = {},
+): ReviewerLabAccessView => ({
+  ...(labsWire.body as ReviewerLabAccessView),
+  revision,
+  ...overrides,
+})
+const viewCommands = [
+  'configureOpenRouter',
+  'clearOpenRouter',
+  'selectReviewer',
+  'refreshOpenRouter',
+] as const
+// A test that mocks only the OpenRouter view reads a labs view at the newest
+// revision any OpenRouter answer carried, so the panel's two views agree as
+// they do on a server. A test about the labs view replaces this.
+const mirrorLabs = (http: ReviewHttp) => {
+  http.getReviewerLabAccess = vi.fn(async () => {
+    const reads = () => vi.mocked(http.getReviewerAccess).mock.results
+    for (let tries = 0; reads().length === 0 && tries < 20; tries += 1) await Promise.resolve()
+    const settled = await Promise.allSettled(reads().map((result) => result.value as unknown))
+    const values = [
+      ...settled.flatMap((answer) => (answer.status === 'fulfilled' ? [answer.value] : [])),
+      ...viewCommands.flatMap((name) =>
+        vi
+          .mocked(http[name])
+          .mock.settledResults.flatMap((answer) =>
+            answer.type === 'fulfilled' ? [answer.value as unknown] : [],
+          ),
+      ),
+    ]
+    const answers = values.flatMap((value) =>
+      typeof (value as { revision?: unknown } | null)?.revision === 'number'
+        ? [(value as { revision: number }).revision]
+        : [],
+    )
+    if (answers.length === 0) throw new Error('not configured')
+    return labsAt(Math.max(...answers))
+  })
+}
+const createHttp = () => {
+  const http = createBaseHttp()
+  mirrorLabs(http)
+  return http
+}
+
+// A Services or Tasks row of Settings > Reviewer, by its heading.
+const reviewerRow = (name: string) => {
+  const row = screen
+    .getByRole('heading', { level: 4, name })
+    .closest<HTMLElement>('.settings-field-row')
+  if (!row) throw new Error(`the ${name} row is required`)
+  return row
+}
+const findReviewerRow = async (name: string) => {
+  await screen.findByRole('heading', { level: 4, name })
+  return reviewerRow(name)
+}
+// A task's model select, named for its row.
+const taskSelect = (task: string) => {
+  const select = screen.getByRole('combobox', { name: `Model for ${task}` })
+  if (!(select instanceof HTMLSelectElement)) throw new Error(`the ${task} select is required`)
+  return select
+}
+const openRouterKeyed: ReviewerAccessView = { ...reviewerView, openrouter_key_configured: true }
 
 // Chooses a model, or the custom entry, from a reviewer model picker.
 const pickModel = async (
@@ -1066,108 +1141,554 @@ describe('owner settings route', () => {
     expect(coverReviewerLabel(model)).toBe(`${label} (${model})`)
   })
 
-  it.each([['GPT-6 Luna', 'openai/gpt-6-luna']])(
-    'selects the labelled exact %s cover reviewer',
-    async (label, model) => {
-      const user = userEvent.setup()
-      const http = createHttp()
-      http.getSettings = vi.fn(async () => view('file'))
-      http.getReviewerAccess = vi.fn(async () => reviewerView)
-      http.configureOpenRouter = vi.fn(async () => ({ ...reviewerView, revision: 4 }))
-      renderRoute('/settings?group=reviewer', http)
-      await screen.findByRole('combobox', { name: 'Cover model' })
-      await pickModel(user, 'Cover model', `${label} (${model})`)
-      expect(screen.getByRole('combobox', { name: 'Cover model' })).toHaveTextContent(label)
-      await user.type(screen.getByLabelText('OpenRouter API key'), 'synthetic-key')
-      await user.click(screen.getByRole('button', { name: 'Validate and use OpenRouter' }))
-      await waitFor(() =>
-        expect(http.configureOpenRouter).toHaveBeenCalledWith({
-          expected_revision: 3,
-          api_key: 'synthetic-key',
-          model,
-        }),
-      )
-    },
-  )
-
-  it.each([
-    [
-      new ApiError(503, 'reviewer_access_unavailable'),
-      'No answer came back. Check whether the reviewer change was saved before trying again.',
-      true,
-    ],
-    [
-      new ApiError(500, 'invalid_error_response'),
-      'No answer came back. Check whether the reviewer change was saved before trying again.',
-      true,
-    ],
-    // An answer the decoder refuses may follow a committed write (#1690).
-    [
-      new UncertainMutationError({
-        operation: 'PUT /api/v1/reviewer-access/openrouter',
-        responseStatus: 200,
-        at: '/openrouter',
-        reason: 'required',
-      }),
-      'No answer came back. Check whether the reviewer change was saved before trying again.',
-      true,
-    ],
-    [
-      new ApiError(503, 'unreachable'),
-      'OpenRouter could not be reached. Check network access, then retry.',
-      false,
-    ],
-  ])('reports an OpenRouter configuration failing with %s', async (failure, copy, reloads) => {
-    const user = userEvent.setup()
+  it('lists Services above Tasks, with each key state and each task offered on every service', async () => {
     const http = createHttp()
-    http.getSettings = vi.fn(async () => view('file'))
+    http.getSettings = vi.fn(async () => view())
     http.getReviewerAccess = vi.fn(async () => reviewerView)
-    http.configureOpenRouter = vi.fn(async () => {
-      throw failure
-    })
     renderRoute('/settings?group=reviewer', http)
-    await screen.findByRole('combobox', { name: 'Cover model' })
-    await pickModel(user, 'Cover model', 'GPT-6 Luna (openai/gpt-6-luna)')
-    await user.type(screen.getByLabelText('OpenRouter API key'), 'synthetic-key')
-    await user.click(screen.getByRole('button', { name: 'Validate and use OpenRouter' }))
 
-    expect(await screen.findByText(copy)).toBeVisible()
-    // Nothing else reads reviewer access after the write, so a read after the
-    // failed call is the panel's own reload of the authoritative state.
-    const readsAfterFailure = () => {
-      const failedAt = vi.mocked(http.configureOpenRouter).mock.invocationCallOrder[0] ?? Infinity
-      return vi
-        .mocked(http.getReviewerAccess)
-        .mock.invocationCallOrder.filter((order) => order > failedAt).length
+    const services = await screen.findByRole('heading', { level: 3, name: 'Services' })
+    const tasks = screen.getByRole('heading', { level: 3, name: 'Tasks' })
+    expect(services.compareDocumentPosition(tasks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    for (const [service, families] of [
+      ['Anthropic', 'Claude Haiku, Sonnet and Opus'],
+      ['OpenAI', 'GPT Luna, Terra and Sol'],
+      ['OpenRouter', null],
+    ] as const) {
+      const row = within(reviewerRow(service))
+      expect(row.getByText('No key')).toBeVisible()
+      if (families) expect(row.getByText(families)).toBeVisible()
+      expect(row.getByLabelText(`${service} API key`)).toHaveAttribute('type', 'password')
+      expect(row.getByRole('button', { name: 'Check and save' })).toBeDisabled()
     }
-    if (reloads) await waitFor(() => expect(readsAfterFailure()).toBe(1))
-    expect(http.configureOpenRouter).toHaveBeenCalledOnce()
+    // Codex and its shared sign-in are gone (#2056).
+    expect(screen.queryByText(/Codex|sign-in/u)).toBeNull()
+    for (const [task, recommended] of [
+      ['Cover reviewer', 'GPT Luna · Recommended'],
+      ['Description adviser', 'GPT Luna · Recommended'],
+      ['Taste profile', 'Claude Sonnet · Recommended'],
+      ['Suggestions', 'GPT Luna · Recommended'],
+    ] as const) {
+      const select = taskSelect(task)
+      expect(within(reviewerRow(task)).getByText('Model')).toBeVisible()
+      expect(select).toHaveValue('off')
+      expect(
+        [...select.querySelectorAll('optgroup')].map((group) => group.getAttribute('label')),
+      ).toEqual([
+        'Anthropic (add a key first)',
+        'OpenAI (add a key first)',
+        'OpenRouter (add a key first)',
+      ])
+      // With no key, a service's choices are offered but cannot be picked.
+      const options = [...select.querySelectorAll('option')]
+      expect(options.map((option) => option.textContent)).toEqual(
+        [
+          'Off',
+          'Claude Haiku',
+          'Claude Sonnet',
+          'Claude Opus',
+          'GPT Luna',
+          'GPT Terra',
+          'GPT Sol',
+          'OpenRouter model',
+        ].map((name) => (recommended.startsWith(name + ' ') ? recommended : name)),
+      )
+      expect(options.filter((option) => option.disabled)).toHaveLength(7)
+      // Off shows no model or price line.
+      expect(within(reviewerRow(task)).queryByText(/per million tokens/u)).toBeNull()
+    }
+    expect(
+      within(reviewerRow('Cover reviewer')).getByText(
+        'Looks at each work’s covers and tells you what it sees.',
+      ),
+    ).toBeVisible()
+    expect(
+      within(reviewerRow('Taste profile')).getByText(
+        'Mechanical Librarian asks for at most 8 taste profiles a day.',
+      ),
+    ).toBeVisible()
+    expect(
+      within(reviewerRow('Suggestions')).getByText(
+        'Mechanical Librarian asks for at most 5,000 suggestions a day.',
+      ),
+    ).toBeVisible()
+    expect(screen.getByRole('link', { name: /Set description advice in Policy/u })).toHaveAttribute(
+      'href',
+      '/policy?section=curation#description-advice',
+    )
   })
 
-  it('renders wire recommendations, catalogue candidates, and manual model entry honestly', async () => {
+  it('checks and saves a lab key, then offers that lab’s models to every task', async () => {
     const user = userEvent.setup()
     const http = createHttp()
-    http.getSettings = vi.fn(async () => view('file'))
+    const keyed = labsAt(4, {
+      keys_configured: { anthropic: true, openai: false, openrouter: false },
+    })
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi
+      .fn<ReviewHttp['getReviewerAccess']>()
+      .mockResolvedValueOnce(reviewerView)
+      .mockResolvedValue({ ...reviewerView, revision: 4 })
+    http.getReviewerLabAccess = vi.fn(async () => labsAt(3))
+    let finish!: (value: ReviewerLabAccessView) => void
+    http.configureLab = vi.fn(
+      async () => await new Promise<ReviewerLabAccessView>((resolve) => (finish = resolve)),
+    )
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('Anthropic'))
+    await user.type(row.getByLabelText('Anthropic API key'), 'sk-ant-synthetic')
+    await user.click(row.getByRole('button', { name: 'Check and save' }))
+    expect(row.getByRole('button', { name: 'Checking key…' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
+    expect(http.configureLab).toHaveBeenCalledWith('anthropic', {
+      expected_revision: 3,
+      api_key: 'sk-ant-synthetic',
+    })
+    finish(keyed)
+    expect(await row.findByText('Key saved')).toBeVisible()
+    expect(row.queryByLabelText('Anthropic API key')).toBeNull()
+    expect(row.getByRole('button', { name: 'Replace key' })).toBeVisible()
+    // A saved key takes focus to its row's Replace key.
+    await waitFor(() => expect(row.getByRole('button', { name: 'Replace key' })).toHaveFocus())
+    expect(row.getByRole('button', { name: 'Remove' })).toBeVisible()
+    const select = taskSelect('Cover reviewer')
+    await waitFor(() => expect(select).not.toHaveAttribute('aria-disabled'))
+    expect(
+      [...select.querySelectorAll('optgroup')].map((group) => group.getAttribute('label')),
+    ).toEqual(['Anthropic', 'OpenAI (add a key first)', 'OpenRouter (add a key first)'])
+    expect([...select.querySelectorAll('option')].filter((option) => option.disabled)).toHaveLength(
+      4,
+    )
+  })
+
+  it('saves an OpenRouter key alone, keeping every model choice', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
     http.getReviewerAccess = vi.fn(async () => reviewerView)
     http.configureOpenRouter = vi.fn(async () => ({
       ...reviewerView,
       revision: 4,
-      mapping: {
-        engine: 'openrouter' as const,
-        model: 'dots-studio/dots-3-note-preview:free',
-      },
       openrouter_key_configured: true,
-      openrouter: {
-        ...reviewerView.openrouter,
-        state: 'usable' as const,
-        model: 'dots-studio/dots-3-note-preview:free',
-        tier: 'free' as const,
-      },
     }))
     renderRoute('/settings?group=reviewer', http)
 
-    await user.click(await screen.findByRole('combobox', { name: 'Cover model' }))
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+    const row = within(await findReviewerRow('OpenRouter'))
+    await user.type(row.getByLabelText('OpenRouter API key'), 'sk-or-synthetic')
+    await user.click(row.getByRole('button', { name: 'Check and save' }))
+    await waitFor(() =>
+      expect(http.configureOpenRouter).toHaveBeenCalledWith({
+        expected_revision: 3,
+        api_key: 'sk-or-synthetic',
+      }),
+    )
+    expect(await row.findByText('Key saved')).toBeVisible()
+  })
+
+  it.each([
+    [
+      'Anthropic',
+      new ApiError(400, 'invalid_key'),
+      'Anthropic rejected this key. Replace it and check it again.',
+    ],
+    [
+      'OpenAI',
+      new ApiError(429, 'quota_exhausted'),
+      'OpenAI credits are used up. Add credits, then check the key again.',
+    ],
+    [
+      'OpenAI',
+      new ApiError(503, 'unreachable'),
+      'OpenAI could not be reached. Check network access, then retry.',
+    ],
+  ] as const)('says why %s refused a key under its row (%s)', async (service, failure, copy) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.configureLab = vi.fn(async () => {
+      throw failure
+    })
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow(service))
+    const key = row.getByLabelText(`${service} API key`)
+    await user.type(key, 'sk-synthetic')
+    await user.click(row.getByRole('button', { name: 'Check and save' }))
+    expect(await row.findByRole('alert')).toHaveTextContent(copy)
+    // What was typed stays for the next press.
+    expect(key).toHaveValue('sk-synthetic')
+  })
+
+  it('replaces a key behind Replace key and returns focus when kept', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: true, openai: false, openrouter: false } }),
+    )
+    http.configureLab = vi.fn(async () =>
+      labsAt(4, { keys_configured: { anthropic: true, openai: false, openrouter: false } }),
+    )
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('Anthropic'))
+    await user.click(row.getByRole('button', { name: 'Replace key' }))
+    expect(row.getByLabelText('Anthropic API key')).toHaveValue('')
+    // Replace key takes focus to the new key's field.
+    await waitFor(() => expect(row.getByLabelText('Anthropic API key')).toHaveFocus())
+    await user.click(row.getByRole('button', { name: 'Keep current key' }))
+    await waitFor(() => expect(row.getByRole('button', { name: 'Replace key' })).toHaveFocus())
+    expect(http.configureLab).not.toHaveBeenCalled()
+
+    await user.click(row.getByRole('button', { name: 'Replace key' }))
+    await user.type(row.getByLabelText('Anthropic API key'), 'sk-ant-replacement')
+    await user.click(row.getByRole('button', { name: 'Check and save' }))
+    await waitFor(() =>
+      expect(http.configureLab).toHaveBeenCalledWith('anthropic', {
+        expected_revision: 3,
+        api_key: 'sk-ant-replacement',
+      }),
+    )
+    // The replaced key takes focus back to Replace key.
+    await waitFor(() => expect(row.getByRole('button', { name: 'Replace key' })).toHaveFocus())
+  })
+
+  it('removes a key only after a confirm that names the tasks it turns off', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const sonnet = { engine: 'anthropic' as const, family: 'claude_sonnet' as const }
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, {
+        keys_configured: { anthropic: true, openai: false, openrouter: false },
+        mappings: {
+          cover_observation: sonnet,
+          description_rewrite: null,
+          cover_taste_build: sonnet,
+          cover_taste_judge: null,
+        },
+      }),
+    )
+    http.clearLab = vi.fn(async () => labsAt(4))
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('Anthropic'))
+    await user.click(row.getByRole('button', { name: 'Remove' }))
+    expect(http.clearLab).not.toHaveBeenCalled()
+    const confirm = row.getByRole('group', { name: 'Confirm remove Anthropic key' })
+    expect(
+      within(confirm).getByText('Removing it turns off Cover reviewer and Taste profile.'),
+    ).toBeVisible()
+    expect(
+      within(confirm).getByRole('button', { name: 'Confirm remove Anthropic key' }),
+    ).toHaveFocus()
+    await user.click(within(confirm).getByRole('button', { name: 'Keep Anthropic key' }))
+    await waitFor(() => expect(row.getByRole('button', { name: 'Remove' })).toHaveFocus())
+
+    await user.click(row.getByRole('button', { name: 'Remove' }))
+    await user.click(row.getByRole('button', { name: 'Confirm remove Anthropic key' }))
+    await waitFor(() => expect(http.clearLab).toHaveBeenCalledWith('anthropic', 3))
+    expect(await row.findByText('No key')).toBeVisible()
+    // A removed key takes focus to the row's key field.
+    await waitFor(() => expect(row.getByLabelText('Anthropic API key')).toHaveFocus())
+  })
+
+  it('names the service in the description of each repeated key button', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => openRouterKeyed)
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: false, openai: true, openrouter: true } }),
+    )
+    renderRoute('/settings?group=reviewer', http)
+
+    const anthropic = within(await findReviewerRow('Anthropic'))
+    expect(anthropic.getByRole('button', { name: 'Check and save' })).toHaveAccessibleDescription(
+      'Anthropic',
+    )
+    for (const service of ['OpenAI', 'OpenRouter']) {
+      const row = within(reviewerRow(service))
+      expect(row.getByRole('button', { name: 'Replace key' })).toHaveAccessibleDescription(service)
+      expect(row.getByRole('button', { name: 'Remove' })).toHaveAccessibleDescription(service)
+    }
+    await user.click(within(reviewerRow('OpenAI')).getByRole('button', { name: 'Replace key' }))
+    expect(
+      within(reviewerRow('OpenAI')).getByRole('button', { name: 'Check and save' }),
+    ).toHaveAccessibleDescription('OpenAI')
+  })
+
+  it('gives every field in the panel its own name with every task on OpenRouter model', async () => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => openRouterKeyed)
+    renderRoute('/settings?group=reviewer', http)
+
+    await findReviewerRow('Suggestions')
+    for (const task of ['Cover reviewer', 'Description adviser', 'Taste profile', 'Suggestions']) {
+      const select = taskSelect(task)
+      await waitFor(() => expect(select).not.toHaveAttribute('aria-disabled'))
+      fireEvent.change(select, { target: { value: 'openrouter' } })
+      expect(select).toHaveValue('openrouter')
+    }
+    const panel = screen
+      .getByRole('heading', { level: 3, name: 'Services' })
+      .closest<HTMLElement>('.settings-reviewer')
+    if (!panel) throw new Error('the Reviewer panel is required')
+    const named: string[] = []
+    for (const role of ['textbox', 'combobox', 'listbox', 'checkbox', 'radio', 'spinbutton']) {
+      within(panel).queryAllByRole(role, {
+        name: (name) => {
+          named.push(name)
+          return true
+        },
+      })
+    }
+    expect(named).toEqual(
+      expect.arrayContaining([
+        'Model for Cover reviewer',
+        'Model for Description adviser',
+        'Model for Taste profile',
+        'Model for Suggestions',
+        'Cover model',
+        'Taste profile model',
+      ]),
+    )
+    expect(named.filter((name, index) => named.indexOf(name) !== index)).toEqual([])
+  })
+
+  it('writes a model choice at once with the saved key and shows its pinned model and prices', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const keys = { anthropic: false, openai: true, openrouter: false }
+    const luna = { engine: 'openai' as const, family: 'gpt_luna' as const }
+    const chosen = (family: 'gpt_luna' | 'gpt_terra', revision: number) =>
+      labsAt(revision, {
+        keys_configured: keys,
+        mappings: {
+          cover_observation: { engine: 'openai', family },
+          description_rewrite: null,
+          cover_taste_build: null,
+          cover_taste_judge: null,
+        },
+      })
+    http.getSettings = vi.fn(async () => view())
+    // The server's document: both views read it.
+    let saved = chosen(luna.family, 3)
+    http.getReviewerAccess = vi.fn(async () => ({ ...reviewerView, revision: saved.revision }))
+    http.getReviewerLabAccess = vi.fn(async () => saved)
+    let finish!: () => void
+    http.configureLab = vi.fn(
+      async () =>
+        await new Promise<ReviewerLabAccessView>(
+          (resolve) =>
+            (finish = () => {
+              saved = chosen('gpt_terra', 4)
+              resolve(saved)
+            }),
+        ),
+    )
+    const { queryClient } = renderRoute('/settings?group=reviewer', http)
+    queryClient.setQueryData(['covers', 'taste'], { stale: true })
+
+    const cover = within(await findReviewerRow('Cover reviewer'))
+    // The recommended model has no measurement note.
+    expect(cover.getByText('gpt-6-luna · $0.10 in, $0.50 out per million tokens')).toBeVisible()
+    expect(cover.queryByText('Not measured yet.')).toBeNull()
+    await user.selectOptions(taskSelect('Cover reviewer'), 'gpt_terra')
+    expect(http.configureLab).toHaveBeenCalledWith('openai', {
+      expected_revision: 3,
+      api_key: '',
+      family: 'gpt_terra',
+      task: 'cover_observation',
+    })
+    expect(cover.getByRole('status')).toHaveTextContent('Checking key…')
+    // The choice stays shown while its key is checked.
+    expect(taskSelect('Cover reviewer')).toHaveValue('gpt_terra')
+    expect(cover.getByText('gpt-6.1-terra · $1.00 in, $5.00 out per million tokens')).toBeVisible()
+    expect(taskSelect('Description adviser')).toHaveAttribute('aria-disabled', 'true')
+    finish()
+    expect(
+      await cover.findByText('gpt-6.1-terra · $1.00 in, $5.00 out per million tokens'),
+    ).toBeVisible()
+    await waitFor(() => expect(cover.queryByRole('status')).toBeNull())
+    expect(cover.getByText('Not measured yet.')).toBeVisible()
+    expect(cover.getByText('gpt-6.1-terra · $1.00 in, $5.00 out per million tokens')).toBeVisible()
+    expect(taskSelect('Cover reviewer')).toHaveValue('gpt_terra')
+    // A model change makes Covers → Taste profile read it again.
+    expect(queryClient.getQueryState(['covers', 'taste'])?.isInvalidated).toBe(true)
+  })
+
+  it('turns a task off through the selection route', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const labsView = labsAt(3, {
+      keys_configured: { anthropic: false, openai: true, openrouter: false },
+      mappings: {
+        cover_observation: null,
+        description_rewrite: null,
+        cover_taste_build: null,
+        cover_taste_judge: { engine: 'openai', family: 'gpt_luna' },
+      },
+    })
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi
+      .fn<ReviewHttp['getReviewerLabAccess']>()
+      .mockResolvedValueOnce(labsView)
+      .mockResolvedValue({
+        ...labsView,
+        revision: 4,
+        mappings: { ...labsView.mappings, cover_taste_judge: null },
+      })
+    http.selectReviewer = vi.fn(async () => ({ ...reviewerView, revision: 4 }))
+    renderRoute('/settings?group=reviewer', http)
+
+    await findReviewerRow('Suggestions')
+    expect(taskSelect('Suggestions')).toHaveValue('gpt_luna')
+    await user.selectOptions(taskSelect('Suggestions'), 'off')
+    await waitFor(() =>
+      expect(http.selectReviewer).toHaveBeenCalledWith(null, 3, undefined, 'cover_taste_judge'),
+    )
+    await waitFor(() => expect(taskSelect('Suggestions')).toHaveValue('off'))
+    expect(taskSelect('Taste profile')).toHaveValue('off')
+  })
+
+  it('holds every write while the two views disagree, and reads only the older one again', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    let release!: (value: ReviewerAccessView) => void
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi
+      .fn<ReviewHttp['getReviewerAccess']>()
+      .mockResolvedValueOnce(reviewerView)
+      .mockImplementationOnce(async () => await new Promise((resolve) => (release = resolve)))
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(5, { keys_configured: { anthropic: false, openai: true, openrouter: false } }),
+    )
+    renderRoute('/settings?group=reviewer', http)
+
+    await findReviewerRow('Cover reviewer')
+    await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalledTimes(2))
+    const select = taskSelect('Cover reviewer')
+    expect(select).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      within(reviewerRow('OpenAI')).getByRole('button', { name: 'Replace key' }),
+    ).toHaveAttribute('aria-disabled', 'true')
+    await user.selectOptions(select, 'gpt_luna')
+    expect(http.configureLab).not.toHaveBeenCalled()
+    release({ ...reviewerView, revision: 5 })
+    await waitFor(() => expect(select).not.toHaveAttribute('aria-disabled'))
+    // Once they agree nothing is read again.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(http.getReviewerAccess).toHaveBeenCalledTimes(2)
+    expect(http.getReviewerLabAccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a view that stays behind only once, so writes stay held without a loop', async () => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () => labsAt(5))
+    renderRoute('/settings?group=reviewer', http)
+
+    await findReviewerRow('Cover reviewer')
+    await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalledTimes(2))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(http.getReviewerAccess).toHaveBeenCalledTimes(2)
+    expect(http.getReviewerLabAccess).toHaveBeenCalledTimes(1)
+    expect(taskSelect('Cover reviewer')).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('says a stale refusal, puts the saved choice back and reads both views again', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const labsView = labsAt(3, {
+      keys_configured: { anthropic: true, openai: false, openrouter: false },
+    })
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () => labsView)
+    http.configureLab = vi.fn(async () => {
+      throw new ApiError(409, 'reviewer_access_stale')
+    })
+    renderRoute('/settings?group=reviewer', http)
+
+    const cover = within(await findReviewerRow('Cover reviewer'))
+    await user.selectOptions(taskSelect('Cover reviewer'), 'claude_opus')
+    expect(await cover.findByRole('alert')).toHaveTextContent(
+      'Reviewer settings changed elsewhere. Check the choices shown, then try again.',
+    )
+    expect(taskSelect('Cover reviewer')).toHaveValue('off')
+    await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(http.getReviewerLabAccess).toHaveBeenCalledTimes(2))
+  })
+
+  it.each([
+    [
+      new ApiError(422, 'model_unavailable'),
+      'Anthropic does not offer Claude Opus to this key. Choose another model.',
+    ],
+    [
+      new UncertainMutationError({
+        operation: 'PUT /api/v1/reviewer-access/anthropic',
+        responseStatus: 200,
+        at: '/revision',
+        reason: 'required',
+      }),
+      'No answer came back. Check whether the reviewer change was saved before trying again.',
+    ],
+  ])('says why a model choice was not saved (%s)', async (failure, copy) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: true, openai: false, openrouter: false } }),
+    )
+    http.configureLab = vi.fn(async () => {
+      throw failure
+    })
+    renderRoute('/settings?group=reviewer', http)
+
+    const cover = within(await findReviewerRow('Cover reviewer'))
+    await user.selectOptions(taskSelect('Cover reviewer'), 'claude_opus')
+    expect(await cover.findByRole('alert')).toHaveTextContent(copy)
+  })
+
+  it('opens the cover OpenRouter controls with no key field and saves with the saved key', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    let finish!: (value: ReviewerAccessView) => void
+    http.getSettings = vi.fn(async () => view('file'))
+    http.getReviewerAccess = vi.fn(async () => openRouterKeyed)
+    http.configureOpenRouter = vi.fn(
+      async () => await new Promise<ReviewerAccessView>((resolve) => (finish = resolve)),
+    )
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = await findReviewerRow('Cover reviewer')
+    const cover = within(row)
+    expect(cover.queryByRole('combobox', { name: 'Cover model' })).toBeNull()
+    await user.selectOptions(taskSelect('Cover reviewer'), 'openrouter')
+    // Choosing OpenRouter model writes nothing by itself.
+    expect(http.configureOpenRouter).not.toHaveBeenCalled()
+    expect(cover.queryByLabelText(/API key/u)).toBeNull()
+    expect(
+      cover.getByText('Cover previews are sent to OpenRouter and its selected provider.'),
+    ).toBeVisible()
+    await user.click(cover.getByRole('combobox', { name: 'Cover model' }))
+    expect(
+      within(screen.getByRole('listbox'))
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual([
       'Choose a model',
       'GPT-6 Luna (openai/gpt-6-luna)',
       'dots-studio/dots-3-note-preview:free',
@@ -1180,52 +1701,78 @@ describe('owner settings route', () => {
       screen.getByText(/Not yet tested by Mechanical Librarian\. 20 requests\/minute/u),
     ).toBeVisible()
     await pickModel(user, 'Cover model', 'Custom model ID')
-    const model = screen.getByRole('textbox', { name: 'Cover model ID' })
-    await user.type(model, 'xiaomi/mimo-v2.6-flash')
-    const key = screen.getByLabelText('OpenRouter API key')
-    await user.type(key, 'secret-key')
-    await user.click(screen.getByRole('button', { name: 'Validate and use OpenRouter' }))
-    await waitFor(() =>
-      expect(http.configureOpenRouter).toHaveBeenCalledWith({
-        expected_revision: 3,
-        api_key: 'secret-key',
-        model: 'xiaomi/mimo-v2.6-flash',
-      }),
+    await user.type(
+      cover.getByRole('textbox', { name: 'Cover model ID' }),
+      'xiaomi/mimo-v2.6-flash',
     )
-    expect(key).toHaveValue('')
-    expect(await screen.findByText('Status: ready to use')).toBeVisible()
+    await user.click(cover.getByRole('button', { name: 'Use for cover reviews' }))
+    expect(http.configureOpenRouter).toHaveBeenCalledWith({
+      expected_revision: 3,
+      api_key: '',
+      model: 'xiaomi/mimo-v2.6-flash',
+    })
+    expect(cover.getByText('Status: checking')).toBeVisible()
+    finish({
+      ...openRouterKeyed,
+      revision: 4,
+      mapping: { engine: 'openrouter', model: 'xiaomi/mimo-v2.6-flash' },
+      openrouter: {
+        ...reviewerView.openrouter,
+        state: 'usable',
+        model: 'xiaomi/mimo-v2.6-flash',
+        tier: 'paid',
+      },
+    })
+    expect(await cover.findByText('Status: ready to use')).toBeVisible()
+    expect(taskSelect('Cover reviewer')).toHaveValue('openrouter')
   })
 
   it.each([
     [
-      'an OpenRouter model',
-      'openrouter',
-      'openai/gpt-4o-mini',
-      'openai/gpt-4o-mini on OpenRouter',
-      'openai/gpt-4o-mini on OpenRouter',
+      new ApiError(503, 'reviewer_access_unavailable'),
+      'No answer came back. Check whether the reviewer change was saved before trying again.',
     ],
-    ['cleared', 'none', '', 'No reviewer', 'No reviewer'],
-  ] as const)(
-    'states the cover model beside its engine when the selection is %s',
-    async (_label, engine, model, expected, emphasised) => {
+    // An answer the decoder refuses may follow a committed write (#1690).
+    [
+      new UncertainMutationError({
+        operation: 'PUT /api/v1/reviewer-access/openrouter',
+        responseStatus: 200,
+        at: '/openrouter',
+        reason: 'required',
+      }),
+      'No answer came back. Check whether the reviewer change was saved before trying again.',
+    ],
+    [
+      new ApiError(503, 'unreachable'),
+      'OpenRouter could not be reached. Check network access, then retry.',
+    ],
+  ])(
+    'reports a cover OpenRouter choice failing with %s and reads access again',
+    async (failure, copy) => {
+      const user = userEvent.setup()
       const http = createHttp()
-      http.getSettings = vi.fn(async () => view())
-      http.getReviewerAccess = vi.fn(async () => ({
-        ...reviewerView,
-        mapping: engine === 'openrouter' ? { engine: 'openrouter' as const, model } : null,
-      }))
+      http.getSettings = vi.fn(async () => view('file'))
+      http.getReviewerAccess = vi.fn(async () => openRouterKeyed)
+      http.configureOpenRouter = vi.fn(async () => {
+        throw failure
+      })
       renderRoute('/settings?group=reviewer', http)
+      await findReviewerRow('Cover reviewer')
+      await user.selectOptions(taskSelect('Cover reviewer'), 'openrouter')
+      await pickModel(user, 'Cover model', 'GPT-6 Luna (openai/gpt-6-luna)')
+      await user.click(screen.getByRole('button', { name: 'Use for cover reviews' }))
 
-      const line = await within(
-        await screen.findByRole('region', { name: 'Cover reviewer' }),
-      ).findByText(/^Selected:/u)
-      expect(line).toHaveTextContent(expected)
-      // Only the engine, and a model it actually has, carry the emphasis: the
-      // explanation of an absent model stays plain text.
-      expect(line.querySelector('strong')).toHaveTextContent(emphasised)
-      expect(line.querySelector('strong')?.textContent).toBe(emphasised)
-      // No reviewer is billed against a plan any more (#2056).
-      expect(screen.queryByText(/usage limits/u)).toBeNull()
+      expect(await screen.findByText(copy)).toBeVisible()
+      const failedAt = () =>
+        vi.mocked(http.configureOpenRouter).mock.invocationCallOrder[0] ?? Infinity
+      await waitFor(() =>
+        expect(
+          vi
+            .mocked(http.getReviewerAccess)
+            .mock.invocationCallOrder.some((order) => order > failedAt()),
+        ).toBe(true),
+      )
+      expect(http.configureOpenRouter).toHaveBeenCalledOnce()
     },
   )
 
@@ -1233,9 +1780,8 @@ describe('owner settings route', () => {
     const http = createHttp()
     http.getSettings = vi.fn(async () => view())
     http.getReviewerAccess = vi.fn(async () => ({
-      ...reviewerView,
+      ...openRouterKeyed,
       mapping: { engine: 'openrouter' as const, model: 'openai/gpt-4o-mini' },
-      openrouter_key_configured: true,
       openrouter: {
         ...reviewerView.openrouter,
         state: 'usable' as const,
@@ -1245,52 +1791,45 @@ describe('owner settings route', () => {
     }))
     renderRoute('/settings?group=reviewer', http)
 
-    const region = await screen.findByRole('region', { name: 'Cover reviewer' })
-    const cover = within(region)
-    const facts = region.querySelector('.settings-reviewer-facts')
+    const row = await findReviewerRow('Cover reviewer')
+    const cover = within(row)
+    expect(taskSelect('Cover reviewer')).toHaveValue('openrouter')
+    const facts = row.querySelector('.settings-reviewer-facts')
     expect(facts).not.toBeNull()
-    // The terms read exactly as the description list's do; only the sentences
-    // are cover-specific.
     expect(cover.getAllByRole('term').map((term) => term.textContent)).toEqual([
       'Model',
       'Capabilities',
       'Prices in USD',
       'Example cost per 1,000 works',
-      'Cover request',
     ])
     expect(cover.getByText('openai/gpt-4o-mini', { selector: 'dd' })).toBeVisible()
     expect(cover.getByText(/Image input, text output and structured output/u)).toBeVisible()
     expect(cover.getByText('Validate this model to see its prices.')).toBeVisible()
     expect(cover.getByText('Cover review: not measured for this model.')).toBeVisible()
-    expect(cover.getByText('Description advice: not measured for this model.')).toBeVisible()
     expect(cover.getByText('One request per work, with every cover it compares.')).toBeVisible()
     expect(cover.queryByText(/Metadata observed|Maximum-size|sample|methodology/u)).toBeNull()
     // The Model row tracks a controlled input, so the list must not be a live
-    // region; the status paragraph above owns the announcements.
+    // region; the status paragraph owns the announcements.
     expect(facts).not.toHaveAttribute('aria-live')
-    expect(region.querySelector('p[aria-live]')).not.toBeNull()
-    // The primary action precedes the disclosure, so the key field reaches it
-    // without scrolling past the prose at any width.
-    const action = cover.getByRole('button', { name: 'Replace OpenRouter key' })
+    expect(row.querySelector('p[aria-live]')).not.toBeNull()
+    const action = cover.getByRole('button', { name: 'Use for cover reviews' })
     expect(
       action.compareDocumentPosition(facts as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
-    // The disclosure carries no control, so the key field still tabs straight
-    // to the next available action past the disabled replace button.
-    screen.getByLabelText('OpenRouter API key').focus()
-    await userEvent.setup().tab()
-    expect(cover.getByRole('button', { name: 'Refresh current status' })).toHaveFocus()
   })
 
   it('tracks the typed cover model in the disclosure before anything is saved', async () => {
     const user = userEvent.setup()
     const http = createHttp()
     http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerAccess = vi.fn(async () => openRouterKeyed)
     renderRoute('/settings?group=reviewer', http)
 
-    const cover = within(await screen.findByRole('region', { name: 'Cover reviewer' }))
-    expect(cover.getByText(/None yet\. Choose a model above/u)).toBeVisible()
+    await findReviewerRow('Cover reviewer')
+    await user.selectOptions(taskSelect('Cover reviewer'), 'openrouter')
+    const cover = within(reviewerRow('Cover reviewer'))
+    expect(cover.getByText('None yet. Choose a model above.', { selector: 'dd' })).toBeVisible()
+    expect(cover.getByText('Cover review: not measured for this model.')).toBeVisible()
     await pickModel(user, 'Cover model', 'Custom model ID')
     const model = cover.getByRole('textbox', { name: 'Cover model ID' })
     await user.type(model, 'openai/gpt-4o')
@@ -1300,52 +1839,6 @@ describe('owner settings route', () => {
     // model the page no longer offers.
     await user.clear(model)
     expect(cover.getByText(/None yet\. Choose a model above/u)).toBeVisible()
-  })
-
-  it('states an absent cover model in the disclosure instead of a blank fact', async () => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => reviewerView)
-    renderRoute('/settings?group=reviewer', http)
-
-    const cover = within(await screen.findByRole('region', { name: 'Cover reviewer' }))
-    expect(
-      await cover.findByText('None yet. Choose a model above.', { selector: 'dd' }),
-    ).toBeVisible()
-    expect(cover.getByText('Cover review: not measured for this model.')).toBeVisible()
-  })
-
-  it('announces OpenRouter validation before retaining its terminal result', async () => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    let finish!: (value: ReviewerAccessView) => void
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => reviewerView)
-    http.configureOpenRouter = vi.fn(
-      async () => await new Promise<ReviewerAccessView>((resolve) => (finish = resolve)),
-    )
-    renderRoute('/settings?group=reviewer', http)
-    await screen.findByRole('combobox', { name: 'Cover model' })
-    await pickModel(user, 'Cover model', 'dots-studio/dots-3-note-preview:free')
-    await user.type(screen.getByLabelText('OpenRouter API key'), 'secret-key')
-    await user.click(screen.getByRole('button', { name: 'Validate and use OpenRouter' }))
-    expect(screen.getByText('Status: checking')).toBeVisible()
-    finish({
-      ...reviewerView,
-      revision: 4,
-      mapping: {
-        engine: 'openrouter',
-        model: 'dots-studio/dots-3-note-preview:free',
-      },
-      openrouter_key_configured: true,
-      openrouter: {
-        ...reviewerView.openrouter,
-        state: 'usable',
-        model: 'dots-studio/dots-3-note-preview:free',
-        tier: 'free',
-      },
-    })
-    expect(await screen.findByText('Status: ready to use')).toBeVisible()
   })
 
   it.each([
@@ -1373,95 +1866,6 @@ describe('owner settings route', () => {
     }))
     renderRoute('/settings?group=reviewer', http)
     expect(await screen.findByText(copy)).toHaveAttribute('role', 'alert')
-  })
-
-  it('requires confirmation before clearing a reviewer key and restores cancel focus', async () => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    const configured = {
-      ...reviewerView,
-      mapping: {
-        engine: 'openrouter' as const,
-        model: 'dots-studio/dots-3-note-preview:free',
-      },
-      openrouter_key_configured: true,
-      openrouter: {
-        ...reviewerView.openrouter,
-        state: 'configured' as const,
-        model: 'dots-studio/dots-3-note-preview:free',
-        tier: 'free' as const,
-      },
-    }
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => configured)
-    http.clearOpenRouter = vi.fn(async () => reviewerView)
-    renderRoute('/settings?group=reviewer', http)
-
-    const clear = await screen.findByRole('button', { name: 'Clear OpenRouter key' })
-    await user.click(clear)
-    expect(http.clearOpenRouter).not.toHaveBeenCalled()
-    const keep = screen.getByRole('button', { name: 'Keep OpenRouter key' })
-    expect(screen.getByRole('button', { name: 'Confirm clear OpenRouter key' })).toHaveFocus()
-    await user.click(keep)
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Clear OpenRouter key' })).toHaveFocus(),
-    )
-
-    await user.click(screen.getByRole('button', { name: 'Clear OpenRouter key' }))
-    await user.click(screen.getByRole('button', { name: 'Confirm clear OpenRouter key' }))
-    await waitFor(() => expect(http.clearOpenRouter).toHaveBeenCalledWith(3))
-  })
-
-  it('requires confirmation before replacing a reviewer key and restores cancel focus', async () => {
-    const originalRequestFrame = window.requestAnimationFrame
-    const originalCancelFrame = window.cancelAnimationFrame
-    const frames = new Map<number, FrameRequestCallback>()
-    let nextFrame = 1
-    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-      const frame = nextFrame
-      nextFrame += 1
-      frames.set(frame, callback)
-      return frame
-    })
-    vi.stubGlobal('cancelAnimationFrame', (frame: number) => frames.delete(frame))
-    const user = userEvent.setup()
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => ({
-      ...reviewerView,
-      mapping: {
-        engine: 'openrouter' as const,
-        model: 'dots-studio/dots-3-note-preview:free',
-      },
-      openrouter_key_configured: true,
-    }))
-    try {
-      renderRoute('/settings?group=reviewer', http)
-
-      await screen.findByRole('combobox', { name: 'Cover model' })
-      const key = screen.getByLabelText('OpenRouter API key')
-      await user.type(key, 'replacement-key')
-      expect(key).toHaveValue('replacement-key')
-      act(() => {
-        const pending = [...frames.values()]
-        frames.clear()
-        for (const frame of pending) frame(0)
-      })
-      expect(screen.getByLabelText('OpenRouter API key')).toBe(key)
-      expect(key).toHaveFocus()
-      expect(key).toHaveValue('replacement-key')
-      const replace = screen.getByRole('button', { name: 'Replace OpenRouter key' })
-      expect(replace).toBeEnabled()
-      await user.click(replace)
-      expect(http.configureOpenRouter).not.toHaveBeenCalled()
-      await user.click(screen.getByRole('button', { name: 'Keep existing OpenRouter key' }))
-      await waitFor(() =>
-        expect(screen.getByRole('button', { name: 'Replace OpenRouter key' })).toHaveFocus(),
-      )
-    } finally {
-      vi.stubGlobal('requestAnimationFrame', originalRequestFrame)
-      vi.stubGlobal('cancelAnimationFrame', originalCancelFrame)
-    }
   })
 
   it('keeps one draft across sections with true per-section counts that clear on revert', async () => {
@@ -1907,6 +2311,17 @@ describe('owner settings route', () => {
   })
 })
 
+// Chooses OpenRouter model for the description adviser, which opens its
+// OpenRouter controls, and returns their Use button.
+const openDescription = async (user: ReturnType<typeof userEvent.setup>) => {
+  await findReviewerRow('Description adviser')
+  await waitFor(() =>
+    expect(taskSelect('Description adviser')).not.toHaveAttribute('aria-disabled'),
+  )
+  await user.selectOptions(taskSelect('Description adviser'), 'openrouter')
+  return screen.getByRole('button', { name: 'Use this OpenRouter model for descriptions' })
+}
+
 it('discloses description prices before activation and preserves the cover task and automatic preference', async () => {
   const http = createHttp()
   const initial: ReviewerAccessView = {
@@ -1935,9 +2350,7 @@ it('discloses description prices before activation and preserves the cover task 
   }))
   renderRoute('/settings?group=reviewer', http)
   const user = userEvent.setup()
-  const enable = await screen.findByRole('button', {
-    name: 'Use this OpenRouter model for descriptions',
-  })
+  const enable = await openDescription(user)
   expect(enable).toBeDisabled()
   expect(screen.getByRole('link', { name: /Set description advice in Policy/ })).toHaveAttribute(
     'href',
@@ -2005,9 +2418,7 @@ it('saves the description model on Try again after a stale refusal', async () =>
     })
   renderRoute('/settings?group=reviewer', http)
   const user = userEvent.setup()
-  const enable = await screen.findByRole('button', {
-    name: 'Use this OpenRouter model for descriptions',
-  })
+  const enable = await openDescription(user)
   await user.click(screen.getByRole('combobox', { name: 'Description model' }))
   await user.click(screen.getByRole('option', { name: 'Custom model ID' }))
   await user.type(screen.getByRole('textbox', { name: 'Description model ID' }), metadata.model)
@@ -2067,9 +2478,7 @@ it('discloses an unavailable description request price and still saves the model
   }))
   renderRoute('/settings?group=reviewer', http)
   const user = userEvent.setup()
-  const enable = await screen.findByRole('button', {
-    name: 'Use this OpenRouter model for descriptions',
-  })
+  const enable = await openDescription(user)
   await user.click(screen.getByRole('combobox', { name: 'Description model' }))
   await user.click(screen.getByRole('option', { name: 'Custom model ID' }))
   await user.type(screen.getByRole('textbox', { name: 'Description model ID' }), metadata.model)
@@ -2077,7 +2486,7 @@ it('discloses an unavailable description request price and still saves the model
   expect(await screen.findByText(prices, { selector: 'dd' })).toBeVisible()
   await user.click(enable)
   expect(
-    await screen.findByText('Selected: example/text-b on OpenRouter. Status: ready to use.'),
+    await within(reviewerRow('Description adviser')).findByText('Status: ready to use'),
   ).toBeVisible()
   expect(http.configureOpenRouter).toHaveBeenCalledWith({
     expected_revision: 3,
@@ -2088,11 +2497,11 @@ it('discloses an unavailable description request price and still saves the model
   expect(screen.getByText(prices, { selector: 'dd' })).toBeVisible()
 })
 
-it('reloads reviewer access and says no answer came back for a description adviser change', async () => {
+it('reloads reviewer access and says no answer came back when turning a task off', async () => {
   const http = createHttp()
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => ({
-    ...reviewerView,
+    ...openRouterKeyed,
     description_mapping: { engine: 'openrouter' as const, model: 'example/text' },
   }))
   http.selectReviewer = vi.fn(async () => {
@@ -2100,20 +2509,21 @@ it('reloads reviewer access and says no answer came back for a description advis
   })
   renderRoute('/settings?group=reviewer', http)
   const user = userEvent.setup()
-  const use = await screen.findByRole('button', { name: 'Continue without description advice' })
+  await findReviewerRow('Description adviser')
+  expect(taskSelect('Description adviser')).toHaveValue('openrouter')
   const readsBefore = vi.mocked(http.getReviewerAccess).mock.calls.length
-  await user.click(use)
+  await user.selectOptions(taskSelect('Description adviser'), 'off')
 
-  const description = screen.getByRole('region', { name: 'Description adviser' })
-  const alert = await within(description).findByRole('alert')
+  const alert = await within(reviewerRow('Description adviser')).findByRole('alert')
   expect(alert).toHaveTextContent(
-    'No answer came back. Check whether the description adviser change was saved before trying again.',
+    'No answer came back. Check whether the reviewer change was saved before trying again.',
   )
-  // The failure sits under the pressed button (#1663).
-  expect(alert.previousElementSibling).toBe(use)
+  expect(http.selectReviewer).toHaveBeenCalledWith(null, 3, undefined, 'description_rewrite')
   await waitFor(() =>
     expect(vi.mocked(http.getReviewerAccess).mock.calls.length).toBeGreaterThan(readsBefore),
   )
+  // The saved choice is shown again until the read says otherwise.
+  expect(taskSelect('Description adviser')).toHaveValue('openrouter')
 })
 
 it('offers a reload, not another try, when settings meet a newer build', async () => {
@@ -2181,7 +2591,7 @@ it.each(['mismatch', 'success'] as const)(
     const target =
       outcome === 'mismatch'
         ? await screen.findByRole('button', { name: 'Reload' })
-        : await screen.findByRole('heading', { level: 3, name: 'Cover reviewer' })
+        : await screen.findByRole('heading', { level: 3, name: 'Services' })
     await waitFor(() => expect(target).toHaveFocus())
     expect(globalThis.document.body).not.toHaveFocus()
   },
@@ -2219,8 +2629,8 @@ it('keeps focus off the page while the reviewer access Try again reads (#1742)',
   expect(globalThis.document.body).not.toHaveFocus()
   expect(globalThis.document.activeElement).toContainElement(reading)
   release()
-  // Focus lands on the first section's heading (#2056).
-  const heading = await screen.findByRole('heading', { level: 3, name: 'Cover reviewer' })
+  // Focus lands on the first section's heading, Services (#2056).
+  const heading = await screen.findByRole('heading', { level: 3, name: 'Services' })
   await waitFor(() => expect(heading).toHaveFocus())
 })
 
@@ -2238,23 +2648,22 @@ it.each([
   const http = createHttp()
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => ({
-    ...reviewerView,
+    ...openRouterKeyed,
     mapping: { engine: 'openrouter' as const, model: 'example/cover-a' },
-    openrouter_key_configured: true,
   }))
   http.testDescriptionModel = vi.fn(async () => {
     throw testFailure
   })
   renderRoute('/settings?group=reviewer', http)
   const user = userEvent.setup()
-  await screen.findByRole('button', { name: 'Use this OpenRouter model for descriptions' })
+  await openDescription(user)
   await user.click(screen.getByRole('combobox', { name: 'Description model' }))
   await user.click(screen.getByRole('option', { name: 'Custom model ID' }))
   await user.type(screen.getByRole('textbox', { name: 'Description model ID' }), 'example/text-b')
   const readsBefore = vi.mocked(http.getReviewerAccess).mock.calls.length
   await user.click(screen.getByRole('button', { name: 'Test description model and prices' }))
 
-  const description = screen.getByRole('region', { name: 'Description adviser' })
+  const description = reviewerRow('Description adviser')
   const alert = await within(description).findByRole('alert')
   expect(alert).toHaveTextContent('Description adviser setup did not complete.')
   expect(alert.previousElementSibling).toBe(
@@ -2281,16 +2690,11 @@ const describedOpenRouter: ReviewerAccessView = {
   description_mapping: { engine: 'openrouter', model: descriptionModel.model },
 }
 const typeDescriptionModel = async (user: ReturnType<typeof userEvent.setup>) => {
+  await openDescription(user)
   await pickModel(user, 'Description model', 'Custom model ID')
   await user.type(
     screen.getByRole('textbox', { name: 'Description model ID' }),
     descriptionModel.model,
-  )
-  await user.type(
-    within(screen.getByRole('region', { name: 'Description adviser' })).getByLabelText(
-      'Shared OpenRouter API key',
-    ),
-    'synthetic-key',
   )
 }
 
@@ -2311,7 +2715,7 @@ it('shows a failed OpenRouter description selection under its button, above Refr
   await waitFor(() => expect(use).toBeEnabled())
   await user.click(use)
 
-  const description = screen.getByRole('region', { name: 'Description adviser' })
+  const description = reviewerRow('Description adviser')
   const alert = await within(description).findByRole('alert')
   expect(within(description).getAllByRole('alert')).toHaveLength(1)
   expect(alert.previousElementSibling).toBe(use)
@@ -2334,40 +2738,17 @@ it('shows a failed description refresh under Refresh (#1663)', async () => {
   })
   await user.click(refresh)
 
-  const description = screen.getByRole('region', { name: 'Description adviser' })
+  const description = reviewerRow('Description adviser')
   const alert = await within(description).findByRole('alert')
   expect(within(description).getAllByRole('alert')).toHaveLength(1)
   expect(alert.previousElementSibling).toBe(refresh)
-})
-
-it('presents peer reviewer tasks with no sign-in and a labelled description disclosure', async () => {
-  const http = createHttp()
-  http.getSettings = vi.fn(async () => view())
-  http.getReviewerAccess = vi.fn(async () => reviewerView)
-  renderRoute('/settings?group=reviewer', http)
-  const cover = await screen.findByRole('region', { name: 'Cover reviewer' })
-  const description = screen.getByRole('region', { name: 'Description adviser' })
-  expect(within(cover).getByRole('heading', { level: 3, name: 'Cover reviewer' })).toBeVisible()
-  expect(
-    within(description).getByRole('heading', { level: 3, name: 'Description adviser' }),
-  ).toBeVisible()
-  expect(cover.contains(description)).toBe(false)
-  // Codex and its shared sign-in are gone (#2056).
-  expect(screen.queryByText(/Codex|sign-in/u)).toBeNull()
-  expect(
-    within(description).getByLabelText('Shared OpenRouter API key'),
-  ).toHaveAccessibleDescription(/Leave blank to use the saved key/)
-  expect(within(description).getByRole('combobox', { name: 'Description model' })).toBeVisible()
-  expect(
-    within(description).getByRole('button', { name: 'Use this OpenRouter model for descriptions' }),
-  ).toBeDisabled()
 })
 
 it('separates measured cover cost from observed rates and never lends prices to typed models', async () => {
   const http = createHttp()
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => ({
-    ...reviewerView,
+    ...openRouterKeyed,
     mapping: { engine: 'openrouter' as const, model: 'openai/gpt-6-luna' },
     cover_metadata: {
       model: 'openai/gpt-6-luna',
@@ -2400,13 +2781,13 @@ it('separates measured cover cost from observed rates and never lends prices to 
     },
   }))
   renderRoute('/settings?group=reviewer', http)
-  const cover = within(await screen.findByRole('region', { name: 'Cover reviewer' }))
+  const cover = within(await findReviewerRow('Cover reviewer'))
   expect(
     cover.getByText('Cover review: about $0.64, including about 2.7 cover images per work.'),
   ).toBeVisible()
   expect(cover.getByText('Description advice: not measured for this model.')).toBeVisible()
   // Covers are counted per work, as the cost is (#1863).
-  expect(screen.getByText('A vision model reviews each work’s covers.')).toBeVisible()
+  expect(screen.getByText('Looks at each work’s covers and tells you what it sees.')).toBeVisible()
   expect(screen.queryByText(/each book’s covers/u)).toBeNull()
   expect(
     cover.getByText(/0.000001 per input token, Unavailable per output token, 0 per image/u),
@@ -2424,7 +2805,7 @@ it('rounds a measured cover cost under a cent to under $0.01 (#1863)', async () 
   const http = createHttp()
   http.getSettings = vi.fn(async () => view())
   http.getReviewerAccess = vi.fn(async () => ({
-    ...reviewerView,
+    ...openRouterKeyed,
     mapping: { engine: 'openrouter' as const, model: 'openai/gpt-6-luna' },
     cost_evidence: {
       models: [
@@ -2449,7 +2830,7 @@ it('rounds a measured cover cost under a cent to under $0.01 (#1863)', async () 
     },
   }))
   renderRoute('/settings?group=reviewer', http)
-  const cover = within(await screen.findByRole('region', { name: 'Cover reviewer' }))
+  const cover = within(await findReviewerRow('Cover reviewer'))
   expect(
     cover.getByText('Cover review: under $0.01, including about 2.7 cover images per work.'),
   ).toBeVisible()
@@ -2464,46 +2845,42 @@ const configuredOpenRouter: ReviewerAccessView = {
   openrouter_key_configured: true,
   openrouter: { ...reviewerView.openrouter, state: 'configured', model: 'openai/gpt-6-luna' },
 }
-type HeldCommand =
-  'configureOpenRouter' | 'refreshOpenRouter' | 'clearOpenRouter' | 'selectReviewer'
-it.each<[string, ReviewerAccessView, HeldCommand, readonly string[], boolean]>([
-  ['Validate and use OpenRouter', reviewerView, 'configureOpenRouter', [], true],
+type HeldCommand = 'configureOpenRouter' | 'clearOpenRouter' | 'configureLab'
+it.each<[string, HeldCommand, (user: ReturnType<typeof userEvent.setup>) => Promise<void>]>([
+  ['Use for cover reviews', 'configureOpenRouter', async () => undefined],
   [
-    'Confirm replace OpenRouter key',
-    configuredOpenRouter,
-    'configureOpenRouter',
-    ['Replace OpenRouter key'],
-    true,
-  ],
-  ['Refresh current status', configuredOpenRouter, 'refreshOpenRouter', [], false],
-  [
-    'Confirm clear OpenRouter key',
-    configuredOpenRouter,
+    'Confirm remove OpenRouter key',
     'clearOpenRouter',
-    ['Clear OpenRouter key'],
-    false,
+    async (user) => {
+      await user.click(within(reviewerRow('OpenRouter')).getByRole('button', { name: 'Remove' }))
+    },
   ],
-  ['Continue without a reviewer', configuredOpenRouter, 'selectReviewer', [], false],
+  [
+    'Check and save',
+    'configureLab',
+    async (user) => {
+      await user.type(
+        within(reviewerRow('Anthropic')).getByLabelText('Anthropic API key'),
+        'sk-ant-synthetic',
+      )
+    },
+  ],
 ])(
   'keeps %s focused while its reviewer command is pending (#1584)',
-  async (name, access, command, steps, typesKey) => {
+  async (name, command, prepare) => {
     const user = userEvent.setup()
     const http = createHttp()
     http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => access)
+    http.getReviewerAccess = vi.fn(async () => configuredOpenRouter)
     const held = vi.fn(() => new Promise<never>(() => undefined))
     Object.assign(http, { [command]: held })
     renderRoute('/settings?group=reviewer', http)
-    await screen.findByRole('combobox', { name: 'Cover model' })
-    if (typesKey) {
-      if (access.mapping === null) {
-        await pickModel(user, 'Cover model', 'GPT-6 Luna (openai/gpt-6-luna)')
-      }
-      await user.type(screen.getByLabelText('OpenRouter API key'), 'synthetic-key')
-    }
-    for (const step of steps) await user.click(screen.getByRole('button', { name: step }))
+    await findReviewerRow('Cover reviewer')
+    await waitFor(() => expect(taskSelect('Cover reviewer')).not.toHaveAttribute('aria-disabled'))
+    await prepare(user)
 
-    const button = await screen.findByRole('button', { name })
+    const button = screen.getAllByRole('button', { name })[0]
+    if (!button) throw new Error(`the ${name} button is required`)
     await user.click(button)
     await waitFor(() => expect(held).toHaveBeenCalledOnce())
     expect(button).not.toBeDisabled()
@@ -2519,8 +2896,7 @@ it.each<[string, ReviewerAccessView, HeldCommand, readonly string[], boolean]>([
 // jsdom has no focus fixup, so not.toBeDisabled() is the proof here that a
 // browser keeps focus; the experience review proves real focus.
 const nothingToPrepare = () => Promise.resolve()
-type HeldDescriptionCommand =
-  'selectReviewer' | 'testDescriptionModel' | 'configureOpenRouter' | 'refreshOpenRouter'
+type HeldDescriptionCommand = 'testDescriptionModel' | 'configureOpenRouter' | 'refreshOpenRouter'
 it.each<
   [
     string,
@@ -2529,11 +2905,15 @@ it.each<
     (user: ReturnType<typeof userEvent.setup>) => Promise<void>,
   ]
 >([
-  ['Continue without description advice', describedOpenRouter, 'selectReviewer', nothingToPrepare],
-  ['Test description model and prices', reviewerView, 'testDescriptionModel', typeDescriptionModel],
+  [
+    'Test description model and prices',
+    openRouterKeyed,
+    'testDescriptionModel',
+    typeDescriptionModel,
+  ],
   [
     'Use this OpenRouter model for descriptions',
-    reviewerView,
+    openRouterKeyed,
     'configureOpenRouter',
     async (user) => {
       await typeDescriptionModel(user)
@@ -2562,7 +2942,10 @@ it.each<
     const held = vi.fn(() => new Promise<never>(() => undefined))
     Object.assign(http, { [command]: held })
     renderRoute('/settings?group=reviewer', http)
-    await screen.findByRole('region', { name: 'Description adviser' })
+    await findReviewerRow('Description adviser')
+    await waitFor(() =>
+      expect(taskSelect('Description adviser')).not.toHaveAttribute('aria-disabled'),
+    )
     await prepare(user)
 
     const button = screen.getByRole('button', { name })
@@ -2575,110 +2958,6 @@ it.each<
     await user.click(button)
     fireEvent.click(button)
     expect(held).toHaveBeenCalledOnce()
-  },
-)
-
-it.each([
-  ['success', async () => ({ ...reviewerView, revision: 4 }), null],
-  [
-    'an unconfirmed failure',
-    async () => {
-      throw new ApiError(503, 'reviewer_access_unavailable')
-    },
-    'No answer came back. Check whether the reviewer change was saved before trying again.',
-  ],
-] as const)(
-  'keeps Continue without a reviewer focused after %s, with its failure under it (#1584)',
-  async (_outcome, select, copy) => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi
-      .fn<ReviewHttp['getReviewerAccess']>()
-      .mockResolvedValueOnce(configuredOpenRouter)
-      .mockResolvedValue({ ...reviewerView, revision: 4 })
-    http.selectReviewer = vi.fn(select)
-    renderRoute('/settings?group=reviewer', http)
-    const button = await screen.findByRole('button', { name: 'Continue without a reviewer' })
-    await user.click(button)
-    await waitFor(() =>
-      expect(
-        within(screen.getByRole('region', { name: 'Cover reviewer' })).getByText(/^Selected:/u),
-      ).toHaveTextContent('No reviewer'),
-    )
-    // The settled state its own press created keeps the button focusable.
-    expect(button).not.toBeDisabled()
-    expect(button).toHaveAttribute('aria-disabled', 'true')
-    expect(button).toHaveFocus()
-    await user.click(button)
-    expect(http.selectReviewer).toHaveBeenCalledOnce()
-    if (copy === null) {
-      expect(screen.queryByText(/No answer came back/u)).toBeNull()
-      return
-    }
-    const alert = await screen.findByText(copy)
-    expect(alert).toHaveAttribute('role', 'alert')
-    expect(button.nextElementSibling).toBe(alert)
-    expect(alert.closest('.settings-field-control')).toBe(button.parentElement)
-  },
-)
-
-it.each([
-  [
-    'success',
-    async () => ({ ...describedOpenRouter, description_mapping: null, revision: 4 }),
-    null,
-  ],
-  [
-    'an unconfirmed failure',
-    async () => {
-      throw new ApiError(503, 'reviewer_access_unavailable')
-    },
-    'No answer came back. Check whether the description adviser change was saved before trying again.',
-  ],
-  [
-    'an answer the browser cannot read',
-    async () => {
-      throw new UncertainMutationError({
-        operation: 'PUT /api/v1/reviewer-access/selection',
-        responseStatus: 200,
-        at: '/revision',
-        reason: 'required',
-      })
-    },
-    'No answer came back. Check whether the description adviser change was saved before trying again.',
-  ],
-] as const)(
-  'keeps Continue without description advice focused after %s, with its failure under it (#1663)',
-  async (_outcome, select, copy) => {
-    const user = userEvent.setup()
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi
-      .fn<ReviewHttp['getReviewerAccess']>()
-      .mockResolvedValueOnce(describedOpenRouter)
-      .mockResolvedValue({ ...describedOpenRouter, description_mapping: null, revision: 4 })
-    http.selectReviewer = vi.fn(select)
-    renderRoute('/settings?group=reviewer', http)
-    const button = await screen.findByRole('button', {
-      name: 'Continue without description advice',
-    })
-    await user.click(button)
-    expect(await screen.findByText('No description adviser selected.')).toBeVisible()
-    if (copy !== null) await screen.findByText(copy)
-    // The settled state its own press created keeps the button focusable.
-    expect(button).not.toBeDisabled()
-    expect(button).toHaveAttribute('aria-disabled', 'true')
-    expect(button).toHaveFocus()
-    await user.click(button)
-    expect(http.selectReviewer).toHaveBeenCalledOnce()
-    if (copy === null) {
-      expect(screen.queryByText(/could not be confirmed/u)).toBeNull()
-      return
-    }
-    const alert = screen.getByText(copy)
-    expect(alert).toHaveAttribute('role', 'alert')
-    expect(button.nextElementSibling).toBe(alert)
   },
 )
 
@@ -3038,41 +3317,43 @@ describe('taste profile model (#1372)', () => {
     image_price: '0.0048',
     request_price: null,
   }
-  const initial: ReviewerAccessView = { ...reviewerView, openrouter_key_configured: true }
-  const section = async () => {
-    const heading = await screen.findByRole('heading', { level: 3, name: 'Taste profile' })
-    const found = heading.closest('section')
-    if (!found) throw new Error('the taste profile section is required')
-    return found
+  const initial = openRouterKeyed
+  const selected: ReviewerAccessView = {
+    ...initial,
+    taste_mapping: { engine: 'openrouter' as const, model: metadata.model },
+    taste_metadata: metadata,
   }
+  // The taste profile's row with its OpenRouter controls open.
+  const section = async () => {
+    const row = await findReviewerRow('Taste profile')
+    await waitFor(() => expect(taskSelect('Taste profile')).not.toHaveAttribute('aria-disabled'))
+    if (taskSelect('Taste profile').value !== 'openrouter')
+      fireEvent.change(taskSelect('Taste profile'), { target: { value: 'openrouter' } })
+    return row
+  }
+  // The taste profile's OpenRouter picker.
+  const picker = (row: HTMLElement) =>
+    within(row).getByRole('combobox', { name: 'Taste profile model' })
 
   it('discloses what the model receives, the limit and no selection', async () => {
     const http = createHttp()
     http.getSettings = vi.fn(async () => view())
     http.getReviewerAccess = vi.fn(async () => initial)
     renderRoute('/settings?group=reviewer', http)
-    const taste = await section()
+    const taste = within(await section())
+    expect(taste.getByText('Writes your taste profile from the covers you chose.')).toBeVisible()
     expect(
-      within(taste).getByText(
-        'A vision model writes your taste profile from the covers you chose and passed over.',
-      ),
-    ).toBeVisible()
-    expect(
-      within(taste).getByText(
+      taste.getByText(
         'The model receives those covers with their sizes and the book’s format, never its title or files.',
       ),
     ).toBeVisible()
-    expect(within(taste).getByText('No taste profile model selected.')).toBeVisible()
-    // Only OpenRouter is offered (#2056).
-    expect(within(taste).getByRole('heading', { level: 4, name: 'OpenRouter' })).toBeVisible()
-    expect(within(taste).queryByRole('heading', { level: 4, name: 'Codex' })).toBeNull()
     expect(
-      within(taste).getByText('Mechanical Librarian asks for at most 8 taste profiles a day.'),
+      taste.getByText('Mechanical Librarian asks for at most 8 taste profiles a day.'),
     ).toBeVisible()
-    expect(
-      within(taste).getByText('Test this model to see its prices before you use it.'),
-    ).toBeVisible()
-    expect(within(taste).getByRole('button', { name: 'Use for taste profile' })).toBeDisabled()
+    // No key field: the saved OpenRouter key is reused (#2056).
+    expect(taste.queryByLabelText(/API key/u)).toBeNull()
+    expect(taste.getByText('Test this model to see its prices before you use it.')).toBeVisible()
+    expect(taste.getByRole('button', { name: 'Use for taste profile' })).toBeDisabled()
   })
 
   it('tests the recommended model, shows its prices and saves it for taste profiles', async () => {
@@ -3080,39 +3361,29 @@ describe('taste profile model (#1372)', () => {
     http.getSettings = vi.fn(async () => view())
     http.getReviewerAccess = vi.fn(async () => initial)
     http.testTasteModel = vi.fn(async () => metadata)
-    http.configureOpenRouter = vi.fn(async () => ({
-      ...initial,
-      revision: 4,
-      taste_mapping: { engine: 'openrouter' as const, model: metadata.model },
-      taste_metadata: metadata,
-    }))
+    http.configureOpenRouter = vi.fn(async () => ({ ...selected, revision: 4 }))
     renderRoute('/settings?group=reviewer', http)
     const user = userEvent.setup()
-    const taste = await section()
-    await user.click(within(taste).getByRole('combobox', { name: 'Taste profile model' }))
+    const row = await section()
+    const taste = within(row)
+    await user.click(picker(row))
     await user.click(screen.getByRole('option', { name: /anthropic\/claude-sonnet-5\.5/u }))
     expect(screen.getByText('Recommended. Measured for taste profiles.')).toBeVisible()
-    await user.click(
-      within(taste).getByRole('button', { name: 'Test taste profile model and prices' }),
-    )
+    await user.click(taste.getByRole('button', { name: 'Test taste profile model and prices' }))
     expect(
-      await within(taste).findByText('Image input, text output and structured output supported.'),
+      await taste.findByText('Image input, text output and structured output supported.'),
     ).toBeVisible()
     expect(
-      within(taste).getByText(
+      taste.getByText(
         '0.000003 per input token, 0.000015 per output token, 0.0048 per image, Unavailable per request.',
       ),
     ).toBeVisible()
     expect(http.testTasteModel).toHaveBeenCalledWith(
-      {
-        expected_revision: 3,
-        api_key: '',
-        model: metadata.model,
-      },
+      { expected_revision: 3, api_key: '', model: metadata.model },
       undefined,
       'cover_taste_build',
     )
-    await user.click(within(taste).getByRole('button', { name: 'Use for taste profile' }))
+    await user.click(taste.getByRole('button', { name: 'Use for taste profile' }))
     await waitFor(() =>
       expect(http.configureOpenRouter).toHaveBeenCalledWith({
         expected_revision: 3,
@@ -3121,13 +3392,11 @@ describe('taste profile model (#1372)', () => {
         task: 'cover_taste_build',
       }),
     )
-    const saved = await within(taste).findByText('Taste profile model saved.')
+    const saved = await taste.findByText('Taste profile model saved.')
     expect(saved).toBeVisible()
     // Focus stays on the saved line rather than dropping to the page.
     await waitFor(() => expect(saved).toHaveFocus())
-    expect(
-      within(taste).getByText('Selected: anthropic/claude-sonnet-5.5 on OpenRouter.'),
-    ).toBeVisible()
+    expect(taskSelect('Taste profile')).toHaveValue('openrouter')
   })
 
   it('names the recommended taste model in the picker', async () => {
@@ -3136,53 +3405,32 @@ describe('taste profile model (#1372)', () => {
     http.getReviewerAccess = vi.fn(async () => initial)
     renderRoute('/settings?group=reviewer', http)
     const user = userEvent.setup()
-    const taste = await section()
-    await user.click(within(taste).getByRole('combobox', { name: 'Taste profile model' }))
+    await user.click(picker(await section()))
     expect(
       screen.getByRole('option', { name: 'Claude Sonnet 5.5 (anthropic/claude-sonnet-5.5)' }),
     ).toBeVisible()
   })
 
-  it('continues without a taste profile, clearing only that task (S11)', async () => {
+  it('turns the taste profile off, clearing only that task (S11)', async () => {
     const http = createHttp()
-    const selected: ReviewerAccessView = {
-      ...initial,
-      taste_mapping: { engine: 'openrouter' as const, model: metadata.model },
-      taste_metadata: metadata,
-    }
     http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => selected)
+    http.getReviewerAccess = vi
+      .fn<ReviewHttp['getReviewerAccess']>()
+      .mockResolvedValueOnce(selected)
+      .mockResolvedValue({ ...initial, revision: 4 })
     http.selectReviewer = vi.fn(async () => ({ ...initial, revision: 4 }))
-    renderRoute('/settings?group=reviewer', http)
+    const { queryClient } = renderRoute('/settings?group=reviewer', http)
+    queryClient.setQueryData(['covers', 'taste'], { stale: true })
     const user = userEvent.setup()
-    const taste = await section()
-    expect(
-      within(taste).getByText('Selected: anthropic/claude-sonnet-5.5 on OpenRouter.'),
-    ).toBeVisible()
-    await user.click(
-      within(taste).getByRole('button', { name: 'Continue without a taste profile' }),
-    )
+    const row = await section()
+    expect(within(row).getByText(metadata.model, { selector: 'dd' })).toBeVisible()
+    await user.selectOptions(taskSelect('Taste profile'), 'off')
     await waitFor(() =>
       expect(http.selectReviewer).toHaveBeenCalledWith(null, 3, undefined, 'cover_taste_build'),
     )
-    expect(await within(taste).findByText('No taste profile model selected.')).toBeVisible()
-    expect(
-      within(taste).getByRole('button', { name: 'Continue without a taste profile' }),
-    ).toHaveAttribute('aria-disabled', 'true')
-  })
-
-  it('says every model shares the key, under each saved-key field', async () => {
-    const http = createHttp()
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => initial)
-    renderRoute('/settings?group=reviewer', http)
-    await section()
-    const notes = screen.getAllByText(
-      'Leave blank to use the saved key. Every model on this page uses the same key, and replacing it keeps every model choice.',
-    )
-    // Description advice, the taste profile and suggestions (#1372 PR 4b).
-    expect(notes).toHaveLength(3)
-    for (const note of notes) expect(note).toBeVisible()
+    await waitFor(() => expect(taskSelect('Taste profile')).toHaveValue('off'))
+    expect(within(row).queryByRole('button', { name: 'Use for taste profile' })).toBeNull()
+    expect(queryClient.getQueryState(['covers', 'taste'])?.isInvalidated).toBe(true)
   })
 
   it.each([
@@ -3209,54 +3457,13 @@ describe('taste profile model (#1372)', () => {
     })
     renderRoute('/settings?group=reviewer', http)
     const user = userEvent.setup()
-    const taste = await section()
-    await user.click(within(taste).getByRole('combobox', { name: 'Taste profile model' }))
+    const row = await section()
+    const taste = within(row)
+    await user.click(picker(row))
     await user.click(screen.getByRole('option', { name: /anthropic\/claude-sonnet-5\.5/u }))
-    await user.click(
-      within(taste).getByRole('button', { name: 'Test taste profile model and prices' }),
-    )
-    await user.click(await within(taste).findByRole('button', { name: 'Use for taste profile' }))
-    expect(await within(taste).findByRole('alert')).toHaveTextContent(copy)
-  })
-
-  it('drops the saved line and the cleared model once the owner continues without', async () => {
-    const http = createHttp()
-    const selected: ReviewerAccessView = {
-      ...initial,
-      revision: 4,
-      taste_mapping: { engine: 'openrouter' as const, model: metadata.model },
-      taste_metadata: metadata,
-    }
-    http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => initial)
-    http.testTasteModel = vi.fn(async () => metadata)
-    http.configureOpenRouter = vi.fn(async () => selected)
-    http.selectReviewer = vi.fn(async () => ({ ...initial, revision: 5 }))
-    const { queryClient } = renderRoute('/settings?group=reviewer', http)
-    queryClient.setQueryData(['covers', 'taste'], { stale: true })
-    const user = userEvent.setup()
-    const taste = await section()
-    const picker = within(taste).getByRole('combobox', { name: 'Taste profile model' })
-    await user.click(picker)
-    await user.click(screen.getByRole('option', { name: /anthropic\/claude-sonnet-5\.5/u }))
-    await user.click(
-      within(taste).getByRole('button', { name: 'Test taste profile model and prices' }),
-    )
-    await user.click(await within(taste).findByRole('button', { name: 'Use for taste profile' }))
-    expect(await within(taste).findByText('Taste profile model saved.')).toBeVisible()
-    // Choosing a model makes Covers → Taste profile read it again.
-    expect(queryClient.getQueryState(['covers', 'taste'])?.isInvalidated).toBe(true)
-    queryClient.setQueryData(['covers', 'taste'], { stale: true })
-    await user.click(
-      within(taste).getByRole('button', { name: 'Continue without a taste profile' }),
-    )
-    expect(await within(taste).findByText('No taste profile model selected.')).toBeVisible()
-    expect(within(taste).queryByText('Taste profile model saved.')).toBeNull()
-    expect(within(taste).getByRole('combobox', { name: 'Taste profile model' })).toHaveTextContent(
-      'Choose a model',
-    )
-    expect(within(taste).queryByText('Recommended. Measured for taste profiles.')).toBeNull()
-    expect(queryClient.getQueryState(['covers', 'taste'])?.isInvalidated).toBe(true)
+    await user.click(taste.getByRole('button', { name: 'Test taste profile model and prices' }))
+    await user.click(await taste.findByRole('button', { name: 'Use for taste profile' }))
+    expect(await taste.findByRole('alert')).toHaveTextContent(copy)
   })
 
   it.each([
@@ -3267,39 +3474,32 @@ describe('taste profile model (#1372)', () => {
         at: 'invalid_reviewer_access_response',
         reason: 'invariant',
       }),
-      'No answer came back. Check whether the taste profile model was cleared before trying again.',
+      'No answer came back. Check whether the reviewer change was saved before trying again.',
     ],
-    [new ApiError(409, 'access_changed'), 'The taste profile model was not cleared. Try again.'],
-  ])('says when continuing without a taste profile fails (%s)', async (failure, copy) => {
+    [
+      new ApiError(409, 'reviewer_access_stale'),
+      'Reviewer settings changed elsewhere. Check the choices shown, then try again.',
+    ],
+  ])('says when turning the taste profile off fails (%s)', async (failure, copy) => {
     const http = createHttp()
     http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => ({
-      ...initial,
-      taste_mapping: { engine: 'openrouter' as const, model: metadata.model },
-      taste_metadata: metadata,
-    }))
+    http.getReviewerAccess = vi.fn(async () => selected)
     http.selectReviewer = vi.fn(async () => {
       throw failure
     })
     renderRoute('/settings?group=reviewer', http)
     const user = userEvent.setup()
-    const taste = await section()
-    await user.click(
-      within(taste).getByRole('button', { name: 'Continue without a taste profile' }),
-    )
-    expect(await within(taste).findByRole('alert')).toHaveTextContent(copy)
-    expect(within(taste).queryByText(/Taste profile setup did not complete/u)).toBeNull()
+    const row = await section()
+    await user.selectOptions(taskSelect('Taste profile'), 'off')
+    expect(await within(row).findByRole('alert')).toHaveTextContent(copy)
+    expect(within(row).queryByText(/Taste profile setup did not complete/u)).toBeNull()
+    expect(taskSelect('Taste profile')).toHaveValue('openrouter')
   })
 
-  // Another session changed reviewer access: the refusal reads it again, so
-  // Try again sends the current revision and succeeds.
-  it('continues without a taste profile on Try again after a stale refusal', async () => {
+  // Another session changed reviewer access: the refusal reads both views
+  // again, so the next choice sends the current revision and succeeds.
+  it('turns the taste profile off after a stale refusal, at the revision read again', async () => {
     const http = createHttp()
-    const selected: ReviewerAccessView = {
-      ...initial,
-      taste_mapping: { engine: 'openrouter' as const, model: metadata.model },
-      taste_metadata: metadata,
-    }
     http.getSettings = vi.fn(async () => view())
     http.getReviewerAccess = vi
       .fn()
@@ -3307,25 +3507,22 @@ describe('taste profile model (#1372)', () => {
       .mockResolvedValue({ ...selected, revision: 7 })
     http.selectReviewer = vi
       .fn()
-      .mockRejectedValueOnce(new ApiError(409, 'access_changed'))
+      .mockRejectedValueOnce(new ApiError(409, 'reviewer_access_stale'))
       .mockResolvedValue({ ...initial, revision: 8 })
     renderRoute('/settings?group=reviewer', http)
     const user = userEvent.setup()
-    const taste = await section()
-    const without = within(taste).getByRole('button', {
-      name: 'Continue without a taste profile',
-    })
-    await user.click(without)
-    expect(await within(taste).findByRole('alert')).toHaveTextContent(
-      'The taste profile model was not cleared. Try again.',
+    const row = await section()
+    await user.selectOptions(taskSelect('Taste profile'), 'off')
+    expect(await within(row).findByRole('alert')).toHaveTextContent(
+      'Reviewer settings changed elsewhere. Check the choices shown, then try again.',
     )
     await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalledTimes(2))
-    await user.click(without)
+    await waitFor(() => expect(taskSelect('Taste profile')).not.toHaveAttribute('aria-disabled'))
+    await user.selectOptions(taskSelect('Taste profile'), 'off')
     await waitFor(() =>
       expect(http.selectReviewer).toHaveBeenLastCalledWith(null, 7, undefined, 'cover_taste_build'),
     )
-    expect(await within(taste).findByText('No taste profile model selected.')).toBeVisible()
-    expect(within(taste).queryByRole('alert')).toBeNull()
+    await waitFor(() => expect(within(row).queryByRole('alert')).toBeNull())
   })
 
   it('saves the taste profile model on Try again after a stale refusal', async () => {
@@ -3339,26 +3536,21 @@ describe('taste profile model (#1372)', () => {
     http.configureOpenRouter = vi
       .fn()
       .mockRejectedValueOnce(new ApiError(409, 'access_changed'))
-      .mockResolvedValue({
-        ...initial,
-        revision: 8,
-        taste_mapping: { engine: 'openrouter' as const, model: metadata.model },
-        taste_metadata: metadata,
-      })
+      .mockResolvedValue({ ...selected, revision: 8 })
     renderRoute('/settings?group=reviewer', http)
     const user = userEvent.setup()
-    const taste = await section()
-    await user.click(within(taste).getByRole('combobox', { name: 'Taste profile model' }))
+    const row = await section()
+    const taste = within(row)
+    await user.click(picker(row))
     await user.click(screen.getByRole('option', { name: /anthropic\/claude-sonnet-5\.5/u }))
-    await user.click(
-      within(taste).getByRole('button', { name: 'Test taste profile model and prices' }),
-    )
-    const use = await within(taste).findByRole('button', { name: 'Use for taste profile' })
+    await user.click(taste.getByRole('button', { name: 'Test taste profile model and prices' }))
+    const use = await taste.findByRole('button', { name: 'Use for taste profile' })
     await user.click(use)
-    expect(await within(taste).findByRole('alert')).toHaveTextContent(
+    expect(await taste.findByRole('alert')).toHaveTextContent(
       'Taste profile setup did not complete. Check the model and key, then try again.',
     )
     await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(use).not.toHaveAttribute('aria-disabled'))
     await user.click(use)
     await waitFor(() =>
       expect(http.configureOpenRouter).toHaveBeenLastCalledWith({
@@ -3368,7 +3560,7 @@ describe('taste profile model (#1372)', () => {
         task: 'cover_taste_build',
       }),
     )
-    expect(await within(taste).findByText('Taste profile model saved.')).toBeVisible()
+    expect(await taste.findByText('Taste profile model saved.')).toBeVisible()
   })
 })
 
@@ -3510,12 +3702,14 @@ describe('suggestion model (#1372 PR 4b)', () => {
     image_price: '0.001',
     request_price: null,
   }
-  const initial: ReviewerAccessView = { ...reviewerView, openrouter_key_configured: true }
+  const initial = openRouterKeyed
+  // The suggestions row with its OpenRouter controls open.
   const section = async () => {
-    const heading = await screen.findByRole('heading', { level: 3, name: 'Suggestions' })
-    const found = heading.closest('section')
-    if (!found) throw new Error('the suggestions section is required')
-    return found
+    const row = await findReviewerRow('Suggestions')
+    await waitFor(() => expect(taskSelect('Suggestions')).not.toHaveAttribute('aria-disabled'))
+    if (taskSelect('Suggestions').value !== 'openrouter')
+      fireEvent.change(taskSelect('Suggestions'), { target: { value: 'openrouter' } })
+    return row
   }
 
   it('sits under Taste profile and says what the model receives, the limit and no selection', async () => {
@@ -3523,28 +3717,22 @@ describe('suggestion model (#1372 PR 4b)', () => {
     http.getSettings = vi.fn(async () => view())
     http.getReviewerAccess = vi.fn(async () => initial)
     renderRoute('/settings?group=reviewer', http)
-    const suggestions = await section()
-    const taste = screen.getByRole('heading', { level: 3, name: 'Taste profile' })
+    const row = await section()
+    const suggestions = within(row)
     expect(
-      taste.compareDocumentPosition(suggestions) & Node.DOCUMENT_POSITION_FOLLOWING,
+      reviewerRow('Taste profile').compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
+    expect(suggestions.getByText('Compares covers with your taste profile.')).toBeVisible()
     expect(
-      within(suggestions).getByText(
-        'A vision model compares each work’s covers with your taste profile and suggests a switch.',
-      ),
-    ).toBeVisible()
-    expect(
-      within(suggestions).getByText(
+      suggestions.getByText(
         'The model receives those covers with their sizes, the book’s format and your taste profile’s rules. It never receives the book’s title or files.',
       ),
     ).toBeVisible()
-    expect(within(suggestions).getByText('No suggestion model selected.')).toBeVisible()
     expect(
-      within(suggestions).getByText(
-        'Mechanical Librarian asks for at most 5,000 suggestions a day.',
-      ),
+      suggestions.getByText('Mechanical Librarian asks for at most 5,000 suggestions a day.'),
     ).toBeVisible()
-    expect(within(suggestions).getByRole('button', { name: 'Use for suggestions' })).toBeDisabled()
+    expect(suggestions.queryByLabelText(/API key/u)).toBeNull()
+    expect(suggestions.getByRole('button', { name: 'Use for suggestions' })).toBeDisabled()
   })
 
   it('tests the recommended model through the suggestion route and saves it for suggestions', async () => {
@@ -3560,15 +3748,13 @@ describe('suggestion model (#1372 PR 4b)', () => {
     }))
     renderRoute('/settings?group=reviewer', http)
     const user = userEvent.setup()
-    const suggestions = await section()
-    await user.click(within(suggestions).getByRole('combobox', { name: 'Suggestion model' }))
+    const suggestions = within(await section())
+    await user.click(suggestions.getByRole('combobox', { name: 'Suggestion model' }))
     await user.click(screen.getByRole('option', { name: /openai\/gpt-6-luna/u }))
     expect(screen.getByText('Recommended. Measured for suggestions.')).toBeVisible()
-    await user.click(
-      within(suggestions).getByRole('button', { name: 'Test suggestion model and prices' }),
-    )
+    await user.click(suggestions.getByRole('button', { name: 'Test suggestion model and prices' }))
     expect(
-      await within(suggestions).findByText(
+      await suggestions.findByText(
         '0.000002 per input token, 0.000008 per output token, 0.001 per image, Unavailable per request.',
       ),
     ).toBeVisible()
@@ -3577,7 +3763,7 @@ describe('suggestion model (#1372 PR 4b)', () => {
       undefined,
       'cover_taste_judge',
     )
-    await user.click(within(suggestions).getByRole('button', { name: 'Use for suggestions' }))
+    await user.click(suggestions.getByRole('button', { name: 'Use for suggestions' }))
     await waitFor(() =>
       expect(http.configureOpenRouter).toHaveBeenCalledWith({
         expected_revision: 3,
@@ -3586,20 +3772,14 @@ describe('suggestion model (#1372 PR 4b)', () => {
         task: 'cover_taste_judge',
       }),
     )
-    const saved = await within(suggestions).findByText('Suggestion model saved.')
+    const saved = await suggestions.findByText('Suggestion model saved.')
     await waitFor(() => expect(saved).toHaveFocus())
-    expect(
-      within(suggestions).getByText(`Selected: ${metadata.model} on OpenRouter.`),
-    ).toBeVisible()
-    // The taste profile's group is untouched.
-    const taste = screen
-      .getByRole('heading', { level: 3, name: 'Taste profile' })
-      .closest('section')
-    if (!taste) throw new Error('the taste profile section is required')
-    expect(within(taste).getByText('No taste profile model selected.')).toBeVisible()
+    expect(taskSelect('Suggestions')).toHaveValue('openrouter')
+    // The taste profile's task is untouched.
+    expect(taskSelect('Taste profile')).toHaveValue('off')
   })
 
-  it('continues without suggestions, clearing only that task, and says a lost answer', async () => {
+  it('turns suggestions off, clearing only that task, and says a lost answer', async () => {
     const http = createHttp()
     const selected = {
       ...initial,
@@ -3607,7 +3787,11 @@ describe('suggestion model (#1372 PR 4b)', () => {
       judge_metadata: metadata,
     }
     http.getSettings = vi.fn(async () => view())
-    http.getReviewerAccess = vi.fn(async () => selected)
+    http.getReviewerAccess = vi
+      .fn<ReviewHttp['getReviewerAccess']>()
+      .mockResolvedValueOnce(selected)
+      .mockResolvedValueOnce(selected)
+      .mockResolvedValue({ ...initial, revision: 4 })
     http.selectReviewer = vi
       .fn<ReviewHttp['selectReviewer']>()
       .mockRejectedValueOnce(
@@ -3621,20 +3805,19 @@ describe('suggestion model (#1372 PR 4b)', () => {
       .mockResolvedValue({ ...initial, revision: 4 })
     renderRoute('/settings?group=reviewer', http)
     const user = userEvent.setup()
-    const suggestions = await section()
-    const without = within(suggestions).getByRole('button', {
-      name: 'Continue without suggestions',
-    })
-    await user.click(without)
+    const row = await section()
+    await user.selectOptions(taskSelect('Suggestions'), 'off')
     expect(
-      await within(suggestions).findByText(
-        'No answer came back. Check whether the suggestion model was cleared before trying again.',
+      await within(row).findByText(
+        'No answer came back. Check whether the reviewer change was saved before trying again.',
       ),
     ).toBeVisible()
-    await user.click(without)
+    await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(taskSelect('Suggestions')).not.toHaveAttribute('aria-disabled'))
+    await user.selectOptions(taskSelect('Suggestions'), 'off')
     await waitFor(() =>
       expect(http.selectReviewer).toHaveBeenLastCalledWith(null, 3, undefined, 'cover_taste_judge'),
     )
-    expect(await within(suggestions).findByText('No suggestion model selected.')).toBeVisible()
+    await waitFor(() => expect(taskSelect('Suggestions')).toHaveValue('off'))
   })
 })

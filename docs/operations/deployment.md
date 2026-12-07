@@ -208,7 +208,14 @@ unclaimed, protect the container log as you would the volume. The design is in
 5. **Choose metadata sources.** The sources that suit your libraries start
    ticked. Hardcover and Google Books each need an API key while they are on;
    untick any source you do not want.
-6. **Cover reviewer (optional).** See [optional reviewers](#optional-reviewers).
+6. **AI advice (optional).** Paste one key from Anthropic, OpenAI or
+   OpenRouter. Setup tells the service by the key's prefix (`sk-ant-`,
+   `sk-or-`, then any other `sk-` for OpenAI), checks the key and points cover
+   review, description advice, the taste profile and suggestions at that
+   service: Claude Sonnet, GPT Luna, or on OpenRouter GPT-6 Luna with Claude
+   Sonnet 5.5 for the taste profile. Advice preparation then starts for all
+   four tasks after Start. Skip for now leaves all four off. See
+   [optional reviewers](#optional-reviewers).
 7. **Start.** Saves the complete settings, closes the setup pages, switches to
    the normal workspace on the same address, starts preparing the library and
    opens Library, signed in.
@@ -339,9 +346,15 @@ Reviewers are advisory. They never select or write anything themselves, and
 never receive library credentials
 ([AI trust boundary](../architecture/ai-boundary.md)).
 
-**Cover review.** Choose an OpenRouter model in setup or Settings → Reviewer,
-or none. Setup and Settings recommend
-GPT-6 Luna (`openai/gpt-6-luna`) and accept any other model ID. OpenRouter
+**Keys and tasks.** Settings → Reviewer lists Services, one write-only key
+each for Anthropic, OpenAI and OpenRouter, checked before it is saved;
+removing one first names the tasks it turns off. Under Tasks, each task takes
+one model: off, a Claude or GPT family with its pinned model and prices, or an
+OpenRouter model.
+
+**Cover review.** Choose a model in setup or Settings → Reviewer, or none.
+OpenRouter recommends GPT-6 Luna (`openai/gpt-6-luna`) and accepts any other
+model ID. OpenRouter
 cover requests deny provider data collection but allow retention; read the
 provider's data policy before enabling it. A failed observation stays visible
 and needs an explicit retry. Changing the reviewer invalidates current advice
@@ -365,10 +378,10 @@ but has no effect.
    Saving a
    policy draft does not save these preferences. In file mode, set the
    `review.description_*` fields instead.
-2. In Settings → Reviewer, test the description model and its prices, then
-   select it. One saved OpenRouter key can serve different cover and
-   description models. Selecting a model starts advice preparation; it does not
-   turn on automatic application.
+2. In Settings → Reviewer, choose the Description adviser's model: a Claude or
+   GPT family, or an OpenRouter model whose prices you test before selecting
+   it. One saved key serves every task on its service. Selecting a model starts
+   advice preparation; it does not turn on automatic application.
 3. In Library, a work's description offers the current value, each source's
    description and the **Description adviser**'s text. History records advice,
    selection and application. Stale advice stays visible but cannot be

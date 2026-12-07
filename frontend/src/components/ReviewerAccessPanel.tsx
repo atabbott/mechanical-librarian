@@ -1,212 +1,551 @@
 import { ReviewerCost } from './ReviewerCost'
-import { DescriptionReviewerSettings } from './DescriptionReviewerSettings'
-import { TasteReviewerSettings } from './TasteReviewerSettings'
+import { DescriptionOpenRouterSettings } from './DescriptionReviewerSettings'
+import { TasteOpenRouterSettings } from './TasteReviewerSettings'
 import { StaleBuildRead } from './StaleBuildRead'
 import { ModelPicker } from './ModelPicker'
-import { coverReviewerLabel, reviewerStateLabels } from '../labels'
+import { modelFamilyLabels, reviewerStateLabels, reviewerTaskNames } from '../labels'
 import { BuildMismatchError } from '../api/http'
-import type { ReviewHttp, ReviewerAccessView } from '../api/http'
+import type {
+  LabEngine,
+  ReviewHttp,
+  ReviewerAccessView,
+  ReviewerLabAccessView,
+  ReviewerTask,
+} from '../api/http'
 import { retryInPlace } from '../focusAfterRetry'
-import { failureCopy, useReviewerAccess } from '../reviewerAccess'
-import type { ReviewerAccessController } from '../reviewerAccess'
-import { useRef } from 'react'
+import {
+  failureCopy,
+  labsKey,
+  reviewerMutationFailure,
+  reviewerServiceNames,
+  useReviewerAccess,
+} from '../reviewerAccess'
+import type { ReviewerAccessController, ReviewerService, TaskChoice } from '../reviewerAccess'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
 
-function OpenRouterReviewer({
+const services: readonly ReviewerService[] = ['anthropic', 'openai', 'openrouter']
+const labs: readonly LabEngine[] = ['anthropic', 'openai']
+const tasks: readonly ReviewerTask[] = [
+  'cover_observation',
+  'description_rewrite',
+  'cover_taste_build',
+  'cover_taste_judge',
+]
+const familyLists = {
+  anthropic: 'Claude Haiku, Sonnet and Opus',
+  openai: 'GPT Luna, Terra and Sol',
+} satisfies Record<LabEngine, string>
+
+// Each task's OpenRouter selection, as the OpenRouter view names it.
+const openRouterMapping = (view: ReviewerAccessView, task: ReviewerTask) =>
+  ({
+    cover_observation: view.mapping,
+    description_rewrite: view.description_mapping,
+    cover_taste_build: view.taste_mapping,
+    cover_taste_judge: view.judge_mapping,
+  })[task]
+
+const savedChoice = (
+  view: ReviewerAccessView,
+  labView: ReviewerLabAccessView,
+  task: ReviewerTask,
+): TaskChoice =>
+  labView.mappings[task]?.family ?? (openRouterMapping(view, task) ? 'openrouter' : 'off')
+
+const keySaved = (
+  view: ReviewerAccessView,
+  labView: ReviewerLabAccessView,
+  service: ReviewerService,
+) => (service === 'openrouter' ? view.openrouter_key_configured : labView.keys_configured[service])
+
+// The tasks a service's key serves, which removing the key turns off (ADR-0109 s5).
+const tasksOn = (
+  view: ReviewerAccessView,
+  labView: ReviewerLabAccessView,
+  service: ReviewerService,
+) =>
+  tasks.filter((task) =>
+    service === 'openrouter'
+      ? openRouterMapping(view, task) !== null
+      : labView.mappings[task]?.engine === service,
+  )
+
+const joinedNames = (names: readonly string[]) =>
+  names.length < 2
+    ? names.join('')
+    : `${names.slice(0, -1).join(', ')} and ${names.slice(-1).join('')}`
+
+const dollars = (price: string) => `$${Number(price).toFixed(2)}`
+
+function ServiceRow({
   access,
+  service,
   view,
+  labView,
 }: {
   access: ReviewerAccessController
+  service: ReviewerService
   view: ReviewerAccessView
+  labView: ReviewerLabAccessView
 }) {
-  const {
-    mutation,
-    mutationFailure,
-    model,
-    setModel,
-    key,
-    setKey,
-    confirmClear,
-    setConfirmClear,
-    confirmReplace,
-    setConfirmReplace,
-    cancelClear,
-    cancelReplace,
-    openrouterClearTrigger,
-    openrouterReplaceTrigger,
-  } = access
-  const effectiveModel = model || (view.mapping?.model ?? '')
-  // The disclosure follows the field the owner is editing, then the saved
-  // selection, so it never describes a model the page is no longer offering.
-  const disclosedCoverModel = effectiveModel || (view.openrouter.model ?? '')
+  const { mutation, mutationFailure, inSync } = access
+  const name = reviewerServiceNames[service]
+  const saved = keySaved(view, labView, service)
+  const [key, setKey] = useState('')
+  const [replacing, setReplacing] = useState(false)
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  const replaceTrigger = useRef<HTMLButtonElement>(null)
+  const removeTrigger = useRef<HTMLButtonElement>(null)
+  const keyField = useRef<HTMLInputElement>(null)
+  // Where focus goes once the row has rendered its next state: the key field
+  // after Replace key or a removal, Replace key after a save or a kept key.
+  const focusNext = useRef<'key' | 'replace' | null>(null)
+  useEffect(() => {
+    const target =
+      focusNext.current === 'key'
+        ? keyField.current
+        : focusNext.current === 'replace'
+          ? replaceTrigger.current
+          : null
+    if (!target) return
+    focusNext.current = null
+    target.focus()
+  })
+  const locked = mutation.isPending || !inSync
+  const ours =
+    mutation.variables !== undefined &&
+    (mutation.variables.kind === 'key' || mutation.variables.kind === 'remove') &&
+    mutation.variables.service === service
+  const checking = ours && mutation.isPending && mutation.variables.kind === 'key'
+  const removed = tasksOn(view, labView, service).map((task) => reviewerTaskNames[task])
+  const id = `reviewer-${service}-key`
+  const nameId = `reviewer-${service}-name`
+  const save = () => {
+    if (locked || key === '') return
+    mutation.mutate(
+      { kind: 'key', service, key },
+      {
+        onSuccess: () => {
+          focusNext.current = 'replace'
+          setKey('')
+          setReplacing(false)
+        },
+      },
+    )
+  }
   return (
-    <div className="settings-field-row">
+    <div className="settings-field-row settings-reviewer-service">
       <div>
-        <h4>OpenRouter</h4>
-        <p>A vision model reviews each work’s covers.</p>
-        <p>{view.data_use_caveat}</p>
+        <h4 id={nameId}>{name}</h4>
+        <p>{saved ? 'Key saved' : 'No key'}</p>
+        {service === 'openrouter' ? null : <p>{familyLists[service]}</p>}
       </div>
       <div className="settings-field-control">
-        <ModelPicker
-          id="reviewer-openrouter-model"
-          label="Cover model"
-          value={effectiveModel}
-          onChange={setModel}
-          models={[
-            ...view.recommendations.map((recommendation) => ({
-              model: recommendation,
-              note: 'Recommended. Paid.',
-            })),
-            ...view.candidates.map((candidate) => ({
-              model: candidate.model,
-              note: `${candidate.tier === 'free' ? 'Free' : candidate.tier}. OpenRouter lists it as able to read images. Not yet tested by Mechanical Librarian.${candidate.requests_per_minute === null ? '' : ` ${view.free_tier_caveat}`}`,
-            })),
-          ]}
-        />
-        <label htmlFor="reviewer-openrouter-key">OpenRouter API key</label>
-        <input
-          id="reviewer-openrouter-key"
-          type="password"
-          autoComplete="new-password"
-          value={key}
-          maxLength={2048}
-          onChange={(event) => setKey(event.currentTarget.value)}
-        />
-        <small>Sent once when you validate and never shown again.</small>
-        <button
-          ref={openrouterReplaceTrigger}
-          type="button"
-          disabled={!effectiveModel || !key}
-          aria-disabled={mutation.isPending || undefined}
-          onClick={() => {
-            if (mutation.isPending) return
-            if (view.openrouter_key_configured && confirmReplace !== 'openrouter') {
-              setConfirmReplace('openrouter')
-              return
-            }
-            mutation.mutate({
-              kind: 'openrouter',
-              revision: view.revision,
-              key,
-              model: effectiveModel,
-            })
-          }}
-        >
-          {view.openrouter_key_configured
-            ? confirmReplace === 'openrouter'
-              ? 'Confirm replace OpenRouter key'
-              : 'Replace OpenRouter key'
-            : 'Validate and use OpenRouter'}
-        </button>
-        {confirmReplace === 'openrouter' ? (
-          <button type="button" onClick={() => cancelReplace()}>
-            Keep existing OpenRouter key
-          </button>
-        ) : null}
-        {view.openrouter_key_configured ? (
+        {!saved || replacing ? (
           <>
+            <label htmlFor={id}>{name} API key</label>
+            <input
+              ref={keyField}
+              id={id}
+              type="password"
+              autoComplete="new-password"
+              value={key}
+              maxLength={2048}
+              onChange={(event) => setKey(event.currentTarget.value)}
+            />
             <button
               type="button"
-              aria-disabled={mutation.isPending || undefined}
+              disabled={key === ''}
+              aria-disabled={locked || undefined}
+              aria-describedby={nameId}
+              onClick={save}
+            >
+              {checking ? 'Checking key…' : 'Check and save'}
+            </button>
+            {replacing ? (
+              <button
+                type="button"
+                onClick={() => {
+                  focusNext.current = 'replace'
+                  setReplacing(false)
+                  setKey('')
+                }}
+              >
+                Keep current key
+              </button>
+            ) : null}
+          </>
+        ) : confirmRemove ? (
+          <div
+            className="settings-reviewer-actions"
+            role="group"
+            aria-label={`Confirm remove ${name} key`}
+          >
+            {removed.length ? <p>Removing it turns off {joinedNames(removed)}.</p> : null}
+            <button
+              type="button"
+              autoFocus
+              aria-disabled={locked || undefined}
               onClick={() => {
-                if (!mutation.isPending) mutation.mutate({ kind: 'openrouter-refresh' })
+                if (!locked)
+                  mutation.mutate(
+                    { kind: 'remove', service },
+                    {
+                      onSuccess: () => {
+                        focusNext.current = 'key'
+                        setConfirmRemove(false)
+                      },
+                    },
+                  )
               }}
             >
-              Refresh current status
+              Confirm remove {name} key
             </button>
-            {confirmClear === 'openrouter' ? (
-              <div
-                className="settings-reviewer-actions"
-                role="group"
-                aria-label="Confirm clear OpenRouter key"
-              >
-                <button
-                  type="button"
-                  autoFocus
-                  aria-disabled={mutation.isPending || undefined}
-                  onClick={() => {
-                    if (!mutation.isPending)
-                      mutation.mutate({ kind: 'openrouter-clear', revision: view.revision })
-                  }}
-                >
-                  Confirm clear OpenRouter key
-                </button>
-                <button type="button" onClick={() => cancelClear()}>
-                  Keep OpenRouter key
-                </button>
-              </div>
-            ) : (
-              <button
-                ref={openrouterClearTrigger}
-                type="button"
-                onClick={() => setConfirmClear('openrouter')}
-              >
-                Clear OpenRouter key
-              </button>
-            )}
-          </>
-        ) : null}
-        <p
-          aria-live="polite"
-          role={
-            ['usable', 'configured', 'unconfigured'].includes(view.openrouter.state)
-              ? 'status'
-              : 'alert'
-          }
-        >
-          Status:{' '}
-          {mutation.isPending && mutation.variables.kind === 'openrouter'
-            ? reviewerStateLabels.validating
-            : reviewerStateLabels[view.openrouter.state]}
-        </p>
-        {view.openrouter.reason && failureCopy[view.openrouter.reason] ? (
-          <p role="alert">{failureCopy[view.openrouter.reason]}</p>
-        ) : null}
-        {mutation.isError && mutation.variables.kind.startsWith('openrouter') ? (
-          <p role="alert">{mutationFailure}</p>
-        ) : null}
-        <dl className="settings-reviewer-facts">
-          <div>
-            <dt>Model</dt>
-            <dd>
-              {disclosedCoverModel === '' ? 'None yet. Choose a model above.' : disclosedCoverModel}
-            </dd>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmRemove(false)
+                window.setTimeout(() => removeTrigger.current?.focus(), 0)
+              }}
+            >
+              Keep {name} key
+            </button>
           </div>
-          <div>
-            <dt>Capabilities</dt>
-            <dd>Image input, text output and structured output. Validating checks all three.</dd>
+        ) : (
+          <div className="settings-reviewer-actions">
+            <button
+              ref={replaceTrigger}
+              type="button"
+              aria-disabled={locked || undefined}
+              aria-describedby={nameId}
+              onClick={() => {
+                if (locked) return
+                focusNext.current = 'key'
+                setReplacing(true)
+              }}
+            >
+              Replace key
+            </button>
+            <button
+              ref={removeTrigger}
+              type="button"
+              aria-disabled={locked || undefined}
+              aria-describedby={nameId}
+              onClick={() => {
+                if (!locked) setConfirmRemove(true)
+              }}
+            >
+              Remove
+            </button>
           </div>
-          <div>
-            <dt>Prices in USD</dt>
-            <dd>
-              {view.cover_metadata?.model === effectiveModel
-                ? `${view.cover_metadata.prompt_price ?? 'Unavailable'} per input token, ${view.cover_metadata.completion_price ?? 'Unavailable'} per output token, ${view.cover_metadata.image_price ?? 'Unavailable'} per image, ${view.cover_metadata.request_price ?? 'Unavailable'} per request.`
-                : 'Validate this model to see its prices.'}
-            </dd>
-          </div>
-          <ReviewerCost view={view} model={effectiveModel} task="cover" />
-          <div>
-            <dt>Cover request</dt>
-            <dd>One request per work, with every cover it compares.</dd>
-          </div>
-        </dl>
+        )}
+        {ours && mutation.isError ? <p role="alert">{mutationFailure}</p> : null}
       </div>
     </div>
   )
 }
 
+// Cover review's OpenRouter controls: the model, its status and prices. The
+// saved OpenRouter key is reused, so there is no key field here.
+function CoverOpenRouter({
+  http,
+  view,
+  locked,
+}: {
+  http: ReviewHttp
+  view: ReviewerAccessView
+  locked: boolean
+}) {
+  const cache = useQueryClient()
+  const [model, setModel] = useState('')
+  const use = useMutation({
+    mutationFn: (chosen: string) =>
+      http.configureOpenRouter({ expected_revision: view.revision, api_key: '', model: chosen }),
+    retry: false,
+    onSuccess: (saved) => {
+      setModel('')
+      cache.setQueryData(['reviewer-access'], saved)
+      void cache.invalidateQueries({ queryKey: labsKey })
+    },
+    // The change may have been saved, or refused as stale: read both again.
+    onError: () => cache.invalidateQueries({ queryKey: ['reviewer-access'] }),
+  })
+  const effectiveModel = model || (view.mapping?.model ?? '')
+  // The disclosure follows the field the owner is editing, then the saved
+  // selection, so it never describes a model the page is no longer offering.
+  const disclosedCoverModel = effectiveModel || (view.openrouter.model ?? '')
+  const busy = locked || use.isPending
+  return (
+    <div className="settings-reviewer-openrouter">
+      <p>{view.data_use_caveat}</p>
+      <ModelPicker
+        id="reviewer-openrouter-model"
+        label="Cover model"
+        value={effectiveModel}
+        onChange={setModel}
+        models={[
+          ...view.recommendations.map((recommendation) => ({
+            model: recommendation,
+            note: 'Recommended. Paid.',
+          })),
+          ...view.candidates.map((candidate) => ({
+            model: candidate.model,
+            note: `${candidate.tier === 'free' ? 'Free' : candidate.tier}. OpenRouter lists it as able to read images. Not yet tested by Mechanical Librarian.${candidate.requests_per_minute === null ? '' : ` ${view.free_tier_caveat}`}`,
+          })),
+        ]}
+      />
+      <button
+        type="button"
+        disabled={!effectiveModel}
+        aria-disabled={busy || undefined}
+        onClick={() => {
+          if (!busy) use.mutate(effectiveModel)
+        }}
+      >
+        Use for cover reviews
+      </button>
+      <p
+        aria-live="polite"
+        role={
+          ['usable', 'configured', 'unconfigured'].includes(view.openrouter.state)
+            ? 'status'
+            : 'alert'
+        }
+      >
+        Status:{' '}
+        {use.isPending
+          ? reviewerStateLabels.validating
+          : reviewerStateLabels[view.openrouter.state]}
+      </p>
+      {view.openrouter.reason && failureCopy[view.openrouter.reason] ? (
+        <p role="alert">{failureCopy[view.openrouter.reason]}</p>
+      ) : null}
+      {use.isError ? (
+        <p role="alert">
+          {/* Probed before anything is saved, as a key check is. */}
+          {reviewerMutationFailure(
+            use.error,
+            { kind: 'key', service: 'openrouter', key: '' },
+            undefined,
+          )}
+        </p>
+      ) : null}
+      <dl className="settings-reviewer-facts">
+        <div>
+          <dt>Model</dt>
+          <dd>
+            {disclosedCoverModel === '' ? 'None yet. Choose a model above.' : disclosedCoverModel}
+          </dd>
+        </div>
+        <div>
+          <dt>Capabilities</dt>
+          <dd>Image input, text output and structured output. Validating checks all three.</dd>
+        </div>
+        <div>
+          <dt>Prices in USD</dt>
+          <dd>
+            {view.cover_metadata?.model === effectiveModel
+              ? `${view.cover_metadata.prompt_price ?? 'Unavailable'} per input token, ${view.cover_metadata.completion_price ?? 'Unavailable'} per output token, ${view.cover_metadata.image_price ?? 'Unavailable'} per image, ${view.cover_metadata.request_price ?? 'Unavailable'} per request.`
+              : 'Validate this model to see its prices.'}
+          </dd>
+        </div>
+        <ReviewerCost view={view} model={effectiveModel} task="cover" />
+      </dl>
+    </div>
+  )
+}
+
+function TaskRow({
+  access,
+  http,
+  task,
+  view,
+  labView,
+}: {
+  access: ReviewerAccessController
+  http: ReviewHttp
+  task: ReviewerTask
+  view: ReviewerAccessView
+  labView: ReviewerLabAccessView
+}) {
+  const { mutation, mutationFailure, inSync } = access
+  const saved = savedChoice(view, labView, task)
+  // Choosing OpenRouter model opens the task's own OpenRouter controls
+  // without a write; every other choice writes at once.
+  const [picked, setPicked] = useState<TaskChoice | null>(null)
+  const choice = picked ?? saved
+  const locked = mutation.isPending || !inSync
+  const ours =
+    mutation.variables !== undefined &&
+    (mutation.variables.kind === 'family' || mutation.variables.kind === 'off') &&
+    mutation.variables.task === task
+  const name = reviewerTaskNames[task]
+  const id = `reviewer-${task}-model`
+  const entry = labView.families.find((row) => row.family === choice)
+  const recommended = labView.recommendations[task]
+  const openRouterSaved = view.openrouter_key_configured
+  return (
+    <div className="settings-field-row settings-reviewer-task">
+      <div>
+        <h4>{name}</h4>
+        <TaskWords task={task} view={view} />
+      </div>
+      <div className="settings-field-control">
+        <label htmlFor={id}>Model</label>
+        <select
+          id={id}
+          aria-label={`Model for ${name}`}
+          value={choice}
+          aria-disabled={locked || undefined}
+          onChange={(event) => {
+            const next = event.currentTarget.value as TaskChoice
+            if (locked || next === choice) return
+            // Back to the saved choice from an unsaved OpenRouter pick.
+            if (next === saved) {
+              setPicked(null)
+              return
+            }
+            if (next === 'openrouter') {
+              setPicked('openrouter')
+              return
+            }
+            setPicked(next)
+            const family = labView.families.find((row) => row.family === next)
+            mutation.mutate(
+              family
+                ? { kind: 'family', task, engine: family.engine, family: family.family }
+                : { kind: 'off', task },
+              { onSettled: () => setPicked(null) },
+            )
+          }}
+        >
+          <option value="off">Off</option>
+          {labs.map((engine) => (
+            <optgroup
+              key={engine}
+              label={
+                labView.keys_configured[engine]
+                  ? reviewerServiceNames[engine]
+                  : `${reviewerServiceNames[engine]} (add a key first)`
+              }
+            >
+              {labView.families
+                .filter((row) => row.engine === engine)
+                .map((row) => (
+                  <option
+                    key={row.family}
+                    value={row.family}
+                    disabled={!labView.keys_configured[engine]}
+                  >
+                    {modelFamilyLabels[row.family]}
+                    {recommended === row.family ? ' · Recommended' : ''}
+                  </option>
+                ))}
+            </optgroup>
+          ))}
+          <optgroup label={openRouterSaved ? 'OpenRouter' : 'OpenRouter (add a key first)'}>
+            <option value="openrouter" disabled={!openRouterSaved}>
+              OpenRouter model
+            </option>
+          </optgroup>
+        </select>
+        {entry ? (
+          <>
+            <p>
+              {entry.model} · {dollars(entry.prices.input)} in, {dollars(entry.prices.output)} out
+              per million tokens
+            </p>
+            {recommended === entry.family ? null : <p>Not measured yet.</p>}
+          </>
+        ) : null}
+        {ours && mutation.isPending && mutation.variables.kind === 'family' ? (
+          <p role="status">Checking key…</p>
+        ) : null}
+        {ours && mutation.isError ? <p role="alert">{mutationFailure}</p> : null}
+        {choice === 'openrouter' ? (
+          task === 'cover_observation' ? (
+            <CoverOpenRouter http={http} view={view} locked={locked} />
+          ) : task === 'description_rewrite' ? (
+            <DescriptionOpenRouterSettings http={http} view={view} locked={locked} />
+          ) : (
+            <TasteOpenRouterSettings http={http} view={view} task={task} locked={locked} />
+          )
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+// Each task's line, then what is sent and its limits (U7).
+function TaskWords({ task, view }: { task: ReviewerTask; view: ReviewerAccessView }) {
+  if (task === 'cover_observation')
+    return (
+      <>
+        <p>Looks at each work’s covers and tells you what it sees.</p>
+        <p>One request per work, with every cover it compares.</p>
+      </>
+    )
+  if (task === 'description_rewrite')
+    return (
+      <>
+        <p>Suggests cleaner descriptions from your sources.</p>
+        <p>
+          Only the descriptions from your sources and your cleanup choices are sent. Titles, IDs,
+          file paths, keys and your decisions on books are not.
+        </p>
+        <p>
+          <a href="/policy?section=curation#description-advice">Set description advice in Policy</a>
+        </p>
+        <p>
+          Advice is written to your library only with your write permission.{' '}
+          <a href="/activity">Review write permissions in Activity</a>.
+        </p>
+      </>
+    )
+  if (task === 'cover_taste_build')
+    return (
+      <>
+        <p>Writes your taste profile from the covers you chose.</p>
+        <p>
+          The model receives those covers with their sizes and the book’s format, never its title or
+          files.
+        </p>
+        <p>
+          Mechanical Librarian asks for at most {view.taste_daily_requests.toLocaleString('en-GB')}{' '}
+          taste profiles a day.
+        </p>
+      </>
+    )
+  return (
+    <>
+      <p>Compares covers with your taste profile.</p>
+      <p>
+        The model receives those covers with their sizes, the book’s format and your taste profile’s
+        rules. It never receives the book’s title or files.
+      </p>
+      <p>
+        Mechanical Librarian asks for at most {view.judge_daily_requests.toLocaleString('en-GB')}{' '}
+        suggestions a day.
+      </p>
+    </>
+  )
+}
+
 export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
   const access = useReviewerAccess(http)
-  const { query, mutation, mutationFailure, accessRetryTrigger } = access
-  // Until access is read, its loading line, failure and Reload share one
-  // region, which holds focus while a Try again reads. Its key keeps React
-  // from reusing it as the panel's own div once access is read.
+  const { query, labs: labsQuery, accessRetryTrigger } = access
+  // Until both views are read, their loading line, failure and Reload share
+  // one region, which holds focus while a Try again reads. Its key keeps
+  // React from reusing it as the panel's own div once access is read.
   const accessStatus = useRef<HTMLDivElement>(null)
-  if (!query.isSuccess)
+  if (!query.isSuccess || !labsQuery.isSuccess) {
+    const error = query.error ?? labsQuery.error
     return (
       <div key="access-status" ref={accessStatus} tabIndex={-1}>
-        {query.isPending ? (
+        {(query.isPending || labsQuery.isPending) && error === null ? (
           <p aria-busy="true">Loading reviewer settings…</p>
-        ) : query.error instanceof BuildMismatchError ? (
+        ) : error instanceof BuildMismatchError ? (
           <StaleBuildRead lead="Reviewer settings were not loaded." ref={accessRetryTrigger} />
         ) : (
           <div role="alert" className="settings-reviewer-unavailable">
@@ -217,9 +556,9 @@ export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
               onClick={() =>
                 retryInPlace(
                   () => accessStatus.current,
-                  () => query.refetch(),
-                  (result) =>
-                    result.isSuccess
+                  () => Promise.all([query.refetch(), labsQuery.refetch()]),
+                  ([view, labView]) =>
+                    view.isSuccess && labView.isSuccess
                       ? document.getElementById('reviewer-access-heading')
                       : accessRetryTrigger.current,
                 )
@@ -231,47 +570,41 @@ export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
         )}
       </div>
     )
+  }
   const view = query.data
-  const coverEngine =
-    view.mapping === null
-      ? 'No reviewer'
-      : `${coverReviewerLabel(view.mapping.model)} on OpenRouter`
+  const labView = labsQuery.data
   return (
     <div className="settings-reviewer">
       <section aria-labelledby="reviewer-access-heading">
-        <div className="settings-field-row">
-          <div>
-            {/* Where a retried load hands focus. */}
-            <h3 id="reviewer-access-heading" tabIndex={-1}>
-              Cover reviewer
-            </h3>
-            <p>Reviews are advice. The reviewer cannot change your library.</p>
-          </div>
-          <div className="settings-field-control">
-            <p>
-              Selected: <strong>{coverEngine}</strong>
-            </p>
-            <button
-              type="button"
-              aria-disabled={mutation.isPending || view.mapping === null || undefined}
-              onClick={() => {
-                if (!mutation.isPending && view.mapping !== null)
-                  mutation.mutate({ kind: 'without', revision: view.revision })
-              }}
-            >
-              Continue without a reviewer
-            </button>
-            {mutation.isError && mutation.variables.kind === 'without' ? (
-              <p role="alert">{mutationFailure}</p>
-            ) : null}
-          </div>
-        </div>
-
-        <OpenRouterReviewer access={access} view={view} />
+        {/* Where a retried load hands focus. */}
+        <h3 id="reviewer-access-heading" className="settings-reviewer-heading" tabIndex={-1}>
+          Services
+        </h3>
+        {services.map((service) => (
+          <ServiceRow
+            key={service}
+            access={access}
+            service={service}
+            view={view}
+            labView={labView}
+          />
+        ))}
       </section>
-      <DescriptionReviewerSettings http={http} view={view} />
-      <TasteReviewerSettings http={http} view={view} />
-      <TasteReviewerSettings http={http} view={view} task="cover_taste_judge" />
+      <section aria-labelledby="reviewer-tasks-heading">
+        <h3 id="reviewer-tasks-heading" className="settings-reviewer-heading">
+          Tasks
+        </h3>
+        {tasks.map((task) => (
+          <TaskRow
+            key={task}
+            access={access}
+            http={http}
+            task={task}
+            view={view}
+            labView={labView}
+          />
+        ))}
+      </section>
     </div>
   )
 }
