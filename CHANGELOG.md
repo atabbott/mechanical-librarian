@@ -246,6 +246,9 @@ brackets are GitHub issues.
   turns all four off and keeps saved keys. Settings → Reviewer lists Services,
   one key each, and Tasks, one model choice each: off, a Claude or GPT family
   with its model and prices, or an OpenRouter model (#2056).
+- A library whose Activity history takes more than five seconds to load starts
+  normally; startup no longer fails with "book matching alignment failed"
+  (#2122).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 

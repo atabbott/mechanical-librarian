@@ -679,6 +679,7 @@ class ReviewApplication:
         activity_projection: ContinuousGuardedApplication | None = None,
         permission_projection: ContinuousGuardedApplication | None = None,
         close_activity_projection: Callable[[], None] | None = None,
+        admit_activity_projection: Callable[[], None] | None = None,
         browse_observation: BrowseObservationOwner | None = None,
         admission: OperationAdmission | None = None,
         operation_lock: RLock | None = None,
@@ -735,6 +736,7 @@ class ReviewApplication:
         self._permission_projection = permission_projection
         self._export_projection = export_projection
         self._close_activity_projection = close_activity_projection
+        self._admit_activity_projection = admit_activity_projection
         self._operations = operations
         self._cover_considerations = cover_considerations
         self._cover_store = cover_store
@@ -1321,7 +1323,9 @@ class ReviewApplication:
 
         The configured Book matching level may have changed while no
         generation ran, so every case follows it before any owner write or
-        scheduler claim is admitted (#1355, amendment 5).
+        scheduler claim is admitted (#1355, amendment 5). The Activity
+        projector steps last, so its first read never holds the database
+        across that alignment (#2122).
         """
         if self._align_book_matching is not None:
             self._align_book_matching(self._clock())
@@ -1329,6 +1333,8 @@ class ReviewApplication:
             self._field_application.admit()
         if self._preparation is not None:
             self._preparation.admit()
+        if self._admit_activity_projection is not None:
+            self._admit_activity_projection()
 
     def stop_admission(self) -> None:
         """Suspend only scheduler claims while captured HTTP may finish."""
@@ -2577,6 +2583,7 @@ def compose_review_application(
     permission_projection: ContinuousGuardedApplication | None = None,
     export_projection: ContinuousGuardedApplication | None = None,
     close_activity_projection: Callable[[], None] | None = None,
+    admit_activity_projection: Callable[[], None] | None = None,
     browse_observation: BrowseObservationOwner | None = None,
     admission: OperationAdmission | None = None,
     operation_lock: RLock | None = None,
@@ -2684,6 +2691,7 @@ def compose_review_application(
         permission_projection=permission_projection,
         export_projection=export_projection,
         close_activity_projection=close_activity_projection,
+        admit_activity_projection=admit_activity_projection,
         browse_observation=browse_observation,
         admission=admission,
         operation_lock=gate,
