@@ -88,8 +88,8 @@ covers the claim token and container.
   they are on. Without either, setup says most ebooks will wait for your
   review, and lets you continue.
 - The AI advice step takes one Anthropic, OpenAI or OpenRouter key, names
-  its service from the prefix, and on Check key points all four tasks at that
-  service's recommended models. Other choices wait for Settings.
+  its service from the prefix, and on Check key points all four tasks at
+  its recommended models. Other choices wait for Settings.
 - Secrets live only in their inputs, each with an accessible reveal control.
   A refused reviewer key stays in its input. An expired session keeps
   every recorded step.
