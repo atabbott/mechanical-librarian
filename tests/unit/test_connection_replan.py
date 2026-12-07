@@ -975,11 +975,13 @@ def test_a_withdrawn_waiting_decision_drops_its_probe_target(
     _recovered(effects, lane, [description], sent)
 
 
+@pytest.mark.parametrize("notice", ["wake", "case_changed"])
 def test_a_withdrawn_owner_decision_drops_its_probe_target(
-    owner: OwnerStore,
+    owner: OwnerStore, notice: str
 ) -> None:
     """An owner decision recorded while Audiobookshelf is unreachable is
-    written once it answers; one withdrawn while it waits is not (#1423)."""
+    written once it answers; one withdrawn while it waits is not (#1423),
+    whether the worker is woken or told the case changed (#2115)."""
     owner.publish(genre_report())
     context = ("primary", "ebooks")
     capability = FakeCapabilityObserver(CAPABILITY)
@@ -997,6 +999,8 @@ def test_a_withdrawn_owner_decision_drops_its_probe_target(
         owner.clock,
         lambda *_: None,
     )
+    # The worker has finished its first walk before the owner decides.
+    lane._run_until_idle()
     kept = owner.decide(
         "owner_entered", {"kind": "list", "value": ["Fantasy"]}, destination="genres"
     )
@@ -1007,12 +1011,19 @@ def test_a_withdrawn_owner_decision_drops_its_probe_target(
     owner.target._values[key] = snapshot.pre_value
     owner.target._versions[key] = snapshot.target_version
     observed = _probes(capability)
-    # Recording an owner decision wakes the schedule.
-    lane.wake()
+
+    def announce() -> None:
+        if notice == "wake":
+            lane.wake()
+        else:
+            lane.case_changed(kept.review_case_id)
+
+    # Recording an owner decision announces its case to the schedule.
+    announce()
     lane._run_until_idle()
     assert sorted(observed) == ["genres", "title"]
     owner.decide("withdraw")
-    lane.wake()
+    announce()
     del observed[:]
     for _ in range(3):
         lane._run_until_idle()

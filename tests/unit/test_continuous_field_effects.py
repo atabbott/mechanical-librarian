@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
@@ -80,6 +81,12 @@ class _Repository:
 
     def pending_field_effect_decision_documents(self, limit, after=None):
         return ()
+
+    def pending_field_effect_case_decision_documents(self, review_case_id):
+        return ()
+
+    def field_effect_revision(self):
+        return (0, 0)
 
     def pending_field_effect_plan_ids(self, limit):
         return ()
@@ -232,8 +239,12 @@ class _PagedRepository:
     def __init__(self, decisions) -> None:
         self.decisions = decisions
         self.suspensions: dict[tuple[str, str, str], tuple[str, int]] = {}
+        self.revision = 0
+        self.whole_reads = 0
+        self.case_reads: list[str] = []
 
     def pending_field_effect_decision_documents(self, limit, after=None):
+        self.whole_reads += 1
         values = self.decisions
         if after is not None:
             values = [
@@ -242,6 +253,17 @@ class _PagedRepository:
                 if (value.occurred_at, value.decision_id) > after
             ]
         return tuple(value.to_json() for value in values[:limit])
+
+    def pending_field_effect_case_decision_documents(self, review_case_id):
+        self.case_reads.append(review_case_id)
+        return tuple(
+            value.to_json()
+            for value in self.decisions
+            if value.review_case_id == review_case_id
+        )[:100]
+
+    def field_effect_revision(self):
+        return (self.revision, 0)
 
     def field_effect_connection_replan(self, decision_id):
         return None
@@ -2620,10 +2642,17 @@ def test_background_cycle_bounds_permission_waiting_work_to_one_candidate() -> N
         def __init__(self) -> None:
             super().__init__(_decisions(100))
             self.limits: list[int] = []
+            self.consents = 0
 
         def pending_field_effect_decision_documents(self, limit, after=None):
             self.limits.append(limit)
             return super().pending_field_effect_decision_documents(limit, after)
+
+        def current_field_effect_consent(self, connection, library, destination):
+            self.consents += 1
+            return super().current_field_effect_consent(
+                connection, library, destination
+            )
 
         def next_field_effect_plan_id(self, _last_library):
             return None
@@ -2643,9 +2672,12 @@ def test_background_cycle_bounds_permission_waiting_work_to_one_candidate() -> N
     )
 
     # A bounded permission refusal advances the cursor: progress is distinct
-    # from creating an effect, without enlarging the one-row critical section.
+    # from creating an effect. A cycle reads a page once and examines one
+    # candidate from it, so its critical sections stay one row each (#2115).
     assert service.run_cycle()
-    assert repository.limits == [1]
+    assert (repository.limits, repository.consents) == ([100], 1)
+    assert service.run_cycle()
+    assert (repository.limits, repository.consents) == ([100], 2)
 
 
 def test_wake_during_a_cycle_keeps_the_reset_cursor_and_reports_progress() -> None:
@@ -2655,7 +2687,7 @@ def test_wake_during_a_cycle_keeps_the_reset_cursor_and_reports_progress() -> No
             self.afters: list[tuple[int, str] | None] = []
 
         def pending_field_effect_decision_documents(self, limit, after=None):
-            assert limit == 1
+            assert limit == 100
             self.afters.append(after)
             documents = super().pending_field_effect_decision_documents(limit, after)
             if len(self.afters) == 1:
@@ -2678,15 +2710,17 @@ def test_wake_during_a_cycle_keeps_the_reset_cursor_and_reports_progress() -> No
         lambda: 1,
         lambda *_: None,
     )
+    # The page read across the wake is dropped and read again from the reset
+    # cursor; its two decisions are then taken one a cycle, which ends the
+    # walk, and the next cycle rests without reading.
     assert service.run_cycle()
     assert service.run_cycle()
     assert service.run_cycle()
     assert not service.run_cycle()
-    first = repository.decisions[0]
-    assert repository.afters[:3] == [None, None, (first.occurred_at, first.decision_id)]
+    assert repository.afters == [None, None]
 
 
-def _decisions(count: int):
+def _decisions(count: int, destination: str = "title"):
     def digest(value) -> str:
         document = json.dumps(
             value, ensure_ascii=True, separators=(",", ":"), sort_keys=True
@@ -2696,12 +2730,16 @@ def _decisions(count: int):
     def make_decision(index: int) -> HumanDecision:
         review_case_id = "review_case_" + f"{index:064x}"
         proposal_id = "review_proposal_" + f"{index:064x}"
-        selected = {"kind": "text", "value": "After"}
+        selected = (
+            {"kind": "cover", "value": "cover_" + "f" * 64}
+            if destination == "cover"
+            else {"kind": "text", "value": "After"}
+        )
         idempotency_digest = hashlib.sha256(f"key-{index}".encode()).hexdigest()
         request = {
             "actor": "owner",
             "application": "apply",
-            "destination": "title",
+            "destination": destination,
             "idempotency_digest": idempotency_digest,
             "outcome": "accept",
             "proposal_id": proposal_id,
@@ -2723,7 +2761,7 @@ def _decisions(count: int):
             review_case_id,
             proposal_id,
             "b" * 64,
-            "title",
+            destination,
             "owner",
             "accept",
             selected,
@@ -2735,6 +2773,433 @@ def _decisions(count: int):
         )
 
     return [make_decision(index) for index in range(1, count + 1)]
+
+
+class _WalkRepository(_PagedRepository):
+    """Pending decisions with writes refused except in the consented library."""
+
+    def __init__(self, decisions) -> None:
+        super().__init__(decisions)
+        self.afters: list[tuple[int, str] | None] = []
+        self.cleanup_pending = False
+
+    def pending_field_effect_decision_documents(self, limit, after=None):
+        assert limit == 100
+        self.afters.append(after)
+        return super().pending_field_effect_decision_documents(limit, after)
+
+    def pending_field_effect_action_plan_ids(self, limit):
+        return ()
+
+    def next_field_effect_plan_id(self, _last_library):
+        return None
+
+    def field_effect_cleanup_pending(self, plan_id):
+        return self.cleanup_pending
+
+    def retire_stale_cover_decision(self, decision_id, changed_at):
+        return False
+
+    def current_field_effect_consent(self, connection, library, destination):
+        if library != "beta":
+            raise FieldEffectError("consent")
+        return object()
+
+
+class _WalkPlanner(_Planner):
+    def __init__(self, planned=None) -> None:
+        super().__init__()
+        self.operation = planned
+
+    def plan(self, decision, **values):
+        super().plan(decision, **values)
+        return self.operation() if self.operation is not None else object()
+
+    def run_pending_cleanups(self, limit):
+        return 0
+
+
+class _CaseAuthority(_Authority):
+    """Consented cases resolve to `beta`, whose consent is granted."""
+
+    def __init__(self, consented=(), destination="title") -> None:
+        self.consented = set(consented)
+        self.destination = destination
+        self.resolved: list[str] = []
+        self.failing: dict[str, Exception] = {}
+
+    def resolve(self, decision):
+        self.resolved.append(decision.decision_id)
+        if decision.decision_id in self.failing:
+            raise self.failing[decision.decision_id]
+        return replace(
+            super().resolve(decision),
+            library="beta" if decision.review_case_id in self.consented else "alpha",
+            destination=self.destination,
+        )
+
+
+def _walk_service(decisions, *, consented=(), destination="title", planned=None):
+    repository = _WalkRepository(decisions)
+    planners = {
+        ("primary", "alpha"): _WalkPlanner(),
+        ("primary", "beta"): _WalkPlanner(planned),
+    }
+    authority = _CaseAuthority(consented, destination)
+    now = [1]
+    service = ContinuousGuardedApplication(
+        repository,
+        cast("dict[tuple[str, str], GuardedFieldApplication]", planners),
+        {key: _AllowedCapability() for key in planners},
+        authority,
+        tuple(planners),
+        lambda: now[0],
+        lambda *_: None,
+    )
+    return service, repository, planners, authority, now
+
+
+def test_a_walk_reads_pages_of_a_hundred_and_then_rests() -> None:
+    """2,100 decisions with writes off cost ⌈N/100⌉ + 1 pending reads, each
+    decision examined once, and an idle worker reads nothing more (#2115)."""
+    decisions = _decisions(2100)
+    service, repository, _, authority, _ = _walk_service(decisions)
+
+    service._run_until_idle()
+
+    assert repository.whole_reads == 22
+    assert authority.resolved == [value.decision_id for value in decisions]
+    for _ in range(20):
+        service._run_until_idle()
+    assert repository.whole_reads == 22
+    assert repository.case_reads == []
+    assert len(authority.resolved) == 2100
+
+
+@pytest.mark.parametrize("consented", [False, True], ids=["refused", "granted"])
+def test_a_notice_reads_its_case_and_plans_a_decision_behind_the_cursor(
+    consented: bool,
+) -> None:
+    """Recording a decision costs one read of its case and no walk, and a
+    decision that sorts before the finished walk's cursor still plans (#2115)."""
+    decisions = _decisions(2001)
+    late = decisions[0]
+    service, repository, planners, _, _ = _walk_service(
+        decisions[1:], consented=(late.review_case_id,) if consented else ()
+    )
+    service._run_until_idle()
+    walked = repository.whole_reads
+    assert walked == 21
+
+    repository.decisions = decisions
+    service.case_changed(late.review_case_id)
+    service._run_until_idle()
+
+    assert repository.whole_reads == walked
+    assert repository.case_reads == [late.review_case_id]
+    assert planners[("primary", "beta")].planned == (
+        [late.decision_id] if consented else []
+    )
+    service._run_until_idle()
+    assert (repository.whole_reads, len(repository.case_reads)) == (walked, 1)
+
+
+def test_a_notice_named_for_no_case_reads_nothing() -> None:
+    service, repository, _, _, _ = _walk_service(_decisions(3))
+    service._run_until_idle()
+    service.case_changed(None)
+    service.case_changed("not a case")
+    service._run_until_idle()
+    assert (repository.whole_reads, repository.case_reads) == (1, [])
+    assert service._noticed_cases == set()
+
+
+def test_a_retirement_named_for_no_case_drops_the_buffered_page() -> None:
+    """A case retired by a non-actionable admission is announced with no case
+    id; the page holding its decision is read again, not replayed (#2115)."""
+    decisions = _decisions(150)
+    retired = decisions[1]
+    service, repository, _, authority, _ = _walk_service(decisions)
+    assert service.run_cycle()
+    repository.decisions = [value for value in decisions if value is not retired]
+    authority.failing[retired.decision_id] = FieldEffectError("authority_binding")
+
+    service.case_changed(None)
+    for _ in range(3):
+        service._run_until_idle()
+
+    assert retired.decision_id not in authority.resolved
+    assert repository.case_reads == []
+    assert service._failed_decision is None
+    assert service._last_failure is None
+    first = (decisions[0].occurred_at, decisions[0].decision_id)
+    assert repository.afters[:2] == [None, first]
+    assert len(authority.resolved) == 149
+
+
+@pytest.mark.parametrize(
+    ("destination", "withdrawn", "code"),
+    [
+        ("title", True, "authority_binding"),
+        ("title", False, "authority_binding"),
+        ("cover", True, "authority_binding"),
+        ("cover", False, "authority_binding"),
+        ("title", False, "persistence"),
+        ("cover", False, "persistence"),
+    ],
+    ids=[
+        "withdrawn",
+        "pending",
+        "cover-withdrawn",
+        "cover-pending",
+        "persistence",
+        "cover-persistence",
+    ],
+)
+def test_a_buffered_decision_withdrawn_unannounced_is_not_a_failure(
+    destination: str, withdrawn: bool, code: str
+) -> None:
+    """A page may outlive a decision withdrawn with no notice: discovery's own
+    retirements, or another process. Its failure is checked against one read
+    of its case; a decision still pending fails as before (#2115)."""
+    decisions = _decisions(150, destination)
+    stale = decisions[1]
+    service, repository, _, authority, _ = _walk_service(
+        decisions, destination=destination
+    )
+    assert service.run_cycle()
+    if withdrawn:
+        repository.decisions = [value for value in decisions if value is not stale]
+    authority.failing[stale.decision_id] = FieldEffectError(code)
+
+    if code == "persistence" or (destination == "cover" and not withdrawn):
+        with pytest.raises(FieldEffectError) as raised:
+            service.run_cycle()
+        assert raised.value.code == code
+        assert repository.case_reads == (
+            [] if code == "persistence" else [stale.review_case_id]
+        )
+        return
+    service._run_until_idle()
+
+    assert repository.case_reads == [stale.review_case_id]
+    assert len(authority.resolved) == 150
+    assert repository.whole_reads == 2
+    if withdrawn:
+        assert service._failed_decision is None
+        assert service._last_failure is None
+    else:
+        assert service._failed_decision == (stale.decision_id, code)
+        assert service._last_failure == code
+
+
+def test_a_changed_case_that_fails_is_read_again_not_replayed() -> None:
+    """A queued decision that raises is dropped and its case read again on
+    the next pass, so the worker proceeds once the case changes (#2115)."""
+    decisions = _decisions(2)
+    noticed = decisions[0]
+    service, repository, _, authority, _ = _walk_service(decisions[1:])
+    service._run_until_idle()
+    repository.decisions = decisions
+    authority.failing[noticed.decision_id] = RuntimeError("unexpected")
+    service.case_changed(noticed.review_case_id)
+
+    for reads in (1, 2):
+        with pytest.raises(RuntimeError):
+            service.run_cycle()
+        assert repository.case_reads == [noticed.review_case_id] * reads
+        assert service._case_queue == []
+        assert service._noticed_cases == {noticed.review_case_id}
+
+    repository.decisions = decisions[1:]
+    service._run_until_idle()
+    assert repository.case_reads == [noticed.review_case_id] * 3
+    assert service._noticed_cases == set()
+    assert authority.resolved.count(noticed.decision_id) == 2
+
+
+@pytest.mark.parametrize(
+    ("change", "afters"),
+    [
+        ("wake", [None, None]),
+        ("restart", [None, None]),
+        ("notice", [None, "first"]),
+        ("aged", [None, "first"]),
+        ("fresh", [None]),
+    ],
+)
+def test_a_buffered_page_is_dropped_when_it_may_be_stale(
+    change: str, afters: list[object]
+) -> None:
+    """A page is read again after a restart, any notice, or 30 seconds (#2115)."""
+    decisions = _decisions(150)
+    service, repository, _, _, now = _walk_service(decisions)
+    assert service.run_cycle()
+    {
+        "wake": service.wake,
+        "restart": lambda: service._restart_schedule("cleanup"),
+        "notice": lambda: service.case_changed("review_case_" + "f" * 64),
+        "aged": lambda: now.__setitem__(0, 31),
+        "fresh": lambda: now.__setitem__(0, 30),
+    }[change]()
+    assert service.run_cycle()
+    first = (decisions[0].occurred_at, decisions[0].decision_id)
+    assert repository.afters == [
+        first if value == "first" else value for value in afters
+    ]
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["case", "no-case"])
+@pytest.mark.parametrize(
+    "state", ["unplanned_probes", "revives_awaiting_cleanup", "replans_waiting"]
+)
+def test_a_notice_restarts_the_walk_while_a_withdrawal_must_clear_state(
+    state: str, named: bool
+) -> None:
+    """While a lost connection or a revive's cleanup holds state a withdrawal
+    must clear, a notice starts the walk over as a wake does (#1402, #1415)."""
+    decisions = _decisions(3)
+    service, repository, _, _, _ = _walk_service(decisions)
+    service._run_until_idle()
+    assert repository.whole_reads == 1
+    if state == "unplanned_probes":
+        service._unplanned_probes[("primary", "alpha")] = {
+            "decision": continuous_field_effects._CapabilityProbe("work", "title")
+        }
+    elif state == "revives_awaiting_cleanup":
+        service._revives_awaiting_cleanup.add("plan")
+    else:
+        service._replans_waiting.add(("primary", "alpha"))
+
+    service.case_changed(decisions[0].review_case_id if named else None)
+    while service.run_cycle():
+        pass
+
+    assert repository.case_reads == []
+    assert repository.afters == [None, None]
+
+
+class _RacingCapability:
+    """A lost connection the service never reached; it can race a notice."""
+
+    def __init__(self) -> None:
+        self.race: Callable[[], None] = lambda: None
+
+    def observe(self, _probe):
+        race, self.race = self.race, lambda: None
+        race()
+        return SimpleNamespace(
+            category="connection_unavailable",
+            digest="d" * 64,
+            connection_reached=False,
+        )
+
+
+@pytest.mark.parametrize("raced", [False, True], ids=["quiet", "raced"])
+def test_a_notice_racing_a_probe_record_starts_the_walk_over(raced: bool) -> None:
+    """A notice may withdraw the decision whose probe is being recorded, so
+    the probe is not recorded and the walk starts over (#1423, #2115)."""
+    decisions = _decisions(1)
+    service, repository, _, _, _ = _walk_service(
+        decisions, consented=(decisions[0].review_case_id,)
+    )
+    capability = _RacingCapability()
+    service._capabilities[("primary", "beta")] = cast("CapabilityObserver", capability)
+    if raced:
+        capability.race = lambda: service.case_changed("review_case_" + "f" * 64)
+
+    service.run_cycle()
+
+    if raced:
+        assert service._unplanned_probes == {}
+        while service.run_cycle():
+            pass
+        assert repository.afters[-1] is None and len(repository.afters) == 2
+    else:
+        assert list(service._unplanned_probes) == [("primary", "beta")]
+
+
+@pytest.mark.parametrize("raced", [False, True], ids=["quiet", "raced"])
+def test_a_notice_racing_a_revive_record_starts_the_walk_over(raced: bool) -> None:
+    """A cover revive waiting for its cleanup is not recorded past a notice
+    that may have withdrawn it; the walk starts over instead (#1415, #2115)."""
+    decisions = _decisions(1)
+    services: list[ContinuousGuardedApplication] = []
+
+    races = [raced]
+
+    def superseded():
+        if races.pop() if races else False:
+            services[0].case_changed("review_case_" + "f" * 64)
+        return SimpleNamespace(state="superseded", plan=SimpleNamespace(plan_id="p"))
+
+    service, repository, _, _, _ = _walk_service(
+        decisions,
+        consented=(decisions[0].review_case_id,),
+        destination="cover",
+        planned=superseded,
+    )
+    services.append(service)
+    repository.cleanup_pending = True
+
+    service.run_cycle()
+
+    assert service._revives_awaiting_cleanup == (set() if raced else {"p"})
+    if raced:
+        while service.run_cycle():
+            pass
+        assert repository.afters == [None, None]
+
+
+def test_an_unsolicited_walk_follows_a_moved_database_at_most_every_ten_minutes(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    service, repository, _, _, now = _walk_service(_decisions(3))
+    service._run_until_idle()
+    now[0] = 600
+    service._run_until_idle()
+    assert repository.whole_reads == 1
+    now[0] = 601
+    service._run_until_idle()
+    assert repository.whole_reads == 1
+    repository.revision = 1
+    now[0] = 1200
+    service._run_until_idle()
+    assert repository.whole_reads == 1
+    now[0] = 1201
+    service._run_until_idle()
+    assert repository.whole_reads == 2
+    causes = [
+        json.loads(line)["cause"] for line in capsys.readouterr().err.splitlines()
+    ]
+    assert causes == ["start", "revision"]
+
+
+def test_each_completed_walk_writes_one_value_free_event(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    service, _, _, _, _ = _walk_service(_decisions(150))
+    service._run_until_idle()
+    service._run_until_idle()
+    service.wake()
+    service._run_until_idle()
+    continuous_field_effects._walk_event("notice", 10**7, 10**6 + 1)
+
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert events == [
+        {
+            "cause": cause,
+            "decisions": decisions,
+            "event": "field_application_walk",
+            "level": "info",
+            "pages": pages,
+        }
+        for cause, pages, decisions in (
+            ("start", 2, 150),
+            ("wake", 2, 150),
+            ("notice", 10**6, 10**6),
+        )
+    ]
 
 
 def _recovery_service(repository, application) -> ContinuousGuardedApplication:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 from collections.abc import Mapping
@@ -12,6 +13,7 @@ from typing import Callable, Final, Literal, Protocol, cast
 
 from mechanical_librarian.application.field_effects import (
     AuthorityCurrentness,
+    AuthoritySnapshot,
     CapabilityObserver,
     GuardedApplicationError,
     GuardedFieldApplication,
@@ -67,6 +69,7 @@ from mechanical_librarian.domain.metadata_report import (
     ReportValueError,
 )
 from mechanical_librarian.domain.provider_recovery import RECOVERY_FAILURES
+from mechanical_librarian.domain.validation import prefixed_hex_identity
 
 # v4: a description fact's formatted copy (#2003).
 # v5: an automatic choice an owner hold keeps unwritten reads `held` (ADR-0085).
@@ -79,6 +82,38 @@ CONTINUOUS_FIELD_ACTIVITY_SCHEMA: Final[ContinuousFieldActivitySchemaVersion] = 
 
 # How often a write plan file waiting for its reader checks it is still wanted.
 _READER_WAIT_SECONDS = 0.25
+# The worker reads pending decisions this many at a time, trusts a page it has
+# read for this long, and walks unprompted at most this often, and then only
+# when the database has moved since its last walk began (#2115).
+_PAGE = 100
+_PAGE_SECONDS = 30
+_UNSOLICITED_WALK_SECONDS = 600
+_EVENT_INTEGER_CAP = 1_000_000
+_REVIEW_CASE_ID = prefixed_hex_identity("review_case_")
+_WalkCause = Literal[
+    "start", "wake", "connection", "cleanup", "resume", "notice", "revision"
+]
+
+
+def _walk_event(cause: _WalkCause, pages: int, decisions: int) -> None:
+    """Write one value-free line per completed walk; a failing sink is ignored."""
+    try:
+        sys.stderr.write(
+            json.dumps(
+                {
+                    "cause": cause,
+                    "decisions": min(decisions, _EVENT_INTEGER_CAP),
+                    "event": "field_application_walk",
+                    "level": "info",
+                    "pages": min(pages, _EVENT_INTEGER_CAP),
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            + "\n"
+        )
+    except Exception:
+        pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +178,10 @@ class ContinuousFieldEffectRepository(Protocol):
     def pending_field_effect_decision_documents(
         self, limit: int, after: tuple[int, str] | None = None
     ) -> tuple[str, ...]: ...
+    def pending_field_effect_case_decision_documents(
+        self, review_case_id: str
+    ) -> tuple[str, ...]: ...
+    def field_effect_revision(self) -> tuple[int, int]: ...
     def pending_field_effect_plan_entries(
         self, per_group: int | None, limit: int, library_order: tuple[str, ...]
     ) -> tuple[tuple[str, str, str, str, str, str], ...]: ...
@@ -376,6 +415,25 @@ class ContinuousGuardedApplication:
         # Superseded covers whose revive waits for their own cleanup; the
         # schedule starts over once one completes (#1415).
         self._revives_awaiting_cleanup: set[str] = set()
+        # Cases whose change was announced after it committed, and a count of
+        # those announcements, which a decision read before one of them must
+        # not record withdrawal-sensitive state past (#2115).
+        self._noticed_cases: set[str] = set()
+        self._notice_epoch = 0
+        self._walked_generation: int | None = None
+        self._walk_cause: _WalkCause = "start"
+        # The worker thread's own: the walk's buffered page and its stamp,
+        # the changed cases' decisions, and the walk's counts.
+        self._page: list[str] = []
+        self._page_key = (0, 0)
+        self._page_read_at = 0
+        self._page_last = False
+        self._case_queue: list[tuple[str, int, int, str]] = []
+        self._walk_generation: int | None = None
+        self._walk_pages = 0
+        self._walk_decisions = 0
+        self._walk_revision: tuple[int, int] | None = None
+        self._walk_ended_at: int | None = None
         self._resume_cursor: tuple[int, str] | None = None
         self._capability_cache: dict[str, tuple[int, dict[str, object]]] = {}
         self._capability_lock = threading.Lock()
@@ -546,26 +604,60 @@ class ContinuousGuardedApplication:
         self.wait_for_drain(deadline)
 
     def wake(self) -> None:
-        self._restart_schedule()
+        self._restart_schedule("wake")
         self._wake.set()
 
-    def _restart_schedule(self) -> None:
+    def case_changed(self, review_case_id: str | None) -> None:
+        """Look again at one case's pending decisions once its change commits.
+
+        A notice costs one read of that case, not a walk of the library, and
+        takes no admission here. While a lost connection or a revive's
+        cleanup holds state a withdrawal must clear, it starts the walk over
+        as `wake` does (#1402, #1415, #1423), whatever case it names. A
+        change named for no case, such as a retirement, reads nothing: it
+        drops the buffered page, which may hold a withdrawn decision, and
+        the unsolicited walk finds anything else (#2115).
+        """
+        with self._schedule_lock:
+            if (
+                self._unplanned_probes
+                or self._revives_awaiting_cleanup
+                or self._replans_waiting
+            ):
+                self._reset_schedule("notice")
+            else:
+                if _REVIEW_CASE_ID(review_case_id):
+                    self._noticed_cases.add(cast(str, review_case_id))
+                self._notice_epoch += 1
+        self._wake.set()
+
+    def _restart_schedule(self, cause: _WalkCause) -> None:
+        with self._schedule_lock:
+            self._reset_schedule(cause)
+
+    def _reset_schedule(self, cause: _WalkCause) -> None:
         # A restarted schedule reads every pending decision again and records
         # the targets of those still waiting, so none outlives a withdrawal.
-        with self._schedule_lock:
-            self._schedule_generation += 1
-            self._schedule_cursor = None
-            self._unplanned_probes.clear()
-            self._revives_awaiting_cleanup.clear()
+        # The caller holds the schedule lock.
+        self._schedule_generation += 1
+        self._schedule_cursor = None
+        self._unplanned_probes.clear()
+        self._revives_awaiting_cleanup.clear()
+        self._walk_cause = cause
 
     def _wait_for_connection(
         self,
         key: tuple[str, str],
-        unplanned: tuple[str, _CapabilityProbe, int] | None = None,
+        unplanned: tuple[str, _CapabilityProbe, int, int] | None = None,
     ) -> None:
         with self._schedule_lock:
-            # A schedule restarted during the observation reads it again.
+            # A schedule restarted during the observation reads it again, and
+            # a decision a notice may have withdrawn since it was read starts
+            # the schedule over rather than leave its target behind.
             if unplanned is not None and unplanned[2] != self._schedule_generation:
+                return
+            if unplanned is not None and unplanned[3] != self._notice_epoch:
+                self._reset_schedule("notice")
                 return
             self._replans_waiting.add(key)
             if unplanned is not None:
@@ -660,7 +752,7 @@ class ContinuousGuardedApplication:
                     self._unplanned_probes.pop(key, None)
                     self._unplanned_turn.discard(key)
                 if suspension is None:
-                    self._restart_schedule()
+                    self._restart_schedule("connection")
         finally:
             self._flush_affected_review_case_ids(affected_review_case_ids)
 
@@ -951,7 +1043,7 @@ class ContinuousGuardedApplication:
             is None
         )
 
-    def _schedule(self, limit: int, affected_review_case_ids: set[str]) -> int:
+    def _settle_owner_answers(self) -> None:
         self._complete_owner_field_resumes()
         # A question check left waiting for a plan or a Resume is checked
         # again once that has ended (ADR-0108, contract T12); like Resume's
@@ -959,257 +1051,449 @@ class ContinuousGuardedApplication:
         retry = getattr(self._repository, "retry_question_checks", None)
         if retry is not None and self._scan_progress is not None:
             retry(None, self._clock(), provisional_only=True)
+
+    def _schedule(self, limit: int, affected_review_case_ids: set[str]) -> int:
+        self._settle_owner_answers()
         with self._schedule_lock:
             generation = self._schedule_generation
+            epoch = self._notice_epoch
             cursor = self._schedule_cursor
+        self._page.clear()
         documents = self._repository.pending_field_effect_decision_documents(
             limit, cursor
         )
         planned = 0
         for document in documents:
             decision = self._decision(document)
-            if type(decision) is HumanDecision and decision.application != "apply":
-                # A decision retained from before audiobook writes existed
-                # is history, not pending work, and a carried `settled` row
-                # plans nothing (ADR-0108). Advancing past it keeps the
-                # schedule moving and forms no plan the target could ever
-                # receive (#968).
-                self._advance_schedule_cursor(decision, generation)
-                continue
-            # This is intentionally before authority, consent and capability: an
-            # equal automatic candidate is a terminal decision fact, not a write.
-            no_change = getattr(
-                self._repository, "record_current_field_effect_no_change", None
+            planned += self._schedule_decision(
+                decision, generation, epoch, affected_review_case_ids
             )
-            try:
-                if (
-                    type(decision) in (AutomaticDecision, AuthoredDescriptionDecision)
-                    and no_change is not None
-                    and no_change(decision, self._clock())
-                ):
-                    self._clear_decision_failure(decision.decision_id)
-                    self._advance_schedule_cursor(decision, generation)
-                    continue
-                snapshot = self._authority.resolve(decision)
-            except (FieldEffectError, GuardedApplicationError, ValueError) as error:
-                # Retirement answers a binding that no longer holds. A storage
-                # fault says nothing about the selection, and retiring on one
-                # would write a `stale` cover event and swallow the fault, so
-                # it propagates instead. The resolver only began naming this
-                # code when its storage faults stopped escaping untyped.
-                code = getattr(error, "code", None)
-                if (
-                    code != "persistence"
-                    and decision.destination == "cover"
-                    and self._repository.retire_stale_cover_decision(
-                        decision.decision_id, self._clock()
-                    )
-                ):
-                    self._advance_schedule_cursor(decision, generation)
-                    continue
-                # One decision that cannot bind is a fact about that decision,
-                # not about the queue behind it. The pending order is a single
-                # union across every library, so aborting here starves every
-                # later decision -- human accepts included -- until a restart
-                # meets the same row again. Name the failure and move on; a
-                # storage fault still propagates, because it says nothing
-                # about this decision and the next read would fault too.
-                if (
-                    code != "persistence"
-                    and decision.destination != "cover"
-                    and type(error) is FieldEffectError
-                ):
-                    self._failed_decision = (
-                        decision.decision_id,
-                        code or "unavailable",
-                    )
-                    self._set_last_failure(code or "unavailable")
-                    self._advance_schedule_cursor(decision, generation)
-                    continue
-                raise
-            self._clear_decision_failure(decision.decision_id)
-            key = (snapshot.connection, snapshot.library)
-            application = self._applications.get(key)
-            capability = self._capabilities.get(key)
-            if application is None or capability is None:
-                self._advance_schedule_cursor(decision, generation)
-                continue
-            try:
-                consent = self._repository.current_field_effect_consent(
-                    snapshot.connection, snapshot.library, snapshot.destination
-                )
-            except FieldEffectError as error:
-                if error.code == "consent":
-                    self._advance_schedule_cursor(decision, generation)
-                    continue
-                raise
-            del consent
-            # A decision released by a lost connection is planned again with
-            # its waiting plan's capability unless the connection is still
-            # lost: the preclaim's guards then decide, staling a field refusal
-            # through its own code and counting a lost connection against the
-            # bound. While the connection is lost it is observed here, as any
-            # other decision is (#1402), and a decision with no plan waits
-            # through its own item, spending no re-plan attempt (#1423).
-            released = self._repository.field_effect_connection_replan(
-                decision.decision_id
-            )
-            observed_at = self._clock()
-            if (
-                released is not None
-                and self._repository.field_effect_capability_suspension(
-                    snapshot.connection, snapshot.destination
-                )
-                != "connection_unavailable"
-            ):
-                capability_digest = released.plan.capability_digest
-            else:
-                probe = _CapabilityProbe(snapshot.work_id, snapshot.destination)
-                observed = capability.observe(
-                    probe  # type: ignore[arg-type]  # reason: observers read only work_id and destination, which the probe supplies; a full FieldEffectPlan does not exist before planning.
-                )
-                if not self._schedule_capability_ready(
-                    observed.category,
-                    snapshot.connection,
-                    snapshot.destination,
-                    observed_at,
-                    affected_review_case_ids,
-                ):
-                    lost = observed.category == "connection_unavailable"
-                    if lost and released is not None:
-                        self._wait_for_connection(key)
-                    elif lost and not observed.connection_reached:
-                        self._wait_for_connection(
-                            key, (decision.decision_id, probe, generation)
-                        )
-                    self._advance_schedule_cursor(decision, generation)
-                    continue
-                capability_digest = observed.digest
-            operation: FieldEffectOperation | None
-            if snapshot.paired_bundle_id is not None:
-                if (
-                    decision.destination != "title"
-                    or type(decision) is not AutomaticDecision
-                ):
-                    self._advance_schedule_cursor(decision, generation)
-                    continue
-                siblings = tuple(
-                    self._decision(raw)
-                    for raw in self._repository.get_review_case_decisions(
-                        decision.review_case_id
-                    )
-                )
-                sibling = next(
-                    (
-                        item
-                        for item in siblings
-                        if item.decision_id == snapshot.paired_decision_id
-                    ),
-                    None,
-                )
-                if (
-                    type(sibling) is not AutomaticDecision
-                    or sibling.destination != "subtitle"
-                ):
-                    self._advance_schedule_cursor(decision, generation)
-                    continue
-                sibling_snapshot = self._authority.resolve(sibling)
-                if (
-                    sibling_snapshot.paired_bundle_id != snapshot.paired_bundle_id
-                    or sibling_snapshot.paired_decision_id != decision.decision_id
-                ):
-                    self._advance_schedule_cursor(decision, generation)
-                    continue
-                try:
-                    self._repository.current_field_effect_consent(
-                        snapshot.connection, snapshot.library, "subtitle"
-                    )
-                except FieldEffectError as error:
-                    if error.code != "consent":
-                        raise
-                    self._advance_schedule_cursor(decision, generation)
-                    continue
-                waiting = None if released is None else released.plan.subtitle_companion
-                if (
-                    waiting is not None
-                    and self._repository.field_effect_capability_suspension(
-                        snapshot.connection, "subtitle"
-                    )
-                    != "connection_unavailable"
-                ):
-                    companion_digest = waiting.capability_digest
-                else:
-                    probe = _CapabilityProbe(snapshot.work_id, "subtitle")
-                    companion_capability = capability.observe(
-                        probe  # type: ignore[arg-type]  # reason: observers read work_id and destination; the paired plan does not exist until both capabilities pass.
-                    )
-                    if not self._schedule_capability_ready(
-                        companion_capability.category,
-                        snapshot.connection,
-                        "subtitle",
-                        observed_at,
-                        affected_review_case_ids,
-                    ):
-                        lost = companion_capability.category == "connection_unavailable"
-                        if lost and released is not None:
-                            self._wait_for_connection(key)
-                        elif lost and not companion_capability.connection_reached:
-                            self._wait_for_connection(
-                                key, (decision.decision_id, probe, generation)
-                            )
-                        self._advance_schedule_cursor(decision, generation)
-                        continue
-                    companion_digest = companion_capability.digest
-                operation = application.plan_title_subtitle(
-                    decision,
-                    sibling,
-                    title_capability_digest=capability_digest,
-                    subtitle_capability_digest=companion_digest,
-                )
-            else:
-                operation = application.plan(
-                    decision,
-                    connection=snapshot.connection,
-                    library=snapshot.library,
-                    work_id=snapshot.work_id,
-                    destination=snapshot.destination,
-                    pre_value=snapshot.pre_value,
-                    desired_value=snapshot.decision_value,
-                    target_fingerprint=snapshot.target_fingerprint,
-                    target_version=snapshot.target_version,
-                    dependency_digests=(
-                        snapshot.dependency_digests or (snapshot.target_fingerprint,)
-                    ),
-                    capability_digest=capability_digest,
-                    allow_corrective_keep_current=(
-                        type(decision) is HumanDecision
-                        and decision.outcome == "keep_current"
-                    ),
-                )
-            if operation is not None:
-                planned += 1
-                if (
-                    snapshot.destination == "cover"
-                    and operation.state == "superseded"
-                    and self._repository.field_effect_cleanup_pending(
-                        operation.plan.plan_id
-                    )
-                ):
-                    # Its revive was refused until its recovery bytes are gone.
-                    with self._schedule_lock:
-                        self._revives_awaiting_cleanup.add(operation.plan.plan_id)
             self._advance_schedule_cursor(decision, generation)
         if planned and not affected_review_case_ids:
             self._announce("activity", None)
         return planned
 
+    def _schedule_decision(
+        self,
+        decision: AutomaticDecision
+        | CoverAutomaticDecision
+        | HumanDecision
+        | AuthoredDescriptionDecision,
+        generation: int,
+        epoch: int,
+        affected_review_case_ids: set[str],
+    ) -> bool:
+        """Plan one pending decision; whether a plan was formed."""
+        if type(decision) is HumanDecision and decision.application != "apply":
+            # A decision retained from before audiobook writes existed
+            # is history, not pending work, and a carried `settled` row
+            # plans nothing (ADR-0108). Advancing past it keeps the
+            # schedule moving and forms no plan the target could ever
+            # receive (#968).
+            return False
+        # This is intentionally before authority, consent and capability: an
+        # equal automatic candidate is a terminal decision fact, not a write.
+        no_change = getattr(
+            self._repository, "record_current_field_effect_no_change", None
+        )
+        try:
+            if (
+                type(decision) in (AutomaticDecision, AuthoredDescriptionDecision)
+                and no_change is not None
+                and no_change(decision, self._clock())
+            ):
+                self._clear_decision_failure(decision.decision_id)
+                return False
+            snapshot = self._authority.resolve(decision)
+        except (FieldEffectError, GuardedApplicationError, ValueError) as error:
+            # Retirement answers a binding that no longer holds. A storage
+            # fault says nothing about the selection, and retiring on one
+            # would write a `stale` cover event and swallow the fault, so
+            # it propagates instead. The resolver only began naming this
+            # code when its storage faults stopped escaping untyped.
+            code = getattr(error, "code", None)
+            if code == "persistence":
+                raise
+            if decision.destination == "cover" and (
+                self._repository.retire_stale_cover_decision(
+                    decision.decision_id, self._clock()
+                )
+            ):
+                return False
+            # A buffered document may have been withdrawn since its page was
+            # read, with no notice to say so: discovery's own retirements,
+            # or another process. A decision no longer pending has nothing
+            # left to fail; one still pending fails as before (#2115).
+            if (
+                decision.destination == "cover" or type(error) is FieldEffectError
+            ) and self._withdrawn(decision):
+                return False
+            # One decision that cannot bind is a fact about that decision,
+            # not about the queue behind it. The pending order is a single
+            # union across every library, so aborting here starves every
+            # later decision -- human accepts included -- until a restart
+            # meets the same row again. Name the failure and move on; a
+            # storage fault still propagates, because it says nothing
+            # about this decision and the next read would fault too.
+            if decision.destination != "cover" and type(error) is FieldEffectError:
+                self._failed_decision = (
+                    decision.decision_id,
+                    code or "unavailable",
+                )
+                self._set_last_failure(code or "unavailable")
+                return False
+            raise
+        self._clear_decision_failure(decision.decision_id)
+        key = (snapshot.connection, snapshot.library)
+        application = self._applications.get(key)
+        capability = self._capabilities.get(key)
+        if application is None or capability is None:
+            return False
+        try:
+            consent = self._repository.current_field_effect_consent(
+                snapshot.connection, snapshot.library, snapshot.destination
+            )
+        except FieldEffectError as error:
+            if error.code == "consent":
+                return False
+            raise
+        del consent
+        # A decision released by a lost connection is planned again with
+        # its waiting plan's capability unless the connection is still
+        # lost: the preclaim's guards then decide, staling a field refusal
+        # through its own code and counting a lost connection against the
+        # bound. While the connection is lost it is observed here, as any
+        # other decision is (#1402), and a decision with no plan waits
+        # through its own item, spending no re-plan attempt (#1423).
+        released = self._repository.field_effect_connection_replan(decision.decision_id)
+        observed_at = self._clock()
+        if (
+            released is not None
+            and self._repository.field_effect_capability_suspension(
+                snapshot.connection, snapshot.destination
+            )
+            != "connection_unavailable"
+        ):
+            capability_digest = released.plan.capability_digest
+        else:
+            probe = _CapabilityProbe(snapshot.work_id, snapshot.destination)
+            observed = capability.observe(
+                probe  # type: ignore[arg-type]  # reason: observers read only work_id and destination, which the probe supplies; a full FieldEffectPlan does not exist before planning.
+            )
+            if not self._schedule_capability_ready(
+                observed.category,
+                snapshot.connection,
+                snapshot.destination,
+                observed_at,
+                affected_review_case_ids,
+            ):
+                lost = observed.category == "connection_unavailable"
+                if lost and released is not None:
+                    self._wait_for_connection(key)
+                elif lost and not observed.connection_reached:
+                    self._wait_for_connection(
+                        key, (decision.decision_id, probe, generation, epoch)
+                    )
+                return False
+            capability_digest = observed.digest
+        operation: FieldEffectOperation | None
+        if snapshot.paired_bundle_id is not None:
+            operation = self._plan_paired_title(
+                decision,
+                snapshot,
+                application,
+                capability,
+                released,
+                capability_digest,
+                observed_at,
+                key,
+                generation,
+                epoch,
+                affected_review_case_ids,
+            )
+        else:
+            operation = application.plan(
+                decision,
+                connection=snapshot.connection,
+                library=snapshot.library,
+                work_id=snapshot.work_id,
+                destination=snapshot.destination,
+                pre_value=snapshot.pre_value,
+                desired_value=snapshot.decision_value,
+                target_fingerprint=snapshot.target_fingerprint,
+                target_version=snapshot.target_version,
+                dependency_digests=(
+                    snapshot.dependency_digests or (snapshot.target_fingerprint,)
+                ),
+                capability_digest=capability_digest,
+                allow_corrective_keep_current=(
+                    type(decision) is HumanDecision
+                    and decision.outcome == "keep_current"
+                ),
+            )
+        if operation is None:
+            return False
+        if (
+            snapshot.destination == "cover"
+            and operation.state == "superseded"
+            and self._repository.field_effect_cleanup_pending(operation.plan.plan_id)
+        ):
+            # Its revive was refused until its recovery bytes are gone. A
+            # notice since the decision was read may have withdrawn it, so the
+            # schedule starts over instead (#2115).
+            with self._schedule_lock:
+                if epoch == self._notice_epoch:
+                    self._revives_awaiting_cleanup.add(operation.plan.plan_id)
+                else:
+                    self._reset_schedule("notice")
+        return True
+
+    def _plan_paired_title(
+        self,
+        decision: AutomaticDecision
+        | CoverAutomaticDecision
+        | HumanDecision
+        | AuthoredDescriptionDecision,
+        snapshot: AuthoritySnapshot,
+        application: GuardedFieldApplication,
+        capability: CapabilityObserver,
+        released: FieldEffectOperation | None,
+        capability_digest: str,
+        observed_at: int,
+        key: tuple[str, str],
+        generation: int,
+        epoch: int,
+        affected_review_case_ids: set[str],
+    ) -> FieldEffectOperation | None:
+        """Plan a title with its paired subtitle; None where nothing plans."""
+        if decision.destination != "title" or type(decision) is not AutomaticDecision:
+            return None
+        siblings = tuple(
+            self._decision(raw)
+            for raw in self._repository.get_review_case_decisions(
+                decision.review_case_id
+            )
+        )
+        sibling = next(
+            (
+                item
+                for item in siblings
+                if item.decision_id == snapshot.paired_decision_id
+            ),
+            None,
+        )
+        if type(sibling) is not AutomaticDecision or sibling.destination != "subtitle":
+            return None
+        sibling_snapshot = self._authority.resolve(sibling)
+        if (
+            sibling_snapshot.paired_bundle_id != snapshot.paired_bundle_id
+            or sibling_snapshot.paired_decision_id != decision.decision_id
+        ):
+            return None
+        try:
+            self._repository.current_field_effect_consent(
+                snapshot.connection, snapshot.library, "subtitle"
+            )
+        except FieldEffectError as error:
+            if error.code != "consent":
+                raise
+            return None
+        waiting = None if released is None else released.plan.subtitle_companion
+        if (
+            waiting is not None
+            and self._repository.field_effect_capability_suspension(
+                snapshot.connection, "subtitle"
+            )
+            != "connection_unavailable"
+        ):
+            companion_digest = waiting.capability_digest
+        else:
+            probe = _CapabilityProbe(snapshot.work_id, "subtitle")
+            companion_capability = capability.observe(
+                probe  # type: ignore[arg-type]  # reason: observers read work_id and destination; the paired plan does not exist until both capabilities pass.
+            )
+            if not self._schedule_capability_ready(
+                companion_capability.category,
+                snapshot.connection,
+                "subtitle",
+                observed_at,
+                affected_review_case_ids,
+            ):
+                lost = companion_capability.category == "connection_unavailable"
+                if lost and released is not None:
+                    self._wait_for_connection(key)
+                elif lost and not companion_capability.connection_reached:
+                    self._wait_for_connection(
+                        key, (decision.decision_id, probe, generation, epoch)
+                    )
+                return None
+            companion_digest = companion_capability.digest
+        return application.plan_title_subtitle(
+            decision,
+            sibling,
+            title_capability_digest=capability_digest,
+            subtitle_capability_digest=companion_digest,
+        )
+
+    def _withdrawn(
+        self,
+        decision: AutomaticDecision
+        | CoverAutomaticDecision
+        | HumanDecision
+        | AuthoredDescriptionDecision,
+    ) -> bool:
+        """Whether a decision that failed is no longer pending at all."""
+        documents = self._repository.pending_field_effect_case_decision_documents(
+            decision.review_case_id
+        )
+        return len(documents) < _PAGE and all(
+            self._decision(document).decision_id != decision.decision_id
+            for document in documents
+        )
+
+    def _schedule_next(self, affected_review_case_ids: set[str]) -> bool:
+        """Take one pending decision: a changed case's first, then the walk's.
+
+        A walk reads the pending decisions a page at a time and takes one per
+        cycle. Once it has read them all the worker rests: only a restart, a
+        changed case, or an unsolicited walk once the database has moved reads
+        them again (#2115). Whether anything was taken or read.
+        """
+        with self._schedule_lock:
+            noticed = sorted(self._noticed_cases)
+        for review_case_id in noticed:
+            with self._schedule_lock:
+                generation = self._schedule_generation
+                epoch = self._notice_epoch
+            documents = self._repository.pending_field_effect_case_decision_documents(
+                review_case_id
+            )
+            with self._schedule_lock:
+                # A notice during the read may follow a commit it missed.
+                if epoch == self._notice_epoch:
+                    self._noticed_cases.discard(review_case_id)
+            self._case_queue = [
+                entry for entry in self._case_queue if entry[0] != review_case_id
+            ]
+            if len(documents) >= _PAGE:
+                self._restart_schedule("notice")
+            else:
+                self._case_queue.extend(
+                    (review_case_id, generation, epoch, document)
+                    for document in documents
+                )
+        with self._schedule_lock:
+            generation = self._schedule_generation
+            epoch = self._notice_epoch
+            walked = self._walked_generation == generation
+        # A changed case's decisions are taken behind the cursor or ahead of
+        # it alike, and move it nowhere; a restart walks them anyway.
+        self._case_queue = [
+            entry for entry in self._case_queue if entry[1] == generation
+        ]
+        if self._case_queue:
+            entry = self._case_queue.pop(0)
+            try:
+                planned = self._schedule_decision(
+                    self._decision(entry[3]),
+                    entry[1],
+                    entry[2],
+                    affected_review_case_ids,
+                )
+            except BaseException:
+                # Read the case again rather than replay a document that may
+                # be what failed.
+                self._case_queue = [
+                    queued for queued in self._case_queue if queued[0] != entry[0]
+                ]
+                with self._schedule_lock:
+                    self._noticed_cases.add(entry[0])
+                raise
+            if planned and not affected_review_case_ids:
+                self._announce("activity", None)
+            return True
+        now = self._clock()
+        if self._page and (
+            self._page_key != (generation, epoch)
+            or now - self._page_read_at >= _PAGE_SECONDS
+        ):
+            self._page.clear()
+        if not self._page and not walked:
+            self._settle_owner_answers()
+            with self._schedule_lock:
+                generation = self._schedule_generation
+                epoch = self._notice_epoch
+                cursor = self._schedule_cursor
+            if self._walk_generation != generation:
+                self._walk_generation = generation
+                self._walk_pages = 0
+                self._walk_decisions = 0
+                self._walk_revision = self._repository.field_effect_revision()
+            documents = self._repository.pending_field_effect_decision_documents(
+                _PAGE, cursor
+            )
+            with self._schedule_lock:
+                if (generation, epoch) != (
+                    self._schedule_generation,
+                    self._notice_epoch,
+                ):
+                    return True
+            self._walk_pages += 1
+            self._page = list(documents)
+            self._page_key = (generation, epoch)
+            self._page_read_at = now
+            self._page_last = len(documents) < _PAGE
+            if not documents:
+                self._complete_walk(generation)
+                return False
+        if self._page:
+            try:
+                decision = self._decision(self._page[0])
+                planned = self._schedule_decision(
+                    decision, generation, epoch, affected_review_case_ids
+                )
+            except BaseException:
+                # The cursor stays before it, so the next page reads it again.
+                self._page.clear()
+                raise
+            self._page.pop(0)
+            self._advance_schedule_cursor(decision, generation)
+            self._walk_decisions += 1
+            if planned and not affected_review_case_ids:
+                self._announce("activity", None)
+            if not self._page and self._page_last:
+                self._complete_walk(generation)
+            return True
+        self._settle_owner_answers()
+        if (
+            self._walk_ended_at is not None
+            and now - self._walk_ended_at >= _UNSOLICITED_WALK_SECONDS
+        ):
+            # A change nothing announced is found within this long.
+            self._walk_ended_at = now
+            if self._repository.field_effect_revision() != self._walk_revision:
+                self._restart_schedule("revision")
+                return True
+        return False
+
+    def _complete_walk(self, generation: int) -> None:
+        with self._schedule_lock:
+            if generation != self._schedule_generation:
+                return
+            self._walked_generation = generation
+            cause = self._walk_cause
+        self._walk_ended_at = self._clock()
+        _walk_event(cause, self._walk_pages, self._walk_decisions)
+
     def run_cycle(self) -> bool:
         """Report bounded selection progress or an applied plan, not plan count."""
         # Each repository operation owns its local database boundary. Selection
         # stays bounded while target observation and application run outside it.
-        with self._schedule_lock:
-            before = (self._schedule_generation, self._schedule_cursor)
-        self.schedule(1)
+        affected_review_case_ids: set[str] = set()
+        try:
+            progressed = self._schedule_next(affected_review_case_ids)
+        finally:
+            self._flush_affected_review_case_ids(affected_review_case_ids)
         selected = cast(
             "tuple[str, str] | None",
             self._serialize(
@@ -1217,8 +1501,7 @@ class ContinuousGuardedApplication:
             ),
         )
         if selected is None:
-            with self._schedule_lock:
-                return before != (self._schedule_generation, self._schedule_cursor)
+            return progressed
         plan_id, library = selected
         try:
             self.apply(plan_id)
@@ -2156,7 +2439,7 @@ class ContinuousGuardedApplication:
                 not self._repository.field_effect_cleanup_pending(plan_id)
                 for plan_id in awaiting
             ):
-                self._restart_schedule()
+                self._restart_schedule("cleanup")
             # A read-back that failed mid-run leaves a queued targeted read that
             # no cycle selects; resolve one page of them per pass rather than
             # wait for a restart (#1382). One page, not the restart drain: a
@@ -2217,7 +2500,7 @@ class ContinuousGuardedApplication:
                 resume.request_id,
                 self._clock(),
             ):
-                self._restart_schedule()
+                self._restart_schedule("resume")
         self._resume_cursor = (
             (pending[-1][6], pending[-1][4]) if len(pending) == 100 else None
         )
