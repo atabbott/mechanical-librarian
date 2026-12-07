@@ -114,7 +114,9 @@ CEILING = {
     # removed Codex: its sign-in manager, lease, bindings and runners. 3278
     # since #1342 passed each mount's service path to both review
     # applications: one keyword argument line each, straight-line wiring.
-    "composition.py": 3278,
+    # 3296 since #2097 wired the Anthropic and OpenAI adapters: two imports,
+    # the lab factory keyword and the description identity's lab profile.
+    "composition.py": 3296,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {

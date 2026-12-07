@@ -2201,7 +2201,7 @@ class CoverConsiderationService:
             "reviewer_engine": value["reviewer_engine"],
             "reviewer_failure_code": (
                 failure_code
-                if value["reviewer_engine"] == "openrouter"
+                if value["reviewer_engine"] in {"anthropic", "openai", "openrouter"}
                 and value["reviewer_status"] == "failed"
                 and failure_code in get_args(OpenRouterPublicFailure)
                 else None

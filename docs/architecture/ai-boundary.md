@@ -164,12 +164,17 @@ version behind a switch.
 
 ## Engines
 
-Every reviewer is an OpenRouter model, reached by one HTTPS request from the
-serving process to one exact model; no reviewer runs as a local process
-([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)). A task an earlier
-build gave to the contained Codex reviewer is off until the owner chooses an
-OpenRouter model, and what Codex wrote stays readable in history. The
-mechanics are in [security](security.md#openrouter).
+Each task runs on one engine: an OpenRouter model, or a model family from
+Anthropic or OpenAI. Every reviewer is one HTTPS request from the serving
+process to one exact model; no reviewer runs as a local process
+([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)). A lab family
+resolves to its exact model ID through the table each release pins, and that
+ID is what provenance records. The same packets, schemas, output ceilings and
+admission apply on every engine; a lab is sent only the schema keywords it
+accepts, and the full schema still admits the reply. A task an earlier build
+gave to the contained Codex reviewer is off until the owner chooses another
+engine, and what Codex wrote stays readable in history. The mechanics are in
+[security](security.md#reviewer-egress).
 
 ## Contributor workbench
 

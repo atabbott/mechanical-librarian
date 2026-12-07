@@ -1,7 +1,7 @@
 """A process killed during a ledger migration (ADR-0108 steps 5 and 6).
 
-The child runs the real `regenerate-derived` over a copy of the frozen v1
-ledger with a synthetic step registered in the child only. The step rewrites
+The child runs the real `regenerate-derived` over a copy of the current
+frozen ledger with a synthetic next step registered in the child only. The step rewrites
 the record's rows, then the child kills itself with SIGKILL on the step's
 second call, inside the transaction, after the restore point was taken. The
 retained copy holds the ledger as it was; startup names the command and
@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import ledger_migrations
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.metadata_report import LedgerMigrationRequired
 from tests.support.ledger_chain import chain, identity
@@ -50,9 +51,11 @@ def migrate(connection):
     connection.execute("UPDATE owner_field_answers SET recorded_at=recorded_at")
     if killing:
         os.kill(os.getpid(), signal.SIGKILL)
-ledger_migrations.LEDGER_MIGRATIONS = (LedgerMigration(1, migrate),)
-schema.LEDGER_FORMAT_VERSION = 2
-regeneration.LEDGER_FORMAT_VERSION = 2
+ledger_migrations.LEDGER_MIGRATIONS = (
+    *ledger_migrations.LEDGER_MIGRATIONS, LedgerMigration(2, migrate),
+)
+schema.LEDGER_FORMAT_VERSION = 3
+regeneration.LEDGER_FORMAT_VERSION = 3
 def configuration():
     raise FileNotFoundError
 outcome = regenerate_derived(
@@ -107,7 +110,7 @@ def test_a_kill_during_the_migration_rolls_back_and_the_rerun_completes(
     assert ledger_dump(retained) == before
     # Startup under the build that migrates: it recovers nothing it would
     # have to write and names the command.
-    chain(monkeypatch, identity(1), current=2)
+    chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, identity(2), current=3)
     files = _state(path.parent)
     with pytest.raises(LedgerMigrationRequired):
         open_repository(path, create=False, recover_stale_bindings=True)
@@ -126,10 +129,10 @@ def test_a_kill_during_the_migration_rolls_back_and_the_rerun_completes(
     try:
         assert connection.execute(
             "SELECT ledger_format_version FROM ledger_meta"
-        ).fetchone() == (2,)
+        ).fetchone() == (3,)
         assert connection.execute(
             "SELECT ledger_format_version_before,ledger_format_version_after "
             "FROM derived_regenerations ORDER BY regeneration_id DESC LIMIT 1"
-        ).fetchone() == (1, 2)
+        ).fetchone() == (2, 3)
     finally:
         connection.close()

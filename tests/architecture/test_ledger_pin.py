@@ -34,6 +34,7 @@ ROOT = Path(__file__).parents[2]
 # {ledger format version: (digest, issue whose CHANGELOG entry declares it)}
 PINNED: dict[int, tuple[str, int]] = {
     1: ("62fde80aa634ac04e85f91c2518a759d47549f0f040b8a651afce1b22f02375b", 2040),
+    2: ("1b61693f3d178dba38a2d363c08fc4596a5c7da6b2acc9abb3ebbb8ccfa392b5", 2097),
 }
 
 
@@ -197,11 +198,14 @@ def test_each_pinned_ledger_format_is_declared_in_the_changelog() -> None:
 def test_a_migrated_format_needs_the_ledger_migration_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Negative control: were the cutover's format reached by a step, its
-    **Clean rebuild required** entry would not declare it."""
+    """Negative control: were the cutover's format reached by a step and the
+    real step gone, neither format's CHANGELOG entry would declare it."""
     monkeypatch.setattr(
         ledger_migrations,
         "LEDGER_MIGRATIONS",
         (ledger_migrations.LedgerMigration(0, lambda _connection: None),),
     )
-    assert undeclared() == [(1, "Ledger migration", 2040)]
+    assert undeclared() == [
+        (1, "Ledger migration", 2040),
+        (2, "Clean rebuild required", 2097),
+    ]

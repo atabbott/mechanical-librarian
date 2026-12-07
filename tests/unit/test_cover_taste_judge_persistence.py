@@ -697,6 +697,8 @@ def test_open_accepts_the_verdict_a_judgement_wrote(
         {"current_marker": False},
         {"decision": "choose"},
         {"engine": "elsewhere"},
+        # Codex is no longer an engine a judgement runs on (ADR-0109).
+        {"engine": "codex"},
         {"packet_sha256": "X" * 64},
         {"note": "x"},
         None,
@@ -711,6 +713,7 @@ def test_open_accepts_the_verdict_a_judgement_wrote(
         "not-current",
         "choose-without-candidate",
         "engine",
+        "codex",
         "digest",
         "extra-key",
         "not-canonical",
@@ -735,6 +738,22 @@ def test_open_refuses_a_verdict_no_judgement_wrote(
     library.repository.close()
     with pytest.raises(MetadataReportError):
         open_repository(tmp_path / "application.sqlite3")
+
+
+@pytest.mark.parametrize("engine", ["anthropic", "openai", "openrouter"])
+def test_open_admits_a_verdict_from_each_live_engine(
+    tmp_path: Path, versions_unchecked: None, engine: str
+) -> None:
+    library = _library(tmp_path, _works("keep"))
+    _judged_verdict(library)
+    value = json.loads(
+        library.repository._connection.execute(
+            "SELECT document FROM cover_taste_verdicts"
+        ).fetchone()[0]
+    )
+    _rewrite_verdict(library, "document", canonical_json({**value, "engine": engine}))
+    validate_cover_taste_verdicts(library.repository._connection)
+    library.repository.close()
 
 
 def test_open_refuses_a_verdict_without_its_succeeded_judgement(

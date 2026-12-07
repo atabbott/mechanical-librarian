@@ -6,7 +6,7 @@ from _thread import RLock
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Never, cast
+from typing import Any, Never, cast
 
 import pytest
 
@@ -19,7 +19,7 @@ from mechanical_librarian.adapters.persistence.schema import _create_schema
 from mechanical_librarian.adapters.persistence.transactions import TransactionScope
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
-    CodexTaskSelection,
+    OpenAITaskSelection,
     OpenRouterTaskSelection,
     ReviewerAccessDocument,
 )
@@ -32,6 +32,15 @@ def _document(revision: int, model: str = "example/vision") -> ReviewerAccessDoc
             "revision": revision,
             "cover_observation": {"engine": "openrouter", "model": model},
         }
+    )
+
+
+_OPENROUTER = frozenset({"openrouter"})
+
+
+def _off(revision: int) -> ReviewerAccessDocument:
+    return ReviewerAccessDocument(
+        schema_version=REVIEWER_ACCESS_SCHEMA, revision=revision
     )
 
 
@@ -138,13 +147,15 @@ def test_absent_current_document_reads_as_no_reviewer_and_is_created_by_first_wr
 
 def test_atomic_replace_and_clear_never_expose_the_openrouter_secret() -> None:
     store = _store()
-    saved, configured = store.replace(_document(2), 1, openrouter_key="secret-key")
+    saved, configured = store.replace(
+        _document(2), 1, secret=("openrouter", "secret-key")
+    )
     assert saved.revision == 2
-    assert configured is True
-    assert store.read() == (saved, True)
-    cleared, configured = store.replace(_document(3), 2, clear_openrouter_key=True)
+    assert configured == _OPENROUTER
+    assert store.read() == (saved, _OPENROUTER)
+    cleared, configured = store.replace(_off(3), 2, clear="openrouter")
     assert cleared.revision == 3
-    assert configured is False
+    assert configured == frozenset()
 
 
 @pytest.mark.parametrize("fault_type", (KeyboardInterrupt, SystemExit))
@@ -162,10 +173,10 @@ def test_reviewer_replace_body_process_control_rolls_back(
     store = ReviewerAccessStore(connection, cast(RLock, lock))
     fault = fault_type("private reviewer body")
     before = list(connection.iterdump())
-    monkeypatch.setattr(store, "_read", lambda: _interrupt(fault))
+    monkeypatch.setattr(store, "_snapshot", lambda: _interrupt(fault))
 
     with pytest.raises(fault_type) as raised:
-        store.replace(_document(2), 1, openrouter_key="secret-key")
+        store.replace(_document(2), 1, secret=("openrouter", "secret-key"))
 
     assert raised.value is fault
     assert raised.value.__cause__ is None and raised.value.__context__ is None
@@ -204,12 +215,12 @@ def test_reviewer_replace_commit_release_propagates_process_control(
     lock.armed = True
 
     with pytest.raises(fault_type) as raised:
-        store.replace(_document(2), 1, openrouter_key="secret-key")
+        store.replace(_document(2), 1, secret=("openrouter", "secret-key"))
 
     assert raised.value is fault
     assert raised.value.__cause__ is None and raised.value.__context__ is None
     assert not connection.in_transaction
-    assert store.read() == (_document(2), True)
+    assert store.read() == (_document(2), _OPENROUTER)
     assert lock._recursion_count() == 0
     _assert_lock_available(lock)
     connection.close()
@@ -313,7 +324,7 @@ def test_stale_compare_and_swap_rolls_back_secret_replacement() -> None:
             "INSERT INTO reviewer_access_secrets VALUES('openrouter.api_key','original')"
         )
         with pytest.raises(ReviewerAccessStoreError, match="stale"):
-            store.replace(_document(3), 2, openrouter_key="replacement")
+            store.replace(_document(3), 2, secret=("openrouter", "replacement"))
         assert connection.execute(
             "SELECT value FROM reviewer_access_secrets"
         ).fetchall() == [("original",)]
@@ -327,16 +338,18 @@ def test_secret_write_failure_rolls_back_document_replacement() -> None:
         "BEGIN SELECT RAISE(ABORT,'refused'); END"
     )
     with pytest.raises(ReviewerAccessStoreError, match="unavailable"):
-        store.replace(_document(2), 1, openrouter_key="secret-key")
+        store.replace(_document(2), 1, secret=("openrouter", "secret-key"))
     document, configured = store.read()
     assert document.revision == 1
-    assert configured is False
+    assert configured == frozenset()
 
 
 def test_public_projection_never_contains_the_secret_value() -> None:
     store = _store()
-    saved, configured = store.replace(_document(2), 1, openrouter_key="secret-key")
-    assert configured is True
+    saved, configured = store.replace(
+        _document(2), 1, secret=("openrouter", "secret-key")
+    )
+    assert configured == _OPENROUTER
     assert "secret-key" not in saved.model_dump_json()
     assert "secret-key" not in repr(store.read())
 
@@ -357,7 +370,7 @@ def test_independent_connections_never_mix_document_and_secret_snapshots(
     reader_connection = sqlite3.connect(path, isolation_level=None)
     writer = ReviewerAccessStore(writer_connection)
     reader = ReviewerAccessStore(reader_connection)
-    writer.replace(_document(2, "example/model-a"), 1, openrouter_key="key-a")
+    writer.replace(_document(2, "example/model-a"), 1, secret=("openrouter", "key-a"))
     finished = threading.Event()
 
     def replace_repeatedly() -> None:
@@ -367,7 +380,7 @@ def test_independent_connections_never_mix_document_and_secret_snapshots(
             writer.replace(
                 _document(revision + 1, f"example/model-{suffix}"),
                 revision,
-                openrouter_key=f"key-{suffix}",
+                secret=("openrouter", f"key-{suffix}"),
             )
             revision += 1
         finished.set()
@@ -375,9 +388,9 @@ def test_independent_connections_never_mix_document_and_secret_snapshots(
     thread = threading.Thread(target=replace_repeatedly)
     thread.start()
     while not finished.is_set():
-        document, key = reader.snapshot()
+        document, keys = reader.snapshot()
         assert isinstance(document.cover_observation, OpenRouterTaskSelection)
-        assert key is not None
+        key = keys["openrouter"]
         assert (
             document.cover_observation.model.rsplit("-", 1)[1] == key.rsplit("-", 1)[1]
         )
@@ -460,7 +473,7 @@ def _store_with(payload: str) -> ReviewerAccessStore:
 
 
 def test_taste_selection_round_trips_and_v5_is_refused() -> None:
-    """reviewer-access-v6 stores the taste task on either engine (#1372)."""
+    """reviewer-access-v7 stores the taste task on any engine (#1372)."""
     current = (
         '{"cover_metadata":null,"cover_observation":null,"cover_taste_build":'
         '{"engine":"openrouter","model":"example/vision"},"cover_taste_judge":null,'
@@ -474,15 +487,18 @@ def test_taste_selection_round_trips_and_v5_is_refused() -> None:
     assert isinstance(document.cover_taste_build, OpenRouterTaskSelection)
     assert document.cover_taste_build.model == "example/vision"
     assert _canonical_json(document.model_dump()) == current
-    codex = (
+    lab = (
         '{"cover_metadata":null,"cover_observation":null,"cover_taste_build":'
-        '{"engine":"codex"},"cover_taste_judge":null,"description_metadata":null,'
+        '{"engine":"openai","family":"gpt_sol"},"cover_taste_judge":null,'
+        '"description_metadata":null,'
         '"description_rewrite":null,"judge_metadata":null,"revision":2,'
         f'"schema_version":"{REVIEWER_ACCESS_SCHEMA}","taste_metadata":null}}'
     )
-    document, _configured = _store_with(codex).read()
-    assert document.cover_taste_build == CodexTaskSelection(engine="codex")
-    assert _canonical_json(document.model_dump()) == codex
+    document, _configured = _store_with(lab).read()
+    assert document.cover_taste_build == OpenAITaskSelection(
+        engine="openai", family="gpt_sol"
+    )
+    assert _canonical_json(document.model_dump()) == lab
     # A v5 reader knows no judge task, so v5 is refused whole (#1372 PR 4).
     for frozen in (
         current.replace(REVIEWER_ACCESS_SCHEMA, "reviewer-access-v5"),
@@ -491,10 +507,14 @@ def test_taste_selection_round_trips_and_v5_is_refused() -> None:
     ):
         with pytest.raises(ReviewerAccessStoreError, match="unavailable"):
             _store_with(frozen).read()
-    # Taste prices beside a Codex selection are refused.
+    # Taste prices beside a lab selection, and a Codex selection, are refused.
     with pytest.raises(ReviewerAccessStoreError, match="unavailable"):
         _store_with(
-            codex.replace(
+            lab.replace('{"engine":"openai","family":"gpt_sol"}', '{"engine":"codex"}')
+        ).read()
+    with pytest.raises(ReviewerAccessStoreError, match="unavailable"):
+        _store_with(
+            lab.replace(
                 '"taste_metadata":null',
                 '"taste_metadata":{"completion_price":null,"image_price":null,'
                 '"model":"example/vision","observed_at":1,"prompt_price":null,'
@@ -511,8 +531,8 @@ def test_taste_selection_round_trips_and_v5_is_refused() -> None:
         ).read()
 
 
-def test_judge_selection_round_trips_on_either_engine() -> None:
-    """reviewer-access-v6 stores the suggestion task beside the builder's,
+def test_judge_selection_round_trips_on_any_engine() -> None:
+    """reviewer-access-v7 stores the suggestion task beside the builder's,
     with prices only for its own OpenRouter model (#1372 PR 4)."""
     openrouter = (
         '{"cover_metadata":null,"cover_observation":null,"cover_taste_build":null,'
@@ -527,28 +547,145 @@ def test_judge_selection_round_trips_on_either_engine() -> None:
         engine="openrouter", model="example/judge"
     )
     assert _canonical_json(document.model_dump()) == openrouter
-    codex = (
+    lab = (
         '{"cover_metadata":null,"cover_observation":null,"cover_taste_build":null,'
-        '"cover_taste_judge":{"engine":"codex"},"description_metadata":null,'
+        '"cover_taste_judge":{"engine":"anthropic","family":"claude_haiku"},'
+        '"description_metadata":null,'
         '"description_rewrite":null,"judge_metadata":null,"revision":2,'
         f'"schema_version":"{REVIEWER_ACCESS_SCHEMA}","taste_metadata":null}}'
     )
-    document, _configured = _store_with(codex).read()
-    assert document.cover_taste_judge == CodexTaskSelection(engine="codex")
+    document, _configured = _store_with(lab).read()
+    assert document.cover_taste_judge is not None
+    assert document.cover_taste_judge.engine == "anthropic"
     for refused in (
-        # Judge prices for another model, or beside a Codex judge, and the
+        # Judge prices for another model, or beside a lab judge, and the
         # builder's prices for the judge's model.
         openrouter.replace(
             '"model":"example/judge","observed_at"',
             '"model":"example/other","observed_at"',
         ),
-        codex.replace(
+        lab.replace(
             '"judge_metadata":null',
             '"judge_metadata":{"completion_price":null,"image_price":null,'
             '"model":"example/judge","observed_at":1,"prompt_price":null,'
             '"request_price":null}',
         ),
         openrouter.replace('"judge_metadata":{', '"judge_metadata":null,"x":{'),
+        lab.replace('"family":"claude_haiku"', '"family":"gpt_luna"'),
+        lab.replace(
+            '{"engine":"anthropic","family":"claude_haiku"}', '{"engine":"codex"}'
+        ),
     ):
         with pytest.raises(ReviewerAccessStoreError, match="unavailable"):
             _store_with(refused).read()
+
+
+def test_one_snapshot_holds_every_engines_key_and_refuses_another_field() -> None:
+    """Each engine's key is its own write-only row; the document and all
+    three keys come from one read, and an unknown field fails closed
+    (ADR-0109 s5)."""
+    store = _store()
+    store.replace(_document(2), 1, secret=("openrouter", "key-openrouter"))
+    store.replace(_document(3), 2, secret=("anthropic", "key-anthropic"))
+    saved, engines = store.replace(_document(4), 3, secret=("openai", "key-openai"))
+    assert engines == frozenset({"anthropic", "openai", "openrouter"})
+    assert store.snapshot() == (
+        saved,
+        {
+            "anthropic": "key-anthropic",
+            "openai": "key-openai",
+            "openrouter": "key-openrouter",
+        },
+    )
+    assert store.read() == (saved, engines)
+    assert "key-" not in repr(store.read())
+    store._connection.execute(
+        "INSERT INTO reviewer_access_secrets VALUES('codex.api_key','key-codex')"
+    )
+    with pytest.raises(
+        ReviewerAccessStoreError, match="^reviewer access is unavailable$"
+    ):
+        store.snapshot()
+
+
+def test_the_current_schema_refuses_an_unknown_key_field() -> None:
+    connection = sqlite3.connect(":memory:", isolation_level=None)
+    _create_schema(connection)
+    for field in ("anthropic.api_key", "openai.api_key", "openrouter.api_key"):
+        connection.execute(
+            "INSERT INTO reviewer_access_secrets VALUES(?,'secret-key')", (field,)
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute(
+            "INSERT INTO reviewer_access_secrets VALUES('codex.api_key','secret-key')"
+        )
+    connection.close()
+
+
+def test_a_cleared_engine_keeps_no_task_and_other_keys_stay() -> None:
+    """Clearing a key turns off every task on that engine: the store refuses
+    a document that still maps one, and keeps the other engines' keys."""
+    store = _store()
+    lab = ReviewerAccessDocument.model_validate(
+        {
+            "schema_version": REVIEWER_ACCESS_SCHEMA,
+            "revision": 2,
+            "cover_observation": {"engine": "openrouter", "model": "example/vision"},
+            "cover_taste_judge": {"engine": "openai", "family": "gpt_luna"},
+        }
+    )
+    store.replace(lab, 1, secret=("openai", "key-openai"))
+    store.replace(
+        lab.model_copy(update={"revision": 3}), 2, secret=("openrouter", "key-or")
+    )
+    with pytest.raises(ReviewerAccessStoreError, match="^reviewer access is invalid$"):
+        store.replace(lab.model_copy(update={"revision": 4}), 3, clear="openai")
+    with pytest.raises(ReviewerAccessStoreError, match="^reviewer access is invalid$"):
+        store.replace(_off(4), 3, secret=("openai", "key-openai"), clear="openrouter")
+    off = lab.model_copy(update={"revision": 4, "cover_taste_judge": None})
+    saved, engines = store.replace(off, 3, clear="openai")
+    assert engines == _OPENROUTER
+    assert store.snapshot() == (saved, {"openrouter": "key-or"})
+
+
+@pytest.mark.parametrize(
+    "secret",
+    (("codex", "secret-key"), ("openai", ""), ("openai", " key"), ("openai",)),
+)
+def test_an_invalid_secret_is_refused_before_any_write(
+    secret: tuple[str, ...],
+) -> None:
+    store = _store()
+    with pytest.raises(ReviewerAccessStoreError, match="^reviewer access is invalid$"):
+        store.replace(_document(2), 1, secret=cast("tuple[Any, str]", secret))
+    assert store.snapshot() == (_off(1), {})
+
+
+def test_opening_the_database_snapshots_reviewer_access_whole(tmp_path: Path) -> None:
+    """The server opens only over a document and keys one snapshot admits:
+    all three keys open, a Codex mapping the v7 model refuses does not."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+    from mechanical_librarian.application.metadata_report import MetadataReportError
+
+    path = tmp_path / "library.sqlite3"
+    repository = open_repository(path)
+    store = repository.reviewer_access_store()
+    store.replace(_document(2), 1, secret=("openrouter", "key-openrouter"))
+    store.replace(_document(3), 2, secret=("anthropic", "key-anthropic"))
+    store.replace(_document(4), 3, secret=("openai", "key-openai"))
+    repository.close()
+    reopened = open_repository(path, create=False)
+    assert len(reopened.reviewer_access_store().snapshot()[1]) == 3
+    reopened.close()
+    connection = sqlite3.connect(path, isolation_level=None)
+    connection.execute(
+        "UPDATE reviewer_access SET document=replace(document,"
+        '\'{"engine":"openrouter","model":"example/vision"}\',\'{"engine":"codex"}\')'
+    )
+    connection.close()
+    with pytest.raises(
+        MetadataReportError, match="^reviewer access state is unavailable$"
+    ):
+        open_repository(path, create=False)

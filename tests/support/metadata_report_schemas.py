@@ -499,6 +499,22 @@ def _undone(current: str, *steps: tuple[str, str]) -> str:
     return current
 
 
+# Nor did any producer before #2097 keep a lab's key, and a description
+# attempt ran on Codex or OpenRouter (ADR-0109).
+PRE_2097_REVIEWER_ACCESS_SECRETS_SQL = _undone(
+    persistence_schema._REVIEWER_ACCESS_SECRETS_SQL,
+    (
+        "CHECK(field_id IN ('anthropic.api_key','openai.api_key',"
+        "'openrouter.api_key'))",
+        "CHECK(field_id='openrouter.api_key')",
+    ),
+)
+PRE_2097_DESCRIPTION_ADVICE_ATTEMPTS_SQL = _undone(
+    persistence_schema._DESCRIPTION_ADVICE_TABLES["description_advice_attempts"],
+    ("('anthropic','openai','openrouter')", "('codex','openrouter')"),
+)
+
+
 # Nor did any producer before #2040 keep a carried row's root or an answer's
 # question halves on its owner decisions (ADR-0108).
 _QUESTION_COLUMNS = (
@@ -590,6 +606,17 @@ def set_pre_2038_schema(monkeypatch: pytest.MonkeyPatch) -> None:
     """Undo #2038's schema change for a reconstructed earlier producer."""
     for name, sql in PRE_2038_SCHEMA.items():
         monkeypatch.setattr(persistence_schema, name, sql)
+    # It predates #2097 too: OpenRouter's key alone, and Codex descriptions.
+    monkeypatch.setattr(
+        persistence_schema,
+        "_REVIEWER_ACCESS_SECRETS_SQL",
+        PRE_2097_REVIEWER_ACCESS_SECRETS_SQL,
+    )
+    monkeypatch.setitem(
+        persistence_schema._DESCRIPTION_ADVICE_TABLES,
+        "description_advice_attempts",
+        PRE_2097_DESCRIPTION_ADVICE_ATTEMPTS_SQL,
+    )
     # Its rows carried no item key or copies, so its open had none to
     # compare; it kept no owner control row apart from scheduling and no
     # record of the owner's answers to validate.
