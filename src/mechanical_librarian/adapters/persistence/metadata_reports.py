@@ -1021,6 +1021,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             limit, after
         )
 
+    def pending_field_effect_case_decision_documents(
+        self, review_case_id: str
+    ) -> tuple[str, ...]:
+        return self._field_effect_activity.pending_field_effect_case_decision_documents(
+            review_case_id
+        )
+
+    def field_effect_revision(self) -> tuple[int, int]:
+        return self._field_effect_activity.field_effect_revision()
+
     def pending_field_effect_plan_entries(
         self, per_group: int | None, limit: int, library_order: tuple[str, ...]
     ) -> tuple[tuple[str, str, str, str, str, str], ...]:

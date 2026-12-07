@@ -45,6 +45,7 @@ from tests.support.owner_field_record import (
     hold_token,
     record_recomputes,  # noqa: F401
 )
+from tests.support.pending_case_reads import assert_case_reads_partition
 
 
 @pytest.fixture(autouse=True)
@@ -433,6 +434,8 @@ def test_automatic_advice_admits_a_description_every_source_repeats(
         decision
     ).decision_value == {"kind": "text", "value": "Authored synthetic description."}
     assert decision.to_json() in repository.pending_field_effect_decision_documents(100)
+    # The automatic description arm reads the same rows by case (#2115).
+    assert_case_reads_partition(repository)
     description = next(
         field
         for field in InspectCurrentReviewCase(repository).run(case_id)["fields"]
@@ -509,6 +512,12 @@ def test_owner_can_choose_advice_on_a_description_every_source_repeats(
         "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
         "+(SELECT count(*) FROM automatic_description_decisions)"
     ).fetchone() == (1,)
+    # The owner's description is pending, and its arm reads it by case (#2115).
+    assert any(
+        json.loads(document).get("origin") == "human"
+        for document in repository.pending_field_effect_decision_documents(100)
+    )
+    assert_case_reads_partition(repository)
     description = next(
         field
         for field in InspectCurrentReviewCase(repository).run(binding.review_case_id)[

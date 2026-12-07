@@ -217,10 +217,12 @@ from mechanical_librarian.domain.shadow_outcome import (
     ShadowOutcomeError,
     ShadowOutcomeSet,
 )
+from mechanical_librarian.domain.validation import prefixed_hex_identity
 
 FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA: Final = "field-effect-consent-envelope-v1"
 _ACTIVITY_PAGE_BUSY_TIMEOUT_MILLISECONDS = 150
 _ACTIVITY_PAGE_BUSY_RETRY_SECONDS = 0.75
+_REVIEW_CASE_ID = prefixed_hex_identity("review_case_")
 # A write plan file waits this long at each begin for a busy store before it
 # fails: it holds no lock anyone needs meanwhile, and a fault would cost the
 # owner the whole download (#1336).
@@ -2965,6 +2967,25 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> tuple[str, ...]:
         return self._pending_field_effect_decision_documents(limit, after)
 
+    @local_operation
+    def pending_field_effect_case_decision_documents(
+        self, review_case_id: str
+    ) -> tuple[str, ...]:
+        """The pending documents of one case, as the whole read lists them.
+
+        A full page of 100 may not be the whole case, so the caller walks the
+        library instead (#2115).
+        """
+        if not _REVIEW_CASE_ID(review_case_id):
+            raise FieldEffectError("invalid_limit")
+        return self._pending_field_effect_decision_documents(
+            100, None, review_case_id=review_case_id
+        )
+
+    def field_effect_revision(self) -> tuple[int, int]:
+        """The database revision, which moves with any committed change."""
+        return self._activity_projection_revision()
+
     def _pending_read(
         self, kind: str, read: Callable[[], _ActivityRead]
     ) -> _ActivityRead:
@@ -3004,6 +3025,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self,
         limit: int,
         after: tuple[int, str] | None,
+        *,
+        review_case_id: str | None = None,
     ) -> tuple[str, ...]:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise FieldEffectError("invalid_limit")
@@ -3025,6 +3048,30 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     "(pending.occurred_at=? AND pending.decision_id>?)) "
                 )
                 parameters = (after[0], after[0], after[1])
+            # A case-scoped read adds one leading predicate to each arm, so
+            # each arm reaches the case by its case index; without a case
+            # every fragment is empty and the whole read's text is unchanged.
+            # The automatic arm finds the case's rows by rowid: searched by its
+            # case index, the arm would test the published list on the index
+            # entry before reading the row, so an unpublished case's malformed
+            # outcome would no longer be refused. The cover arm names the item
+            # its pointer is keyed by, which the selection's writer keeps equal
+            # to its consideration's lineage.
+            human = automatic = cover = described = ""
+            if review_case_id is not None:
+                human = "human.review_case_id=? AND "
+                automatic = (
+                    "automatic.rowid IN (SELECT rowid FROM automatic_decisions "
+                    "WHERE review_case_id=?) AND "
+                )
+                cover = (
+                    "lineage.review_case_id=? AND consideration.review_case_id=? "
+                    "AND current.connection_name=lineage.connection_name "
+                    "AND current.library_name=lineage.library_name "
+                    "AND current.item_id=lineage.item_id AND "
+                )
+                described = "d.review_case_id=? AND "
+                parameters = (review_case_id,) * 6 + parameters
             # A decision's case must hold a current lineage. As a correlated
             # EXISTS that test scanned every lineage once per decision (#1205);
             # as an uncorrelated IN the lineage list is built once per
@@ -3039,7 +3086,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             rows = self._connection.execute(
                 "SELECT pending.document FROM ("
                 "SELECT human.decision_id,human.occurred_at,human.document "
-                "FROM human_decisions human WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
+                "FROM human_decisions human WHERE "
+                + human
+                + "NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
                 "WHERE authored.review_case_id=human.review_case_id AND human.destination='description') AND (human.outcome IN ('accept','owner_entered') OR ("
                 + _CORRECTIVE_KEEP_CURRENT_SQL
                 + ")) AND "
@@ -3066,7 +3115,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _RECORD_NAMES_HUMAN_SQL
                 + " UNION ALL "
                 "SELECT automatic.decision_id,automatic.occurred_at,automatic.document "
-                "FROM automatic_decisions automatic WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
+                "FROM automatic_decisions automatic WHERE "
+                + automatic
+                + "NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
                 "json_extract(automatic.document,'$.outcome') IN ('candidate','keep_current') AND "
                 "+automatic.review_case_id IN ("
                 + _PUBLISHED_CASES_SQL
@@ -3089,6 +3140,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 "JOIN current_review_case_lineages lineage "
                 "ON lineage.review_case_id=consideration.review_case_id "
                 "WHERE "
+                + cover
                 + _COVER_UNANSWERED_SQL
                 + " AND "
                 + _AUTOMATIC_POSTURE_SQL
@@ -3098,9 +3150,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 # for Automatic again.
                 + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
                 " WHERE "
+                + described
                 + _RECORD_NAMES_AUTHORED_SQL
                 + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
                 " WHERE "
+                + described
                 + _DESCRIPTION_UNANSWERED_SQL
                 + " AND "
                 + _AUTOMATIC_POSTURE_SQL
