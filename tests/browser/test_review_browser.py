@@ -14333,8 +14333,11 @@ def test_same_name_series_owner_journey(media, destination):
                 page.get_by_role("heading", name="Series", exact=True)
             ).to_have_count(0 if destination == "ignore" else 1)
             if destination != "ignore":
+                # Under its own heading the series reads with its position.
                 expect(
-                    page.get_by_text("Series membership: " + title, exact=False).first
+                    page.get_by_text(
+                        re.compile("^" + re.escape(title) + r" \(\d+\)$")
+                    ).first
                 ).to_be_visible()
                 page.get_by_role("link", name="History", exact=True).click()
                 expect(page.get_by_text("To " + title, exact=False)).to_be_visible()
@@ -14601,7 +14604,7 @@ def test_audiobook_work_series_title_owner_journey():
                 page.get_by_role("heading", name="Series", exact=True)
             ).to_be_visible()
             expect(
-                page.get_by_text("Series membership: Example Saga", exact=False).first
+                page.get_by_text("Example Saga (2)", exact=True).first
             ).to_be_visible()
             expect(
                 page.get_by_text("Audnexus · Confirms this value").first

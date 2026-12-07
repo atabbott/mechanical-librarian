@@ -2569,6 +2569,14 @@ class InspectCurrentReviewCase:
         wanted = set(destinations_by_reference)
         evidence = _evidence_by_reference(report)
         missing_lineage_count = len(wanted.difference(evidence, observations))
+        # A series name states its paired position, as on the choice cards,
+        # so the position is listed only when its name is not.
+        series = _series_observations(evidence)
+        absorbed = {
+            position
+            for name, (_, position) in series.items()
+            if name in wanted and position is not None
+        }
         reference_set_digest = hashlib.sha256(
             json.dumps(
                 sorted(
@@ -2582,7 +2590,8 @@ class InspectCurrentReviewCase:
         ordered = [
             reference
             for reference in sorted(wanted)
-            if reference in evidence or reference in observations
+            if (reference in evidence or reference in observations)
+            and reference not in absorbed
         ]
         bounded_limit = min(max(limit, 1), 50)
         offset = _decode_cursor(
@@ -2597,7 +2606,7 @@ class InspectCurrentReviewCase:
                 observations[reference]
                 if reference in observations
                 else _choice_evidence(
-                    evidence[reference], destinations_by_reference[reference]
+                    evidence[reference], destinations_by_reference[reference], series
                 )
                 for reference in bounded
             ],
@@ -4026,9 +4035,7 @@ def _choice_contexts(
         for reference in cited:
             if reference in absorbed:
                 continue
-            row = _choice_evidence(evidence[reference])
-            if reference in series:
-                row["observation"] = series[reference][0]
+            row = _choice_evidence(evidence[reference], series=series)
             if row not in rows:
                 rows.append(row)
         return rows
@@ -4207,9 +4214,15 @@ def _choice_rationale(rows: list[dict[str, object]]) -> str:
 
 
 def _choice_evidence(
-    evidence: dict[str, str | None], destinations: list[str] | None = None
+    evidence: dict[str, str | None],
+    destinations: list[str] | None = None,
+    series: dict[str, tuple[str, str | None]] | None = None,
 ) -> dict[str, object]:
+    """One evidence row; a series name reads as its ``_series_observations``
+    sentence, so a card and the work's evidence state it alike."""
     observation, language = _choice_observation(evidence)
+    if series is not None and evidence["reference"] in series:
+        observation = series[evidence["reference"]][0]
     return {
         **({"destinations": sorted(destinations)} if destinations is not None else {}),
         "language": language,

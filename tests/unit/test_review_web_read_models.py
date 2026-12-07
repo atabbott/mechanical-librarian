@@ -2197,6 +2197,67 @@ def test_choice_contexts_keep_an_unpaired_series_or_position_alone() -> None:
     ] == _series_choice_observations(evidence, [*first, *second])[1]
 
 
+def test_work_evidence_states_a_series_as_its_choice_cards_do() -> None:
+    """The work's evidence reads a series name with its position, so Other
+    source values does not repeat what a choice card already cites."""
+    claims = [
+        ProviderClaim(
+            "provider_" + digit * 64,
+            kind,
+            value,
+            FieldState.VALID,
+            ClaimScope.WORK,
+            "not_applicable",
+            raw_order=order,
+        )
+        for order, (digit, kind, value) in enumerate(
+            (("a", ClaimKind.SERIES, "Mistborn"), ("b", ClaimKind.SERIES_SEQUENCE, "1"))
+        )
+    ]
+    name, position = (claim.reference for claim in claims)
+    data = {
+        "local": {"claims": []},
+        "providers": [
+            {
+                "provider": "hardcover-main",
+                "authority": "hardcover",
+                "recording_lookup_candidates": [],
+                "identity_refused_candidates": [],
+                "audio_editions": [],
+                "candidates": [
+                    {
+                        "identity": "candidate-1",
+                        "claims": [claim.to_data() for claim in claims],
+                        "evidence": [],
+                    }
+                ],
+            }
+        ],
+        "identifier_evidence": [],
+        "covers": [],
+    }
+    report = SimpleNamespace(
+        audio=None,
+        companion=None,
+        local_claims=(),
+        providers=(),
+        owner_link=None,
+        to_data=lambda: data,
+    )
+    cases = InspectCurrentReviewCase(Mock())
+
+    def observations(provenance: list[str]) -> list[object]:
+        detail = {"fields": [{"destination": "series", "provenance": provenance}]}
+        with patch.object(cases, "_read", return_value=(detail, report, ())):
+            items = cases.evidence("review_case_" + "c" * 64)["items"]
+        assert type(items) is list
+        return [item["observation"] for item in items]
+
+    assert ["Series: Mistborn (1)"] == observations([name, position])
+    # A position whose name is not listed keeps its own row.
+    assert ["Series position: 1"] == observations([position])
+
+
 @pytest.mark.parametrize(
     ("path", "payload"),
     (
