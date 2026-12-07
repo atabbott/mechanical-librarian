@@ -16,7 +16,7 @@ from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
     UnsupportedMediaError,
 )
-from mechanical_librarian.domain.metadata_report import ProviderStatus
+from mechanical_librarian.domain.metadata_report import ProviderStatus, ReportSizeError
 
 
 class ForegroundBatchRun:
@@ -85,6 +85,15 @@ class ForegroundBatchRun:
                 self._emit({"item": selection.item, "outcome": "stopped"})
                 return self._finish(completed, skipped, failed, True)
             except (UnsupportedMediaError, ItemInspectionError):
+                failed += 1
+                self._emit({"item": selection.item, "outcome": "item_failed"})
+                continue
+            except ReportSizeError:
+                # An ebook whose report is over its byte bound after every drop
+                # is too large to report: like an audiobook's (#1798) it ends
+                # this item alone, and nothing was published. Audiobook
+                # preparation already names this as an inspection outcome; the
+                # ebook path raises it unchanged, and only the batch reads it.
                 failed += 1
                 self._emit({"item": selection.item, "outcome": "item_failed"})
                 continue
