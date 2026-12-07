@@ -616,6 +616,12 @@ def test_representative_attention_expectation_counts_only_remaining_owner_action
         "automatic_description_decisions_case",
         "current_review_case_lineages_case",
         "current_review_packages_case",
+        "review_cases_listing",
+        "cover_considerations_case",
+        "cover_considerations_currentness",
+        "automatic_cover_selections_consideration",
+        "cover_consideration_events_consideration_kind",
+        "description_advice_candidates_attempt",
     ],
 )
 def test_exact_schema_requires_each_measured_index(index_name: str) -> None:

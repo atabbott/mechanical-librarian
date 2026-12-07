@@ -1050,6 +1050,10 @@ brackets are GitHub issues.
 - With writes off, the write worker reads pending decisions a hundred at a
   time, rests once it has read them all, then checks only the works you
   decide on, so Library reads no longer wait behind it (#2115).
+- **Derived regeneration required.** Opening a work, Library, Attention and
+  Library's progress now read only the rows they show instead of every cover
+  comparison, cover event and description suggestion in the library, so they
+  stay quick as the library grows (#2116).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

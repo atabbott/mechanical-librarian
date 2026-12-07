@@ -544,6 +544,14 @@ _REVIEW_CASES_SQL = (
     "proposal_set_id TEXT NOT NULL REFERENCES proposal_sets(proposal_set_id), report_id TEXT NOT NULL REFERENCES metadata_reports(report_id), "
     "document TEXT NOT NULL CHECK (typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 2097152))"
 )
+# Library, Attention, their counts and progress join each current package to
+# its case for the proposal and report ids alone; the primary key's autoindex
+# would read each wide case row for them (#2116). `review_sql` names it with
+# INDEXED BY, because the planner keeps the autoindex otherwise.
+_REVIEW_CASES_LISTING_INDEX_SQL = (
+    "CREATE INDEX review_cases_listing "
+    "ON review_cases(review_case_id,proposal_set_id,report_id)"
+)
 _REVIEW_CASE_FIELD_FACTS_SQL = (
     "CREATE TABLE review_case_field_facts ("
     "review_case_id TEXT NOT NULL REFERENCES review_cases(review_case_id), "
@@ -1054,6 +1062,20 @@ _COVER_CONSIDERATIONS_SQL = (
     "currentness_document TEXT NOT NULL CHECK(typeof(currentness_document)='text' AND length(CAST(currentness_document AS BLOB)) BETWEEN 4 AND 4096), "
     "document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 12582912 AND json_valid(document) AND json_type(document,'$.report_document') IS NULL AND json_type(document,'$.report_document_digest') IS 'text' AND length(json_extract(document,'$.report_document_digest'))=64 AND json_extract(document,'$.report_document_digest') NOT GLOB '*[^0-9a-f]*'))"
 )
+# A case's automatic decisions find its cover comparisons by case; without
+# this every Library row scanned every comparison in the library (#2116).
+_COVER_CONSIDERATIONS_CASE_INDEX_SQL = (
+    "CREATE INDEX cover_considerations_case "
+    "ON cover_considerations(review_case_id,consideration_id)"
+)
+# Attention's live cover check reads a comparison's currentness alone; the
+# primary key's autoindex would read the wide comparison row for it (#2116).
+# `review_sql` names it with INDEXED BY, because the planner keeps the
+# autoindex otherwise.
+_COVER_CONSIDERATIONS_CURRENTNESS_INDEX_SQL = (
+    "CREATE INDEX cover_considerations_currentness "
+    "ON cover_considerations(consideration_id,currentness_document)"
+)
 _CURRENT_COVER_CONSIDERATIONS_SQL = (
     "CREATE TABLE current_cover_considerations ("
     "review_case_id TEXT PRIMARY KEY NOT NULL REFERENCES review_cases(review_case_id), "
@@ -1105,6 +1127,12 @@ _AUTOMATIC_COVER_SELECTIONS_SQL = (
     f"THEN json_extract(json_extract(document,'$.decision_document'),'$.schema_version')='{COVER_AUTOMATIC_DECISION_SCHEMA}' "
     "ELSE 0 END ELSE 0 END) IS 1), "
     "CHECK(supersedes_selection_id IS NULL OR supersedes_selection_id<>selection_id))"
+)
+# A case's automatic decisions join its comparisons to their automatic
+# selections; without this each one scanned every selection (#2116).
+_AUTOMATIC_COVER_SELECTIONS_CONSIDERATION_INDEX_SQL = (
+    "CREATE INDEX automatic_cover_selections_consideration "
+    "ON automatic_cover_selections(consideration_id)"
 )
 
 
@@ -1168,6 +1196,13 @@ _COVER_CONSIDERATION_EVENTS_SQL = (
     "kind TEXT NOT NULL CHECK(kind IN ('automatic_prepared','owner_retry_prepared','superseded','selected','kept_incumbent','no_action','stale')), "
     "decision_id TEXT, occurred_at INTEGER NOT NULL CHECK(occurred_at>=0), "
     "document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 4096))"
+)
+# Whether a comparison is still current, and whether it already has an event
+# of a kind, ask by comparison and kind; without this each scanned every
+# cover event in the library (#2116).
+_COVER_CONSIDERATION_EVENTS_CONSIDERATION_KIND_INDEX_SQL = (
+    "CREATE INDEX cover_consideration_events_consideration_kind "
+    "ON cover_consideration_events(consideration_id,kind)"
 )
 _COVER_CONSIDERATION_NO_UPDATE_SQL = "CREATE TRIGGER cover_considerations_no_update BEFORE UPDATE ON cover_considerations BEGIN SELECT RAISE(ABORT, 'cover considerations are append-only'); END"
 _COVER_CONSIDERATION_NO_DELETE_SQL = "CREATE TRIGGER cover_considerations_no_delete BEFORE DELETE ON cover_considerations BEGIN SELECT RAISE(ABORT, 'cover considerations are append-only'); END"
@@ -1839,6 +1874,12 @@ _DESCRIPTION_ADVICE_TABLES = {
     "current_description_decisions": "CREATE TABLE current_description_decisions (review_case_id TEXT PRIMARY KEY NOT NULL REFERENCES review_cases(review_case_id), decision_id TEXT NOT NULL)",
     "description_preparation_pending": "CREATE TABLE description_preparation_pending (review_case_id TEXT PRIMARY KEY NOT NULL REFERENCES review_cases(review_case_id), retry INTEGER NOT NULL CHECK(retry IN (0,1)), requested_at INTEGER NOT NULL CHECK(requested_at>=0))",
 }
+# A case's description advice reads its attempt's candidates; without this
+# each read scanned every candidate in the library (#2116).
+_DESCRIPTION_ADVICE_CANDIDATES_ATTEMPT_INDEX_SQL = (
+    "CREATE INDEX description_advice_candidates_attempt "
+    "ON description_advice_candidates(attempt_id)"
+)
 _DESCRIPTION_ADVICE_TRIGGERS = {
     **{
         f"{table}_no_{operation}": f"CREATE TRIGGER {table}_no_{operation} BEFORE {operation.upper()} ON {table} BEGIN SELECT RAISE(ABORT, 'description history is immutable'); END"
@@ -2209,7 +2250,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_notice_dismissals` holds the owner's one dismissal of each
 # run's upgrade notice. All three are ledger.
 LEDGER_FORMAT_VERSION = 2
-DERIVED_VERSION = 5
+DERIVED_VERSION = 6
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2309,6 +2350,7 @@ def _create_ledger_state(connection: sqlite3.Connection) -> None:
 def _create_schema(connection: sqlite3.Connection) -> None:
     for statement in (
         *_DESCRIPTION_ADVICE_TABLES.values(),
+        _DESCRIPTION_ADVICE_CANDIDATES_ATTEMPT_INDEX_SQL,
         *_DESCRIPTION_ADVICE_TRIGGERS.values(),
         *_COVER_TASTE_TABLES.values(),
         *_COVER_TASTE_INDEXES.values(),
@@ -2360,6 +2402,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
         _SETUP_POLICY_TRANSITION_ROW,
     )
     connection.execute(_REVIEW_CASES_SQL)
+    connection.execute(_REVIEW_CASES_LISTING_INDEX_SQL)
     connection.execute(_REVIEW_CASE_FIELD_FACTS_SQL)
     connection.execute(_REVIEW_CASE_FIELD_FACTS_INSERT_SQL)
     connection.execute(_REVIEW_POINTERS_SQL)
@@ -2406,13 +2449,17 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(OWNER_FIELD_EVENTS_KEY_INDEX_SQL)
     connection.execute(OWNER_FIELD_EVENTS_REQUEST_INDEX_SQL)
     connection.execute(_COVER_CONSIDERATIONS_SQL)
+    connection.execute(_COVER_CONSIDERATIONS_CASE_INDEX_SQL)
+    connection.execute(_COVER_CONSIDERATIONS_CURRENTNESS_INDEX_SQL)
     connection.execute(_CURRENT_COVER_CONSIDERATIONS_SQL)
     connection.execute(_OWNER_COVER_SELECTIONS_SQL)
     connection.execute(_AUTOMATIC_COVER_SELECTIONS_SQL)
+    connection.execute(_AUTOMATIC_COVER_SELECTIONS_CONSIDERATION_INDEX_SQL)
     for sql in _COVER_POINTERS_SQL.values():
         connection.execute(sql)
     connection.execute(OWNER_FIELD_ANSWERS_SQL)
     connection.execute(_COVER_CONSIDERATION_EVENTS_SQL)
+    connection.execute(_COVER_CONSIDERATION_EVENTS_CONSIDERATION_KIND_INDEX_SQL)
     connection.execute(_AUTOMATIC_DECISIONS_SQL)
     connection.execute(_AUTOMATIC_SAFETY_SQL)
     connection.execute(
@@ -2585,6 +2632,11 @@ def _description_advice_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("index", "sqlite_autoindex_owner_authored_descriptions_2", None),
         ("index", "sqlite_autoindex_owner_authored_descriptions_3", None),
         ("index", "sqlite_autoindex_automatic_description_decisions_2", None),
+        (
+            "index",
+            "description_advice_candidates_attempt",
+            _DESCRIPTION_ADVICE_CANDIDATES_ATTEMPT_INDEX_SQL,
+        ),
         *_named_objects("index", _DESCRIPTION_DECISION_INDEXES),
         *_named_objects("trigger", _DESCRIPTION_ADVICE_TRIGGERS),
     )
@@ -2650,6 +2702,22 @@ def _cover_objects() -> tuple[tuple[str, str, str | None], ...]:
             _COVER_PREVIEW_INDEX_SQL,
         ),
         ("index", "sqlite_autoindex_cover_considerations_1", None),
+        ("index", "cover_considerations_case", _COVER_CONSIDERATIONS_CASE_INDEX_SQL),
+        (
+            "index",
+            "cover_considerations_currentness",
+            _COVER_CONSIDERATIONS_CURRENTNESS_INDEX_SQL,
+        ),
+        (
+            "index",
+            "automatic_cover_selections_consideration",
+            _AUTOMATIC_COVER_SELECTIONS_CONSIDERATION_INDEX_SQL,
+        ),
+        (
+            "index",
+            "cover_consideration_events_consideration_kind",
+            _COVER_CONSIDERATION_EVENTS_CONSIDERATION_KIND_INDEX_SQL,
+        ),
         ("index", "sqlite_autoindex_current_cover_considerations_1", None),
         ("index", "sqlite_autoindex_current_cover_considerations_2", None),
         *(
@@ -2955,6 +3023,7 @@ def _review_objects() -> tuple[tuple[str, str, str | None], ...]:
         ),
         ("index", "sqlite_autoindex_proposal_sets_1", None),
         ("index", "sqlite_autoindex_review_cases_1", None),
+        ("index", "review_cases_listing", _REVIEW_CASES_LISTING_INDEX_SQL),
         ("index", "sqlite_autoindex_review_case_transitions_1", None),
         ("index", "sqlite_autoindex_review_case_transitions_2", None),
         ("index", "sqlite_autoindex_review_preparation_absences_1", None),
