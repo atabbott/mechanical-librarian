@@ -71,6 +71,10 @@ _READERS: dict[str, str] = {
     # record's verdict; counts go to stdout, names only to an owner-chosen
     # private file. It is not installed.
     "scripts/partial_author_replay.py::_records": "offline_replay",
+    # The offline match-dropout measurement (#1353) asks only whether a record
+    # an earlier report matched is still listed, refused or not; it prints
+    # aggregates only and is not installed.
+    "scripts/match_dropout_measurement.py::_listed": "offline_measurement",
 }
 
 

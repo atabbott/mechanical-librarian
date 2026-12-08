@@ -94,6 +94,7 @@ CURRENT_VERSIONS: tuple[tuple[str, str], ...] = (
     ("mechanical_librarian.application.batch", "BATCH_MANIFEST_SCHEMA"),
     ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA"),
     ("scripts.work_route_measurement", "WORK_ROUTE_MEASUREMENT_SCHEMA"),
+    ("scripts.match_dropout_measurement", "MATCH_DROPOUT_MEASUREMENT_SCHEMA"),
     ("mechanical_librarian.interfaces.web.react_assets", "REVIEW_REACT_ASSETS_SCHEMA"),
     ("mechanical_librarian.interfaces.web.app", "REVIEW_SESSION_SCHEMA"),
     ("mechanical_librarian.application.review_web", "REVIEW_LIBRARY_SCHEMA"),
