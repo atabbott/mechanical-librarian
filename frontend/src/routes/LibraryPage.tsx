@@ -54,6 +54,7 @@ import type { ReviewField } from '../fieldDecision'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { CaseCheckingLine } from '../components/CaseCheckingLine'
 import { ReviewCompletion } from './ReviewCompletion'
+import { useNextCasePrefetch } from '../nextCasePrefetch'
 import { ReviewKeys } from './ReviewKeys'
 import { useStaleCoverReview } from './StaleCoverReview'
 import { useCoverPrepareFailure } from '../coverChoices'
@@ -333,6 +334,9 @@ export default function LibraryPage({
   const detail = useQuery({
     ...detailQuery(http, selectedReviewCaseId),
     enabled: Boolean(search.preview) && !preparationSelected,
+    // The route began this read before the page opened (#2117); a failure it
+    // met is shown with its retry, not read again because the page mounted.
+    retryOnMount: false,
   })
   const { attention, attentionItems, attentionGroups } = useAttentionQueue(
     http,
@@ -473,14 +477,25 @@ export default function LibraryPage({
     : -1
   // The summary and this search's read are separate reads; clamp any skew.
   const outsideSearch = Math.max((summaryAttention ?? 0) - (data?.counts.attention ?? 0), 0)
-  const nextWork =
-    complete && !attention.isPlaceholderData
-      ? (attentionItems.find(
-          (item) =>
-            item.id !== selectedReviewCaseId &&
-            !complete.priorAttention.has(`${item.id}:${item.destination}`),
-        ) ?? null)
-      : null
+  // What Review next work opens once this work is complete, and is warmed
+  // before then: the queue past this work's own rows (#2117).
+  const priorAttention =
+    complete?.priorAttention ??
+    new Set(
+      attentionItems.slice(0, activeQueueIndex + 1).map((item) => `${item.id}:${item.destination}`),
+    )
+  const upcomingWork = attention.isPlaceholderData
+    ? null
+    : (attentionItems.find(
+        (item) =>
+          item.id !== selectedReviewCaseId && !priorAttention.has(`${item.id}:${item.destination}`),
+      ) ?? null)
+  const nextWork = complete ? upcomingWork : null
+  useNextCasePrefetch(
+    http,
+    queryClient,
+    detail.data && search.preview ? upcomingWork?.id : undefined,
+  )
   const coverPrepareFailure = useCoverPrepareFailure(selectedReviewCaseId)
   const controller = useReviewDecisionController({
     reviewCaseId: selectedReviewCaseId,
