@@ -3503,6 +3503,60 @@ describe('Library route', () => {
     },
   )
 
+  it.each([
+    [
+      'multi_file_budget_exceeded',
+      'Audiobook too large to read',
+      'This audiobook has more files, audio or tag text than Mechanical Librarian reads as one book.',
+      'Use fewer or smaller files, or shorten their tags, then scan this library again.',
+    ],
+    [
+      'unreadable_media',
+      'Unreadable media while reading the file',
+      'A file of this book could not be read. It is track 3 of its audio files.',
+      'Replace it with a readable copy, then scan this library again.',
+    ],
+  ] as const)(
+    'heads a %s work panel with its label and stage as the status decides',
+    async (status, heading, reason, recovery) => {
+      const firstWork = library.works[0]
+      if (!firstWork) throw new Error('library fixture requires one work')
+      const baseWork = { ...firstWork }
+      delete baseWork.reviewCaseId
+      const stopped = {
+        ...baseWork,
+        id: 'library_work_stopped',
+        workId: 'library_work_stopped',
+        title: 'Stopped audiobook',
+        attentionCount: 0,
+        attention: 'preparation_failed' as const,
+        detailUrl: null,
+        detailKind: null,
+        preparation: {
+          attempt: 1,
+          checkGivenUp: false,
+          diagnosticReference: 'prep-0123456789abcdef',
+          mediaHealth: [],
+          provider: 'provider',
+          reason,
+          recovery,
+          recoveryAttempt: 0,
+          stage: 'extraction' as const,
+          status,
+        },
+      }
+      renderRoute('/library?lens=all&work=library_work_stopped', {
+        ...createHttp(),
+        getLibrary: vi.fn(async () => ({ ...library, works: [...library.works, stopped] })),
+      })
+      const condition = await screen.findByRole('complementary', {
+        name: 'Preparation condition',
+      })
+      expect(condition.querySelector('strong')).toHaveTextContent(new RegExp(`^${heading}$`, 'u'))
+      expect(condition).toHaveTextContent(`${reason} ${recovery}`)
+    },
+  )
+
   it('links the settings an inert could-not-finish row names (#2013)', async () => {
     const firstWork = library.works[0]
     if (!firstWork) throw new Error('library fixture requires one work')

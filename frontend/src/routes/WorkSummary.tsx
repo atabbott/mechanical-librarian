@@ -25,7 +25,7 @@ import {
   preparationStageLabels,
   preparationStatusLabels,
   sourceStatusLabel,
-  unreadItemStatuses,
+  standaloneLabelStatuses,
 } from '../labels'
 import { authorLine, reportEvidenceUrl } from '../libraryWork'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
@@ -273,7 +273,7 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
           <p>
             <strong>
               {preparationStatusLabels[work.preparation.status]}
-              {unreadItemStatuses.has(work.preparation.status)
+              {standaloneLabelStatuses.has(work.preparation.status)
                 ? null
                 : ` ${preparationStageLabels[work.preparation.stage]}`}
             </strong>

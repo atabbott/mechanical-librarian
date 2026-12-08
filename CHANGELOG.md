@@ -261,6 +261,9 @@ brackets are GitHub issues.
   prepared with the facts that fit, leaving out the ones read last, its sidecar
   files' before its own, instead of failing as too large to read as one book.
   A book of several files still fails that way (#2130).
+- An audiobook with more files, audio or tag text than Mechanical Librarian
+  reads as one book now says "Audiobook too large to read", not "Too many
+  audio files", and asks for fewer or smaller files or shorter tags (#2136).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 
