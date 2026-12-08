@@ -20,6 +20,11 @@ is left out, and counted under ``pairing.removed``, when:
 - ``prior_unmatched``: the earlier report had no exact work match
   (``_supported_work_source``) from any source.
 
+A measured pair whose later report has recovery successors is compared with
+the last of them instead (``completed_by_recovery``): it holds the later
+search's answers as recovery completed them, so a source that failed and was
+then answered counts once, against the earlier search.
+
 For each measured pair and each source the earlier report matched, the later
 report's answer from that source is one of:
 
@@ -57,7 +62,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import sqlite3
 import sys
 from collections import Counter
@@ -85,6 +89,15 @@ from mechanical_librarian.domain.metadata_report import (
     ReportValueError,
 )
 from mechanical_librarian.domain.proposal_set import _supported_work_source
+
+# Direct execution puts scripts/ on sys.path; the test import resolves the
+# scripts namespace package.
+try:
+    from scripts.work_route_measurement import wilson_interval
+except ImportError:  # pragma: no cover - direct `python scripts/...` execution
+    from work_route_measurement import (  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
+        wilson_interval,
+    )
 
 MATCH_DROPOUT_MEASUREMENT_SCHEMA = "match-dropout-measurement-v1"
 MINIMUM_GAP_SECONDS = RESEARCH_INTERVAL_SECONDS
@@ -116,7 +129,6 @@ _NOT_ASKED = frozenset(
         ProviderStatus.INSUFFICIENT_INPUT,
     }
 )
-_Z_95 = 1.959963984540054
 _DAY = 86_400
 
 # Every stored report, grouped by file, with whether it is the current one.
@@ -149,6 +161,7 @@ class Measurement:
     consecutive_pairs: int = 0
     removed: Counter[str] = field(default_factory=Counter)
     measured: int = 0
+    completed_by_recovery: int = 0
     sources: dict[str, SourceTally] = field(default_factory=dict)
     books: Counter[str] = field(default_factory=Counter)
     carry: Counter[str] = field(default_factory=Counter)
@@ -279,13 +292,28 @@ def _identified(report: MetadataReport, matched: dict[str, frozenset[str]]) -> b
     )
 
 
+def _recovery_successor(
+    prior: MetadataReport, prior_time: datetime, later_time: datetime
+) -> bool:
+    """Whether the later report is provider recovery retrying the earlier one."""
+    seconds = (later_time - prior_time).total_seconds()
+    return 0 < seconds < MINIMUM_GAP_SECONDS and _report_failed(prior)
+
+
 def _measure_pair(
     measurement: Measurement,
     prior: MetadataReport,
     prior_time: datetime,
     later: MetadataReport,
     later_time: datetime,
+    completed: MetadataReport | None = None,
 ) -> None:
+    """Count one consecutive pair.
+
+    `completed` is the later report's last recovery successor, if it has one:
+    the later search's answers as recovery completed them, so a source that
+    failed and was then answered by recovery is compared once, here.
+    """
     measurement.consecutive_pairs += 1
     if later_time <= prior_time:
         measurement.removed["no_new_answer"] += 1
@@ -294,6 +322,8 @@ def _measure_pair(
         reason = "recovery_successor" if _report_failed(prior) else "requested_refresh"
         measurement.removed[reason] += 1
         return
+    if completed is not None:
+        later = completed
     carried = carry_outcome(prior, later)
     if carried is not None:
         measurement.carry[carried] += 1
@@ -302,6 +332,7 @@ def _measure_pair(
         measurement.removed["prior_unmatched"] += 1
         return
     measurement.measured += 1
+    measurement.completed_by_recovery += completed is not None
     earlier = {provider.provider: provider for provider in prior.providers}
     answers = {provider.provider: provider for provider in later.providers}
     later_matched = matched_records(later)
@@ -382,26 +413,24 @@ def measure(connection: sqlite3.Connection) -> Measurement:
                 else:
                     timed.append((instant, report.report_id, report))
             timed.sort(key=lambda value: (value[0], value[1]))
-            for (prior_time, _, prior), (later_time, _, later) in zip(
-                timed, timed[1:], strict=False
-            ):
-                _measure_pair(measurement, prior, prior_time, later, later_time)
+            for index, (prior_time, _, prior) in enumerate(timed[:-1]):
+                later_time, _, later = timed[index + 1]
+                last = index + 1
+                while last + 1 < len(timed) and _recovery_successor(
+                    timed[last][2], timed[last][0], timed[last + 1][0]
+                ):
+                    last += 1
+                _measure_pair(
+                    measurement,
+                    prior,
+                    prior_time,
+                    later,
+                    later_time,
+                    None if last == index + 1 else timed[last][2],
+                )
     finally:
         connection.execute("COMMIT")
     return measurement
-
-
-def wilson_interval(count: int, total: int) -> tuple[float, float] | None:
-    """The 95% Wilson score interval for count out of total."""
-    if total <= 0:
-        return None
-    share = count / total
-    scale = 1 + _Z_95**2 / total
-    centre = (share + _Z_95**2 / (2 * total)) / scale
-    spread = (
-        _Z_95 * math.sqrt(share * (1 - share) / total + _Z_95**2 / (4 * total**2))
-    ) / scale
-    return max(0.0, centre - spread), min(1.0, centre + spread)
 
 
 def _rate(count: int, total: int) -> dict[str, object]:
@@ -444,6 +473,7 @@ def assemble_report(measurement: Measurement) -> dict[str, object]:
             "consecutive_pairs": measurement.consecutive_pairs,
             "removed": {name: measurement.removed[name] for name in REMOVALS},
             "measured": measurement.measured,
+            "completed_by_recovery": measurement.completed_by_recovery,
         },
         "sources": {
             authority: _source(tally)

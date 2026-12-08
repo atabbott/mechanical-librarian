@@ -246,6 +246,7 @@ def test_each_outcome_of_a_later_search_is_counted_once(tmp_path: Path) -> None:
             "prior_unmatched": 0,
         },
         "measured": 5,
+        "completed_by_recovery": 0,
     }
     hardcover = cast("dict[str, dict[str, object]]", document["sources"])["hardcover"]
     assert hardcover["prior_matches"] == 5
@@ -368,6 +369,98 @@ def test_a_held_answer_is_left_out_and_its_age_shows(tmp_path: Path) -> None:
     assert hardcover["answer_interval_days"]["30_to_90"] == 1
 
 
+@pytest.mark.parametrize(("listed", "outcome"), ((False, "not_listed"), (True, "kept")))
+def test_a_search_completed_by_recovery_is_compared_once(
+    tmp_path: Path, listed: bool, outcome: str
+) -> None:
+    """A rate-limited search's recovery answer is compared with the search
+    before it, so a drop it shows is counted, once, and not left out."""
+    database = tmp_path / "application.sqlite3"
+    recovered = _matched(90.1) if listed else _hardcover(90.1)
+    _store(
+        database,
+        (
+            _report("limited", _matched(0)),
+            _report("limited", _hardcover(90, (10, TITLE), status=429)),
+            _report("limited", recovered),
+        ),
+    )
+
+    document = _measure(database)
+
+    outcomes = _hardcover_outcomes(document)
+    assert outcomes[outcome] == 1
+    assert sum(outcomes.values()) == 1
+    pairing = cast("dict[str, object]", document["pairing"])
+    assert pairing["removed"] == {
+        "no_new_answer": 0,
+        "recovery_successor": 1,
+        "requested_refresh": 0,
+        "prior_unmatched": 0,
+    }
+    assert (pairing["measured"], pairing["completed_by_recovery"]) == (1, 1)
+    hardcover = cast("dict[str, dict[str, object]]", document["sources"])["hardcover"]
+    assert hardcover["prior_matches"] == 1
+
+
+def test_pairs_without_a_new_answer_or_an_earlier_match_are_removed(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "application.sqlite3"
+    _store(
+        database,
+        # Re-prepared from held answers: no answer newer than the first report.
+        (
+            _report("held", _matched(0), _open_library(0)),
+            _report("held", _matched(0), _open_library(-1)),
+        ),
+        # Nothing matched before, so nothing could drop.
+        (_report("late", _hardcover(0)), _report("late", _matched(30))),
+    )
+
+    document = _measure(database)
+
+    pairing = cast("dict[str, object]", document["pairing"])
+    assert pairing["removed"] == {
+        "no_new_answer": 1,
+        "recovery_successor": 0,
+        "requested_refresh": 0,
+        "prior_unmatched": 1,
+    }
+    assert pairing["measured"] == 0
+    assert document["sources"] == {}
+
+
+def test_a_truncated_refused_list_and_an_absent_source_are_left_out(
+    tmp_path: Path,
+) -> None:
+    refused = _hardcover(
+        30, *((20 + index, f"{_OTHER_TITLE} {index}") for index in range(5))
+    )
+    # One refused record past the bound, as a union over several lanes keeps.
+    truncated = replace(
+        refused,
+        identity_refused_candidates=refused.identity_refused_candidates[1:],
+        identity_refused_truncated=1,
+    )
+    database = tmp_path / "application.sqlite3"
+    _store(
+        database,
+        (_report("bounded", _matched(0)), _report("bounded", truncated)),
+        (
+            _report("absent", _matched(0), _open_library(0)),
+            _report("absent", _open_library(30)),
+        ),
+    )
+
+    document = _measure(database)
+
+    outcomes = _hardcover_outcomes(document)
+    assert outcomes["refused_list_truncated"] == 1
+    assert outcomes["not_asked"] == 1
+    assert sum(outcomes[name] for name in measurement.OUTCOMES) == 0
+
+
 def _carried_report(
     day: float, claims: tuple[LocalClaim, ...], observation: ProviderObservation
 ) -> MetadataReport:
@@ -444,6 +537,7 @@ _VOCABULARY = frozenset(
         "answer_interval_days",
         "answered",
         "books",
+        "completed_by_recovery",
         "consecutive_pairs",
         "count",
         "current_reports",

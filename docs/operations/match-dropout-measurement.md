@@ -44,6 +44,14 @@ A pair is left out, and counted under `pairing.removed`, when:
 The minimum gap (`minimum_gap_days`) is the scheduled re-search interval,
 7 days. The remaining pairs are `measured`.
 
+When a measured pair's later search had a failed source and provider
+recovery answered it within the gap, the earlier report is compared with the
+last recovery successor instead, which holds the search's answers as
+recovery completed them. A drop that only the recovery answer shows is then
+counted once, against the search before it, and not left out as a failure.
+`completed_by_recovery` counts those pairs; the successor pairs themselves
+are still counted under `recovery_successor`.
+
 ## Reading the output
 
 `sources` has one entry per source authority (for example `hardcover`) that
@@ -104,8 +112,11 @@ lookup, kept it unverified (`kept_unverified`) while a lookup failed,
   `regenerate-derived`, which drops the earlier ones: copy the database
   before regenerating.
 - **Listed but not admitted is seen only where a report keeps refused
-  answers.** A source whose refused records the report does not retain shows
-  them as `not_listed`.
+  answers.** A report keeps a source's refused book answers only when none of
+  that source's lanes admitted anything: one admitted record empties the
+  refused list. So an earlier record now refused beside another admitted
+  record reads as `replaced` when the new record is an exact match, and
+  otherwise as `not_listed`, not `listed_not_admitted`.
 - **Sample size.** With about 300 measured pairs for a source, 0 drops gives
   a 95% upper bound of about 1%. A rarer dropout cannot be told from zero.
 - **Aggregates only.** The output cannot be traced back to a book, so a
