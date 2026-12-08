@@ -65,7 +65,8 @@ make ranking, proposal, decision or write calls.
 
 - Item-local extraction, format, content or inspection failures record a typed
   outcome, and the run continues. So does an item whose report is too large to
-  hold its evidence: it counts as failed and is not published.
+  hold its evidence: it counts as failed and is not published, but a provider
+  that refused access while it was prepared still stops the run.
 - Configuration, credential, catalogue generation, provider, target service or
   report publication failures stop the rest of the run. Reports already
   published stay.

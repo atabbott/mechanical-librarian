@@ -256,6 +256,8 @@ brackets are GitHub issues.
   Dramatised or Full cast, and shows rows that read the same once, so an
   audiobook its record marks as a drama twice lists one Dramatised row
   (#2073).
+  already does, instead of stopping the run. A provider that refused access
+  while such an ebook or audiobook was prepared still stops it (#2129).
 - A single-file audiobook whose facts do not all fit in its report is now
   prepared with the facts that fit, leaving out the ones read last, its sidecar
   files' before its own, instead of failing as too large to read as one book.
