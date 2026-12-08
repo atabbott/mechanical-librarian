@@ -16,6 +16,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import cast
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -285,8 +286,22 @@ def test_a_first_subscribe_behind_the_current_position_gets_exactly_what_it_miss
 
 @pytest.mark.parametrize(
     "after",
-    ("0000000000000000-1", "garbled", "", "{epoch}-99"),
-    ids=("foreign_epoch", "garbled", "empty", "ahead_of_this_order"),
+    (
+        "0000000000000000-1",
+        "garbled",
+        "",
+        "{epoch}-99",
+        "{epoch}-\u00b2",
+        "{epoch}-\u0661",
+    ),
+    ids=(
+        "foreign_epoch",
+        "garbled",
+        "empty",
+        "ahead_of_this_order",
+        "superscript_two",
+        "arabic_indic_one",
+    ),
 )
 def test_a_first_subscribe_at_a_position_it_cannot_name_is_resynced(
     web: ReviewWebContext[FakeReviewRepository], after: str
@@ -299,7 +314,7 @@ def test_a_first_subscribe_at_a_position_it_cannot_name_is_resynced(
         _subscribe(
             web,
             web.origin,
-            path="/api/v1/updates?after=" + after.format(epoch=channel.epoch),
+            path="/api/v1/updates?after=" + quote(after.format(epoch=channel.epoch)),
         )
     )
 
