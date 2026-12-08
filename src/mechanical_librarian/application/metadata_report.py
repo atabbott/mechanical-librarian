@@ -4750,6 +4750,7 @@ class GenerateMetadataReport:
                     companion,
                     link,
                     prepared_again=True,
+                    earlier_statuses=overflow.error.statuses,
                 )
         combined_claims = (*target_title_claim, *extracted)
         return self._publish_ebook_report(
@@ -5217,6 +5218,7 @@ class GenerateMetadataReport:
         link: OwnerLink | None = None,
         *,
         prepared_again: bool = False,
+        earlier_statuses: tuple[ProviderStatus, ...] = (),
     ) -> str:
         """Publish one audiobook report over its own discovery plan.
 
@@ -5375,6 +5377,9 @@ class GenerateMetadataReport:
             if facts.composition is AudioChapterComposition.SINGLE_FILE:
                 if not prepared_again:
                     raise _AudioReportOverflow(error) from error
+                # A provider that refused access on the first attempt still
+                # counts when the second overflows too.
+                error.statuses = (*earlier_statuses, *error.statuses)
                 failure = AudioItemInspectionError(
                     AudioInspectionOutcome.RESOURCE_LIMIT
                 )

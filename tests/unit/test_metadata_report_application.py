@@ -1844,7 +1844,11 @@ def test_a_single_file_still_too_large_once_prepared_again_is_refused(
 
     def over(**_: object) -> MetadataReport:
         built.append(len(built))
-        raise ReportSizeError("report exceeds its byte limit", MAX_REPORT_BYTES + 1)
+        raise ReportSizeError(
+            "report exceeds its byte limit",
+            MAX_REPORT_BYTES + 1,
+            (ProviderStatus.RATE_LIMITED,) if len(built) == 1 else (),
+        )
 
     monkeypatch.setattr(application_metadata_report.MetadataReport, "create", over)
 
@@ -1853,6 +1857,9 @@ def test_a_single_file_still_too_large_once_prepared_again_is_refused(
 
     assert raised.value.outcome is AudioInspectionOutcome.RESOURCE_LIMIT
     assert isinstance(raised.value.__cause__, ReportSizeError)
+    # The first attempt's refusal survives the second overflow, so a batch
+    # still stops on it.
+    assert raised.value.__cause__.statuses == (ProviderStatus.RATE_LIMITED,)
     assert built == [0, 1]
     assert activity.count("provider") == 2
     assert repository.values == {}
