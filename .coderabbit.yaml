@@ -1,0 +1,84 @@
+# CodeRabbit reviews a pull request only when a maintainer asks with a
+# top-level "@coderabbitai review" comment, once per converged head. It posts
+# nothing on push, never edits the pull request, and offers no code changes.
+# Schema: https://coderabbit.ai/integrations/schema.v2.json
+language: en-GB
+reviews:
+  profile: chill
+  auto_review:
+    enabled: false
+    auto_incremental_review: false
+    drafts: false
+  # Keep the summary out of the pull-request body, which the merge gate reads.
+  high_level_summary_in_walkthrough: true
+  review_status: false
+  poem: false
+  in_progress_fortune: false
+  sequence_diagrams: false
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  auto_apply_labels: false
+  suggested_reviewers: false
+  auto_assign_reviewers: false
+  slop_detection:
+    enabled: false
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+  pre_merge_checks:
+    title:
+      mode: "off"
+    description:
+      mode: "off"
+    issue_assessment:
+      mode: "off"
+  tools:
+    languagetool:
+      enabled: false
+  path_filters:
+    - "!frontend/tests/wire/**"
+    - "!frontend/src/generated/**"
+    - "!**/*Fixture.json"
+    - "!uv.lock"
+    - "!frontend/package-lock.json"
+  path_instructions:
+    - path: "**"
+      instructions: >-
+        Review against AGENTS.md (architecture, code economy and change
+        requirements) and the product boundary in PRODUCT.md. Report a change
+        that breaks a PRODUCT.md invariant as a defect, never a preference.
+    - path: "src/**"
+      instructions: >-
+        For credentials, network access, parsers, AI inputs, writes, backups,
+        authentication or upgrades, apply docs/architecture/security.md.
+    - path: "frontend/src/**"
+      instructions: >-
+        Words the owner reads follow the Voice section of DESIGN.md. For
+        credentials, authentication or AI inputs, apply
+        docs/architecture/security.md.
+    - path: "**/*.md"
+      instructions: >-
+        Owner-facing documentation follows the Voice section of DESIGN.md and
+        docs/development/documentation-standards.md.
+chat:
+  auto_reply: false
+  art: false
+issue_enrichment:
+  planning:
+    auto_planning:
+      enabled: false
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - "PRODUCT.md"
+      - "DESIGN.md"
+      - "docs/architecture/security.md"
