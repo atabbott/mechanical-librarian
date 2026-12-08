@@ -270,8 +270,8 @@ Transport modes and rules are in
 [origin, TLS and proxies](../reference/configuration.md#origin-tls-and-proxies)
 and [network access](../operations/deployment.md#network-access)
 ([ADR-0072](decisions/0072-explicit-local-transport.md)). HTTP carries
-credentials, sessions and metadata in plaintext, for an
-owner-controlled network or VPN only. There is no TLS-disable flag. Direct
+credentials, sessions and metadata in plaintext: owner-controlled
+network or VPN only. There is no TLS-disable flag. Direct
 TLS validates certificate and key as one identity before the database or
 listener opens and limits TLS 1.2 to ECDHE AEAD ciphers. The edge admits at
 most 100 connections, limits incomplete events to 16 KiB and closes a
