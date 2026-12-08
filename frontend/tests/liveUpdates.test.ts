@@ -2,6 +2,7 @@ import {
   invalidateBackgroundQueries,
   invalidateForegroundQueries,
   mountBackgroundWork,
+  prefetchBackgroundQuery,
 } from '../src/queryWork'
 import {
   InfiniteQueryObserver,
@@ -1342,6 +1343,45 @@ describe('a changed work nothing holds (#2117)', () => {
     expect(h.cached(['review-case', CASE])).toBeUndefined()
     expect(h.cached(['review-case', OTHER])).toBe(shown)
     await vi.waitFor(() => expect(h.reads).toEqual([OTHER]))
+  })
+
+  it('drops a warming read nothing holds while it is still in flight', async () => {
+    const h = harness()
+    let finish: (() => void) | undefined
+    prefetchBackgroundQuery(h.queryClient, {
+      queryKey: ['review-case', CASE],
+      queryFn: () =>
+        new Promise<{ id: string }>((resolve) => (finish = () => resolve({ id: CASE }))),
+    })
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    expect(h.cached(['review-case', CASE])?.state.fetchStatus).toBe('fetching')
+    h.announce({ sequence: 1, subject: CASE, topic: 'case' })
+    expect(h.cached(['review-case', CASE])).toBeUndefined()
+    finish?.()
+  })
+
+  it.each([
+    [
+      'its case frame',
+      (h: ReturnType<typeof harness>) => h.announce({ sequence: 1, subject: CASE, topic: 'case' }),
+    ],
+    ['a resync', (h: ReturnType<typeof harness>) => h.returnToTab()],
+  ])('keeps an awaited read nothing holds through %s, and it resolves', async (_, land) => {
+    const h = harness()
+    let finish: (() => void) | undefined
+    const awaited = h.queryClient.query({
+      queryKey: ['review-case', CASE],
+      queryFn: () =>
+        new Promise<{ id: string }>((resolve) => (finish = () => resolve({ id: CASE }))),
+      staleTime: 0,
+    })
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    const read = h.cached(['review-case', CASE])
+    expect(read?.getObserversCount()).toBe(0)
+    land(h)
+    expect(h.cached(['review-case', CASE])).toBe(read)
+    finish?.()
+    await expect(awaited).resolves.toEqual({ id: CASE })
   })
 
   it('never drops a pinned decision read on a case frame or a resync', async () => {

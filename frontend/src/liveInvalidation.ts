@@ -3,6 +3,7 @@ import {
   mountBackgroundWork,
   hasBackgroundDebt,
   drainBackgroundWork,
+  isBackground,
 } from './queryWork'
 import { useEffect, useSyncExternalStore } from 'react'
 
@@ -241,10 +242,15 @@ export const startLiveInvalidation = (
       }
       // A work no surface holds is dropped rather than marked stale, so opening
       // it reads it again instead of showing a choice this frame said changed.
-      // A held or pinned read keeps a disabled observer and is never dropped.
+      // A held or pinned read keeps a disabled observer and is never dropped,
+      // and a foreground read someone awaits is invalidated, never cancelled.
       if (queryKey[0] === 'review-case')
         for (const query of queryClient.getQueryCache().findAll({ queryKey }))
-          if (query.queryKey.length === 2 && query.getObserversCount() === 0)
+          if (
+            query.queryKey.length === 2 &&
+            query.getObserversCount() === 0 &&
+            (query.state.fetchStatus === 'idle' || isBackground(query.state.fetchMeta))
+          )
             queryClient.getQueryCache().remove(query)
       const ownRead = queryKey[0] === 'library' || queryKey[0] === 'attention'
       void invalidateBackgroundQueries(queryClient, { queryKey }, ownRead ? libraryRead : {})
