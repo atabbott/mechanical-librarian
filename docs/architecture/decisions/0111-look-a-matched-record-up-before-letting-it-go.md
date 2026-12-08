@@ -48,10 +48,12 @@ a search match is already shaped without them.
 
 ## Decision
 
-1. **When.** Only a search of a finished book: a scheduled search (ADR-0102:
-   its mark had passed) or a refresh of it the owner asked for. The rule is
-   about the book, not the trigger. An ordinary preparation, a changed file
-   and ADR-0089's weekly search of an unmatched audiobook look nothing up.
+1. **When.** Only a scheduled search of a finished book (ADR-0102: its mark
+   had passed when the work was claimed). An ordinary preparation, a changed
+   file, ADR-0089's weekly search of an unmatched audiobook and work the owner
+   started afresh (a verified write or an owner-link change, which clears the
+   research mark) look nothing up. No separate owner-requested refresh exists
+   to add.
 2. **What is carried.** For each source in `RECORD_LOOKUP_SOURCES`, one
    closed constant, the current report of the same file (the same item and
    file identity, or the exact track set) names the record that source
