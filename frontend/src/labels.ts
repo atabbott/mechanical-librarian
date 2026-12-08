@@ -295,6 +295,20 @@ export const claimKindLabels = {
   adult_product: 'Adult content',
 } satisfies Record<ClaimKind, string>
 
+// A recorded performance claim's canonical value, as the screen says it (#2073).
+// Anything outside this vocabulary keeps its recorded text.
+const performanceTypeLabels = {
+  unabridged: 'Unabridged',
+  abridged: 'Abridged',
+  dramatized: 'Dramatised',
+  full_cast: 'Full cast',
+} satisfies Record<string, string>
+
+export const performanceTypeLabel = (value: string): string =>
+  Object.hasOwn(performanceTypeLabels, value)
+    ? performanceTypeLabels[value as keyof typeof performanceTypeLabels]
+    : value
+
 export const claimBasisLabels = {
   opening_matter: 'Opening pages',
   package_metadata: 'EPUB metadata',
