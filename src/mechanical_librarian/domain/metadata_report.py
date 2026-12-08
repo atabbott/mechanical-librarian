@@ -241,13 +241,21 @@ class ReportSizeError(ReportValueError):
     """A report being built is over `MAX_REPORT_BYTES` after every drop.
 
     Typed apart so a caller can name an item too large to report (#1798)
-    without catching any other report refusal. It carries the providers'
+    without catching any other report refusal.  ``size`` is the report's
+    measured byte length, so a one-file audiobook can be prepared again with
+    claims that cover what is over (#2130). It carries the providers'
     statuses, because a provider that refused access is still the run's
     concern when the item it was asked about cannot be reported.
     """
 
-    def __init__(self, message: str, statuses: tuple[ProviderStatus, ...] = ()) -> None:
+    def __init__(
+        self,
+        message: str,
+        size: int,
+        statuses: tuple[ProviderStatus, ...] = (),
+    ) -> None:
         super().__init__(message)
+        self.size = size
         self.statuses = statuses
 
 
@@ -6094,9 +6102,11 @@ class MetadataReport:
                 raise ReportValueError("audio observation cites an unknown candidate")
         if self.report_id != report_content_address(self._identity_data()):
             raise ReportValueError("report identity is inconsistent")
-        if len(self.to_json().encode("utf-8")) > MAX_REPORT_BYTES:
+        size = len(self.to_json().encode("utf-8"))
+        if size > MAX_REPORT_BYTES:
             raise ReportSizeError(
                 "report exceeds its byte limit",
+                size,
                 tuple(provider.status for provider in self.providers),
             )
 

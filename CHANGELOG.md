@@ -251,11 +251,16 @@ brackets are GitHub issues.
   (#2122).
 - In a contributor `batch-run`, an ebook whose report is too large to hold
   its evidence now fails on its own and the run carries on, as an audiobook
-  already does, instead of stopping the run (#2129).
+  already does, instead of stopping the run. A provider that refused access
+  while such an ebook or audiobook was prepared still stops it (#2129).
 - A work's Recorded evidence reads a performance as Unabridged, Abridged,
   Dramatised or Full cast, and shows rows that read the same once, so an
   audiobook its record marks as a drama twice lists one Dramatised row
   (#2073).
+- A single-file audiobook whose facts do not all fit in its report is now
+  prepared with the facts that fit, leaving out the ones read last, its sidecar
+  files' before its own, instead of failing as too large to read as one book.
+  A book of several files still fails that way (#2130).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 

@@ -9,12 +9,14 @@ from mechanical_librarian.application.catalogue import (
     CatalogueStaleError,
 )
 from mechanical_librarian.application.metadata_report import (
+    AudioItemInspectionError,
     CredentialError,
     CurrentnessError,
     ItemInspectionError,
     MetadataReportError,
     UnsupportedMediaError,
 )
+from mechanical_librarian.domain.audio_inspection import AudioInspectionOutcome
 from mechanical_librarian.domain.metadata_report import ProviderStatus, ReportSizeError
 
 
@@ -214,7 +216,7 @@ def test_a_report_too_large_to_hold_fails_its_item_and_the_run_continues() -> No
         expected_projection="p",
         current_entry=lambda *_: entry("item-2") if _[-1][-1] == "item-2" else entry(),
         report=lambda value: (
-            (_ for _ in ()).throw(ReportSizeError("report exceeds its byte limit"))
+            (_ for _ in ()).throw(ReportSizeError("report exceeds its byte limit", 1))
             if value.item_id == "item"
             else ("report", ())
         ),
@@ -245,8 +247,50 @@ def test_a_report_too_large_to_hold_still_stops_on_a_provider_refusal() -> None:
         asked.append(value.item_id)
         raise ReportSizeError(
             "report exceeds its byte limit",
+            1,
             (ProviderStatus.CANDIDATES, ProviderStatus.RATE_LIMITED),
         )
+
+    result = ForegroundBatchRun(
+        snapshot=CatalogueSnapshot(1, "b" * 64, (entry(), entry("item-2"))),
+        selections=(first, second),
+        projection=lambda: "p",
+        expected_projection="p",
+        current_entry=lambda *_: entry("item-2") if _[-1][-1] == "item-2" else entry(),
+        report=report,
+        emit=lines.append,
+    ).run()
+    assert (
+        asked,
+        [line.get("outcome") for line in lines[:-1]],
+        lines[-1]["summary"],
+        result,
+    ) == (
+        ["item"],
+        ["item_failed", "stopped"],
+        {"completed": 0, "skipped": 0, "failed": 1, "entries": 2, "stopped": True},
+        False,
+    )
+
+
+def test_an_audiobook_too_large_to_report_still_stops_on_a_provider_refusal() -> None:
+    first = BatchSelection(
+        "primary", "books", "library", "item", "a" * 64, "singular-supported", True
+    )
+    second = BatchSelection(
+        "primary", "books", "library", "item-2", "a" * 64, "singular-supported", True
+    )
+    asked: list[str] = []
+    lines: list[dict[str, object]] = []
+
+    def report(value: CatalogueEntry) -> tuple[str, tuple[ProviderStatus, ...]]:
+        asked.append(value.item_id)
+        refusal = ReportSizeError(
+            "report exceeds its byte limit", 1, (ProviderStatus.AUTHENTICATION,)
+        )
+        raise AudioItemInspectionError(
+            AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+        ) from refusal
 
     result = ForegroundBatchRun(
         snapshot=CatalogueSnapshot(1, "b" * 64, (entry(), entry("item-2"))),

@@ -100,9 +100,18 @@ class ForegroundBatchRun:
             except CredentialError:
                 self._emit({"item": selection.item, "outcome": "stopped"})
                 return self._finish(completed, skipped, failed, True)
-            except (UnsupportedMediaError, ItemInspectionError):
+            except (UnsupportedMediaError, ItemInspectionError) as error:
                 failed += 1
                 self._emit({"item": selection.item, "outcome": "item_failed"})
+                # An audiobook too large to report is named as an inspection
+                # outcome with the size refusal as its cause; a provider that
+                # refused access while it was prepared still stops the run.
+                cause = error.__cause__
+                if isinstance(cause, ReportSizeError) and _stops_the_run(
+                    cause.statuses
+                ):
+                    self._emit({"item": selection.item, "outcome": "stopped"})
+                    return self._finish(completed, skipped, failed, True)
                 continue
             except ReportSizeError as error:
                 # An ebook whose report is over its byte bound after every drop
