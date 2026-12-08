@@ -6525,17 +6525,20 @@ def _register_live_update_route(
                     "`subject` and `topic`. An event says what changed, never "
                     "what it changed to: the reader refetches the authoritative "
                     "answer over this same API. Reconnection is the browser's "
-                    "own, presenting the last identity as `Last-Event-ID`; an "
-                    "identity from a previous process is answered with a "
-                    "`resync` event rather than a position in this order."
+                    "own, presenting the last identity as `Last-Event-ID`; a "
+                    "first subscribe may present the position its page was "
+                    "served at as `after`. An identity from a previous process "
+                    "is answered with a `resync` event rather than a position "
+                    "in this order."
                 ),
             }
         },
         summary="Subscribe to ordered invalidation for this session",
-        # Described rather than declared as a dependency: a `Header` parameter
-        # would make this the only read whose contract carries a validation
-        # error envelope, and the browser sets this header itself on its own
-        # reconnect. An unreadable value is answered with a resync, not a 422.
+        # Described rather than declared as dependencies: a `Header` or `Query`
+        # parameter would make this the only read whose contract carries a
+        # validation error envelope, and the browser sets the header itself on
+        # its own reconnect. An unreadable value is answered with a resync, not
+        # a 422.
         openapi_extra={
             "parameters": [
                 {
@@ -6549,7 +6552,20 @@ def _register_live_update_route(
                     "name": "last-event-id",
                     "required": False,
                     "schema": {"maxLength": 64, "type": "string"},
-                }
+                },
+                {
+                    "description": (
+                        "The position the page was served at, presented by a "
+                        "first subscribe and read only when `Last-Event-ID` is "
+                        "absent. A position from another process, one past the "
+                        "retained order, or an unreadable value is answered with "
+                        "a `resync` event."
+                    ),
+                    "in": "query",
+                    "name": "after",
+                    "required": False,
+                    "schema": {"maxLength": 64, "type": "string"},
+                },
             ]
         },
     )
@@ -6557,7 +6573,11 @@ def _register_live_update_route(
         request: Request,
         ml_session: str | None = Security(session_cookie),
     ) -> Response:
-        last_event_id = request.headers.get("last-event-id")
+        # The browser's own reconnect names its last frame; only a first
+        # subscribe, which has none, names the position its page was served at.
+        last_event_id = request.headers.get(
+            "last-event-id", request.query_params.get("after")
+        )
         _require_session(sessions, ml_session)
         assert ml_session is not None
         origin = request.headers.get("origin")
@@ -6610,8 +6630,18 @@ def _register_html_routes(
         bundle = asset_loader.load()
         if isinstance(bundle, ReactAssetRecovery):
             return _react_asset_recovery_response()
+        # The live-update position this shell is served at, sampled after the
+        # session check so only an owner's page names one. Every publisher
+        # announces after its commit, so a change this page's first reads can
+        # miss is announced past this position, and the first subscribe that
+        # presents it is answered exactly rather than with a resync (#2117).
+        # The page is no-store; an older position only replays more frames.
+        channel = application.updates
+        live_position = f"{channel.epoch}-{channel.sequence}"
         try:
-            return HTMLResponse(bundle.shell_html(browser_csrf(ml_session)))
+            return HTMLResponse(
+                bundle.shell_html(browser_csrf(ml_session), live_position)
+            )
         except (OSError, ReactAssetError):
             return _react_asset_recovery_response()
 

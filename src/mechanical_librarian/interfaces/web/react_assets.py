@@ -13,6 +13,8 @@ from typing import Final, Protocol
 REVIEW_REACT_ASSETS_SCHEMA: Final = "review-react-assets-v1"
 _BUILD_IDENTITY = re.compile(r"^[0-9a-f]{64}$")
 _CSRF_TOKEN = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
+# A live-update channel position, `<epoch>-<sequence>`, as stream frame ids name it.
+_LIVE_POSITION = re.compile(r"^[0-9a-f]{16}-[0-9]{1,19}$")
 _ASSET_PATH = re.compile(
     r"^(?:index\.html|assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}"
     r"(?:\.(?:css|js)(?:\.br|\.gz)?|\.woff2))$"
@@ -99,8 +101,13 @@ class ReactAssetBundle:
         payload = self.read(path)
         return next(asset for asset in self.assets if asset.path == path), payload
 
-    def shell_html(self, csrf_token: str) -> str:
-        if _CSRF_TOKEN.fullmatch(csrf_token) is None:
+    def shell_html(self, csrf_token: str, live_position: str) -> str:
+        """The authenticated shell, naming its CSRF token, build and the
+        live-update position it was served at, for the first subscribe."""
+        if (
+            _CSRF_TOKEN.fullmatch(csrf_token) is None
+            or _LIVE_POSITION.fullmatch(live_position) is None
+        ):
             raise ReactAssetError("shell_invalid")
         try:
             shell = self.read(self.entry).decode("utf-8", "strict")
@@ -111,6 +118,7 @@ class ReactAssetBundle:
             shell.count(marker) != 1
             or "data-csrf-token" in shell
             or "data-build-identity" in shell
+            or "data-live-position" in shell
         ):
             raise ReactAssetError("shell_invalid")
         return shell.replace(
@@ -119,6 +127,8 @@ class ReactAssetBundle:
             + csrf_token
             + '" data-build-identity="'
             + self.build_identity
+            + '" data-live-position="'
+            + live_position
             + '">',
             1,
         )

@@ -71,7 +71,7 @@ def last_event_position(header: str | None, epoch: str) -> int | None:
     prefix, separator, sequence = header.partition("-")
     if not separator or prefix != epoch or not 1 <= len(sequence) <= 19:
         return None
-    if not sequence.isdigit():
+    if not (sequence.isascii() and sequence.isdigit()):
         return None
     return int(sequence)
 
