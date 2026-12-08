@@ -249,6 +249,9 @@ brackets are GitHub issues.
 - A library whose Activity history takes more than five seconds to load starts
   normally; startup no longer fails with "book matching alignment failed"
   (#2122).
+- In a contributor `batch-run`, an ebook whose report is too large to hold
+  its evidence now fails on its own and the run carries on, as an audiobook
+  already does, instead of stopping the run (#2129).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 

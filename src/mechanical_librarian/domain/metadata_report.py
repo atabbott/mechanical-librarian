@@ -241,8 +241,14 @@ class ReportSizeError(ReportValueError):
     """A report being built is over `MAX_REPORT_BYTES` after every drop.
 
     Typed apart so a caller can name an item too large to report (#1798)
-    without catching any other report refusal.
+    without catching any other report refusal. It carries the providers'
+    statuses, because a provider that refused access is still the run's
+    concern when the item it was asked about cannot be reported.
     """
+
+    def __init__(self, message: str, statuses: tuple[ProviderStatus, ...] = ()) -> None:
+        super().__init__(message)
+        self.statuses = statuses
 
 
 def provider_access_time(timestamp: float) -> str:
@@ -6089,7 +6095,10 @@ class MetadataReport:
         if self.report_id != report_content_address(self._identity_data()):
             raise ReportValueError("report identity is inconsistent")
         if len(self.to_json().encode("utf-8")) > MAX_REPORT_BYTES:
-            raise ReportSizeError("report exceeds its byte limit")
+            raise ReportSizeError(
+                "report exceeds its byte limit",
+                tuple(provider.status for provider in self.providers),
+            )
 
     def _validate_sections(self) -> bool:
         """Check each section's own shape; return whether the file is audio."""

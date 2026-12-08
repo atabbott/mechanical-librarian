@@ -148,6 +148,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
     ProviderQueryKind,
     ProviderStatus,
+    ReportSizeError,
     ReportValueError,
     TargetDestination,
     TargetFacts,
@@ -1809,6 +1810,107 @@ def test_a_batch_continues_past_an_audiobook_too_large_to_report() -> None:
     assert [line.get("outcome") for line in lines[:-1]] == [
         "item_failed",
         "completed",
+    ]
+    assert result is True
+
+
+def _ebook_too_large_to_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[GenerateMetadataReport, FakeReportRepository]:
+    """An ebook report over its byte bound, with the bound lowered to reach it."""
+    monkeypatch.setattr(
+        "mechanical_librarian.domain.metadata_report.MAX_REPORT_BYTES", 64
+    )
+    selected = TargetFile("a" * 64, "book.epub", "epub")
+    repository = FakeReportRepository()
+    service = GenerateMetadataReport(
+        target=FakeTarget([TargetSnapshot("ebook", "Title", (selected,))] * 2),
+        inspector=FakeInspector(InspectionResult("c" * 64, ())),
+        repository_factory=lambda: cast(ReportRepository, repository),
+        providers=(),
+        connection=TargetConnectionConfiguration(
+            "primary", "https://example.invalid", "/private/target"
+        ),
+        library=LibraryConfiguration(
+            "ebooks", "primary", "library-id", "ebook", "books", ()
+        ),
+        mount=MediaMountConfiguration("books", "/media", "/library", True),
+        limits=ReportLimits(),
+    )
+    return service, repository
+
+
+def test_a_batch_continues_past_an_ebook_too_large_to_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner chose to skip such an ebook and carry on, as #1798 does."""
+    service, repository = _ebook_too_large_to_report(monkeypatch)
+
+    # Preparation itself is unchanged: the size refusal escapes as it is, and
+    # nothing is published.
+    with pytest.raises(ReportSizeError):
+        service.run("item-1", 0)
+    assert repository.values == {}
+    assert repository.closed
+
+    def entry(item: str) -> CatalogueEntry:
+        return CatalogueEntry(
+            "primary",
+            "ebooks",
+            "library-id",
+            item,
+            1,
+            "title",
+            (),
+            True,
+            False,
+            "singular-supported",
+            "a" * 64,
+            "book.epub",
+            "epub",
+            "books",
+        )
+
+    def report(value: CatalogueEntry) -> tuple[str, tuple[ProviderStatus, ...]]:
+        if value.item_id == "item-2":
+            return ("report", ())
+        oversized, _ = _ebook_too_large_to_report(monkeypatch)
+        return (oversized.run(value.item_id, 0), ())
+
+    lines: list[dict[str, object]] = []
+    result = ForegroundBatchRun(
+        snapshot=CatalogueSnapshot(1, "b" * 64, (entry("item-1"), entry("item-2"))),
+        selections=tuple(
+            BatchSelection(
+                "primary",
+                "ebooks",
+                "library-id",
+                item,
+                "a" * 64,
+                "singular-supported",
+                True,
+            )
+            for item in ("item-1", "item-2")
+        ),
+        projection=lambda: "p",
+        expected_projection="p",
+        current_entry=lambda *key: entry(key[-1][-1]),
+        report=report,
+        emit=lines.append,
+    ).run()
+
+    assert lines == [
+        {"item": "item-1", "outcome": "item_failed"},
+        {"item": "item-2", "outcome": "completed", "report": "report"},
+        {
+            "summary": {
+                "completed": 1,
+                "skipped": 0,
+                "failed": 1,
+                "entries": 2,
+                "stopped": False,
+            }
+        },
     ]
     assert result is True
 
