@@ -75,6 +75,7 @@ from mechanical_librarian.application.metadata_report import (
     TargetSnapshot,
     UnsupportedMediaError,
     asin_fallback_permitted,
+    keeping_claims,
     provider_discovery_lane_order,
     provider_observation,
     qualify_provider_lane,
@@ -5272,6 +5273,60 @@ def test_an_item_that_names_its_own_asin_carries_nothing() -> None:
         for value in plans[0].lanes
         if value.kind is ProviderQueryKind.ASIN
     ]
+
+
+def test_an_item_whose_own_asin_was_given_up_to_fit_carries_nothing() -> None:
+    """Leaving a claim out of a one-file report keeps its ASIN its own (#2130).
+
+    The tag's ASIN was read last and given up to fit, so the report names no
+    ASIN; the item still names its own edition, and ADR-0088 carries nothing
+    for such an item rather than asking about an earlier one.
+    """
+    selected = TargetFile("a" * 64, "book.m4b", "m4b")
+    repository = _PriorReportRepository()
+    _carrying_run(repository, _fed_snapshot(selected), _fed_inspector(), "B0CW1KL2QD")
+    whole = audio_result(
+        (
+            (ClaimKind.DURATION, _FED_RUNTIME, "embedded_tag", None),
+            (ClaimKind.ASIN, "B0OWNASIN1", "embedded_tag", None),
+        )
+    )
+    shed = keeping_claims(whole, 1)
+    assert shed.own_asin_given_up
+    # A later trim keeps the record of it.
+    assert keeping_claims(shed, 0).own_asin_given_up
+
+    second, plans, order, _fed = _carrying_run(
+        repository, _fed_snapshot(selected), FakeAudioInspector(shed), "B0SIBLING1"
+    )
+
+    assert not any(value.kind is ClaimKind.ASIN for value in second.local_claims)
+    assert [ProviderQueryKind.WORK] == order
+    assert not any(value.kind is ProviderQueryKind.ASIN for value in plans[0].lanes)
+
+
+def test_giving_up_claims_that_name_no_asin_still_carries_the_admission() -> None:
+    selected = TargetFile("a" * 64, "book.m4b", "m4b")
+    whole = audio_result(
+        (
+            (ClaimKind.DURATION, _FED_RUNTIME, "embedded_tag", None),
+            (ClaimKind.TITLE, "A Long Title", "embedded_tag", None),
+        )
+    )
+    shed = keeping_claims(whole, 1)
+    assert not shed.own_asin_given_up
+    repository = _PriorReportRepository()
+    _carrying_run(repository, _fed_snapshot(selected), _fed_inspector(), "B0CW1KL2QD")
+
+    second, _plans, order, _fed = _carrying_run(
+        repository, _fed_snapshot(selected), FakeAudioInspector(shed), "B0SIBLING1"
+    )
+
+    carried = next(
+        value for value in second.local_claims if value.basis == "prior_admission"
+    )
+    assert "B0CW1KL2QD" == carried.canonical
+    assert [ProviderQueryKind.ASIN, ProviderQueryKind.WORK] == order
 
 
 def test_the_persisted_discovery_titles_are_the_ones_a_lane_may_ask() -> None:

@@ -2583,6 +2583,11 @@ class AudioInspectionResult:
     content_digest: str
     claims: tuple[LocalClaim, ...]
     audio: AudioFacts
+    # Whether a claim given up to fit the report named an ASIN off the item's
+    # own surfaces (#2130).  The report does not record it, but such an item
+    # still names its own edition, so no earlier admission is carried for it
+    # (ADR-0088).
+    own_asin_given_up: bool = False
 
 
 def keeping_claims(result: AudioInspectionResult, keep: int) -> AudioInspectionResult:
@@ -2592,7 +2597,8 @@ def keeping_claims(result: AudioInspectionResult, keep: int) -> AudioInspectionR
     file's own facts, then its sidecars' facts.  A one-file item too large to
     report keeps a prefix of them, as the child's own trim does (#1798).  Its
     track and sidecar manifests then name only the claims kept, so every
-    reference still resolves; nothing records what was left out.
+    reference still resolves; nothing records what was left out, except
+    that an ASIN of the item's own was among it.
     """
     if keep >= len(result.claims):
         return result
@@ -2618,6 +2624,8 @@ def keeping_claims(result: AudioInspectionResult, keep: int) -> AudioInspectionR
                 for entry in result.audio.sidecars
             ),
         ),
+        result.own_asin_given_up
+        or bool(local_identifier_asins(result.claims[len(claims) :])),
     )
 
 
@@ -4473,7 +4481,10 @@ def _audiobook_link_stands(link: OwnerLink | None) -> bool:
 
 
 def _prior_admission_claims(
-    prior: MetadataReport | None, extracted: tuple[LocalClaim, ...]
+    prior: MetadataReport | None,
+    extracted: tuple[LocalClaim, ...],
+    *,
+    own_asin_given_up: bool = False,
 ) -> tuple[LocalClaim, ...]:
     """Carry the edition an earlier preparation admitted, as a claim (#1316).
 
@@ -4481,10 +4492,13 @@ def _prior_admission_claims(
     decided by `admitted_recording_asin`; this only records it, so the carried
     lane can cite its source and provider recovery can rebuild it from the
     retained document. An item whose own surfaces now name an ASIN carries
-    nothing: it looks its own product up. The claim is an assertion like the
-    target's own ASIN, never one of the item's identifier surfaces (ADR-0088).
+    nothing: it looks its own product up. So does one whose own ASIN was given
+    up to fit a one-file report (#2130): leaving a claim out of the report
+    does not make the item one without an ASIN. The claim is an assertion like
+    the target's own ASIN, never one of the item's identifier surfaces
+    (ADR-0088).
     """
-    if prior is None or local_identifier_asins(extracted):
+    if prior is None or own_asin_given_up or local_identifier_asins(extracted):
         return ()
     asin = admitted_recording_asin(prior)
     if asin is None:
@@ -4692,7 +4706,7 @@ class GenerateMetadataReport:
         )
 
         def audiobook_claims(
-            extracted: tuple[LocalClaim, ...],
+            evidence: AudioInspectionResult,
         ) -> tuple[LocalClaim, ...]:
             # The asserted ASIN is retained only on the audiobook path: it is
             # an audiobook identifier, and admitting it beside an EPUB's claims
@@ -4706,9 +4720,13 @@ class GenerateMetadataReport:
                 *(
                     ()
                     if _audiobook_link_stands(link)
-                    else _prior_admission_claims(prior, extracted)
+                    else _prior_admission_claims(
+                        prior,
+                        evidence.claims,
+                        own_asin_given_up=evidence.own_asin_given_up,
+                    )
                 ),
-                *extracted,
+                *evidence.claims,
             )
 
         if audio is not None:
@@ -4721,7 +4739,7 @@ class GenerateMetadataReport:
                     selected,
                     initial,
                     audio,
-                    audiobook_claims(extracted),
+                    audiobook_claims(audio),
                     expected_current,
                     companion,
                     link,
@@ -4745,7 +4763,7 @@ class GenerateMetadataReport:
                     selected,
                     initial,
                     trimmed,
-                    audiobook_claims(trimmed.claims),
+                    audiobook_claims(trimmed),
                     expected_current,
                     companion,
                     link,

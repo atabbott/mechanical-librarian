@@ -256,7 +256,10 @@ class IsolatedAudioInspector:
                     AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
                 )
             return AudioInspectionResult(
-                result.content_digest, result.claims, published
+                result.content_digest,
+                result.claims,
+                published,
+                result.own_asin_given_up,
             )
         except MetadataReportError:
             raise
