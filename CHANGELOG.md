@@ -67,6 +67,10 @@ brackets are GitHub issues.
 - **Derived regeneration required.** Open Library covers now offer the cover
   Open Library lists first on the record, which is the one it shows, instead
   of the record's oldest (#1757).
+- **Derived regeneration required.** When a scheduled search no longer lists
+  a book Hardcover, Open Library or Inventaire had matched, that source is
+  asked for the record directly, and the match stays if the record is
+  unchanged, so the book is not asked about again (#1353).
 - A field Automatic decided says "You can change it here." only where the field
   offers a choice or a value of your own, as your own decisions already do
   (#2034).

@@ -217,6 +217,7 @@ export const lookupLabels = {
   discovery: 'Search',
   none: 'No lookup',
   link: 'Linked record',
+  record: 'Earlier matched record',
 } satisfies Record<ProviderQueryKind, string>
 
 // The ISBN lane an audiobook's companion EPUB planned (#1723). An audiobook

@@ -61,6 +61,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     hardcover_edition_leads,
     local_claim_runtime_seconds,
     recording_lookup_hints,
+    recording_unmatched,
     runtime_agreement,
     runtime_corroborated_candidate,
     runtime_short_of_stated,
@@ -114,6 +115,7 @@ from mechanical_librarian.domain.metadata_report import (
     RECORDING_ADMISSION_BASES,
     TARGET_ADMISSION_BASIS,
     AudioFacts,
+    CarriedRecord,
     ClaimKind,
     ClaimScope,
     CompanionEbook,
@@ -176,6 +178,7 @@ from mechanical_librarian.domain.metadata_report import (
     starvation_backed,
     surviving_discovery_titles,
     target_performance_claims,
+    target_work_identity_context,
     validate_provider_access_time,
     work_discovery_lane_payloads,
     work_ladder_diagnostics,
@@ -183,8 +186,10 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.owner_link import (
     OwnerLink,
     OwnerLinkLookup,
+    link_record_identity,
     owner_link_anchors,
 )
+from mechanical_librarian.domain.proposal_set import admitted_source_records
 from mechanical_librarian.domain.validation import (
     nonempty_text,
     optional,
@@ -450,6 +455,9 @@ class MetadataLookup:
     # lane then admits by no title route of the item's own, its alternative
     # discovery titles or its companion EPUB's, only by the anchor's work.
     owner_link_stands: bool = False
+    # The record a `record` lane reads by its key (#1353, ADR-0111); set on
+    # that lane's lookup alone.
+    carried_record: CarriedRecord | None = None
 
     @property
     def query_claims(self) -> tuple[LocalClaim, ...]:
@@ -530,12 +538,20 @@ class MetadataLookup:
                 self.kind is ProviderQueryKind.LINK
                 and (self.owner_link is None or self.owner_link.claim is not None)
             )
+            or (self.kind is ProviderQueryKind.RECORD)
+            != (self.carried_record is not None)
+            or (
+                self.carried_record is not None
+                and type(self.carried_record) is not CarriedRecord
+            )
         ):
             raise MetadataReportError("provider lookup is invalid")
         if self.kind is ProviderQueryKind.ISBN:
             if self.title is not None or self.authors:
                 raise MetadataReportError("provider lookup is invalid")
-        elif self.kind is ProviderQueryKind.WORK:
+        elif self.kind in {ProviderQueryKind.WORK, ProviderQueryKind.RECORD}:
+            # A record lane is admitted against the target's exact title and
+            # creators, as a WORK lane is asked with them (#1353).
             if self.title is None or not self.authors:
                 raise MetadataReportError("provider lookup is invalid")
             normalize_title(self.title)
@@ -586,6 +602,7 @@ class MetadataDiscoveryLane:
                 ProviderQueryKind.WORK,
                 ProviderQueryKind.ASIN,
                 ProviderQueryKind.LINK,
+                ProviderQueryKind.RECORD,
             }
             or type(self.input_references) is not tuple
             or tuple(sorted(set(self.input_references))) != self.input_references
@@ -633,6 +650,18 @@ class MetadataDiscoveryLane:
                 or self.canonical_isbns
                 or self.title is not None
                 or self.authors
+                or self.canonical_asin is not None
+            ):
+                raise MetadataReportError("provider discovery lane is invalid")
+        elif self.kind is ProviderQueryKind.RECORD:
+            # A carried record is read by its key alone and admitted against
+            # the target's exact title and creators (#1353).
+            if (
+                self.input_references
+                or self.matched_family is not None
+                or self.canonical_isbns
+                or self.title is None
+                or not self.authors
                 or self.canonical_asin is not None
             ):
                 raise MetadataReportError("provider discovery lane is invalid")
@@ -686,10 +715,28 @@ class MetadataDiscoveryPlan:
     # See `MetadataLookup`: the item's owner link (#1477).
     owner_link: OwnerLinkLookup | None = None
     owner_link_stands: bool = False
+    # See `MetadataLookup`: the record one binding's `record` lane reads, on
+    # that binding's plan alone (`record_lookup_plan`, #1353).
+    carried_record: CarriedRecord | None = None
 
     def __post_init__(self) -> None:
         _validate_recording_context(self.audio, self.work_title, self.work_authors)
         if type(self.owner_link_stands) is not bool:
+            raise MetadataReportError("provider discovery plan is invalid")
+        records = tuple(
+            lane for lane in self.lanes if lane.kind is ProviderQueryKind.RECORD
+        )
+        if (
+            self.carried_record is not None
+            and type(self.carried_record) is not CarriedRecord
+        ) or (
+            records
+            and (
+                len(records) != 1
+                or self.carried_record is None
+                or records[0].identity != self.carried_record.lane_identity
+            )
+        ):
             raise MetadataReportError("provider discovery plan is invalid")
         if (
             self.companion is not None
@@ -717,7 +764,7 @@ class MetadataDiscoveryPlan:
             or any(type(value) is not LocalClaim for value in self.local_claims)
             or type(self.lanes) is not tuple
             or any(type(value) is not MetadataDiscoveryLane for value in self.lanes)
-            or len(self.lanes) > MAX_ISBN_DISCOVERY_LANES + 1
+            or len(self.lanes) > MAX_ISBN_DISCOVERY_LANES + 1 + len(records)
             or _metadata_discovery_query_count(
                 self.lanes, audiobook=self.audio is not None
             )
@@ -883,6 +930,7 @@ class ProviderLaneResult:
                     ProviderQueryKind.WORK,
                     ProviderQueryKind.ISBN,
                     ProviderQueryKind.LINK,
+                    ProviderQueryKind.RECORD,
                 }
                 or self.status is not ProviderStatus.CANDIDATES
                 or not {value.work_identity for value in self.audio_editions}.issubset(
@@ -1128,12 +1176,14 @@ def provider_discovery_lane_order(
     whose result decides whether the alternative is dispatched at all. An
     audiobook's product lane -- the carried one beside a search (#1316) --
     precedes every WORK lane, so a request budget or deadline that runs out
-    can only ever starve the search.
+    can only ever starve the search. A carried record's lane follows every
+    other, since the source's search decides whether it is asked (#1353).
     """
     eligible = _eligible_isbn_lane(plan)
     audiobook = plan.audio is not None
     if (
         eligible is None
+        and plan.carried_record is None
         and all(lane.title_basis is None for lane in plan.lanes)
         and not (
             audiobook
@@ -1148,6 +1198,7 @@ def provider_discovery_lane_order(
         sorted(
             plan.lanes,
             key=lambda lane: (
+                lane.kind is ProviderQueryKind.RECORD,
                 audiobook and lane.kind is not ProviderQueryKind.ASIN,
                 # The companion ISBN lane (#1468) follows any product lane
                 # and precedes the searches.
@@ -1600,6 +1651,76 @@ def owner_link_plan(
     )
 
 
+def record_lookup_plan(
+    plan: MetadataDiscoveryPlan,
+    record: CarriedRecord | None,
+    context: tuple[str, tuple[str, ...]] | None,
+) -> MetadataDiscoveryPlan:
+    """The plan a lookup source is handed with its carried record's lane (#1353).
+
+    The lane follows the source's search (`record_lookup_permitted`), so it is
+    added only to a plan that searches: an overflowed plan, or one with no
+    lane, asks nothing more. It counts as one request toward
+    `MAX_PROVIDER_DISCOVERY_QUERIES`, and a plan with no room left for it
+    carries none, so the search's answer stands. Its reads for creator names
+    are the source session's own, as an owner link's are (ADR-0104). The
+    record is admitted against the target's exact title and creators
+    (`context`), so a target without them carries no lane either.
+    """
+    if (
+        record is None
+        or context is None
+        or plan.overflow
+        or not plan.lanes
+        or _metadata_discovery_query_count(plan.lanes, audiobook=plan.audio is not None)
+        + 1
+        > MAX_PROVIDER_DISCOVERY_QUERIES
+    ):
+        return plan
+    lane = MetadataDiscoveryLane(
+        record.lane_identity,
+        ProviderQueryKind.RECORD,
+        (),
+        title=context[0],
+        authors=context[1],
+    )
+    return replace(
+        plan,
+        lanes=tuple(sorted((*plan.lanes, lane), key=lambda value: value.identity)),
+        carried_record=record,
+    )
+
+
+def record_lookup_permitted(
+    plan: MetadataDiscoveryPlan, results: list[ProviderLaneResult]
+) -> bool:
+    """Ask a carried record's lane only once the search let the record go.
+
+    Every lane the source asked before it must have answered, with records or
+    none, and none may have kept the carried record: a failed search asks
+    nothing more, and a search that still lists the record needs nothing
+    (#1353, ADR-0111). A plan narrowed to that lane alone, a retry of it,
+    permits it outright.
+    """
+    record = plan.carried_record
+    return record is not None and all(
+        result.status in {ProviderStatus.CANDIDATES, ProviderStatus.NO_MATCH}
+        and all(
+            candidate.identity != record.identity for candidate in result.candidates
+        )
+        for result in results
+    )
+
+
+def record_read_key(lookup: MetadataLookup) -> tuple[str, str | None]:
+    """The key a key lookup reads, and the candidate identity its record must
+    carry: an owner link's (#1477) or a carried record's (#1353)."""
+    if lookup.carried_record is not None:
+        return lookup.carried_record.key, lookup.carried_record.identity
+    link = cast("OwnerLinkLookup", lookup.owner_link)
+    return link.identity, link_record_identity(link)
+
+
 def promoted_asins(
     observations: tuple[ProviderObservation, ...],
 ) -> tuple[str, ...]:
@@ -1869,8 +1990,9 @@ _IDENTITY_CONFLICT_DIAGNOSTIC = FailureDiagnostic(
     FailureStage.IDENTITY,
     retryable=False,
 )
-# A key lookup whose record the source merged into another (#1477): the
-# lane found no record of its own, and says why. Never retried.
+# A key lookup whose record the source merged into another (#1477), or a
+# carried record that came back as another or failed its admission (#1353):
+# the lane found no record of its own, and says why. Never retried.
 OWNER_LINK_MERGED_DIAGNOSTIC = FailureDiagnostic(
     FailureCategory.IDENTITY,
     FailureComponent.PROVIDER,
@@ -1882,9 +2004,10 @@ OWNER_LINK_MERGED_DIAGNOSTIC = FailureDiagnostic(
 def owner_link_lane_diagnostics(
     observation: ProviderObservation, diagnostics: tuple[FailureDiagnostic, ...]
 ) -> tuple[FailureDiagnostic, ...]:
-    """A link lane's diagnostics, with the merged record's where it was."""
+    """A key lookup's diagnostics, with the merged or changed record's where
+    it was."""
     if (
-        observation.query_kind is ProviderQueryKind.LINK
+        observation.query_kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}
         and observation.status is ProviderStatus.NO_MATCH
         and OWNER_LINK_MERGED_DIAGNOSTIC in observation.diagnostics
     ):
@@ -2089,7 +2212,12 @@ def persisted_lane_result(
             edition
             for edition in evidence.audio_editions
             if lane.kind
-            in {ProviderQueryKind.WORK, ProviderQueryKind.ISBN, ProviderQueryKind.LINK}
+            in {
+                ProviderQueryKind.WORK,
+                ProviderQueryKind.ISBN,
+                ProviderQueryKind.LINK,
+                ProviderQueryKind.RECORD,
+            }
             and observation.status is ProviderStatus.CANDIDATES
             and any(
                 item.edition_identity == edition.work_identity
@@ -3747,6 +3875,52 @@ def _refused_work_answer(
     )
 
 
+def _record_lane_observation(
+    observation: ProviderObservation, lookup: MetadataLookup
+) -> ProviderObservation:
+    """Keep a looked-up record only as a search would keep it (ADR-0111).
+
+    Only the carried record itself is kept, and only when it passes the exact
+    title-and-author admission a WORK match passes; it is then shaped as one.
+    The lane's outcome is its own state: *kept* when it holds the record;
+    *changed* when the record came back refused, or merged into another
+    (`no_match` with the identity diagnostic); *gone* when it is not found
+    (`no_match` alone); *failed* when the read failed, a status provider
+    recovery retries.
+    """
+    record = cast("CarriedRecord", lookup.carried_record)
+    if observation.status is not ProviderStatus.CANDIDATES:
+        return observation
+    kept = tuple(
+        _shaped_with_runtime_comparison(candidate, False, lookup.local_claims)
+        for candidate in observation.candidates
+        if candidate.identity == record.identity
+        and provider_candidate_exact_work_identity_admission(
+            candidate,
+            lookup.title or "",
+            lookup.authors,
+            audiobook=lookup.audio is not None,
+        ).admitted
+    )
+    return ProviderObservation(
+        observation.provider,
+        ProviderStatus.CANDIDATES if kept else ProviderStatus.NO_MATCH,
+        (),
+        kept,
+        ProviderQueryKind.RECORD,
+        observation.authority,
+        accessed_at=observation.accessed_at,
+        diagnostics=(
+            observation.diagnostics
+            if kept
+            else merge_provider_diagnostics(
+                observation.diagnostics, (OWNER_LINK_MERGED_DIAGNOSTIC,)
+            )
+        ),
+        request_accounting=observation.request_accounting,
+    )
+
+
 def qualify_provider_observation(
     observation: ProviderObservation,
     lookup: MetadataLookup,
@@ -3761,6 +3935,8 @@ def qualify_provider_observation(
     nothing, on its asserted lane.
     """
     observation = _requested_asin_checked(observation, lookup)
+    if lookup.kind is ProviderQueryKind.RECORD:
+        return _record_lane_observation(observation, lookup)
     if lookup.kind is not ProviderQueryKind.WORK:
         shaped, refused, _bases = _identifier_lane_candidates(observation, lookup)
         return _identifier_lane_observation(observation, lookup, shaped, refused)
@@ -4465,19 +4641,16 @@ def _target_asserted_asin_claims(
     )
 
 
-def _audiobook_link_stands(link: OwnerLink | None) -> bool:
-    """Whether an audiobook's owner link stands for this preparation (#1477).
+def _link_stands(link: OwnerLink | None, medium: str) -> bool:
+    """Whether the item's owner link stands for this preparation (#1477).
 
     Any standing link supersedes the carried admission (ADR-0088 clause 1 as
-    ADR-0104 amends it): a recording link names the product itself, and under
-    a work link a carried product would be admitted on the local values,
-    which never admit while the owner's link stands.
+    ADR-0104 amends it) and every carried record (ADR-0111): a recording link
+    names the product itself, and under any link a carried record would be
+    admitted on the local values, which never admit while the owner's link
+    stands.
     """
-    return (
-        link is not None
-        and link.medium == "audiobook"
-        and owner_link_anchors(link.scope)
-    )
+    return link is not None and link.medium == medium and owner_link_anchors(link.scope)
 
 
 def _prior_admission_claims(
@@ -4540,6 +4713,8 @@ class GenerateMetadataReport:
         | None = None,
         require_singular_target: bool = False,
         timing: StageTimer | None = None,
+        research: bool = False,
+        research_slot: bool = False,
     ) -> None:
         self._target = target
         self._inspector = inspector
@@ -4555,6 +4730,11 @@ class GenerateMetadataReport:
         self._publication_receipt = publication_receipt
         self._require_singular_target = require_singular_target
         self._timing = timing or StageTimer(None)
+        # A scheduled search of a finished book (ADR-0102), and whether a slot
+        # time has passed since its previous publication, which tells an
+        # unmatched audiobook's slot search from its weekly one (ADR-0111).
+        self._research = research
+        self._research_slot = research_slot
 
     def run(
         self, item: str, file_index: int, expected_file_identity: str | None = None
@@ -4719,7 +4899,7 @@ class GenerateMetadataReport:
                 # the item is asked through the record the owner chose.
                 *(
                     ()
-                    if _audiobook_link_stands(link)
+                    if _link_stands(link, "audiobook")
                     else _prior_admission_claims(
                         prior,
                         evidence.claims,
@@ -4729,6 +4909,19 @@ class GenerateMetadataReport:
                 *evidence.claims,
             )
 
+        # A scheduled search of a finished book carries each source's matched
+        # record from the current report of this file (#1353, ADR-0111). An
+        # ordinary preparation, a changed file (no current report) and an
+        # unmatched audiobook's weekly search carry none, and the owner's
+        # standing link supersedes every carry.
+        records = (
+            admitted_source_records(prior)
+            if self._research
+            and prior is not None
+            and (self._research_slot or not recording_unmatched(prior))
+            and not _link_stands(link, initial.media_kind)
+            else ()
+        )
         if audio is not None:
             try:
                 return self._publish_audio_report(
@@ -4743,6 +4936,7 @@ class GenerateMetadataReport:
                     expected_current,
                     companion,
                     link,
+                    records,
                 )
             except _AudioReportOverflow as overflow:
                 # One file has no item budget, and claims cannot leave a
@@ -4767,6 +4961,7 @@ class GenerateMetadataReport:
                     expected_current,
                     companion,
                     link,
+                    records,
                     prepared_again=True,
                     earlier_statuses=overflow.error.statuses,
                 )
@@ -4781,6 +4976,7 @@ class GenerateMetadataReport:
             combined_claims,
             expected_current,
             link,
+            records,
         )
 
     def _publish_ebook_report(
@@ -4794,6 +4990,7 @@ class GenerateMetadataReport:
         combined_claims: tuple[LocalClaim, ...],
         expected_current: str | None,
         link: OwnerLink | None,
+        records: tuple[CarriedRecord, ...] = (),
     ) -> str:
         """Publish one ebook report: its link phase, then its own plan."""
         base_plan = metadata_discovery_plan(
@@ -4835,6 +5032,12 @@ class GenerateMetadataReport:
             item,
             "discovery",
             self._main_bindings(phase),
+            records=records,
+            record_context=target_work_identity_context(
+                TargetFacts(
+                    self._connection.name, self._library.name, item, initial.fields
+                )
+            ),
         )
         observations = phase.merged((plan,), observations)
         descriptors = join_phase_cover_descriptors(phase.descriptors, descriptors)
@@ -4879,6 +5082,7 @@ class GenerateMetadataReport:
                 cover_sources=cover_sources,
                 cover_recovery=local.cover_recovery,
                 owner_link=phase.facts,
+                carried_records=records,
             )
         except Exception as error:
             # Cleanup only: the report assembly spans domain construction over
@@ -4902,6 +5106,8 @@ class GenerateMetadataReport:
         catalogue_plan: MetadataDiscoveryPlan | None = None,
         prior_observations: tuple[ProviderObservation, ...] = (),
         recording_title: str = "",
+        records: tuple[CarriedRecord, ...] = (),
+        record_context: tuple[str, tuple[str, ...]] | None = None,
     ) -> tuple[tuple[ProviderObservation, ...], tuple[ProviderCoverDescriptor, ...]]:
         """Dispatch one discovery plan across the configured provider bindings.
 
@@ -4942,6 +5148,10 @@ class GenerateMetadataReport:
         phase-one answers an ASIN feed follows), admitted a recording by stated
         runtime, judged against `recording_title` (the item's own title).
         Otherwise it is recorded `not_needed` and sent nothing (#1309).
+
+        A binding whose source carries a record (`records`, #1353) is handed
+        its record lane after its search (`record_lookup_plan`), admitted
+        against `record_context`; a disabled or overflowed binding never is.
 
         Each dispatched binding's failures, throttles and deadline stops are
         written as value-free provider events once its observation returns,
@@ -5022,6 +5232,19 @@ class GenerateMetadataReport:
                     )
                 )
                 continue
+            binding_plan = record_lookup_plan(
+                binding_plan,
+                next(
+                    (
+                        value
+                        for value in records
+                        if value.provider == binding.name
+                        and value.authority == binding.authority
+                    ),
+                    None,
+                ),
+                record_context,
+            )
             try:
                 provider = binding.factory()
             except CredentialError as error:
@@ -5155,6 +5378,7 @@ class GenerateMetadataReport:
         cover_aggregate_deadline: float,
         item: str,
         recording_title: str,
+        records: tuple[CarriedRecord, ...] = (),
     ) -> tuple[tuple[ProviderObservation, ...], tuple[ProviderCoverDescriptor, ...]]:
         """Run an audiobook's two dispatch phases and merge the link phase in.
 
@@ -5173,6 +5397,12 @@ class GenerateMetadataReport:
             self._main_bindings(phase),
             catalogue_plan=catalogue_plan,
             recording_title=recording_title,
+            records=records,
+            record_context=target_work_identity_context(
+                TargetFacts(
+                    self._connection.name, self._library.name, item, initial.fields
+                )
+            ),
         )
         # Hardcover's audio editions of the book a work link names are leads
         # like a search's (#1477, S18); the lanes they feed are reached
@@ -5234,6 +5464,7 @@ class GenerateMetadataReport:
         expected_current: str | None,
         companion: CompanionEbook | None = None,
         link: OwnerLink | None = None,
+        records: tuple[CarriedRecord, ...] = (),
         *,
         prepared_again: bool = False,
         earlier_statuses: tuple[ProviderStatus, ...] = (),
@@ -5335,6 +5566,7 @@ class GenerateMetadataReport:
             cover_aggregate_deadline,
             item,
             recording_title,
+            records,
         )
         try:
             # An audiobook has no locally extracted cover: its embedded art is
@@ -5379,6 +5611,7 @@ class GenerateMetadataReport:
                 companion=companion,
                 library_languages=self._library.languages,
                 owner_link=phase.facts,
+                carried_records=records,
             )
         except ReportSizeError as error:
             # Every drop the report makes for its byte bound is already spent,

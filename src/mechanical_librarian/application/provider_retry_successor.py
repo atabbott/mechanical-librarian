@@ -58,6 +58,7 @@ from mechanical_librarian.application.metadata_report import (
     persisted_lane_result,
     provider_binding,
     provider_observation,
+    record_lookup_plan,
     refit_companion_books,
     require_report_current,
     with_lane_dispatch,
@@ -97,6 +98,7 @@ from mechanical_librarian.domain.metadata_report import (
     ReportValueError,
     TargetFacts,
     candidate_asins,
+    target_work_identity_context,
 )
 from mechanical_librarian.domain.owner_link import (
     OwnerLinkLookup,
@@ -515,6 +517,21 @@ class GenerateProviderRetrySuccessor:
             lane for lane in original.lanes if lane.identity not in link_ids
         )
         plan, base = self._plan(source, original.authority, main_lanes)
+        # A source that carried a record was handed its record lane after its
+        # search, rebuilt here from the report's own carried record (#1353).
+        plan = record_lookup_plan(
+            plan,
+            next(
+                (
+                    value
+                    for value in source.carried_records
+                    if value.provider == original.provider
+                    and value.authority == original.authority
+                ),
+                None,
+            ),
+            target_work_identity_context(source.target),
+        )
         if not link_ids:
             return _RetryScope(
                 plan,
@@ -708,10 +725,12 @@ class GenerateProviderRetrySuccessor:
         observed = {lane.identity: lane for lane in original.lanes}
         # A suppressed alternative work lane is planned and never observed,
         # and so is a fallback beside an item's own ASIN that the catalogue
-        # never opened; every other planned lane must have been (#1255, #1879).
+        # never opened, and a carried record's lane its search did not let
+        # go; every other planned lane must have been (#1255, #1879, #1353).
         if not set(observed) <= set(planned) or any(
             planned[identity].title_basis is None
             and not asin_fallback_lane(plan, planned[identity])
+            and planned[identity].kind is not ProviderQueryKind.RECORD
             for identity in set(planned) - set(observed)
         ):
             raise ProviderRetrySuccessorError("provider retry source is invalid")
@@ -1075,6 +1094,9 @@ def _successor(
             or source.owner_link.outcome == "medium_changed"
             else resettled_owner_link(source.owner_link, providers, reason)
         ),
+        # The carried records travel unchanged: the record lanes replay
+        # against them (#1353).
+        carried_records=source.carried_records,
     )
 
 

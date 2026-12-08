@@ -1083,6 +1083,8 @@ def run_metadata_report_loaded(
             )
         ),
         require_singular_target=review_action is not None,
+        research=review_action is not None and review_action.research,
+        research_slot=review_action is not None and review_action.research_slot,
         timing=timing,
     )
     return service.run(item, file_index, expected_file_identity)
