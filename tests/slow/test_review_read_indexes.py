@@ -15,12 +15,20 @@ from mechanical_librarian.application.review_web import (
     BrowseReviewLibrary,
     _encode_cursor,
 )
+from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 from tests.unit import test_review_read_indexes as support
 
+# A work's attention facts by its key; where the case's ids come from their
+# covering index after the facts, the search binds the work alone (#2116).
 _FACTS_BY_KEY = (
-    "SEARCH f USING PRIMARY KEY "
-    "(connection_name=? AND library_name=? AND item_id=? AND report_id=?)"
+    "SEARCH f USING PRIMARY KEY (connection_name=? AND library_name=? AND item_id=?"
 )
+# The listing joins read a comparison's currentness and a case's ids from
+# their covering indexes, never the wide rows (#2116).
+_POINTED_CURRENTNESS = (
+    "SEARCH pointed USING COVERING INDEX cover_considerations_currentness"
+)
+_CASE_LISTING = "SEARCH rc USING COVERING INDEX review_cases_listing"
 
 
 def test_measured_indexes_bound_representative_library_reads() -> None:
@@ -58,7 +66,8 @@ def test_measured_indexes_bound_representative_library_reads() -> None:
             # Since #1232 the count reads each work's persisted attention facts
             # by key, and a cover fact's consideration by index, per work.
             assert any(_FACTS_BY_KEY in step for step in count_plan)
-            assert any("SEARCH pointed USING INDEX" in step for step in count_plan)
+            assert any(_POINTED_CURRENTNESS in step for step in count_plan)
+            assert any(_CASE_LISTING in step for step in count_plan)
             assert not any(re.match(r"SCAN (f|pointed)\b", step) for step in count_plan)
             assert not any("result VIRTUAL TABLE" in step for step in count_plan)
 
@@ -210,9 +219,8 @@ def test_production_surfaces_use_measured_indexes_within_scale_budget() -> None:
             # Since #1232 candidates read persisted attention facts by key and
             # test a cover fact's live authority through its consideration.
             assert any(_FACTS_BY_KEY in step for step in materialized_plan), name
-            assert any(
-                "SEARCH pointed USING INDEX" in step for step in materialized_plan
-            ), name
+            assert any(_POINTED_CURRENTNESS in step for step in materialized_plan), name
+            assert any(_CASE_LISTING in step for step in materialized_plan), name
             assert not any(
                 re.match(r"SCAN (f|pointed)\b", step) for step in materialized_plan
             ), name
@@ -376,3 +384,36 @@ def test_deep_browse_pages_sort_thin_keys_before_loading_documents() -> None:
                     assert "COALESCE(sum(attention),0)" in sorter
         finally:
             repository.close()
+
+
+def test_opening_a_work_reads_no_more_as_the_library_grows(tmp_path: Path) -> None:
+    """Opening the same work takes the same VM steps at 200 and 800 works (#2116).
+
+    Each detail read walked every cover selection, cover event, no-change and
+    description candidate in the library, so its steps grew with the library.
+    """
+    steps: list[int] = []
+    for works in (200, 800):
+        root = tmp_path / str(works)
+        root.mkdir(mode=0o700)
+        fixture = OwnerResponsivenessFixture(root, works, mixed=True)
+        try:
+            case_id = fixture.cases[2].review_case_id
+            fixture.application.case_detail(case_id)
+            connection = fixture.repository._connection
+            counted = 0
+
+            def count() -> int:
+                nonlocal counted
+                counted += 1
+                return 0
+
+            connection.set_progress_handler(count, 1)
+            try:
+                fixture.application.case_detail(case_id)
+            finally:
+                connection.set_progress_handler(None, 0)
+            steps.append(counted)
+        finally:
+            fixture.close()
+    assert steps[1] <= steps[0] * 11 // 10, steps

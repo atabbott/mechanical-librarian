@@ -1451,6 +1451,8 @@ def create_pre_currentness_schema(connection: sqlite3.Connection) -> None:
             for kind, name, _ in reversed(persistence_schema._ATTENTION_FACT_OBJECTS)
         )
     )
+    # So does #2116's currentness index.
+    connection.execute("DROP INDEX cover_considerations_currentness")
     connection.execute(
         "ALTER TABLE cover_considerations DROP COLUMN currentness_document"
     )

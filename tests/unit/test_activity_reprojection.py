@@ -780,13 +780,14 @@ def test_candidate_projection_drives_every_arm_from_its_identity(
         "sqlite_autoindex_shadow_decision_outcomes_1 (outcome_set_id=?)",
         "SEARCH outcome USING INDEX "
         "sqlite_autoindex_shadow_decision_outcomes_1 (outcome_set_id>?)",
+        # The description candidates of each requested attempt (#2116).
+        "SEARCH candidate USING INDEX description_advice_candidates_attempt "
+        "(attempt_id=?) LEFT-JOIN",
     } <= set(plan)
     scans = {re.sub(r"\(subquery-\d+\)", "(subquery)", step) for step in plan}
     assert {step for step in scans if step.startswith("SCAN ")} <= {
         "SCAN json_each VIRTUAL TABLE INDEX 1:",
         "SCAN requested",
-        # The unindexed description candidate join, per requested attempt.
-        "SCAN candidate LEFT-JOIN",
         "SCAN field VIRTUAL TABLE INDEX 3:",
         "SCAN raw_activity_events",
         "SCAN (subquery)",

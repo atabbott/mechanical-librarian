@@ -135,6 +135,17 @@ _CASE_RECORD_ROWS_SQL = (
     "AND {alias}.item_id={alias}_case.item_id AND {alias}_case.review_case_id=:case"
 )
 
+# The owner's no-change decisions on case `?1`. A no-change names its human
+# decision's case (`field_effect_validation` refuses another), so the case's
+# few decisions lead, by index, instead of every no-change in the library
+# (#2116).
+_CASE_NO_CHANGE_DECISIONS_SQL = (
+    "SELECT no_change.decision_id FROM human_decisions human "
+    "CROSS JOIN field_effect_no_changes no_change "
+    "ON no_change.decision_id=human.decision_id "
+    "WHERE human.review_case_id=?1 AND no_change.review_case_id=?1"
+)
+
 
 class SQLiteReviewProjectionRepository(ConnectionScoped):
     """Assemble the browser's review views over one consistent snapshot."""
@@ -419,10 +430,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 no_change_decisions=tuple(
                     row[0]
                     for row in self._connection.execute(
-                        "SELECT no_change.decision_id FROM field_effect_no_changes "
-                        "no_change JOIN human_decisions human "
-                        "ON human.decision_id=no_change.decision_id "
-                        "WHERE no_change.review_case_id=?",
+                        _CASE_NO_CHANGE_DECISIONS_SQL,
                         (review_case_id,),
                     )
                 ),

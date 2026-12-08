@@ -249,6 +249,13 @@ brackets are GitHub issues.
 - A library whose Activity history takes more than five seconds to load starts
   normally; startup no longer fails with "book matching alignment failed"
   (#2122).
+- In a contributor `batch-run`, an ebook whose report is too large to hold
+  its evidence now fails on its own and the run carries on, as an audiobook
+  already does, instead of stopping the run (#2129).
+- A work's Recorded evidence reads a performance as Unabridged, Abridged,
+  Dramatised or Full cast, and shows rows that read the same once, so an
+  audiobook its record marks as a drama twice lists one Dramatised row
+  (#2073).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 
@@ -1043,6 +1050,14 @@ brackets are GitHub issues.
 - With writes off, the write worker reads pending decisions a hundred at a
   time, rests once it has read them all, then checks only the works you
   decide on, so Library reads no longer wait behind it (#2115).
+- **Derived regeneration required.** Opening a work, Library, Attention and
+  Library's progress now read only the rows they show instead of every cover
+  comparison, cover event and description suggestion in the library, so they
+  stay quick as the library grows (#2116).
+- Opening a work now asks for that work first, so its field choice no longer
+  waits behind Library and Attention, and the next work in a run of decisions
+  is fetched ahead so it opens at once. A page load no longer reads the open
+  work twice (#2117).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
