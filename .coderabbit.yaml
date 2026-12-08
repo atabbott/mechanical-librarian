@@ -74,6 +74,7 @@ chat:
   art: false
 issue_enrichment:
   planning:
+    enabled: false
     auto_planning:
       enabled: false
 knowledge_base:
