@@ -374,6 +374,12 @@ export const unreadItemStatuses: ReadonlySet<PreparationFailureStatus> = new Set
   'item_unreadable',
   'item_oversized',
 ])
+// These labels say what stopped on their own, so no stage phrase follows them.
+// An oversized audiobook is stopped by its whole size, not by one stage.
+export const standaloneLabelStatuses: ReadonlySet<PreparationFailureStatus> = new Set([
+  ...unreadItemStatuses,
+  'multi_file_budget_exceeded',
+])
 export const preparationStageLabels = {
   extraction: 'while reading the file',
   provider: 'while searching sources',

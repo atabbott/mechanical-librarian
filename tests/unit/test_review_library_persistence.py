@@ -785,6 +785,32 @@ def test_a_composed_item_names_the_track_that_refused_it() -> None:
     assert summary["reason"] == preparation["reason"]
 
 
+def test_an_oversized_audiobook_names_no_track() -> None:
+    """The track an oversized audiobook stopped on is not why it stopped.
+
+    The whole book is too large, so its recorded track root adds no sentence,
+    and the provider field still names no provider.
+    """
+    item = _library_item(
+        None, _terminal_document("multi_file_budget_exceeded", "track_3"), ()
+    )
+
+    preparation = item["preparation"]
+    summary = item["summary"]
+    assert isinstance(preparation, dict)
+    assert isinstance(summary, dict)
+    assert preparation["reason"] == (
+        "This audiobook has more files, audio or tag text than Mechanical "
+        "Librarian reads as one book."
+    )
+    assert preparation["recovery"] == (
+        "Use fewer or smaller files, or shorten their tags, then scan this "
+        "library again."
+    )
+    assert preparation["provider"] == "provider"
+    assert summary["reason"] == preparation["reason"]
+
+
 def test_a_terminal_without_a_recorded_track_reads_exactly_as_before() -> None:
     """A single-file item records no root, and its owner copy is unchanged."""
     item = _library_item(None, _terminal_document("unreadable_media", None), ())
