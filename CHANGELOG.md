@@ -263,7 +263,7 @@ brackets are GitHub issues.
   A book of several files still fails that way (#2130).
 - An audiobook with more files, audio or tag text than Mechanical Librarian
   reads as one book now says "Audiobook too large to read", not "Too many
-  audio files", and asks for fewer or smaller files or shorter tags (#TBD).
+  audio files", and asks for fewer or smaller files or shorter tags (#2136).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 
