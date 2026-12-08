@@ -19,8 +19,10 @@ from mechanical_librarian.adapters.evidence_extractors.isolated_audio import (
 )
 from mechanical_librarian.application.configuration import MediaMountConfiguration
 from mechanical_librarian.application.metadata_report import (
+    AudioInspectionResult,
     AudioItemInspectionError,
     TargetFile,
+    keeping_claims,
 )
 from mechanical_librarian.application.review_pipeline import (
     audio_inspection_failure_code,
@@ -57,7 +59,9 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 from mechanical_librarian.domain.identifiers import Fingerprint
 from mechanical_librarian.domain.metadata_report import (
     MAX_REPORT_BYTES,
+    AudioFacts,
     FileFacts,
+    LocalClaim,
     MetadataReport,
     TargetFacts,
     canonical_json,
@@ -493,25 +497,149 @@ class _MaximalChild:
         return AudioInspection.from_json(answer.to_json())
 
 
+class _TimedMaximalChild(_MaximalChild):
+    """The same answer, with a running time its chapters sit within.
+
+    A set missing any track's duration publishes no chapter vector, so only a
+    timed answer keeps the 1,024 chapters when two tracks compose.
+    """
+
+    def __call__(
+        self, descriptor: int, expected_source: Fingerprint, limits: object, **_: object
+    ) -> AudioInspection:
+        answer = super().__call__(descriptor, expected_source, limits)
+        timed = AudioInspection(
+            answer.outcome,
+            answer.source,
+            (
+                AudioInspectionFact(
+                    AudioInspectionField.DURATION,
+                    expected_source,
+                    "2.000",
+                    "2.000",
+                    "2.000",
+                    AudioEvidenceSurface.CONTAINER_FORMAT,
+                ),
+                *answer.facts,
+            ),
+            answer.chapters,
+            answer.embedded_cover,
+            answer.chapters_truncated,
+        )
+        return AudioInspection.from_json(timed.to_json())
+
+
+def _floor(result: AudioInspectionResult) -> int:
+    """The claims and the audio section alone, as the inspector measures them."""
+    return len(
+        canonical_json([claim.to_data() for claim in result.claims]).encode("utf-8")
+    ) + len(canonical_json(result.audio.to_data()).encode("utf-8"))
+
+
 @pytest.mark.parametrize("count", [136, 140], ids=["136-facts", "140-facts"])
-def test_claims_that_cannot_fit_beside_the_audio_section_are_a_budget_terminal(
+def test_a_single_file_keeps_the_claims_it_read_first_that_fit(
     mount: MediaMountConfiguration, monkeypatch: pytest.MonkeyPatch, count: int
 ) -> None:
-    """The report could never hold them, so the item fails alone (#1798).
+    """One file has no item budget, so it keeps what its report holds (#2130).
 
     Each answer fits the child's bound; its claims and its chapters together
-    are past the retained report's, which report construction would refuse.
+    are past the retained report's.  The claims read last are left out, the
+    file's own as well once nothing else is left, as the child's own trim
+    does (#1798), and the item is prepared with the rest.
     """
     monkeypatch.setattr(
         isolated_audio, "run_audio_inspector_child", _MaximalChild(count)
     )
+    track = _tracks(mount, 1)
+    with monkeypatch.context() as unbounded:
+        unbounded.setattr(isolated_audio, "MAX_REPORT_BYTES", 2 * MAX_REPORT_BYTES)
+        whole = IsolatedAudioInspector().inspect(
+            mount, track, _MAXIMUM, association=_NO_TARGET
+        )
+    assert len(whole.claims) == count
+    assert _floor(whole) > MAX_REPORT_BYTES
+
+    result = IsolatedAudioInspector().inspect(
+        mount, track, _MAXIMUM, association=_NO_TARGET
+    )
+
+    kept = len(result.claims)
+    assert 0 < kept < count
+    assert result.claims == whole.claims[:kept]
+    assert [claim.observed[:3] for claim in result.claims] == [
+        f"{index:03d}" for index in range(kept)
+    ]
+    assert result == keeping_claims(whole, kept)
+    assert result.audio.tracks[0].claims == tuple(
+        claim.reference for claim in result.claims
+    )
+    assert _floor(result) <= MAX_REPORT_BYTES
+    assert _floor(keeping_claims(whole, kept + 1)) > MAX_REPORT_BYTES
+
+
+def test_two_files_past_the_report_floor_are_still_a_budget_terminal(
+    mount: MediaMountConfiguration, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set of files keeps its item budget: half of it is not its evidence."""
+    monkeypatch.setattr(
+        isolated_audio, "run_audio_inspector_child", _TimedMaximalChild(140)
+    )
+    fits: list[bool] = []
+    measured = isolated_audio._claims_fit_beside
+
+    def recording(claims: tuple[LocalClaim, ...], audio: AudioFacts) -> bool:
+        fits.append(measured(claims, audio))
+        assert audio.composition is AudioChapterComposition.EMBEDDED_CONCATENATED
+        assert len(audio.chapters) == MAX_CHAPTERS
+        return fits[-1]
+
+    monkeypatch.setattr(isolated_audio, "_claims_fit_beside", recording)
 
     with pytest.raises(AudioItemInspectionError) as raised:
         IsolatedAudioInspector().inspect(
-            mount, _tracks(mount, 1), _MAXIMUM, association=_NO_TARGET
+            mount, _tracks(mount, 2), _MAXIMUM, association=_NO_TARGET
         )
 
     assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+    assert fits == [False]
+
+
+def test_a_single_file_past_the_fact_ceiling_keeps_its_first_facts(
+    mount: MediaMountConfiguration, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One file is cut to the ceiling in the order it was read (#2130)."""
+
+    def facts(ordinal: int, source: Fingerprint) -> tuple[AudioInspectionFact, ...]:
+        return tuple(
+            AudioInspectionFact(
+                AudioInspectionField.SERIES,
+                source,
+                f"Series {index}",
+                f"Series {index}",
+                f"Series {index}",
+                AudioEvidenceSurface.ID3_USER_TEXT,
+            )
+            for index in range(5)
+        )
+
+    monkeypatch.setattr(
+        isolated_audio, "run_audio_inspector_child", _RecordedChild(facts=facts)
+    )
+    monkeypatch.setattr(isolated_audio, "MAX_AUDIO_FACTS", 3)
+
+    result = IsolatedAudioInspector().inspect(
+        mount, _tracks(mount, 1), _MAXIMUM, association=_NO_TARGET
+    )
+
+    assert [claim.observed for claim in result.claims] == [
+        "Series 0",
+        "Series 1",
+        "Series 2",
+    ]
+    assert [claim.occurrence for claim in result.claims] == [1, 2, 3]
+    assert result.audio.tracks[0].claims == tuple(
+        claim.reference for claim in result.claims
+    )
 
 
 def test_claims_that_fit_beside_the_audio_section_still_succeed(

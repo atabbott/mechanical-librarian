@@ -37,6 +37,7 @@ from mechanical_librarian.application.provider_evidence import (
     ProviderOperationalEvidence,
 )
 from mechanical_librarian.domain.audio_inspection import (
+    AudioChapterComposition,
     AudioInspectionField,
     AudioInspectionOutcome,
     AudioObservation,
@@ -108,6 +109,7 @@ from mechanical_librarian.domain.metadata_report import (
     MAX_IDENTITY_REFUSED_PER_LANE,
     MAX_PROVIDER_DISCOVERY_QUERIES,
     MAX_RECORDING_LOOKUP_HINTS,
+    MAX_REPORT_BYTES,
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
     RECORDING_ADMISSION_BASES,
     TARGET_ADMISSION_BASIS,
@@ -147,6 +149,7 @@ from mechanical_librarian.domain.metadata_report import (
     audio_set_identity,
     candidate_asins,
     canonical_asin,
+    canonical_json,
     companion_discovery_title,
     companion_isbn_books,
     companion_isbn_claims,
@@ -2582,6 +2585,76 @@ class AudioInspectionResult:
     audio: AudioFacts
 
 
+def keeping_claims(result: AudioInspectionResult, keep: int) -> AudioInspectionResult:
+    """The same evidence set with only its first ``keep`` claims (#2130).
+
+    Claims are in the order they were read: the composed duration, the
+    file's own facts, then its sidecars' facts.  A one-file item too large to
+    report keeps a prefix of them, as the child's own trim does (#1798).  Its
+    track and sidecar manifests then name only the claims kept, so every
+    reference still resolves; nothing records what was left out.
+    """
+    if keep >= len(result.claims):
+        return result
+    claims = result.claims[: max(keep, 0)]
+    kept = {claim.reference for claim in claims}
+    return AudioInspectionResult(
+        result.content_digest,
+        claims,
+        replace(
+            result.audio,
+            tracks=tuple(
+                replace(
+                    track,
+                    claims=tuple(value for value in track.claims if value in kept),
+                )
+                for track in result.audio.tracks
+            ),
+            sidecars=tuple(
+                replace(
+                    entry,
+                    claims=tuple(value for value in entry.claims if value in kept),
+                )
+                for entry in result.audio.sidecars
+            ),
+        ),
+    )
+
+
+class _AudioReportOverflow(Exception):
+    """A one-file audiobook's report was over its bound once built (#2130).
+
+    Raised to the preparation that asked for the report, which still holds
+    the repository and prepares the file once more with fewer claims.
+    """
+
+    def __init__(self, error: ReportSizeError) -> None:
+        super().__init__("audiobook report exceeds its byte limit")
+        self.error = error
+
+
+def _claims_covering_overflow(
+    result: AudioInspectionResult, size: int
+) -> AudioInspectionResult | None:
+    """The evidence set without the claims read last that cover ``size``'s excess.
+
+    Each claim given up takes its own serialized bytes and one separating
+    comma out of the report; the manifests' references it also takes are
+    margin.  ``None`` when giving up every claim would not cover it.  This is
+    an estimate: the next preparation asks the providers again, and their
+    answers can differ.
+    """
+    over = size - MAX_REPORT_BYTES
+    keep = len(result.claims)
+    freed = 0
+    while freed < over:
+        if keep == 0:
+            return None
+        keep -= 1
+        freed += len(canonical_json(result.claims[keep].to_data()).encode("utf-8")) + 1
+    return keeping_claims(result, keep)
+
+
 class CoverRedirects(StrEnum):
     """How a provider cover request treats a redirect: a closed code constant.
 
@@ -4617,13 +4690,14 @@ class GenerateMetadataReport:
             if audio is not None
             else cast("InspectionResult", local).claims
         )
-        combined_claims = (
-            (*target_title_claim, *extracted)
-            if audio is None
+
+        def audiobook_claims(
+            extracted: tuple[LocalClaim, ...],
+        ) -> tuple[LocalClaim, ...]:
             # The asserted ASIN is retained only on the audiobook path: it is
             # an audiobook identifier, and admitting it beside an EPUB's claims
             # would change every ebook report for a field no ebook lane reads.
-            else (
+            return (
                 *target_title_claim,
                 *_target_asserted_asin_claims(initial),
                 *target_performance_claims(initial.fields),
@@ -4636,21 +4710,48 @@ class GenerateMetadataReport:
                 ),
                 *extracted,
             )
-        )
+
         if audio is not None:
-            return self._publish_audio_report(
-                repository,
-                item,
-                file_index,
-                item_identity,
-                selected,
-                initial,
-                audio,
-                combined_claims,
-                expected_current,
-                companion,
-                link,
-            )
+            try:
+                return self._publish_audio_report(
+                    repository,
+                    item,
+                    file_index,
+                    item_identity,
+                    selected,
+                    initial,
+                    audio,
+                    audiobook_claims(extracted),
+                    expected_current,
+                    companion,
+                    link,
+                )
+            except _AudioReportOverflow as overflow:
+                # One file has no item budget, and claims cannot leave a
+                # report whose providers were asked with them, so the file is
+                # prepared once more without the claims read last (#2130).
+                trimmed = _claims_covering_overflow(audio, overflow.error.size)
+                if trimmed is None:
+                    failure = AudioItemInspectionError(
+                        AudioInspectionOutcome.RESOURCE_LIMIT
+                    )
+                    _release_repository(repository, failure)
+                    raise failure from overflow.error
+                return self._publish_audio_report(
+                    repository,
+                    item,
+                    file_index,
+                    item_identity,
+                    selected,
+                    initial,
+                    trimmed,
+                    audiobook_claims(trimmed.claims),
+                    expected_current,
+                    companion,
+                    link,
+                    prepared_again=True,
+                )
+        combined_claims = (*target_title_claim, *extracted)
         return self._publish_ebook_report(
             repository,
             item,
@@ -5114,6 +5215,8 @@ class GenerateMetadataReport:
         expected_current: str | None,
         companion: CompanionEbook | None = None,
         link: OwnerLink | None = None,
+        *,
+        prepared_again: bool = False,
     ) -> str:
         """Publish one audiobook report over its own discovery plan.
 
@@ -5126,7 +5229,8 @@ class GenerateMetadataReport:
         is consulted inside that observer.
 
         Both media branches open one 60-second monotonic aggregate per
-        preparation. The incumbent cover read, every provider observation (each
+        preparation; a one-file audiobook prepared again with fewer claims
+        (#2130) opens its own for that second preparation. The incumbent cover read, every provider observation (each
         capped at a 20-second share of what remains), the ASIN feed pass and the
         alternative cover fetches all draw on it; each cover fetch attempt also
         has its own 20-second attempt window. There is no measured reason for
@@ -5258,15 +5362,26 @@ class GenerateMetadataReport:
             )
         except ReportSizeError as error:
             # Every drop the report makes for its byte bound is already spent,
-            # so what is left is the item's own evidence: ADR-0066 names a
-            # claim set over the report ceiling the item's budget failure, and
-            # it ends this item alone rather than the run (#1798).  The parent
-            # inspector refuses most such items before any provider is asked;
-            # this is the rest, measured on the whole report.  Nothing has
-            # been published, so only the repository handle is released.
-            failure = AudioItemInspectionError(
-                AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
-            )
+            # so what is left is the item's own evidence.  For a set of files
+            # ADR-0066 names a claim set over the report ceiling the item's
+            # budget failure, and it ends this item alone rather than the run
+            # (#1798).  The parent inspector refuses most such sets before any
+            # provider is asked; this is the rest, measured on the whole
+            # report.  One file has no item budget: the first time, the
+            # repository stays open and the caller prepares it once more with
+            # fewer claims; a second overflow is a file too complex to read
+            # (#2130).  Nothing has been published, so only the repository
+            # handle is released.
+            if facts.composition is AudioChapterComposition.SINGLE_FILE:
+                if not prepared_again:
+                    raise _AudioReportOverflow(error) from error
+                failure = AudioItemInspectionError(
+                    AudioInspectionOutcome.RESOURCE_LIMIT
+                )
+            else:
+                failure = AudioItemInspectionError(
+                    AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+                )
             _release_repository(repository, failure)
             raise failure from error
         except Exception as error:
@@ -5641,6 +5756,7 @@ __all__ = [
     "audiobook_carried_plan",
     "aggregate_audio_editions",
     "audiobook_discovery_plan",
+    "keeping_claims",
     "merge_provider_cover_descriptor",
     "merge_provider_cover_descriptors",
     "merge_provider_diagnostics",

@@ -144,6 +144,10 @@ tracks keep both values; disagreeing ASINs each get a discovery lane.
   600-second reading wall. Exceeding one is `multi_file_budget_exceeded`.
   Revalidation has the same wall; there an overrun only leaves the report
   stale, to be prepared again.
+- A single-file item has no item budget. When its facts would make its report
+  too large, the facts read last are left out, sidecar facts before the file's
+  own, and the book is prepared with the rest. Nothing records what was left
+  out.
 - One unreadable or hostile track ends the item, recorded as `track_<ordinal>`
   in the owner's reason. A zero-byte file ends it as `unreadable_media`.
   Missing, empty and unreadable files are not distinguished to the owner.

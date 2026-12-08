@@ -256,6 +256,10 @@ brackets are GitHub issues.
   Dramatised or Full cast, and shows rows that read the same once, so an
   audiobook its record marks as a drama twice lists one Dramatised row
   (#2073).
+- A single-file audiobook whose facts do not all fit in its report is now
+  prepared with the facts that fit, leaving out the ones read last, its sidecar
+  files' before its own, instead of failing as too large to read as one book.
+  A book of several files still fails that way (#2130).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 

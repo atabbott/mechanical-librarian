@@ -214,7 +214,7 @@ def test_a_report_too_large_to_hold_fails_its_item_and_the_run_continues() -> No
         expected_projection="p",
         current_entry=lambda *_: entry("item-2") if _[-1][-1] == "item-2" else entry(),
         report=lambda value: (
-            (_ for _ in ()).throw(ReportSizeError("report exceeds its byte limit"))
+            (_ for _ in ()).throw(ReportSizeError("report exceeds its byte limit", 1))
             if value.item_id == "item"
             else ("report", ())
         ),
@@ -245,6 +245,7 @@ def test_a_report_too_large_to_hold_still_stops_on_a_provider_refusal() -> None:
         asked.append(value.item_id)
         raise ReportSizeError(
             "report exceeds its byte limit",
+            1,
             (ProviderStatus.CANDIDATES, ProviderStatus.RATE_LIMITED),
         )
 
