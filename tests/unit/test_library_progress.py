@@ -360,17 +360,17 @@ def test_progress_refuses_an_invalid_row(
 
 # The Library page statement as it was before #1335 extracted its candidate
 # relation, plus #1334's Looks wrong column and total and #1351's visit
-# boundary, New column, New total and listing end, and #1342's failed work
-# media kind read only from a preparable catalogue entry: the trace of each
-# read below, as its SHA-256.
+# boundary, New column, New total and listing end, #1342's failed work
+# media kind read only from a preparable catalogue entry, and #2116's covering
+# indexes named in its joins: the trace of each read below, as its SHA-256.
 _PAGE_STATEMENT_DIGESTS = {
-    (False, None): "84a9ebb376eda35e180f30f28f22ded9ee0c2971d91eddfa093fa817b61809e3",
+    (False, None): "57887675ea1cb48b3df353e7b64d2d657090208f7ef503084909a8b60ec7915c",
     (False, "needs_attention"): (
-        "b6a6a4a52c0adc3442194aba1583f83ff9613fca760b2044ec386ae7054ddff6"
+        "19ebaebd394ad3147b0760a121fb8e70868e037c659eb2b033f6aa7f5d80f962"
     ),
-    (True, None): "9546c51d7467c22a250aa8f4be9002dd8a8596325b648e8896dcb5fbc0faea8c",
+    (True, None): "d4f1b2936136acaea247216ae324fb18f37f034dfc3e2cb69395e943ba5ff439",
     (True, "needs_attention"): (
-        "2b58eddb972a0ea9769c1a263c44aeae97d6f43295253b6d2eb097fba0b7ad35"
+        "7dbcb7be559e6c0a35edee4e31af7e36415f09f1712099054c4e11156e224eb5"
     ),
 }
 
