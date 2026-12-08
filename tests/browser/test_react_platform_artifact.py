@@ -1463,10 +1463,10 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 assert insets and all(inset == [11, 11, 0] for inset in insets), insets
                 # An open Evidence panel, the card's last part, keeps the same
                 # inset on three sides.
-                toggle = comparison.get_by_role(
+                evidence_toggle = comparison.get_by_role(
                     "button", name=re.compile(r"^Evidence for ")
                 ).first
-                toggle.click()
+                evidence_toggle.click()
                 panel = comparison.locator(".cover-choice > .choice-evidence")
                 expect(panel).to_have_count(1)
                 inset = panel.evaluate(
@@ -1478,7 +1478,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     }"""
                 )
                 assert inset == [11, 11, 11], inset
-                toggle.click()
+                evidence_toggle.click()
                 expect(panel).to_have_count(0)
             if case_id in {"case-1", "case-2"}:
                 capture_visual_proof(
