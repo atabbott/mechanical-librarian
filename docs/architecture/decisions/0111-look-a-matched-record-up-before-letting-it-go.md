@@ -1,6 +1,6 @@
 # ADR-0111: Look a matched record up before a search lets it go
 
-- Status: proposed
+- Status: accepted (2026-12-08, the owner's own answer)
 - Date: 2026-12-08
 - Owners: project maintainers
 - Issues: #1353
@@ -102,8 +102,8 @@ a search match is already shaped without them.
    the upgrade needs one `regenerate-derived` (ADR-0108), not a clean
    rebuild.
 10. **What the owner sees.** Evidence from the lane is labelled as coming
-    from the earlier matched record (proposed: "Earlier matched record", shown
-    to the owner before it ships). Nothing else on screen changes.
+    from the earlier matched record: "Earlier matched record", which the owner
+    approved. Nothing else on screen changes.
 11. **Out of scope.** Lookups on an ordinary preparation, the Audible carry
     (ADR-0088, unchanged), owner links (ADR-0104, unchanged), reuse of held
     answers (ADR-0101: a scheduled search asks live), and per-field freshness
