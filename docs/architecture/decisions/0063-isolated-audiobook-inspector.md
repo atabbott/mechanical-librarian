@@ -326,6 +326,6 @@ mark and its reading without that mark when the two differ (#1796). An answer
 over the child's byte bound gives up those readings first and then, without
 recording it, the facts it read last, the file's own facts going last, until it
 fits (#1798). The parent cuts a one-file item's claims in the same order
-(#2130): claims that cannot fit beside its audio section, or a report still
-over `MAX_REPORT_BYTES` once providers answered, give up the claims read last,
-unrecorded, and the item is prepared again once with what fits.
+(#2130): claims that cannot fit beside its audio section give up the claims
+read last, unrecorded, and a report still over `MAX_REPORT_BYTES` once
+providers answered is prepared once more without the claims read last.
