@@ -3,7 +3,8 @@
 `scripts/rebuild_checks.py` runs the read-only workbench checks over one
 folder of copies and saves each result in a new owner-only folder: the
 [cold-start report](cold-start-report.md), the
-[work-route measurement](work-route-measurement.md) and the
+[work-route measurement](work-route-measurement.md), the
+[match-dropout measurement](match-dropout-measurement.md) and the
 [Hardcover series sample](hardcover-series-sample.md). It works whether the
 install keeps its settings in `config.json` or saved in the app. It is a
 workbench tool, not part of the installed product.
@@ -72,6 +73,7 @@ uv run python scripts/rebuild_checks.py --copies ~/ml-copies --output ~/ml-resul
 | `cold-start-report.json` | The cold-start report, read with `config.json` when the copies hold it, otherwise with `review-bootstrap.json`. |
 | `work-route-measurement.json` | The work-route measurement. |
 | `work-route-provenance.json` | The work-route measurement's provenance fragment (`--provenance`). |
+| `match-dropout-measurement.json` | The match-dropout measurement. |
 | `hardcover-series-sample.txt` | The Hardcover series sample, with links at the address the install's own settings file records. |
 | `partial-author-replay.json` | The partial-author replay, when the checkout has `scripts/partial_author_replay.py`. Otherwise it is skipped, and a skip is not a failure. |
 | `summary.txt` | The lines it printed. |
@@ -87,7 +89,8 @@ file with mode 0600, so an earlier run is never overwritten.
 
 It prints one line per check. One failing check does not stop the others,
 and leaves no file: its line says why. Copies with neither `config.json` nor
-`review-bootstrap.json` still give both work-route files. The last line says
+`review-bootstrap.json` still give both work-route files and the
+match-dropout measurement. The last line says
 whether every check finished, and the exit status is 0 if so and 1 if not.
 
 No check uses the network, and none changes a copy. Nothing is written

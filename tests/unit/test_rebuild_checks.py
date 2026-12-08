@@ -103,6 +103,7 @@ def test_rebuild_checks_writes_every_result_for_saved_settings(
         "Wrote cold-start-report.json.\n"
         "Wrote work-route-measurement.json.\n"
         "Wrote work-route-provenance.json.\n"
+        "Wrote match-dropout-measurement.json.\n"
         "Wrote hardcover-series-sample.txt.\n"
         f"{_SKIPPED}\n"
         f"Every check finished. The results are in {results}.\n"
@@ -119,6 +120,7 @@ def test_rebuild_checks_writes_every_result_for_saved_settings(
     assert sorted(path.name for path in results.iterdir()) == [
         "cold-start-report.json",
         "hardcover-series-sample.txt",
+        "match-dropout-measurement.json",
         "summary.txt",
         "work-route-measurement.json",
         "work-route-provenance.json",
@@ -141,6 +143,9 @@ def test_rebuild_checks_writes_every_result_for_saved_settings(
     assert provenance[work_route.PROVENANCE_SECTION]["schema"] == (
         "work-route-measurement-v1"
     )
+    dropout = json.loads((results / "match-dropout-measurement.json").read_text())
+    assert dropout["schema"] == "match-dropout-measurement-v1"
+    assert dropout["pairing"]["reports"] == 1
     assert (results / "hardcover-series-sample.txt").read_text() == (
         "No ebook has a series that only Hardcover disputes.\n"
     )
@@ -163,6 +168,7 @@ def _record_checks(
     for module, name in (
         (rebuild_checks.cold_start_report, "cold_start"),
         (rebuild_checks.work_route_measurement, "work_route"),
+        (rebuild_checks.match_dropout_measurement, "match_dropout"),
         (rebuild_checks.hardcover_series_sample, "hardcover"),
     ):
         monkeypatch.setattr(module, "main", _recording(calls, name))
@@ -236,6 +242,7 @@ def test_checks_receive_the_install_settings(
             ["--database", str(application)],
             ["--database", str(application), "--provenance"],
         ],
+        "match_dropout": [["--database", str(application)]],
         "hardcover": [
             ["--database", str(application), "--origin", origin, "--limit", "7"]
         ],
@@ -266,14 +273,16 @@ def test_a_failing_check_does_not_stop_the_others(
         "Did not write work-route-provenance.json: it stopped with "
         "RuntimeError. Run scripts/work_route_measurement.py on its own to see "
         "why.\n"
+        "Wrote match-dropout-measurement.json.\n"
         "Wrote hardcover-series-sample.txt.\n"
         f"{_SKIPPED}\n"
-        f"2 of 4 checks did not finish. The results that were written are in "
+        f"2 of 5 checks did not finish. The results that were written are in "
         f"{results}.\n"
     )
     assert sorted(path.name for path in results.iterdir()) == [
         "cold-start-report.json",
         "hardcover-series-sample.txt",
+        "match-dropout-measurement.json",
         "summary.txt",
     ]
     assert (results / "summary.txt").read_text(encoding="utf-8") == printed
@@ -299,7 +308,7 @@ def test_an_argument_error_is_reported_as_its_message(
         "whole number from 1 to 500\n"
     ) in printed
     assert printed.endswith(
-        f"1 of 4 checks did not finish. The results that were written are in "
+        f"1 of 5 checks did not finish. The results that were written are in "
         f"{results}.\n"
     )
     assert not (results / "hardcover-series-sample.txt").exists()
@@ -340,7 +349,7 @@ def test_a_result_that_cannot_be_saved_is_reported(tmp_path: Path) -> None:
     assert (tmp_path / "x.json").read_text(encoding="utf-8") == "before"
 
 
-def test_a_copies_folder_without_settings_still_runs_the_work_route(
+def test_a_copies_folder_without_settings_still_runs_the_measurements(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     copies = tmp_path / "copies"
@@ -356,9 +365,10 @@ def test_a_copies_folder_without_settings_still_runs_the_work_route(
         f"Did not write cold-start-report.json: {_NO_SETTINGS}\n"
         "Wrote work-route-measurement.json.\n"
         "Wrote work-route-provenance.json.\n"
+        "Wrote match-dropout-measurement.json.\n"
         f"Did not write hardcover-series-sample.txt: {_NO_SETTINGS}\n"
         f"{_SKIPPED}\n"
-        f"2 of 4 checks did not finish. The results that were written are in "
+        f"2 of 5 checks did not finish. The results that were written are in "
         f"{results}.\n"
     )
 
@@ -381,10 +391,11 @@ def test_an_unreadable_bootstrap_stops_only_the_checks_that_need_it(
         "install starts with.\n"
         "Wrote work-route-measurement.json.\n"
         "Wrote work-route-provenance.json.\n"
+        "Wrote match-dropout-measurement.json.\n"
         "Did not write hardcover-series-sample.txt: this checkout cannot read "
         "the address in review-bootstrap.json.\n"
         f"{_SKIPPED}\n"
-        f"2 of 4 checks did not finish. The results that were written are in "
+        f"2 of 5 checks did not finish. The results that were written are in "
         f"{results}.\n"
     )
 
@@ -429,7 +440,7 @@ def test_partial_author_replay_runs_when_present_and_is_skipped_otherwise(
     assert printed.splitlines()[-2:] == [
         "Did not write partial-author-replay.json: it stopped with ImportError. "
         "Run scripts/partial_author_replay.py on its own to see why.",
-        "1 of 5 checks did not finish. The results that were written are in "
+        "1 of 6 checks did not finish. The results that were written are in "
         f"{tmp_path / 'again'}.",
     ]
 

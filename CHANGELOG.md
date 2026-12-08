@@ -264,6 +264,11 @@ brackets are GitHub issues.
 - An audiobook with more files, audio or tag text than Mechanical Librarian
   reads as one book now says "Audiobook too large to read", not "Too many
   audio files", and asks for fewer or smaller files or shorter tags (#2136).
+- Tooling: a read-only workbench script measures, per source, how often a
+  record that matched a book is still matched, listed but not admitted, no
+  longer listed or replaced when the book is searched again, with what each
+  book kept, the evidence for which sources get a direct lookup of a dropped
+  match. The rebuild checks run it too (#1353).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 
