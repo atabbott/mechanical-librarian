@@ -1826,8 +1826,8 @@ def test_slow_partition_covers_the_actual_full_inventory() -> None:
     full = set(inventories["slow"])
     owner = set(inventories["slow-owner-browser"])
     remaining = set(inventories["slow-remaining"])
-    assert len(full) == 50
-    assert len(owner) == 1
+    assert len(full) == 51
+    assert len(owner) == 2
     assert len(remaining) == 49
     assert owner.isdisjoint(remaining)
     assert owner | remaining == full

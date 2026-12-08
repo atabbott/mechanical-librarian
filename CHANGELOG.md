@@ -1054,6 +1054,10 @@ brackets are GitHub issues.
   Library's progress now read only the rows they show instead of every cover
   comparison, cover event and description suggestion in the library, so they
   stay quick as the library grows (#2116).
+- Opening a work now asks for that work first, so its field choice no longer
+  waits behind Library and Attention, and the next work in a run of decisions
+  is fetched ahead so it opens at once. A page load no longer reads the open
+  work twice (#2117).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
