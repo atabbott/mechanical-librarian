@@ -694,8 +694,8 @@ _NO_LIBRARY_STEP = "Library has no step that fixes this."
         ),
         (
             "multi_file_budget_exceeded",
-            "This audiobook has more audio than Mechanical Librarian reads as one book.",
-            "Use fewer or smaller audio files, then scan this library again.",
+            "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one book.",
+            "Use fewer or smaller files, or shorten their tags, then scan this library again.",
         ),
         (
             "missing_required_input",
