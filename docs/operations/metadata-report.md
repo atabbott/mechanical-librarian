@@ -142,8 +142,7 @@ tracks keep both values; disagreeing ASINs each get a discovery lane.
 
 - The item is bounded by file count, summed bytes (`audio_source_bytes`) and a
   600-second reading wall. Exceeding one is `multi_file_budget_exceeded`.
-  Revalidation has the same wall; an overrun there only leaves the report
-  stale.
+  Revalidation has the same wall, where an overrun leaves the report stale.
 - One unreadable or hostile track ends the item, recorded as `track_<ordinal>`
   in the owner's reason. A zero-byte file ends it as `unreadable_media`.
   The owner sees missing, empty and unreadable files alike.
@@ -313,7 +312,7 @@ but decides nothing automatically.
 A work lane asks at most three rungs — normalized, subtitle-stripped,
 punctuation-folded — and stops on `candidates`. `candidate_limit_exceeded`
 triggers one narrowing retry and ends the ladder; Hardcover skips that retry
-when it would send the author list it has just sent. On an audiobook plan a fully
+when it would send the author list it just sent. On an audiobook plan a fully
 refused rung moves on, and an exhausted lane records each rung as
 `exhausted_dispatch`; Open Library and iTunes ask an audiobook only the first
 rung, with no narrowing retry. An ebook plan stops at the first rung with products; when
@@ -363,7 +362,8 @@ answers already received: no request is added and no cover fetched.
 The records add at most 524,288 bytes to a report and never take it past its
 2,097,152-byte limit. Report construction drops them first, last provider and
 record first, and only then the byte-order-mark readings an audio section
-keeps. One-file audiobooks then give up facts read last, sidecars' first.
+keeps. One-file audiobooks shed last-read facts, sidecars' first, unrecorded,
+before and after providers.
 A set the closed title-and-author comparison would admit is kept only
 as a count. No live reader uses them: the provider stays `no_match`, and
 identifier evidence and proposals ignore them. Only the level seam and the
