@@ -229,3 +229,42 @@ def test_a_report_too_large_to_hold_fails_its_item_and_the_run_continues() -> No
         {"completed": 1, "skipped": 0, "failed": 1, "entries": 2, "stopped": False},
         True,
     )
+
+
+def test_a_report_too_large_to_hold_still_stops_on_a_provider_refusal() -> None:
+    first = BatchSelection(
+        "primary", "books", "library", "item", "a" * 64, "singular-supported", True
+    )
+    second = BatchSelection(
+        "primary", "books", "library", "item-2", "a" * 64, "singular-supported", True
+    )
+    asked: list[str] = []
+    lines: list[dict[str, object]] = []
+
+    def report(value: CatalogueEntry) -> tuple[str, tuple[ProviderStatus, ...]]:
+        asked.append(value.item_id)
+        raise ReportSizeError(
+            "report exceeds its byte limit",
+            (ProviderStatus.CANDIDATES, ProviderStatus.RATE_LIMITED),
+        )
+
+    result = ForegroundBatchRun(
+        snapshot=CatalogueSnapshot(1, "b" * 64, (entry(), entry("item-2"))),
+        selections=(first, second),
+        projection=lambda: "p",
+        expected_projection="p",
+        current_entry=lambda *_: entry("item-2") if _[-1][-1] == "item-2" else entry(),
+        report=report,
+        emit=lines.append,
+    ).run()
+    assert (
+        asked,
+        [line.get("outcome") for line in lines[:-1]],
+        lines[-1]["summary"],
+        result,
+    ) == (
+        ["item"],
+        ["item_failed", "stopped"],
+        {"completed": 0, "skipped": 0, "failed": 1, "entries": 2, "stopped": True},
+        False,
+    )
