@@ -32,6 +32,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 from mechanical_librarian.adapters.persistence.review_preparation import (
     REFRESH_INTERVAL_SECONDS,
     RESEARCH_INTERVAL_SECONDS,
+    mark_preparation_work_fresh,
     next_research_slot,
     preparation_work_id,
 )
@@ -294,6 +295,37 @@ def test_a_research_claimed_by_its_work_id_is_a_research_too(
         repository.close()
     assert action is not None and action.stage == "extraction"
     assert action.research is True
+    assert action.refreshed is False
+
+
+@pytest.mark.parametrize("by_work_id", [False, True])
+def test_a_research_the_owner_refreshed_while_queued_carries_nothing(
+    application_path: Path, by_work_id: bool
+) -> None:
+    """A verified write or an owner-link change after the search was queued
+    leaves its mark but tells the claim, so no record is carried (ADR-0111)."""
+    report = _report("Prepared once", "a", "b")
+    _drain(_pipeline(application_path, report, 20, unmatched=True))
+    later = 20 + _WEEK
+    entry = replace(_entry("item-1", report.file.identity), library="ebooks")
+    repository = open_repository(application_path)
+    try:
+        repository.request_review_scan("primary", "ebooks", "lib-1", _PRODUCER, later)
+        discovery = repository.claim_review_pipeline_action(later)
+        assert discovery is not None and discovery.stage == "discovery"
+        repository.complete_review_discovery(discovery, 1, "a" * 64, (entry,), later)
+        mark_preparation_work_fresh(
+            repository._connection, "primary", "ebooks", "item-1"
+        )
+        action = (
+            repository.claim_review_pipeline_work(_WORK, later)
+            if by_work_id
+            else repository.claim_review_pipeline_action(later)
+        )
+    finally:
+        repository.close()
+    assert action is not None and action.stage == "extraction"
+    assert (action.research, action.refreshed) == (True, True)
 
 
 def test_a_research_that_admits_a_recording_replaces_the_case(

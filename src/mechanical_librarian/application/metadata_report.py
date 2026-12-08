@@ -4715,6 +4715,7 @@ class GenerateMetadataReport:
         timing: StageTimer | None = None,
         research: bool = False,
         research_slot: bool = False,
+        refreshed: bool = False,
     ) -> None:
         self._target = target
         self._inspector = inspector
@@ -4735,6 +4736,8 @@ class GenerateMetadataReport:
         # unmatched audiobook's slot search from its weekly one (ADR-0111).
         self._research = research
         self._research_slot = research_slot
+        # Work the owner started afresh while it waited carries nothing.
+        self._refreshed = refreshed
 
     def run(
         self, item: str, file_index: int, expected_file_identity: str | None = None
@@ -4912,11 +4915,13 @@ class GenerateMetadataReport:
         # A scheduled search of a finished book carries each source's matched
         # record from the current report of this file (#1353, ADR-0111). An
         # ordinary preparation, a changed file (no current report) and an
-        # unmatched audiobook's weekly search carry none, and the owner's
-        # standing link supersedes every carry.
+        # unmatched audiobook's weekly search carry none, nor does work the
+        # owner started afresh while it waited, and the owner's standing link
+        # supersedes every carry.
         records = (
             admitted_source_records(prior)
             if self._research
+            and not self._refreshed
             and prior is not None
             and (self._research_slot or not recording_unmatched(prior))
             and not _link_stands(link, initial.media_kind)

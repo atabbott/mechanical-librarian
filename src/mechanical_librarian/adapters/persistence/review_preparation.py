@@ -820,7 +820,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     # Only a mark that has fired makes the claim a scheduled
                     # search, which asks live (ADR-0102).
                     "stage='extraction' AND research_not_before IS NOT NULL "
-                    "AND research_not_before<=?,research_not_before "
+                    "AND research_not_before<=?,research_not_before,"
+                    "stage='extraction' AND refresh_requested=1 "
                     "FROM review_preparation_work WHERE state='queued' AND library_name=? "
                     "AND NOT EXISTS(SELECT 1 FROM review_preparation_connection_conditions c "
                     "WHERE c.connection_name=review_preparation_work.connection_name "
@@ -873,6 +874,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     research=work[20] == 1,
                     research_slot=work[20] == 1
                     and _slot_passed(work[0], work[21], claimed_at),
+                    refreshed=work[22] == 1,
                 )
                 self._pending_claim = (action,)
                 transaction.commit(after_commit=self.commit_review_pipeline_claim)
@@ -1055,7 +1057,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 "AND lineage.review_case_id=review_preparation_work.review_case_id),"
                 "(SELECT generation FROM metadata_policy_state WHERE singleton=1),recovery_attempt,"
                 "stage='extraction' AND research_not_before IS NOT NULL "
-                "AND research_not_before<=?,research_not_before "
+                "AND research_not_before<=?,research_not_before,"
+                "stage='extraction' AND refresh_requested=1 "
                 "FROM review_preparation_work WHERE work_id=? AND state='queued' "
                 "AND EXISTS(SELECT 1 FROM review_preparation_scans s "
                 "WHERE s.scan_id=review_preparation_work.scan_id AND s.state='processing')",
@@ -1101,6 +1104,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 research=work[20] == 1,
                 research_slot=work[20] == 1
                 and _slot_passed(work[0], work[21], claimed_at),
+                refreshed=work[22] == 1,
             )
             self._pending_claim = (action,)
             transaction.commit(after_commit=self.commit_review_pipeline_claim)

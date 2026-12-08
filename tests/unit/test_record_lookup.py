@@ -138,6 +138,7 @@ def _prepare(
     *,
     research: bool = False,
     research_slot: bool = True,
+    refreshed: bool = False,
     audio: bool = False,
     file_identity: str = "a" * 64,
     title: str = TITLE,
@@ -188,6 +189,7 @@ def _prepare(
         ),
         research=research,
         research_slot=research_slot,
+        refreshed=refreshed,
     )
     return MetadataReport.from_json(service.run(ITEM, 0))
 
@@ -599,6 +601,19 @@ def test_an_ordinary_preparation_never_looks_a_record_up(tmp_path: Path) -> None
     endpoint = _Hardcover([], [_hc_book()])
     again = _prepare(path, endpoint.binding(), research=False)
     assert again.carried_records == ()
+    assert endpoint.lookups == 0
+
+
+def test_work_the_owner_started_afresh_carries_nothing(tmp_path: Path) -> None:
+    """A scheduled search claimed after a verified write or an owner-link
+    change asks live but looks nothing up (ADR-0111 decision 1)."""
+    path = _store(tmp_path)
+    prior = _prepare(path, _Hardcover([_hc_book()]).binding())
+    assert admitted_source_records(prior)
+    endpoint = _Hardcover([], [_hc_book()])
+    again = _prepare(path, endpoint.binding(), research=True, refreshed=True)
+    assert again.carried_records == ()
+    assert _record_lane(again, "hardcover") is None
     assert endpoint.lookups == 0
 
 

@@ -104,7 +104,9 @@ def test_review_receipt_keeps_complete_mixed_provider_report_for_proposal():
     )
     service = unittest.mock.Mock()
     service.run.return_value = "report"
-    action = SimpleNamespace(action_id="work", research=False, research_slot=False)
+    action = SimpleNamespace(
+        action_id="work", research=False, research_slot=False, refreshed=False
+    )
     report = SimpleNamespace(
         report_id="report-current",
         file=SimpleNamespace(format="epub"),
@@ -163,7 +165,9 @@ def test_review_receipt_ends_an_audiobook_report_at_its_local_evidence():
     )
     service = unittest.mock.Mock()
     service.run.return_value = "report"
-    action = SimpleNamespace(action_id="work", research=False, research_slot=False)
+    action = SimpleNamespace(
+        action_id="work", research=False, research_slot=False, refreshed=False
+    )
     report = _audiobook_report()
     repository = unittest.mock.Mock()
     with (
@@ -1095,7 +1099,9 @@ def test_each_path_binds_its_adapter_to_the_response_store(adapter, research):
             config,
             credentials,
             provider_responses=store,
-            review_action=SimpleNamespace(research=research, research_slot=False),
+            review_action=SimpleNamespace(
+                research=research, research_slot=False, refreshed=False
+            ),
         )
         built = [
             binding.factory(),
