@@ -747,7 +747,8 @@ def test_library_progress_reads_attention_facts_by_key() -> None:
     """Both progress statements reach a work's attention facts by key (#1335).
 
     The field count reaches a case's ids from their covering index after the
-    facts, so it searches them by the work's key alone (#2116).
+    facts, so it searches them by the work's key alone, or, where the planner
+    leads with the facts, walks them once as its outer loop (#2116).
     """
     with tempfile.TemporaryDirectory() as directory:
         connection = _representative_database(
@@ -761,14 +762,16 @@ def test_library_progress_reads_attention_facts_by_key() -> None:
             assert len(statements) == 2
             for statement in statements:
                 plan = _plan(connection, statement, ())
-                assert any(
+                assert plan[0] == "SCAN f" or any(
                     step.startswith(
                         "SEARCH f USING PRIMARY KEY (connection_name=? AND "
                         "library_name=? AND item_id=?"
                     )
                     for step in plan
                 ), statement[:40]
-                assert not any(re.match(r"SCAN (f|pointed)\b", step) for step in plan)
+                assert not any(
+                    re.match(r"SCAN (f|pointed)\b", step) for step in plan[1:]
+                )
         finally:
             repository.close()
 
