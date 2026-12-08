@@ -4,7 +4,7 @@
 # Schema: https://coderabbit.ai/integrations/schema.v2.json
 language: en-GB
 reviews:
-  profile: chill
+  profile: assertive
   auto_review:
     enabled: false
     auto_incremental_review: false
