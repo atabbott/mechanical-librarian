@@ -863,7 +863,7 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
-- The masthead stays on one row down to 760px. Every Attention row has the
+- The masthead stays on one row above 760px. Every Attention row has the
   same edge, and the open one is marked by an accent edge and its work's
   filled number. Retry description advice and a cover card's visual checks
   no longer touch the edges around them (#2143).

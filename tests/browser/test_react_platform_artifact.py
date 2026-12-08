@@ -1461,6 +1461,25 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                       - parseFloat(getComputedStyle(toggle).paddingLeft)) : 0];
                 })""")
                 assert insets and all(inset == [11, 11, 0] for inset in insets), insets
+                # An open Evidence panel, the card's last part, keeps the same
+                # inset on three sides.
+                toggle = comparison.get_by_role(
+                    "button", name=re.compile(r"^Evidence for ")
+                ).first
+                toggle.click()
+                panel = comparison.locator(".cover-choice > .choice-evidence")
+                expect(panel).to_have_count(1)
+                inset = panel.evaluate(
+                    """node => {
+                      const frame = node.parentElement.getBoundingClientRect();
+                      const box = node.getBoundingClientRect();
+                      return [box.left - frame.left, frame.right - box.right,
+                        frame.bottom - box.bottom].map(Math.round);
+                    }"""
+                )
+                assert inset == [11, 11, 11], inset
+                toggle.click()
+                expect(panel).to_have_count(0)
             if case_id in {"case-1", "case-2"}:
                 capture_visual_proof(
                     "library-completed" if case_id == "case-1" else "library-failed"
@@ -3859,8 +3878,14 @@ def test_library_attention_groups_works_and_counts_never_read_zero_while_loading
         assert [look["accent"] for look in looks] == [
             look["current"] for look in looks
         ], looks
-        numbers = {look["current"]: look["number"] for look in looks}
-        assert numbers[True] != numbers[False], looks
+        numbers = groups.evaluate_all(
+            """groups => groups.map(group => [
+              !!group.querySelector(".attention-queue-item[aria-current='true']"),
+              getComputedStyle(group.querySelector('.attention-position')).backgroundColor])"""
+        )
+        filled = {fill for current, fill in numbers if current}
+        plain = {fill for current, fill in numbers if not current}
+        assert len(filled) == 1 and len(plain) == 1 and filled != plain, numbers
         # Keyboard: Tab reaches each row in order, and Enter selects the one focused.
         rows.first.focus()
         visited = []
