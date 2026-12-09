@@ -1700,9 +1700,10 @@ def record_lookup_permitted(
     none, and none may have kept the carried record: a failed search asks
     nothing more, and a search that still lists the record needs nothing
     (#1353, ADR-0111). An edition of a carried Hardcover book lists the book
-    only when it is admitted against the title and creators the record's lane
-    holds. A plan narrowed to that lane alone, a retry of it, permits it
-    outright.
+    only when the lane's whole answer is admitted as that one work against the
+    title and creators the record's lane holds, as the report admits it: a
+    sibling edition the variant veto refuses keeps the lookup. A plan narrowed
+    to that lane alone, a retry of it, permits it outright.
     """
     record = plan.carried_record
     if record is None:
@@ -1712,21 +1713,19 @@ def record_lookup_permitted(
         None,
     )
 
-    def lists(candidate: ProviderCandidate) -> bool:
-        if candidate.identity == record.identity:
+    def lists(candidates: tuple[ProviderCandidate, ...]) -> bool:
+        if any(candidate.identity == record.identity for candidate in candidates):
             return True
-        return (
-            candidate.work_identity == record.identity
-            and lane is not None
-            and lane.title is not None
-            and provider_candidate_exact_work_identity_admission(
-                candidate, lane.title, lane.authors, audiobook=plan.audio is not None
-            ).admitted
+        if lane is None or lane.title is None:
+            return False
+        admission = provider_candidate_set_exact_work_identity_admission(
+            candidates, lane.title, lane.authors, audiobook=plan.audio is not None
         )
+        return admission.admitted and admission.work_identity == record.identity
 
     return all(
         result.status in {ProviderStatus.CANDIDATES, ProviderStatus.NO_MATCH}
-        and not any(lists(candidate) for candidate in result.candidates)
+        and not lists(result.candidates)
         for result in results
     )
 

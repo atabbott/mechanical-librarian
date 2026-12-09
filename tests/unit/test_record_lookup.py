@@ -670,6 +670,31 @@ def test_an_unadmitted_edition_of_the_carried_book_still_asks(
     assert admitted_source_records(again) == carry
 
 
+def test_a_vetoed_sibling_edition_of_the_carried_book_still_asks(
+    tmp_path: Path,
+) -> None:
+    """One ISBN answer lists an admitted edition and a sibling the variant
+    veto refuses: the report admits neither, so the lookup runs."""
+    path = _store(tmp_path)
+    _prepare(path, _Hardcover([_hc_book()]).binding())
+    carry = (CarriedRecord("hardcover", "hardcover", HARDCOVER),)
+    editions = [
+        {"id": 77, "book_id": 4321, "isbn_13": "9780306406157"},
+        {
+            "id": 78,
+            "book_id": 4321,
+            "isbn_13": "9780306406157",
+            "title": f"{TITLE} (Abridged)",
+        },
+    ]
+    endpoint = _Hardcover([], [_hc_book()], editions=editions)
+    again = _prepare(path, endpoint.binding(), research=True, claims=(isbn_claim(),))
+    assert endpoint.lookups == 1
+    lane = _record_lane(again, "hardcover")
+    assert lane is not None and lane.status is ProviderStatus.CANDIDATES
+    assert admitted_source_records(again) == carry
+
+
 def test_a_carried_edition_beside_a_sibling_is_carried_again(tmp_path: Path) -> None:
     """The search lists another edition of the work and the lookup keeps the
     carried one: the record this report carried is carried again."""
