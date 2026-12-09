@@ -182,7 +182,10 @@ class RegenerationSession(Protocol):
         """Only plain indexes on derived tables differ from this build's."""
         ...
 
-    def back_up(self) -> None: ...
+    def back_up(self, *, keep_earlier: bool = False) -> None:
+        """Take the verified restore point; with `keep_earlier`, earlier
+        copies stay until the run's transaction commits."""
+        ...
 
     def update_indexes(self) -> int | None:
         """Update the plain indexes in place after the backup; the number of
@@ -296,7 +299,9 @@ def _run(
         )
     indexes_only = session.indexes_only()
     if indexes_only:
-        session.back_up()
+        # An earlier restore point stays until something is saved, as the
+        # fallback may still stop at the gate or the report (#2149).
+        session.back_up(keep_earlier=True)
         tables = session.update_indexes()
         emit_derived_index_update(tables)
         if tables is not None:

@@ -968,7 +968,9 @@ differs, the run is a regeneration or a refusal exactly as before.
 **Failure.** A failure rolls the transaction back and leaves the database as
 it was. A full volume or temporary area while the indexes are built rolls it
 back and the run goes on as a regeneration, under every rule of one, with the
-backup already taken.
+backup already taken. An earlier restore point is kept beside the new copy
+until the update or the regeneration is saved, so a fallback that stops at the
+gate or the report removes no restore point.
 
 **Not an adoption plan.** No predecessor schema is named or frozen and no step
 is written per change. The only DDL the update runs is this build's own index

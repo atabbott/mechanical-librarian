@@ -85,7 +85,8 @@ the indexes are the only difference, the command takes the
 `--retire-pending`, because it keeps every answer, write and prepared work, and
 no library is read again. If the volume or its temporary space fills while it
 rebuilds them, it undoes the change and goes on as a regeneration, with the
-same restore point. An index added or removed by hand is put right the same
+same restore point. An earlier restore point is kept until the update or the
+regeneration is saved. An index added or removed by hand is put right the same
 way.
 
 ### Writes still under way

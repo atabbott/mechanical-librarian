@@ -639,9 +639,9 @@ def _swapped_before_the_gate(held: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
 def _swapped_before_the_copy(held: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     real = regeneration.SQLiteRegenerationSession.back_up
 
-    def back_up(self: Any) -> None:
+    def back_up(self: Any, *, keep_earlier: bool = False) -> None:
         _swap(held)
-        real(self)
+        real(self, keep_earlier=keep_earlier)
 
     monkeypatch.setattr(regeneration.SQLiteRegenerationSession, "back_up", back_up)
     return held
@@ -1126,12 +1126,14 @@ def test_a_full_temporary_area_rolls_back_and_continues_as_a_regeneration(
     path = owner.root / "owner.sqlite"
     _change(path, _PLAIN_ONLY)
     before = (_sha(path), _objects(path))
-    backups: list[None] = []
+    backups: list[bool] = []
     real = regeneration.SQLiteRegenerationSession.back_up
 
-    def back_up(session: regeneration.SQLiteRegenerationSession) -> None:
-        backups.append(None)
-        real(session)
+    def back_up(
+        session: regeneration.SQLiteRegenerationSession, *, keep_earlier: bool = False
+    ) -> None:
+        backups.append(keep_earlier)
+        real(session, keep_earlier=keep_earlier)
 
     monkeypatch.setattr(regeneration.SQLiteRegenerationSession, "back_up", back_up)
     _fails_in_the_transaction(monkeypatch, "_update_plain_indexes", _sqlite_full())
@@ -1140,8 +1142,8 @@ def test_a_full_temporary_area_rolls_back_and_continues_as_a_regeneration(
     assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
         {"event": "derived_index_update", "outcome": "full"}
     ]
-    assert len(backups) == 1
-    assert (path.parent / "regeneration-backup" / "epoch-0.sqlite3").exists()
+    assert backups == [True]
+    assert os.listdir(path.parent / "regeneration-backup") == ["epoch-0.sqlite3"]
     if blocked:
         assert (status, outcome.kind) == (1, "gate")
         assert (_sha(path), _objects(path)) == before
@@ -1150,6 +1152,52 @@ def test_a_full_temporary_area_rolls_back_and_continues_as_a_regeneration(
         assert (status, outcome.kind) == (0, "regenerated")
         assert _regenerations(path) == 1
         assert opens(path)
+
+
+@pytest.mark.parametrize(
+    ("state", "full", "retire_pending", "kind", "kept"),
+    [
+        ("planned", False, False, "indexes_updated", ["epoch-1.sqlite3"]),
+        ("planned", True, True, "regenerated", ["epoch-1.sqlite3"]),
+        ("applying", True, True, "gate", ["epoch-0.sqlite3", "epoch-1.sqlite3"]),
+        ("planned", True, False, "report", ["epoch-0.sqlite3", "epoch-1.sqlite3"]),
+    ],
+    ids=["updated", "regenerates", "gate", "report"],
+)
+def test_an_earlier_restore_point_is_kept_until_something_is_saved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    full: bool,
+    retire_pending: bool,
+    kind: str,
+    kept: list[str],
+) -> None:
+    """The index update keeps the restore point of the regeneration before it
+    until the update or its fallback regeneration commits; a fallback that
+    then stops at the gate or the report keeps both copies (#2149)."""
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    OwnerStore(root, None).close()
+    path = root / "owner.sqlite"
+    _another_build(path)
+    assert _run(path)[2].kind == "regenerated"
+    directory = root / "regeneration-backup"
+    earlier = (directory / "epoch-0.sqlite3").read_bytes()
+    store = OwnerStore(root, genre_report())
+    try:
+        operation = store.plan(store.decide("accept", GENRES, destination="genres"))
+        _stage(store, operation.plan.plan_id, state)
+    finally:
+        store.close()
+    _change(path, _PLAIN_ONLY)
+    if full:
+        _fails_in_the_transaction(monkeypatch, "_update_plain_indexes", _sqlite_full())
+    status, _, outcome = _run(path, retire_pending=retire_pending)
+    assert (status, outcome.kind) == (int(kind in {"gate", "report"}), kind)
+    assert sorted(os.listdir(directory)) == kept
+    if "epoch-0.sqlite3" in kept:
+        assert (directory / "epoch-0.sqlite3").read_bytes() == earlier
 
 
 def test_the_index_update_sorts_in_temporary_files(
@@ -1705,8 +1753,8 @@ class _Session:
     def inspect(self, _configured: object) -> Inspection:
         return self.inspection
 
-    def back_up(self) -> None:
-        self.written.append("backup")
+    def back_up(self, *, keep_earlier: bool = False) -> None:
+        self.written.append("backup keep_earlier" if keep_earlier else "backup")
 
     def regenerate(self, *, retire_pending: bool, inspection: Inspection) -> None:
         assert inspection is self.inspection
@@ -1782,14 +1830,14 @@ def test_the_decision_rule(
 @pytest.mark.parametrize(
     ("blocking", "retirable", "report", "updated", "kind", "written"),
     [
-        ((), (), _ONLY_LIST_1, 2, "indexes_updated", ["backup", "update"]),
+        ((), (), _ONLY_LIST_1, 2, "indexes_updated", ["backup keep_earlier", "update"]),
         (
             (_SENT,),
             (_WAITING,),
             _AUTHORED,
             2,
             "indexes_updated",
-            ["backup", "update"],
+            ["backup keep_earlier", "update"],
         ),
         (
             (),
@@ -1797,10 +1845,17 @@ def test_the_decision_rule(
             _ONLY_LIST_1,
             None,
             "regenerated",
-            ["backup", "update", "regenerate retire_pending=False"],
+            ["backup keep_earlier", "update", "regenerate retire_pending=False"],
         ),
-        ((_SENT,), (), _ONLY_LIST_1, None, "gate", ["backup", "update"]),
-        ((), (_WAITING,), _ONLY_LIST_1, None, "report", ["backup", "update"]),
+        ((_SENT,), (), _ONLY_LIST_1, None, "gate", ["backup keep_earlier", "update"]),
+        (
+            (),
+            (_WAITING,),
+            _ONLY_LIST_1,
+            None,
+            "report",
+            ["backup keep_earlier", "update"],
+        ),
     ],
     ids=[
         "updated_in_place",
@@ -1819,10 +1874,10 @@ def test_the_decision_rule_for_an_index_update(
     kind: str,
     written: list[str],
 ) -> None:
-    """When only plain indexes differ the run takes the backup and updates
-    them, with no gate or report, as it retires nothing. A full volume rolls
-    the update back and the run goes on as a regeneration under every rule of
-    one, without a second backup (#2149)."""
+    """When only plain indexes differ the run takes the backup, keeping any
+    earlier copy, and updates them, with no gate or report, as it retires
+    nothing. A full volume rolls the update back and the run goes on as a
+    regeneration under every rule of one, without a second backup (#2149)."""
     session = _Session(
         Inspection(blocking, retirable, (report,), False),
         plain_only=True,

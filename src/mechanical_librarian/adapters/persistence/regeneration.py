@@ -30,7 +30,7 @@ import sqlite3
 import stat
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, suppress
 from pathlib import Path
 from typing import NamedTuple, NoReturn, TypeVar
 from urllib.parse import quote
@@ -734,6 +734,8 @@ class SQLiteRegenerationSession:
         self._held = held
         self._credited = False
         self._backup_sha256: str | None = None
+        # The retained copy's name while earlier copies are kept beside it.
+        self._kept_beside: str | None = None
 
     def close(self) -> None:
         try:
@@ -973,15 +975,18 @@ class SQLiteRegenerationSession:
             raise
         return directory
 
-    def back_up(self) -> None:
+    def back_up(self, *, keep_earlier: bool = False) -> None:
         """Fill a scratch copy with `VACUUM INTO`, sync and verify it, and
         rename it to `regeneration-backup/epoch-<n>.sqlite3`, replacing any
-        earlier copy (ADR-0108 step 5). A full volume is the free-space
-        refusal; any other error stops the run with nothing changed."""
+        earlier copy (ADR-0108 step 5). With `keep_earlier` the earlier
+        copies stay until the run's transaction commits, so a run that then
+        stops at the gate or the report still holds them (#2149). A full
+        volume is the free-space refusal; any other error stops the run with
+        nothing changed."""
         with self._named_failures():
-            self._back_up()
+            self._back_up(keep_earlier)
 
-    def _back_up(self) -> None:
+    def _back_up(self, keep_earlier: bool) -> None:
         retained = _retained_name(self._connection)
         directory = self._backup_directory()
         try:
@@ -1004,14 +1009,27 @@ class SQLiteRegenerationSession:
                     _SCRATCH_COPY, retained, src_dir_fd=scratch, dst_dir_fd=directory
                 )
             os.fsync(directory)
-            for name in os.listdir(directory):
-                if name != retained:
-                    os.unlink(name, dir_fd=directory)
-            os.fsync(directory)
+            if not keep_earlier:
+                _remove_earlier(directory, retained)
             os.fsync(self._binding.parent_descriptor)
         finally:
             os.close(directory)
         self._backup_sha256 = digest.hexdigest()
+        self._kept_beside = retained if keep_earlier else None
+
+    def _remove_kept(self) -> None:
+        """After a commit, remove the earlier copies `back_up` kept."""
+        retained, self._kept_beside = self._kept_beside, None
+        if retained is None:
+            return
+        # The run has committed, so a failed removal is not its failure: the
+        # earlier copy stays until the next `back_up` removes it.
+        with suppress(OSError, RegenerationRefusal):
+            directory = self._backup_directory()
+            try:
+                _remove_earlier(directory, retained)
+            finally:
+                os.close(directory)
 
     def _remove_held(self, directory: int, retained: str) -> None:
         """Remove the held copy the free-space gate counted as free, only if
@@ -1058,6 +1076,7 @@ class SQLiteRegenerationSession:
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
                 raise
+        self._remove_kept()
         return result
 
     def regenerate(self, *, retire_pending: bool, inspection: Inspection) -> None:
@@ -1187,6 +1206,15 @@ class SQLiteRegenerationSession:
             ),
         )
         _validate_schema(connection)
+
+
+def _remove_earlier(directory: int, retained: str) -> None:
+    """Remove every copy in `regeneration-backup` but the retained one, and
+    sync the directory."""
+    for name in os.listdir(directory):
+        if name != retained:
+            os.unlink(name, dir_fd=directory)
+    os.fsync(directory)
 
 
 def _update_plain_indexes(
