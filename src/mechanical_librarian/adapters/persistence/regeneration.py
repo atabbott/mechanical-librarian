@@ -13,7 +13,8 @@ retained backup is a verified `VACUUM INTO` copy renamed into
 `regeneration-backup`. On a short volume, a held copy of the same epoch whose
 ledger matches the database's, as an interrupted run leaves it, counts as
 free space and is removed just before the new copy is taken. The
-regeneration itself is one transaction.
+regeneration itself is one transaction, and so is the index update, which
+recreates a derived table's plain indexes when they alone differ (#2149).
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ import sys
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
-from typing import NamedTuple, NoReturn
+from typing import NamedTuple, NoReturn, TypeVar
 from urllib.parse import quote
 
 from mechanical_librarian._version import __version__
@@ -75,6 +76,8 @@ from mechanical_librarian.adapters.persistence.schema import (
     _check_constraint_violation,
     _expected_schema_objects,
     _missing_ledger_object,
+    _plain_index,
+    _plain_index_difference,
     _register_casefold,
     _validate_ledger_meta,
     _validate_schema,
@@ -571,6 +574,9 @@ def _replaced_copy(connection: sqlite3.Connection, parent: int) -> _HeldCopy | N
     return _HeldCopy(name, identity)
 
 
+_Result = TypeVar("_Result")
+
+
 def _up_to_date(connection: sqlite3.Connection) -> bool:
     """No migration is pending, as the ledger is this build's format; it
     names this build's derived partition; the file holds exactly this
@@ -592,6 +598,26 @@ def _up_to_date(connection: sqlite3.Connection) -> bool:
         )
         and objects == _expected_schema_objects()
         and browse_fact_identity_is_current(connection) is True
+    )
+
+
+def _indexes_only(connection: sqlite3.Connection) -> bool:
+    """`_up_to_date` but for plain indexes on derived tables: the ledger is
+    this build's format and names this build's derived partition, its browse
+    facts are current, and only plain derived indexes differ (#2149)."""
+    row = connection.execute(
+        "SELECT ledger_format_version,derived_version,derived_schema_digest "
+        "FROM ledger_meta"
+    ).fetchone()
+    return (
+        row
+        == (
+            LEDGER_FORMAT_VERSION,
+            DERIVED_VERSION,
+            build_partition().derived_schema_digest,
+        )
+        and browse_fact_identity_is_current(connection) is True
+        and bool(_plain_index_difference(connection))
     )
 
 
@@ -1005,8 +1031,10 @@ class SQLiteRegenerationSession:
 
     # --- The one transaction ------------------------------------------------
 
-    def regenerate(self, *, retire_pending: bool, inspection: Inspection) -> None:
-        """Run step 6 in one transaction; any failure rolls it back."""
+    def _exclusive(self, work: Callable[[], _Result]) -> _Result:
+        """Run `work` in one `BEGIN EXCLUSIVE` transaction after the verified
+        backup; any failure rolls it back, and a full volume is the
+        free-space refusal."""
         if self._backup_sha256 is None:
             raise MetadataReportError("regeneration has no verified backup")
         connection = self._connection
@@ -1014,7 +1042,7 @@ class SQLiteRegenerationSession:
             try:
                 connection.execute("PRAGMA secure_delete=FAST")
                 connection.execute("BEGIN EXCLUSIVE")
-                self._transaction(retire_pending, inspection)
+                result = work()
                 connection.execute("COMMIT")
             except Exception as error:
                 if connection.in_transaction:
@@ -1029,6 +1057,41 @@ class SQLiteRegenerationSession:
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
                 raise
+        return result
+
+    def regenerate(self, *, retire_pending: bool, inspection: Inspection) -> None:
+        """Run step 6 in one transaction; any failure rolls it back."""
+        self._exclusive(lambda: self._transaction(retire_pending, inspection))
+
+    def indexes_only(self) -> bool:
+        """Only plain indexes on derived tables differ from this build's."""
+        with self._named_failures():
+            return _indexes_only(self._connection)
+
+    def update_indexes(self) -> int | None:
+        """Recreate the plain indexes of each derived table whose plain
+        indexes differ, then run the open's whole validation, which includes
+        `integrity_check`, in one transaction after the verified backup;
+        return how many tables it updated. A full volume or temporary area
+        rolls it back and returns None, so the run continues as a
+        regeneration (#2149)."""
+        connection = self._connection
+        with self._named_failures():
+            # Each index is sorted in temporary files, never without bound
+            # in memory.
+            connection.execute("PRAGMA temp_store=FILE")
+
+        def update() -> int:
+            tables = _update_plain_indexes(
+                connection, build_partition(), _plain_index_difference(connection)
+            )
+            _validate_schema(connection)
+            return tables
+
+        try:
+            return self._exclusive(update)
+        except InsufficientSpace:
+            return None
 
     def _transaction(self, retire_pending: bool, inspection: Inspection) -> None:
         """Step 6 inside `BEGIN EXCLUSIVE`, in ADR-0108's order:
@@ -1123,6 +1186,31 @@ class SQLiteRegenerationSession:
             ),
         )
         _validate_schema(connection)
+
+
+def _update_plain_indexes(
+    connection: sqlite3.Connection, build: BuildPartition, tables: frozenset[str]
+) -> int:
+    """Drop each table's stored plain indexes and create its plain indexes
+    from this build's DDL in creation order. Reads and changes no row;
+    returns how many tables it updated."""
+    for table in sorted(tables):
+        for (name,) in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name=? "
+            "ORDER BY rowid",
+            (table,),
+        ).fetchall():
+            if _plain_index(connection, name):
+                connection.execute(f"DROP INDEX {_quoted(name)}")
+    for kind, name, table, sql in build.derived_objects:
+        if (
+            kind == "index"
+            and sql is not None
+            and name in build.plain_indexes
+            and table in tables
+        ):
+            connection.execute(sql)
+    return len(tables)
 
 
 def _table_digest(connection: sqlite3.Connection, name: str, sql: str | None) -> str:

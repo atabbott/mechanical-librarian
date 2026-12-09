@@ -153,17 +153,25 @@ def _patched_volume(root: Path) -> Any:
     )
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}",
+        # Only a plain index on a derived table differs (#2149).
+        "DROP INDEX review_cases_report",
+    ],
+    ids=["derived", "plain_index"],
+)
 def test_container_store_mode_prints_one_refusal_line_and_exits_1(
-    tmp_path: Path,
+    tmp_path: Path, change: str
 ) -> None:
     """Startup's guidance is the whole output, not a traceback (ADR-0108)."""
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
     database = root / "application.sqlite3"
     open_repository(database).close()
-    rewrite(
-        database, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
-    )
+    rewrite(database, change)
+    before = database.read_bytes()
     with (
         _patched_volume(root),
         patch.object(container.signal, "signal"),
@@ -175,6 +183,7 @@ def test_container_store_mode_prints_one_refusal_line_and_exits_1(
     # `SystemExit` with a message prints it as one line on stderr and exits 1.
     assert raised.value.code == str(DerivedRegenerationRequired())
     assert "\n" not in str(raised.value.code)
+    assert database.read_bytes() == before
 
 
 def test_container_file_mode_prints_one_refusal_line_and_exits_1(

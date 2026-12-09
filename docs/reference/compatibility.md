@@ -7,9 +7,10 @@ supports and the exact versions it accepts. Support terms are in
 ## The clean-state rule
 
 Every database, report, configuration and internal document accepts only two
-states: absent, or its exact current version. The one exception is the
-ledger, which `regenerate-derived` converts from an earlier format. This build
-has no other migration, import, conversion, adoption or downgrade.
+states: absent, or its exact current version. The exceptions are the ledger,
+which `regenerate-derived` converts from an earlier format, and the plain
+indexes on derived tables, which it updates in place. This build has no other
+migration, import, conversion, adoption or downgrade.
 
 The application database has two parts. The **ledger** holds the owner's
 answers, settings, consents, cover choices, write plans and their history.
@@ -17,7 +18,11 @@ answers, settings, consents, cover choices, write plans and their history.
 providers and the ledger. A build that changes only derived state is marked
 **Derived regeneration required**: startup refuses the database and names the
 offline `regenerate-derived` command, which keeps the ledger and drops derived
-state for preparation to rebuild. A build that changes the ledger is marked
+state for preparation to rebuild. A build that changes only plain indexes on
+derived tables (not unique, keyed by stored columns, with at most a simple
+condition) is marked **Index update**: startup refuses the same way, and the
+command rebuilds those indexes in place and keeps every row. A build that
+changes the ledger is marked
 **Ledger migration**, and the same command converts the ledger in its run. A
 ledger change that cannot be converted is marked **Clean rebuild required**.
 Startup refuses a ledger from a newer build or one this build cannot convert.

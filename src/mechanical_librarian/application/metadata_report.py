@@ -246,6 +246,15 @@ class DerivedRegenerationRequired(PersistedStateRefusal):
         )
 
 
+class DerivedIndexUpdateRequired(DerivedRegenerationRequired):
+    """Only plain indexes on derived tables differ from this build's.
+
+    ``regenerate-derived`` updates them in place, so startup names that
+    command, in the same words as for another build's derived partition, and
+    changes nothing (#2149).
+    """
+
+
 class LedgerMigrationRequired(DerivedRegenerationRequired):
     """The ledger is an earlier format this build's migrations reach.
 
@@ -5992,6 +6001,7 @@ __all__ = [
     "CoverTimeoutError",
     "CredentialError",
     "CurrentnessError",
+    "DerivedIndexUpdateRequired",
     "DerivedRegenerationRequired",
     "EpubInspector",
     "GenerateMetadataReport",

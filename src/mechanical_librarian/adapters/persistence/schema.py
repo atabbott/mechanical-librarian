@@ -98,6 +98,7 @@ from mechanical_librarian.application.cover_consideration import (
     cover_consideration_currentness_document,
 )
 from mechanical_librarian.application.metadata_report import (
+    DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
     LedgerMigrationRequired,
     LedgerRebuildRequired,
@@ -2250,7 +2251,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_notice_dismissals` holds the owner's one dismissal of each
 # run's upgrade notice. All three are ledger.
 LEDGER_FORMAT_VERSION = 2
-DERIVED_VERSION = 7
+DERIVED_VERSION = 8
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2337,10 +2338,11 @@ def _create_ledger_state(connection: sqlite3.Connection) -> None:
     ):
         connection.execute(statement)
     _, derived = _partition(_creation_order(connection))
+    digest = _derived_digest(derived, _plain_names(connection, derived))
     connection.execute(
         "INSERT INTO ledger_meta(singleton,ledger_format_version,derived_epoch,"
         "derived_version,derived_schema_digest) VALUES(?,?,?,?,?)",
-        (1, LEDGER_FORMAT_VERSION, 0, DERIVED_VERSION, _derived_digest(derived)),
+        (1, LEDGER_FORMAT_VERSION, 0, DERIVED_VERSION, digest),
     )
 
 
@@ -2423,8 +2425,11 @@ def _create_schema(connection: sqlite3.Connection) -> None:
         _SETUP_REVIEW_OWNER_CONTROL_ROW,
     )
     connection.execute(_REVIEW_PREPARATION_PRESENTATION_SQL)
-    connection.execute(_REVIEW_PREPARATION_PRESENTATION_ACTIVE_INDEX_SQL)
+    # A derived table's other indexes precede its plain ones, so an index
+    # update, which recreates only the plain ones, keeps a fresh build's
+    # per-table index order (#2149).
     connection.execute(_REVIEW_PREPARATION_PRESENTATION_RECENT_INDEX_SQL)
+    connection.execute(_REVIEW_PREPARATION_PRESENTATION_ACTIVE_INDEX_SQL)
     connection.execute(_REVIEW_PREPARATION_PRESENTATION_COMPLETION_INTEGRITY_INDEX_SQL)
     connection.execute(_REVIEW_PREPARATION_PRESENTATION_RUN_INDEX_SQL)
     connection.execute(_REVIEW_PREPARATION_PRESENTATION_THROUGHPUT_INDEX_SQL)
@@ -3249,14 +3254,145 @@ def _partition(objects: list[_Object]) -> tuple[list[_Object], list[_Object]]:
     return ledger, derived
 
 
-def _derived_digest(derived: list[_Object]) -> str:
+def _derived_digest(derived: list[_Object], plain: frozenset[str] = frozenset()) -> str:
+    """The digest of the derived objects, its plain indexes left out: a
+    change to those alone is an index update, not a regeneration (#2149)."""
     return hashlib.sha256(
         json.dumps(
-            sorted((kind, name, sql) for kind, name, _, sql in derived),
+            sorted(
+                (kind, name, sql) for kind, name, _, sql in derived if name not in plain
+            ),
             ensure_ascii=True,
             separators=(",", ":"),
         ).encode("ascii")
     ).hexdigest()
+
+
+# --- Plain indexes (ADR-0108 "Index update", #2149) ----------------------------
+# A plain index is made by its own `CREATE INDEX`, is not unique, is keyed only
+# by stored columns in the binary collation, and has no `WHERE` clause or one
+# that only compares stored columns with constants. SQLite's own description
+# of the index decides it, never a hand-kept list. The tokenizer is strict: a
+# double-quoted, bracket or backtick identifier, a dot, an operator or a
+# function is a token no rule accepts, so the index is not plain.
+_INDEX_TOKENS = re.compile(
+    r"'(?:[^']|'')*'|-?[0-9]+|[A-Za-z_][A-Za-z0-9_]*|<>|!=|==|<=|>=|[=<>(),]|\S"
+)
+_COMPARISONS = frozenset({"=", "==", "<>", "!=", "<", "<=", ">", ">="})
+
+
+def _constant(token: str) -> bool:
+    return token.startswith("'") or re.fullmatch(r"-?[0-9]+", token) is not None
+
+
+def _constant_terms(tokens: list[str], columns: frozenset[str]) -> bool:
+    """`term AND term ...`, each a stored column compared with a constant:
+    `column <comparison> constant`, `column IS [NOT] NULL` or
+    `column [NOT] IN (constant, ...)`."""
+    words = [token.upper() for token in tokens] + ["", ""]
+    at = 0
+    while True:
+        if tokens[at : at + 1] == [] or tokens[at].casefold() not in columns:
+            return False
+        at += 1
+        if words[at] in _COMPARISONS:
+            if not _constant(tokens[at + 1] if at + 1 < len(tokens) else ""):
+                return False
+            at += 2
+        elif words[at] == "IS":
+            at += 2 if words[at + 1] == "NOT" else 1
+            if words[at] != "NULL":
+                return False
+            at += 1
+        else:
+            at += 1 if words[at] == "NOT" else 0
+            if words[at : at + 2] != ["IN", "("]:
+                return False
+            at += 2
+            while at < len(tokens) and _constant(tokens[at]) and words[at + 1] == ",":
+                at += 2
+            if at >= len(tokens) or not _constant(tokens[at]) or words[at + 1] != ")":
+                return False
+            at += 2
+        if at == len(tokens):
+            return True
+        if words[at] != "AND":
+            return False
+        at += 1
+
+
+def _plain_index(connection: sqlite3.Connection, name: str) -> bool:
+    """Whether the stored index `name` is plain, from `pragma_index_list`,
+    `pragma_index_xinfo`, `pragma_table_xinfo` and its stored SQL."""
+    row = connection.execute(
+        "SELECT tbl_name,sql FROM sqlite_master WHERE type='index' AND name=?",
+        (name,),
+    ).fetchone()
+    if row is None or type(row[1]) is not str:
+        return False
+    table, sql = row
+    listed = connection.execute(
+        'SELECT "unique",origin,partial FROM pragma_index_list(?) WHERE name=?',
+        (table, name),
+    ).fetchall()
+    described = connection.execute(
+        "SELECT cid,name,hidden FROM pragma_table_xinfo(?)", (table,)
+    ).fetchall()
+    hidden = {cid: flag for cid, _, flag in described}
+    columns = frozenset(
+        str(column).casefold() for _, column, flag in described if flag == 0
+    )
+    keys = connection.execute(
+        "SELECT cid,coll FROM pragma_index_xinfo(?) WHERE key=1", (name,)
+    ).fetchall()
+    if (
+        len(listed) != 1
+        or listed[0][:2] != (0, "c")
+        or not keys
+        or any(
+            cid < 0 or coll != "BINARY" or hidden.get(cid) != 0 for cid, coll in keys
+        )
+    ):
+        return False
+    tokens = [match.group() for match in _INDEX_TOKENS.finditer(sql)]
+    words = [token.upper() for token in tokens]
+    if (
+        words[:2] != ["CREATE", "INDEX"]
+        or tokens[2:3] != [name]
+        or words[3:4] != ["ON"]
+        or [token.casefold() for token in tokens[4:5]] != [str(table).casefold()]
+        or words[5:6] != ["("]
+    ):
+        return False
+    at = 6
+    while True:
+        if at >= len(tokens) or tokens[at].casefold() not in columns:
+            return False
+        at += 2 if words[at + 1 : at + 2] in (["ASC"], ["DESC"]) else 1
+        if words[at : at + 1] == [")"]:
+            break
+        if words[at : at + 1] != [","]:
+            return False
+        at += 1
+    rest = tokens[at + 1 :]
+    if not rest:
+        return bool(listed[0][2] == 0)
+    return bool(
+        listed[0][2] == 1
+        and words[at + 1] == "WHERE"
+        and _constant_terms(rest[1:], columns)
+    )
+
+
+def _plain_names(
+    connection: sqlite3.Connection, derived: list[_Object]
+) -> frozenset[str]:
+    """The plain indexes among these derived objects, as stored."""
+    return frozenset(
+        name
+        for kind, name, _, _ in derived
+        if kind == "index" and _plain_index(connection, name)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -3264,13 +3400,15 @@ class BuildPartition:
     """What a fresh schema of this build holds, split by partition.
 
     The objects are in creation order; the seed rows are each derived table's
-    rows in a fresh schema, in that order.
+    rows in a fresh schema, in that order. `plain_indexes` names the derived
+    partition's plain indexes, which the digest leaves out (#2149).
     """
 
     ledger_objects: tuple[_Object, ...]
     derived_objects: tuple[_Object, ...]
     derived_schema_digest: str
     derived_seed_rows: tuple[tuple[str, tuple[tuple[object, ...], ...]], ...]
+    plain_indexes: frozenset[str] = frozenset()
 
 
 def build_partition() -> BuildPartition:
@@ -3288,18 +3426,55 @@ def _build_partition(
     try:
         _create_schema(connection)
         ledger, derived = _partition(_creation_order(connection))
+        plain = _plain_names(connection, derived)
         return BuildPartition(
             tuple(ledger),
             tuple(derived),
-            _derived_digest(derived),
+            _derived_digest(derived, plain),
             tuple(
                 (name, tuple(connection.execute(f'SELECT * FROM "{name}"')))
                 for kind, name, _, _ in derived
                 if kind == "table"
             ),
+            plain,
         )
     finally:
         connection.close()
+
+
+def _plain_index_difference(connection: sqlite3.Connection) -> frozenset[str]:
+    """The derived tables whose plain indexes alone keep the stored objects
+    from this build's: each extra object is a plain index on a derived table,
+    and each missing one is a plain index of this build. Empty when the
+    objects are the same or anything else differs (#2149)."""
+    build = build_partition()
+    stored = connection.execute(
+        "SELECT type,name,tbl_name,sql FROM sqlite_master"
+    ).fetchall()
+    expected = set(_expected_schema_objects())
+    present = {(kind, name, sql) for kind, name, _, sql in stored}
+    plain = {
+        name: table
+        for _, name, table, _ in build.derived_objects
+        if name in build.plain_indexes
+    }
+    tables: set[str] = set()
+    for kind, name, table, sql in stored:
+        if (kind, name, sql) in expected:
+            continue
+        if (
+            kind != "index"
+            or name.lower().startswith("sqlite_")
+            or table in LEDGER_TABLES
+            or not _plain_index(connection, name)
+        ):
+            return frozenset()
+        tables.add(table)
+    for _, name, _ in expected - present:
+        if name not in plain:
+            return frozenset()
+        tables.add(plain[name])
+    return frozenset(tables)
 
 
 def setup_ledger_meta_row() -> tuple[int, int, int, int, str]:
@@ -3511,6 +3686,8 @@ def _validate_schema_against(
         "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
     ).fetchall()
     if objects != expected_objects:
+        if _plain_index_difference(connection):
+            raise DerivedIndexUpdateRequired
         raise MetadataReportError("database is unavailable or incompatible")
     if read_only and (
         table := _check_constraint_violation(connection, expected_objects)

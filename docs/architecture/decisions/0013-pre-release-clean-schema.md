@@ -12,7 +12,11 @@
   `regenerate-derived` for derived state, the derived-only adoption route is
   retired, and the ledger takes code-defined exact-predecessor migrations run
   only by that command,
-  [as ADR-0108 sets out](0108-ledger-and-derived-state.md#ledger-format-and-migrations))
+  [as ADR-0108 sets out](0108-ledger-and-derived-state.md#ledger-format-and-migrations));
+  ADR-0108's [amendment](0108-ledger-and-derived-state.md#amendment-plain-indexes-updated-in-place-2149)
+  (#2149, accepted 2026-12-09) has that command update plain indexes on
+  derived tables in place, the case this record's adoption route was first
+  made for, with no predecessor frozen
 
 ## Context
 

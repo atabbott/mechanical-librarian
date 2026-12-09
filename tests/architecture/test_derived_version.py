@@ -10,6 +10,13 @@ required** entry, so a start of the new build asks the owner to run
 revision: a new version whose digest is unchanged. Review catches one that
 forgets it; no test can.
 
+Plain indexes on derived tables are left out of that digest (#2149):
+`regenerate-derived` updates them in place. `INDEX_PINNED` names, for each
+plain-index set, its digest and the issue whose CHANGELOG entry declared it:
+**Index update**, or the derived marker where the same issue took a new
+`DERIVED_VERSION`. Which indexes are plain is read from SQLite's own
+description of each, never from a list kept here.
+
 Every pinned document version (tests/architecture/test_document_versions.py)
 is classified exactly once: a ledger document (the ledger pin covers it), a
 derived document or evaluation constant (this pin covers it), or neither (an
@@ -22,13 +29,15 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import sqlite3
 
 import pytest
 
 from mechanical_librarian.adapters.persistence import schema
 from tests.architecture.test_document_versions import PINS
-from tests.architecture.test_ledger_pin import declares
+from tests.architecture.test_ledger_pin import declares, ledger_digest
 from tests.support import ledger_documents
+from tests.support.plain_indexes import another_index_set
 
 # {derived version: (digest, issue whose CHANGELOG entry declares it)}
 PINNED: dict[int, tuple[str, int]] = {
@@ -39,6 +48,11 @@ PINNED: dict[int, tuple[str, int]] = {
     5: ("8fc45733c87a7b54b9785a8fa7f080ffd86040705260f889b6b28f5e0296c713", 2097),
     6: ("69a95fec520b9f33962e3501e41424c3fc69f215951fa41f46e2ada9460cdde6", 2116),
     7: ("26e8f5d6794ae4b8c292c74eb832e41188a0081c4f442148c013e718791e8778", 1353),
+    8: ("b1a32d0c60eb0956f9016dae7e29a9eb181ded24feab2fa544e21e83ac6ef3af", 2149),
+}
+# {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
+INDEX_PINNED: dict[int, tuple[str, int]] = {
+    1: ("7954960ed0b45756d7745c3c92ec2637b34f279e8790836c9e1d8666a0010421", 2149),
 }
 
 _DOMAIN = "mechanical_librarian.domain."
@@ -223,5 +237,190 @@ def test_each_pinned_derived_version_is_declared_in_the_changelog() -> None:
             "Clean rebuild required"
             if version == 1
             else "Derived regeneration required"
+        )
+        assert declares(marker, issue), (version, issue)
+
+
+# --- Plain indexes (#2149) ----------------------------------------------------
+
+
+def plain_index_digest() -> str:
+    """The digest of this build's plain indexes on derived tables."""
+    build = schema.build_partition()
+    encoded = json.dumps(
+        sorted(
+            [name, table, sql]
+            for kind, name, table, sql in build.derived_objects
+            if name in build.plain_indexes
+        ),
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+
+
+def test_the_index_pin_names_this_builds_plain_indexes() -> None:
+    assert INDEX_PINNED[max(INDEX_PINNED)][0] == plain_index_digest(), (
+        "the plain indexes on derived tables changed: pin the new set here and "
+        "declare **Index update** (ADR-0108)"
+    )
+
+
+def test_every_index_of_the_build_is_classified_from_sqlite() -> None:
+    """Each derived index is plain or not by SQLite's description of it in a
+    fresh schema; no ledger index is ever plain."""
+    build = schema.build_partition()
+    connection = sqlite3.connect(":memory:")
+    try:
+        schema._create_schema(connection)
+        derived = {
+            name for kind, name, _, _ in build.derived_objects if kind == "index"
+        }
+        plain = {name for name in derived if schema._plain_index(connection, name)}
+    finally:
+        connection.close()
+    assert plain == build.plain_indexes
+    assert len(plain) == 27
+    assert derived - plain == {
+        "cover_taste_judgements_pair",
+        "review_preparation_presentation_recent",
+    }
+    ledger = {name for kind, name, _, _ in build.ledger_objects if kind == "index"}
+    assert ledger and not ledger & build.plain_indexes
+
+
+_PLAIN_CASES = {
+    "plain_key": "CREATE INDEX i ON t(a)",
+    "descending_key": "CREATE INDEX i ON t(a DESC,b)",
+    "is_not_null": "CREATE INDEX i ON t(a) WHERE b IS NOT NULL",
+    "equals": "CREATE INDEX i ON t(a) WHERE b='a'",
+    "in": "CREATE INDEX i ON t(a) WHERE b IN ('a','b')",
+    "and": "CREATE INDEX i ON t(a) WHERE b='a' AND c IS NULL",
+}
+_NOT_PLAIN_CASES = {
+    "unique": "CREATE UNIQUE INDEX i ON t(a)",
+    "expression": "CREATE INDEX i ON t(a+0)",
+    "function": "CREATE INDEX i ON t(lower(a))",
+    "casefold": "CREATE INDEX i ON t(ml_casefold(a))",
+    "collate": "CREATE INDEX i ON t(a COLLATE NOCASE)",
+    "generated_column": "CREATE INDEX i ON t(g)",
+    "function_where": "CREATE INDEX i ON t(a) WHERE lower(a)='x'",
+    "column_where": "CREATE INDEX i ON t(a) WHERE a=b",
+    "or_where": "CREATE INDEX i ON t(a) WHERE a='x' OR b='y'",
+    "parenthesised_where": "CREATE INDEX i ON t(a) WHERE (b='x')",
+    "collate_where": "CREATE INDEX i ON t(a) WHERE b='x' COLLATE NOCASE",
+    "quoted_identifier": 'CREATE INDEX i ON t("a")',
+    "bracket_identifier": "CREATE INDEX i ON t([a])",
+    "rowid": "CREATE INDEX i ON t(rowid)",
+}
+
+
+@pytest.mark.parametrize(
+    ("sql", "plain"),
+    [
+        *((sql, True) for sql in _PLAIN_CASES.values()),
+        *((sql, False) for sql in _NOT_PLAIN_CASES.values()),
+    ],
+    ids=[*_PLAIN_CASES, *_NOT_PLAIN_CASES],
+)
+def test_the_classifier_reads_sqlites_description(sql: str, plain: bool) -> None:
+    connection = sqlite3.connect(":memory:")
+    try:
+        schema._register_casefold(connection)
+        connection.execute(
+            "CREATE TABLE t(a TEXT, b TEXT, c TEXT, "
+            "g TEXT GENERATED ALWAYS AS (a) VIRTUAL, UNIQUE(a,b), PRIMARY KEY(c))"
+        )
+        try:
+            connection.execute(sql)
+        except sqlite3.OperationalError:
+            # SQLite itself refuses an index on the rowid.
+            assert not plain
+            return
+        assert schema._plain_index(connection, "i") is plain
+        # The constraints' own indexes are SQLite's, never plain.
+        for (name,) in connection.execute(
+            "SELECT name FROM sqlite_master WHERE name GLOB 'sqlite_autoindex_*'"
+        ).fetchall():
+            assert not schema._plain_index(connection, name)
+    finally:
+        connection.close()
+
+
+def test_each_derived_tables_other_indexes_precede_its_plain_ones() -> None:
+    """An index update recreates only a table's plain indexes, after the rest,
+    so a fresh build must create them last for its index order to match."""
+    build = schema.build_partition()
+    seen: dict[str, bool] = {}
+    for kind, name, table, _ in build.derived_objects:
+        if kind != "index":
+            continue
+        plain = name in build.plain_indexes
+        assert plain or not seen.get(table), (table, name)
+        seen[table] = seen.get(table, False) or plain
+
+
+def _pins() -> tuple[str, str, str]:
+    return derived_digest(), plain_index_digest(), ledger_digest()
+
+
+def test_a_plain_index_moves_only_the_index_pin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    derived, plain, ledger = _pins()
+    another_index_set(
+        monkeypatch,
+        add=("CREATE INDEX planted ON review_cases(report_id,review_case_id)",),
+    )
+    assert "planted" in schema.build_partition().plain_indexes
+    moved = _pins()
+    assert (moved[0], moved[2]) == (derived, ledger)
+    assert moved[1] != plain
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE UNIQUE INDEX planted ON review_cases(report_id,review_case_id)",
+        "CREATE INDEX planted ON review_cases(report_id||'')",
+        "CREATE INDEX planted ON review_cases(report_id COLLATE NOCASE)",
+        "CREATE INDEX planted ON review_cases(ml_casefold(report_id))",
+        "CREATE INDEX planted ON review_cases(report_id) WHERE lower(report_id)='x'",
+    ],
+    ids=["unique", "expression", "collate", "casefold", "function_where"],
+)
+def test_a_non_plain_derived_index_moves_the_derived_pin(
+    monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    derived, plain, ledger = _pins()
+    another_index_set(monkeypatch, add=(sql,))
+    assert "planted" not in schema.build_partition().plain_indexes
+    moved = _pins()
+    assert (moved[1], moved[2]) == (plain, ledger)
+    assert moved[0] != derived
+
+
+def test_an_index_on_a_ledger_table_moves_the_ledger_pin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    derived, plain, ledger = _pins()
+    another_index_set(
+        monkeypatch, add=("CREATE INDEX planted ON human_decisions(destination)",)
+    )
+    assert "planted" not in schema.build_partition().plain_indexes
+    moved = _pins()
+    assert (moved[0], moved[1]) == (derived, plain)
+    assert moved[2] != ledger
+
+
+def test_each_index_pin_is_declared_in_the_changelog() -> None:
+    """A plain-index set that came with a new `DERIVED_VERSION` is declared
+    by that version's marker; any other by **Index update**."""
+    derived_issues = {issue for _, issue in PINNED.values()}
+    for version, (_, issue) in INDEX_PINNED.items():
+        marker = (
+            "Derived regeneration required"
+            if issue in derived_issues
+            else "Index update"
         )
         assert declares(marker, issue), (version, issue)

@@ -66,6 +66,7 @@ from mechanical_librarian.application.configuration import (
 from mechanical_librarian.application.metadata_report import (
     AudioItemInspectionError,
     CredentialError,
+    DerivedIndexUpdateRequired,
     ItemInspectionError,
     MetadataReportError,
     ReportRepository,
@@ -7139,10 +7140,12 @@ def test_due_promotion_skips_a_large_delayed_prefix_with_bounded_vm_steps(
     assert thousand_steps <= ten_steps + 80
 
 
-def test_former_updated_time_claim_index_requires_a_clean_rebuild(
+def test_former_updated_time_claim_index_asks_for_regenerate_derived(
     application_path: Path,
 ) -> None:
-    """#826: the exact-current schema rejects the predecessor without rewriting it."""
+    """#826: the exact-current schema rejects the predecessor without rewriting
+    it. Only a plain index differs, so startup names `regenerate-derived`,
+    which updates it in place (#2149)."""
 
     repository = open_repository(application_path)
     repository.close()
@@ -7156,9 +7159,7 @@ def test_former_updated_time_claim_index_requires_a_clean_rebuild(
     connection.close()
     before = application_path.read_bytes()
 
-    with pytest.raises(
-        MetadataReportError, match="database is unavailable or incompatible"
-    ):
+    with pytest.raises(DerivedIndexUpdateRequired):
         open_repository(application_path, create=False)
 
     assert application_path.read_bytes() == before

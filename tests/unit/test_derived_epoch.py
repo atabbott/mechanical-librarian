@@ -10,14 +10,21 @@ from __future__ import annotations
 
 import ast
 import json
+import sqlite3
+import sys
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.regeneration import (
+    SQLiteRegenerationStore,
+)
+from mechanical_librarian.application.configuration import ApplicationConfiguration
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.proposal_sets import CreateProposalSet
+from mechanical_librarian.application.regenerate_derived import regenerate_derived
 from mechanical_librarian.domain.level_proposal_set import derive_level
 from mechanical_librarian.domain.metadata_report import canonical_json
 from mechanical_librarian.domain.proposal_set import (
@@ -238,5 +245,55 @@ def test_the_unchanged_proposal_check_reads_the_ledgers_epoch(
         assert same(_REPORT, _REPORT.report_id, published.proposal_set_id)
         # The epoch 0 set of the same report is not what this epoch proposes.
         assert not same(_REPORT, _REPORT.report_id, _PROPOSAL_SET_ID)
+    finally:
+        repository.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux inode binding")
+def test_an_index_update_keeps_the_epoch_and_every_id(tmp_path: Path) -> None:
+    """Updating plain indexes in place retires no derived id: the epoch
+    stays, and the case published before it is the same case after (#2149)."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    path = root / "application.sqlite3"
+    repository = open_repository(path)
+    try:
+        repository.publish(_REPORT, lambda: True, None)
+        published = ProposalSet.from_json(
+            CreateProposalSet(repository, lambda _: True).run(_REPORT.report_id)
+        )
+        admitted = json.loads(repository.admit_review_case(published))
+    finally:
+        repository.close()
+    assert (published.proposal_set_id, admitted["review_case_id"]) == (
+        _PROPOSAL_SET_ID,
+        _REVIEW_CASE_ID,
+    )
+    rewrite(path, "DROP INDEX review_cases_report")
+
+    def configuration() -> ApplicationConfiguration:
+        raise FileNotFoundError
+
+    outcome = regenerate_derived(
+        SQLiteRegenerationStore(path, lambda: 1_700_000_000),
+        retire_pending=False,
+        configuration=configuration,
+    )
+    assert outcome.kind == "indexes_updated"
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute(
+            "SELECT derived_epoch FROM ledger_meta"
+        ).fetchone() == (0,)
+        assert connection.execute(
+            "SELECT review_case_id,proposal_set_id FROM review_cases"
+        ).fetchall() == [(_REVIEW_CASE_ID, _PROPOSAL_SET_ID)]
+    finally:
+        connection.close()
+    repository = open_repository(path, create=False)
+    try:
+        read = json.loads(repository.get_review_case(_REVIEW_CASE_ID))
+        assert read["case"]["proposal_set_id"] == _PROPOSAL_SET_ID
+        assert read["current"] is True
     finally:
         repository.close()

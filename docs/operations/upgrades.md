@@ -6,7 +6,8 @@ needs a clean rebuild, under the rule in
 [Compatibility](../reference/compatibility.md#the-clean-state-rule).
 
 [CHANGELOG.md](../../CHANGELOG.md) marks every change that needs the command
-with **Derived regeneration required** or **Ledger migration**, and every
+with **Derived regeneration required**, **Index update** or **Ledger
+migration**, and every
 change that needs a rebuild with **Clean rebuild required.** Read the entries
 between your build and the new one before you upgrade.
 
@@ -25,8 +26,8 @@ between your build and the new one before you upgrade.
 ## Upgrading without a rebuild
 
 If no entry since your build is marked **Derived regeneration required**,
-**Ledger migration** or **Clean rebuild required**, rebuild and start as
-usual:
+**Index update**, **Ledger migration** or **Clean rebuild required**, rebuild
+and start as usual:
 
 ```text
 docker compose up --build -d
@@ -65,13 +66,27 @@ provider.
 
 4. If it stops at its report, read it, then run it again with
    `--retire-pending` ([The report](#the-report)).
-5. When it prints `Regenerated.`, start the server with
-   `docker compose up -d`.
+5. When it prints `Regenerated.` or `Updated in place.`, start the server
+   with `docker compose up -d`.
 
-The command exits 0 when it regenerated or found nothing to do, 1 when it
+The command exits 0 when it regenerated, updated in place or found nothing to
+do, 1 when it
 refused or stopped at its report, and 2 when given anything but
 `regenerate-derived` with or without `--retire-pending`. Whenever it exits 1
 or 2, nothing was changed. A run that is interrupted rolls back; run it again.
+
+### Index updates
+
+An **Index update** entry changes only the indexes the database is read
+through. Startup refuses with the same line, and the same steps apply. When
+the indexes are the only difference, the command takes the
+[restore point](#the-restore-point), then rebuilds them in place and prints
+`Updated in place.` It lists no waiting work, prints no report and needs no
+`--retire-pending`, because it keeps every answer, write and prepared work, and
+no library is read again. If the volume or its temporary space fills while it
+rebuilds them, it undoes the change and goes on as a regeneration, with the
+same restore point. An index added or removed by hand is put right the same
+way.
 
 ### Writes still under way
 

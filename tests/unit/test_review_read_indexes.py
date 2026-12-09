@@ -13,6 +13,7 @@ from typing import TypeVar, cast
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -30,11 +31,15 @@ from mechanical_librarian.adapters.persistence.schema import (
     _create_schema,
     _pin_fingerprint,
     _review_value_flags,
+    build_partition,
 )
 from mechanical_librarian.application.cover_consideration import (
     SCHEMA_VERSION as COVER_CONSIDERATION_SCHEMA,
 )
-from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.metadata_report import (
+    DerivedIndexUpdateRequired,
+    MetadataReportError,
+)
 from mechanical_librarian.application.review_web import (
     BrowseReviewLibrary,
     ReviewWebError,
@@ -57,7 +62,21 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase, ReviewTransition
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+from tests.architecture.test_derived_version import (
+    INDEX_PINNED,
+    PINNED,
+    derived_digest,
+    plain_index_digest,
+)
+from tests.support.ledger_partition import opens
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
+from tests.support.plain_indexes import (
+    another_index_set,
+    index_lists,
+    row_digests,
+    schema_objects,
+    update_in_place,
+)
 from tests.support.proposal_evidence import (
     _claim as _proposal_claim,
 )
@@ -90,7 +109,20 @@ def _field_fact_digest(value: object) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
-def _representative_database(path: Path, works: int = _WORKS) -> sqlite3.Connection:
+# An earlier build's plain indexes: none of this build's, and one of its own
+# (#2149).
+_EARLIER_BUILD_INDEX = (
+    "CREATE INDEX earlier_build ON review_cases(proposal_set_id,report_id) "
+    "WHERE report_id IS NOT NULL"
+)
+
+
+def _representative_database(
+    path: Path, works: int = _WORKS, *, updated_in_place: bool = False
+) -> sqlite3.Connection:
+    """A store of `works` works. `updated_in_place` builds it under an
+    earlier build's plain indexes, then updates them to this build's in place
+    as `regenerate-derived` does, changing no row (#2149)."""
     connection = sqlite3.connect(path)
     connection.execute("PRAGMA foreign_keys=ON")
     connection.create_function(
@@ -104,6 +136,10 @@ def _representative_database(path: Path, works: int = _WORKS) -> sqlite3.Connect
         "ml_cover_consideration_current", 2, lambda _document, _replay: 0
     )
     _create_schema(connection)
+    if updated_in_place:
+        for name in build_partition().plain_indexes:
+            connection.execute(f"DROP INDEX {name}")
+        connection.execute(_EARLIER_BUILD_INDEX)
     reports = []
     proposals = []
     cases = []
@@ -397,6 +433,15 @@ def _representative_database(path: Path, works: int = _WORKS) -> sqlite3.Connect
             occurred_at=works * 3 + index,
         )
 
+    if updated_in_place:
+        rows = row_digests(connection)
+        build = build_partition()
+        assert update_in_place(connection) == {
+            table
+            for _, name, table, _ in build.derived_objects
+            if name in build.plain_indexes
+        }
+        assert row_digests(connection) == rows
     assert connection.execute(
         "SELECT count(*) FROM automatic_decisions"
     ).fetchone() == (automatic_count,)
@@ -432,6 +477,13 @@ def _representative_database(path: Path, works: int = _WORKS) -> sqlite3.Connect
         > 0
     )
     return connection
+
+
+# Each plan and read-budget proof also holds on a store whose plain indexes
+# were updated in place (#2149).
+_EITHER_WAY = pytest.mark.parametrize(
+    "updated_in_place", [False, True], ids=["fresh", "updated_in_place"]
+)
 
 
 def _plan(
@@ -566,12 +618,15 @@ def test_indexes_preserve_exact_browse_search_detail_and_history_results() -> No
         repository.close()
 
 
-def test_representative_attention_expectation_counts_only_remaining_owner_actions() -> (
-    None
-):
+@_EITHER_WAY
+def test_representative_attention_expectation_counts_only_remaining_owner_actions(
+    updated_in_place: bool,
+) -> None:
     with tempfile.TemporaryDirectory() as directory:
         connection = _representative_database(
-            Path(directory) / "application.sqlite3", works=24
+            Path(directory) / "application.sqlite3",
+            works=24,
+            updated_in_place=updated_in_place,
         )
         try:
             action_items = {
@@ -629,23 +684,32 @@ def test_representative_attention_expectation_counts_only_remaining_owner_action
     ],
 )
 def test_exact_schema_requires_each_measured_index(index_name: str) -> None:
+    """A missing derived index asks for `regenerate-derived`, which puts it
+    back in place; a missing ledger index refuses as before (#2149)."""
     with tempfile.TemporaryDirectory() as directory:
         database = Path(directory) / "application.sqlite3"
         repository = open_repository(database)
         repository.close()
 
         connection = sqlite3.connect(database)
+        (table,) = connection.execute(
+            "SELECT tbl_name FROM sqlite_master WHERE name=?", (index_name,)
+        ).fetchone()
         connection.execute(f"DROP INDEX {index_name}")
         connection.commit()
         connection.close()
 
-        with pytest.raises(
-            MetadataReportError, match="database is unavailable or incompatible"
-        ):
+        with pytest.raises(MetadataReportError) as raised:
             open_repository(database, create=False)
+        if table in schema.LEDGER_TABLES:
+            assert type(raised.value) is MetadataReportError
+            assert str(raised.value) == "database is unavailable or incompatible"
+        else:
+            assert type(raised.value) is DerivedIndexUpdateRequired
 
 
-def test_case_reads_reach_lineage_and_package_by_index() -> None:
+@_EITHER_WAY
+def test_case_reads_reach_lineage_and_package_by_index(updated_in_place: bool) -> None:
     """Library rows and detail reach a case's lineage and package by index (#1211).
 
     Each visible Library row read its field-effect suspensions and attention
@@ -658,7 +722,9 @@ def test_case_reads_reach_lineage_and_package_by_index() -> None:
     """
     with tempfile.TemporaryDirectory() as directory:
         connection = _representative_database(
-            Path(directory) / "application.sqlite3", works=600
+            Path(directory) / "application.sqlite3",
+            works=600,
+            updated_in_place=updated_in_place,
         )
         connection.execute(
             "INSERT INTO field_effect_suspensions(scope,connection_name,destination,"
@@ -743,7 +809,8 @@ def test_case_reads_reach_lineage_and_package_by_index() -> None:
             repository.close()
 
 
-def test_library_progress_reads_attention_facts_by_key() -> None:
+@_EITHER_WAY
+def test_library_progress_reads_attention_facts_by_key(updated_in_place: bool) -> None:
     """Both progress statements reach a work's attention facts by key (#1335).
 
     The field count reaches a case's ids from their covering index after the
@@ -752,7 +819,9 @@ def test_library_progress_reads_attention_facts_by_key() -> None:
     """
     with tempfile.TemporaryDirectory() as directory:
         connection = _representative_database(
-            Path(directory) / "application.sqlite3", works=24
+            Path(directory) / "application.sqlite3",
+            works=24,
+            updated_in_place=updated_in_place,
         )
         repository = SQLiteMetadataReportRepository(connection)
         try:
@@ -776,7 +845,10 @@ def test_library_progress_reads_attention_facts_by_key() -> None:
             repository.close()
 
 
-def test_the_new_lens_reads_each_work_by_key_within_the_scale_budget() -> None:
+@_EITHER_WAY
+def test_the_new_lens_reads_each_work_by_key_within_the_scale_budget(
+    updated_in_place: bool,
+) -> None:
     """#1351: what makes a work new is its own package position, with no probe.
 
     With 30 of 200 works new, Library, its New lens and the progress read
@@ -787,7 +859,9 @@ def test_the_new_lens_reads_each_work_by_key_within_the_scale_budget() -> None:
     works, new = 200, 30
     with tempfile.TemporaryDirectory() as directory:
         connection = _representative_database(
-            Path(directory) / "application.sqlite3", works=works
+            Path(directory) / "application.sqlite3",
+            works=works,
+            updated_in_place=updated_in_place,
         )
         repository = SQLiteMetadataReportRepository(connection)
         try:
@@ -852,7 +926,10 @@ def test_the_new_lens_reads_each_work_by_key_within_the_scale_budget() -> None:
             repository.close()
 
 
-def test_first_match_and_hold_reads_keep_their_lineage_walk() -> None:
+@_EITHER_WAY
+def test_first_match_and_hold_reads_keep_their_lineage_walk(
+    updated_in_place: bool,
+) -> None:
     """The case indexes leave rowid-order lineage walks where order is visible.
 
     A dependency probe stops at its first match, so a covering scan over
@@ -861,7 +938,9 @@ def test_first_match_and_hold_reads_keep_their_lineage_walk() -> None:
     """
     with tempfile.TemporaryDirectory() as directory:
         connection = _representative_database(
-            Path(directory) / "application.sqlite3", works=20
+            Path(directory) / "application.sqlite3",
+            works=20,
+            updated_in_place=updated_in_place,
         )
         repository = SQLiteMetadataReportRepository(connection)
         activity = repository._field_effect_activity
@@ -893,7 +972,10 @@ def test_first_match_and_hold_reads_keep_their_lineage_walk() -> None:
             repository.close()
 
 
-def test_browse_probes_decision_and_policy_history_by_index() -> None:
+@_EITHER_WAY
+def test_browse_probes_decision_and_policy_history_by_index(
+    updated_in_place: bool,
+) -> None:
     """Library, Attention, search and counts reach history by index (#1202).
 
     Scanning decision or policy history made every browse grow with the
@@ -905,7 +987,9 @@ def test_browse_probes_decision_and_policy_history_by_index() -> None:
     """
     with tempfile.TemporaryDirectory() as directory:
         connection = _representative_database(
-            Path(directory) / "application.sqlite3", works=24
+            Path(directory) / "application.sqlite3",
+            works=24,
+            updated_in_place=updated_in_place,
         )
         repository = SQLiteMetadataReportRepository(connection)
         try:
@@ -1746,3 +1830,97 @@ def test_a_cases_no_change_decisions_are_the_ones_its_no_changes_name() -> None:
         )
     finally:
         connection.close()
+
+
+# --- The index update (#2149) ---------------------------------------------------
+
+
+def _fresh_schema() -> tuple[
+    list[tuple[object, ...]], dict[str, list[tuple[object, ...]]]
+]:
+    """A fresh schema's objects and index order under the build in force."""
+    connection = sqlite3.connect(":memory:")
+    try:
+        schema._create_schema(connection)
+        return schema_objects(connection), index_lists(connection)
+    finally:
+        connection.close()
+
+
+def _stored(path: Path) -> tuple[object, ...]:
+    connection = sqlite3.connect(path)
+    try:
+        return (
+            schema_objects(connection),
+            index_lists(connection),
+            row_digests(connection),
+        )
+    finally:
+        connection.close()
+
+
+def test_an_index_update_equals_a_fresh_database(tmp_path: Path) -> None:
+    """A populated store of an earlier plain-index set, updated in place,
+    holds a fresh store's objects and per-table index order and the rows a
+    store of this build made all along."""
+    fresh = _representative_database(tmp_path / "fresh.sqlite3", works=60)
+    fresh.close()
+    updated = _representative_database(
+        tmp_path / "updated.sqlite3", works=60, updated_in_place=True
+    )
+    updated.close()
+    objects, order, rows = _stored(tmp_path / "updated.sqlite3")
+    assert (objects, order) == _fresh_schema()
+    assert rows == _stored(tmp_path / "fresh.sqlite3")[2]
+
+
+def test_builds_either_side_of_an_index_change_update_each_other_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Build N+1 over build N's store, then build N over the result: each
+    update equals that build's fresh schema, changes no row, and the store
+    opens under that build."""
+
+    def earlier() -> None:
+        another_index_set(
+            monkeypatch,
+            drop=("review_cases_report", "review_preparation_work_aged_claim"),
+            add=(_EARLIER_BUILD_INDEX,),
+        )
+
+    earlier()
+    fixture = OwnerResponsivenessFixture(tmp_path, 12, mixed=True)
+    fixture.close()
+    monkeypatch.undo()
+    path = fixture.database
+    for build in ("later", "earlier"):
+        if build == "earlier":
+            earlier()
+        rows = _stored(path)[2]
+        connection = sqlite3.connect(path)
+        try:
+            assert update_in_place(connection) == {
+                "review_cases",
+                "review_preparation_work",
+            }
+        finally:
+            connection.close()
+        objects, order, after = _stored(path)
+        assert (objects, order) == _fresh_schema(), build
+        assert after == rows, build
+        assert opens(path), build
+        monkeypatch.undo()
+
+
+def test_this_sqlite_classifies_and_pins_plain_indexes_as_the_build_does() -> None:
+    """Under the SQLite running this tier, the shipped one included, both
+    pins hold, so the classifier reads every index alike; and its build
+    honours the index update's temporary files (#2149)."""
+    assert PINNED[schema.DERIVED_VERSION][0] == derived_digest()
+    assert INDEX_PINNED[max(INDEX_PINNED)][0] == plain_index_digest()
+    connection = sqlite3.connect(":memory:")
+    try:
+        options = {row[0] for row in connection.execute("PRAGMA compile_options")}
+    finally:
+        connection.close()
+    assert "TEMP_STORE=3" not in options, sqlite3.sqlite_version
