@@ -733,13 +733,13 @@ None of these has target-write, media-write or startup authority.
   is test-state tooling with no credential, network or provider authority,
   and never writes its source.
 - The owner-run `regenerate-derived` command
-  ([ADR-0108](decisions/0108-ledger-and-derived-state.md)) is the one tool
-  that writes the canonical database. On a stopped volume under the
-  binding's lock, with no Audiobookshelf or provider contact, it keeps a
-  verified backup, then in one transaction replaces only derived state, or its
-  plain indexes, apart from migrating an earlier ledger, revoking authority,
-  repointing cover pointers and, with `--retire-pending`, closing unsent
-  writes. Its report names items only by item id and library.
+  ([ADR-0108](decisions/0108-ledger-and-derived-state.md)) alone writes the
+  canonical database. On a stopped volume under the binding's lock,
+  contacting nothing, it keeps a verified backup, then in one transaction
+  replaces only derived state or its plain indexes, apart from migrating an
+  earlier ledger, revoking authority, repointing cover pointers and, with
+  `--retire-pending`, closing unsent writes. Its report names items by item
+  id and library, never a title, path, value or credential.
 - [Reviewer cost measurement](../development/reviewer-cost-measurement.md)
   is read-only by default; paid runs need explicit confirmation and a
   monitored budget, which an in-flight request may overshoot.

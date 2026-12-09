@@ -11,8 +11,9 @@ empty derived partition, the state the next startup validates.
 The gate, the report and the cover pointer plan read ledger rows only. The
 retained backup is a verified `VACUUM INTO` copy renamed into
 `regeneration-backup`. On a short volume, a held copy of the same epoch whose
-ledger matches the database's, as an interrupted run leaves it, counts as
-free space and is removed just before the new copy is taken. The
+ledger matches the database's, as an interrupted run or an index update
+leaves it, counts as free space and is removed just before the new copy is
+taken. The
 regeneration itself is one transaction, and so is the index update, which
 recreates a derived table's plain indexes when they alone differ (#2149).
 """
