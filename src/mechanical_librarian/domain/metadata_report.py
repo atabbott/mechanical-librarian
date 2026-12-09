@@ -883,6 +883,24 @@ class CarriedRecord:
         }
 
 
+def carried_record_identity(authority: str, candidate: ProviderCandidate) -> str | None:
+    """The record a lookup source carries for this candidate (#1353, ADR-0111).
+
+    The candidate itself when it is in the grammar the source carries, else
+    the work it belongs to: a Hardcover edition stands for its book. None when
+    neither is a record the source can read by key.
+    """
+    grammar = _CARRIED_RECORD_IDENTITY[authority]
+    return next(
+        (
+            value
+            for value in (candidate.identity, candidate.work_identity)
+            if grammar.fullmatch(value) is not None
+        ),
+        None,
+    )
+
+
 def carried_record_from_data(value: object) -> CarriedRecord:
     item = _object(value, {"authority", "identity", "provider"})
     return CarriedRecord(item["provider"], item["authority"], item["identity"])

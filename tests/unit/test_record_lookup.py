@@ -92,7 +92,11 @@ from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
 )
 from mechanical_librarian.infrastructure.security.credentials import inventaire_client
-from tests.support.hardcover_evidence import books_envelope
+from tests.support.hardcover_evidence import (
+    books_envelope,
+    hardcover_envelope,
+    isbn_claim,
+)
 from tests.support.metadata_report_doubles import (
     FakeAudioInspector,
     FakeInspector,
@@ -143,6 +147,7 @@ def _prepare(
     file_identity: str = "a" * 64,
     title: str = TITLE,
     fields: tuple[TargetField, ...] | None = None,
+    claims: tuple[LocalClaim, ...] = (),
 ) -> MetadataReport:
     """One preparation of the item, as a scheduled search when `research`."""
     media = "audiobook" if audio else "ebook"
@@ -156,7 +161,7 @@ def _prepare(
     )
     service = GenerateMetadataReport(
         target=FakeTarget([snapshot, snapshot]),
-        inspector=FakeInspector(InspectionResult("c" * 64, ())),
+        inspector=FakeInspector(InspectionResult("c" * 64, claims)),
         repository_factory=lambda: open_repository(path),
         providers=(binding,),
         connection=TargetConnectionConfiguration(
@@ -264,9 +269,12 @@ class _Hardcover:
         *,
         book_status: int = 200,
         enabled: bool = True,
+        editions: list[dict] | None = None,
     ) -> None:
         self.search = search
         self.book = [] if book is None else book
+        # Edition rows the ISBN lane lists, each under the book `_hc_book` reads.
+        self.editions = [] if editions is None else editions
         self.book_status = book_status
         self.enabled = enabled
         self.lookups = 0
@@ -280,6 +288,8 @@ class _Hardcover:
             return _json(books_envelope(self.book))
         if operation == "BooksByTitleAuthor":
             return _json(books_envelope(self.search))
+        if self.editions:
+            return _json(hardcover_envelope(self.editions, [_hc_book()]))
         return _json({"data": {"editions": []}})
 
     def binding(self) -> ProviderBinding:
@@ -299,10 +309,18 @@ class _Hardcover:
 
 # ------------------------------------------------------------ Open Library
 class _OpenLibrary:
-    def __init__(self, listed: bool, title: str = TITLE, first: str = "OL9M") -> None:
+    def __init__(
+        self,
+        listed: bool,
+        title: str = TITLE,
+        first: str = "OL9M",
+        edition: str = "OL9M",
+    ) -> None:
         self.listed = listed
         self.title = title
         self.first = first
+        # The edition the search answer names under the work.
+        self.edition = edition
         self.paths: list[str] = []
 
     def _edition(self, key: str, publisher: str, date: str) -> dict:
@@ -331,7 +349,7 @@ class _OpenLibrary:
                         "publish_date": ["2019", "2021"],
                         "language": ["eng"],
                         "edition_key": ["OL9M", "OL8M"],
-                        "editions": {"docs": [{"key": "/books/OL9M"}]},
+                        "editions": {"docs": [{"key": f"/books/{self.edition}"}]},
                     }
                 ]
                 if self.listed
@@ -582,6 +600,68 @@ def test_an_ambiguous_match_carries_nothing(tmp_path: Path) -> None:
     again = _prepare(path, endpoint.binding(), research=True)
     assert again.carried_records == ()
     assert endpoint.lookups == 0
+
+
+def test_a_hardcover_edition_stands_for_its_book(tmp_path: Path) -> None:
+    """The ISBN lane lists an edition, the search the book: one record, the
+    book, is carried; a later search that lists only the edition still lists
+    the book, so nothing is looked up and the carry goes on (ADR-0111)."""
+    path = _store(tmp_path)
+    edition = {"id": 77, "book_id": 4321, "isbn_13": "9780306406157"}
+    claims = (isbn_claim(),)
+    prior = _prepare(
+        path, _Hardcover([_hc_book()], editions=[edition]).binding(), claims=claims
+    )
+    carry = (CarriedRecord("hardcover", "hardcover", HARDCOVER),)
+    # The ISBN lane's edition is the source's one candidate here, under the book.
+    assert [
+        (candidate.identity, candidate.work_identity)
+        for provider in prior.providers
+        for candidate in provider.candidates
+    ] == [("hardcover-edition-0000000077", HARDCOVER)]
+    assert admitted_source_records(prior) == carry
+    endpoint = _Hardcover([], [_hc_book()], editions=[edition])
+    again = _prepare(path, endpoint.binding(), research=True, claims=claims)
+    assert endpoint.lookups == 0
+    assert _record_lane(again, "hardcover") is None
+    assert again.carried_records == carry
+    assert admitted_source_records(again) == carry
+
+
+def test_a_listed_edition_of_the_carried_book_asks_nothing_more(
+    tmp_path: Path,
+) -> None:
+    """The book was carried from the search; a later search lists only an
+    edition of it through the ISBN lane, which still lists the book."""
+    path = _store(tmp_path)
+    prior = _prepare(path, _Hardcover([_hc_book()]).binding())
+    carry = (CarriedRecord("hardcover", "hardcover", HARDCOVER),)
+    assert admitted_source_records(prior) == carry
+    edition = {"id": 77, "book_id": 4321, "isbn_13": "9780306406157"}
+    endpoint = _Hardcover([], [_hc_book()], editions=[edition])
+    again = _prepare(path, endpoint.binding(), research=True, claims=(isbn_claim(),))
+    assert endpoint.lookups == 0
+    assert _record_lane(again, "hardcover") is None
+    assert admitted_source_records(again) == carry
+
+
+def test_a_carried_edition_beside_a_sibling_is_carried_again(tmp_path: Path) -> None:
+    """The search lists another edition of the work and the lookup keeps the
+    carried one: the record this report carried is carried again."""
+    path = _store(tmp_path)
+    prior = _prepare(path, _OpenLibrary(True).binding())
+    carry = (CarriedRecord("open_library", "open_library", OPEN_LIBRARY),)
+    assert admitted_source_records(prior) == carry
+    again = _prepare(path, _OpenLibrary(True, edition="OL8M").binding(), research=True)
+    assert again.carried_records == carry
+    lane = _record_lane(again, "open_library")
+    assert lane is not None and lane.status is ProviderStatus.CANDIDATES
+    assert {
+        candidate.identity
+        for provider in again.providers
+        for candidate in provider.candidates
+    } >= {OPEN_LIBRARY, "open-library-edition-OL8M"}
+    assert admitted_source_records(again) == carry
 
 
 def test_no_match_carries_nothing(tmp_path: Path) -> None:

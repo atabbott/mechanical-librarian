@@ -91,6 +91,7 @@ from mechanical_librarian.domain.metadata_report import (
     _provider_candidate_has_work_identity_veto,
     canonical_asin,
     canonical_json,
+    carried_record_identity,
     complete_creator_identity_bindings,
     creator_comparison_key,
     creator_list_relation,
@@ -1252,26 +1253,34 @@ def admitted_source_records(report: MetadataReport) -> tuple[CarriedRecord, ...]
     """The record each lookup source matched in this report, to carry (#1353).
 
     A source carries the one record that is its exact work source here
-    (`_supported_work_source`): a Hardcover book, an Open Library edition or an
-    Inventaire work. A source that matched more than one record, or none,
-    carries nothing. The caller reads the current report of the same file and
-    leaves every carry out while the owner's link stands (ADR-0111).
+    (`_supported_work_source`): a Hardcover book (an edition stands for its
+    book), an Open Library edition or an Inventaire work. A source that
+    matched more than one record, or none, carries nothing, unless one of
+    them is the record this report carried, which it carries again. The
+    caller reads the current report of the same file and leaves every carry
+    out while the owner's link stands (ADR-0111).
     """
     carried: list[CarriedRecord] = []
     for provider in report.providers:
-        if provider.authority not in RECORD_LOOKUP_SOURCES:
+        authority = provider.authority
+        if authority is None or authority not in RECORD_LOOKUP_SOURCES:
             continue
         matched = {
-            candidate.identity
+            carried_record_identity(authority, candidate) or candidate.identity
             for candidate in provider.candidates
             if _supported_work_source(report, provider, candidate)
         }
+        kept = matched & {
+            record.identity
+            for record in report.carried_records
+            if record.provider == provider.provider
+        }
+        if len(kept) == 1:
+            matched = kept
         if len(matched) != 1:
             continue
         try:
-            carried.append(
-                CarriedRecord(provider.provider, provider.authority, matched.pop())
-            )
+            carried.append(CarriedRecord(provider.provider, authority, matched.pop()))
         except ReportValueError:
             # A record no key reads (an Open Library work without an
             # edition) cannot be looked up, so it is not carried.
