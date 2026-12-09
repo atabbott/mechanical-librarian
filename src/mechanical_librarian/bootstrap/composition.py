@@ -395,8 +395,8 @@ class _StoreRuntimeActivation:
         # The candidate's recovery cutover, held until its authority commits.
         self._cutover: Callable[[], None] | None = None
         self.activity_facts = ActivityFactStore()
-        # What root validation and Activity parsed, kept by exact bytes so a
-        # document parses once across cutovers (#1231).
+        # What validation, Activity, case reads and the worker parsed, kept by
+        # exact text so a document parses once across cutovers (#1231, #2115).
         self.activity_documents = (
             ActivityDocuments() if activity_documents is None else activity_documents
         )
@@ -2295,6 +2295,9 @@ def compose_store_runtime_generation(
         cross_thread=True,
         authority=repository_authority,
         admission=operation_admission,
+        activity_documents=None
+        if activation is None
+        else activation.activity_documents,
     )
     # Released if composition fails, the pipeline first; a generation owns them.
     releases = ExitStack()
@@ -2863,12 +2866,16 @@ def run_review_server(
         CoverArtifactStore(artifact_store_path, create=True)
         open_catalogue(catalogue_path, create=True).close()
         private_root = _private_root(database_path)
+        # One store for the process: the root's case reads and worker, and
+        # its Activity readers (#2115).
+        documents = ActivityDocuments()
         repository = open_repository(
             database_path,
             create=True,
             cross_thread=True,
             admission=OperationAdmission(),
             recover_stale_bindings=True,
+            activity_documents=documents,
         )
         try:
             session_store = _open_review_session_store(database_path)
@@ -2998,6 +3005,7 @@ def run_review_server(
                         database_path,
                         repository.authority,
                         provider_recovery,
+                        documents=documents,
                         admitted=activity_admitted,
                     )
                 review_application = compose_review_application(

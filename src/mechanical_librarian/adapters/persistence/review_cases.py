@@ -44,6 +44,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import cast
 
+from mechanical_librarian.adapters.persistence.activity_documents import (
+    ActivityDocuments,
+)
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
 from mechanical_librarian.adapters.persistence.catalogue import CatalogueReadAdmission
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
@@ -225,8 +228,12 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
         current_cover_authority: Callable[[], tuple[str | None, str | None]],
         record_browse_unavailable_exception: Callable[[sqlite3.Error], None],
         revoke_matching_changed: Callable[[str, int], object],
+        documents: ActivityDocuments,
     ) -> None:
         super().__init__(connection, binding)
+        # What each exact case, proposal and report text validated as, and
+        # each evaluation, shared with the worker and detail (#2115).
+        self._documents = documents
         # Both belong to the metadata-policy aggregate and are read, never
         # written, from here.  They keep the names their moved call sites use.
         self.current_resolved_metadata_policy = current_resolved_metadata_policy
@@ -751,7 +758,7 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             ).fetchone()
             if row is None or len(row) != 4:
                 raise MetadataReportError("review case is unavailable")
-            case = ReviewCase.from_json(row[3])
+            case = self._documents.case(row[3])
             if (case.review_case_id, case.proposal_set_id, case.report_id) != row[:3]:
                 raise MetadataReportError("review case is invalid")
             self._validated_review_pointer(
@@ -774,20 +781,23 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             ).fetchone()
             if proposal_row is None or report_row is None:
                 raise MetadataReportError("review case source is unavailable")
-            proposal = ProposalSet.from_json(_validate_proposal_row(proposal_row))
-            report = _validated_report_row(report_row)
+            proposal = self._documents.proposal(
+                _validate_proposal_row(proposal_row, self._documents.proposal)
+            )
+            report = _validated_report_row(report_row, self._documents.report)
             policy_destinations = self._policy_destinations_for(report, proposal)
             if (
                 proposal.proposal_set_id != case.proposal_set_id
                 or proposal.report_id != case.report_id
                 or proposal.target_fingerprint != case.target_fingerprint
                 or proposal.to_json()
-                != evaluate_report(
+                != self._documents.evaluation(
+                    report_row[8],
                     report,
                     proposal.resolved_policy_id,
                     policy_destinations,
                     derived_epoch=derived_epoch(self._connection),
-                ).to_json()
+                )
                 or report.target.to_data() != case.target
                 or report.target.fingerprint != case.target_fingerprint
                 or report.file.identity != case.file_identity
@@ -1421,7 +1431,7 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
         ).fetchone()
         if row is None:
             raise MetadataReportError("shadow review source is unavailable")
-        return _validated_report_row(row)
+        return _validated_report_row(row, self._documents.report)
 
     def _validated_review_pointer(
         self, lineage: tuple[str, str, str]
@@ -1471,7 +1481,7 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
             if case_source is None:
                 raise MetadataReportError("review pointer is invalid")
             try:
-                case = ReviewCase.from_json(case_source[2])
+                case = self._documents.case(case_source[2])
             except (TypeError, ReviewCaseValueError) as error:
                 raise MetadataReportError("review pointer is invalid") from error
             if (
