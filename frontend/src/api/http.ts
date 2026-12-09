@@ -340,7 +340,15 @@ export type TargetFieldState = (typeof TARGET_FIELD_STATES)[number]
 // read, `audio` (an audiobook) or `unknown`.
 export const MEDIA_KINDS = ['epub', 'm4b', 'm4a', 'mp3', 'audio', 'unknown'] as const
 export type MediaKind = (typeof MEDIA_KINDS)[number]
-export const PROVIDER_QUERY_KINDS = ['isbn', 'work', 'asin', 'discovery', 'none', 'link'] as const
+export const PROVIDER_QUERY_KINDS = [
+  'isbn',
+  'work',
+  'asin',
+  'discovery',
+  'none',
+  'link',
+  'record',
+] as const
 export type ProviderQueryKind = (typeof PROVIDER_QUERY_KINDS)[number]
 export const PROVIDER_STATUSES = [
   'disabled',

@@ -13422,7 +13422,8 @@
               "asin",
               "discovery",
               "none",
-              "link"
+              "link",
+              "record"
             ],
             "title": "Lane Kind",
             "type": "string"
@@ -26131,6 +26132,16 @@
               "maxLength": 64,
               "type": "string"
             }
+          },
+          {
+            "description": "The position the page was served at, presented by a first subscribe and read only when `Last-Event-ID` is absent. A position from another process, one past the retained order, or an unreadable value is answered with a `resync` event.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -26138,7 +26149,7 @@
             "content": {
               "text/event-stream": {}
             },
-            "description": "An ordered stream of invalidation events. Each frame carries an `id` of `<epoch>-<sequence>`, an `event` naming the topic, and a `data` object of exactly `sequence`, `subject` and `topic`. An event says what changed, never what it changed to: the reader refetches the authoritative answer over this same API. Reconnection is the browser's own, presenting the last identity as `Last-Event-ID`; an identity from a previous process is answered with a `resync` event rather than a position in this order."
+            "description": "An ordered stream of invalidation events. Each frame carries an `id` of `<epoch>-<sequence>`, an `event` naming the topic, and a `data` object of exactly `sequence`, `subject` and `topic`. An event says what changed, never what it changed to: the reader refetches the authoritative answer over this same API. Reconnection is the browser's own, presenting the last identity as `Last-Event-ID`; a first subscribe may present the position its page was served at as `after`. An identity from a previous process is answered with a `resync` event rather than a position in this order."
           }
         },
         "security": [

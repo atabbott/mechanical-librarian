@@ -69,32 +69,24 @@ h2 { margin-bottom:.35rem; }
 .icon-button svg { display:block; flex:none; }
 /* The masthead's arrangement follows the shell's width in rem, at the ladder's
    steps, so enlarged text takes the arrangement that text would need on a
-   narrower screen: one row, the brand name receding below 1200px; then brand
-   and actions above the destinations beside status; then a status row of its
-   own above the destinations. */
+   narrower screen: one row, the brand name receding below 1200px; then brand,
+   status and actions above the destinations; then a status row of its own
+   above the destinations. */
 .app-shell { container:shell / inline-size; }
-@container shell (min-width:64.0625rem) and (max-width:74.9375rem) { .brand > span:last-child { display:none; } }
-@container shell (max-width:64rem) {
-  /* Brand and actions, then the destinations beside status. */
-  .masthead { grid-template-columns:auto minmax(0,1fr) auto; grid-template-areas:'brand . actions' 'nav status status'; gap:.35rem .65rem; }
-  .brand { grid-area:brand; }
-  .masthead nav { grid-area:nav; min-width:0; overflow-x:auto; }
-  .shell-status { grid-area:status; }
-  .shell-actions { grid-area:actions; }
-  :is(.shell-status, .shell-actions) button { max-width:100%; white-space:normal; }
-}
+@container shell (max-width:74.9375rem) { .brand > span:last-child { display:none; } }
 @container shell (max-width:47.5rem) {
   /* Brand, status and actions in one row, then the destinations: the status
      keeps its place between the mark and the icons, so a reconnect line
      arriving moves nothing. */
-  .masthead { grid-template-columns:auto minmax(0,1fr) auto; grid-template-areas:'brand status actions' 'nav nav nav'; align-items:center; padding:.5rem max(.75rem,16px); }
-  .brand { justify-self:start; }
-  .brand > span:last-child { display:none; }
+  .masthead { grid-template-columns:auto minmax(0,1fr) auto; grid-template-areas:'brand status actions' 'nav nav nav'; align-items:center; gap:.35rem .65rem; padding:.5rem max(.75rem,16px); }
+  .brand { grid-area:brand; justify-self:start; }
+  .shell-actions { grid-area:actions; }
+  :is(.shell-status, .shell-actions) button { max-width:100%; white-space:normal; }
   /* Four equal links in one row; enlarged text drops to fewer columns rather than splitting a word. */
-  .masthead nav { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,4.25rem),1fr)); width:100%; overflow:visible; }
+  .masthead nav { grid-area:nav; min-width:0; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,4.25rem),1fr)); width:100%; overflow:visible; }
   .masthead nav a { min-width:44px; justify-content:center; padding:.4rem .55rem; text-align:center; white-space:normal; overflow-wrap:normal; }
   /* The reconnect line wraps inside the slot; the status icon keeps its place at its end. */
-  .shell-status { display:flex; justify-content:flex-end; gap:.35rem; min-width:0; }
+  .shell-status { grid-area:status; display:flex; justify-content:flex-end; gap:.35rem; min-width:0; }
   /* Only the reconnect line is small; the popover keeps body text. */
   .shell-status > .live-state { font-size:.75rem; }
   .preparation-popover { right:.75rem; }
@@ -950,7 +942,7 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .field-map { display: grid; min-width: 0; gap: 6px; }
 .field-filmstrip { display: flex; gap: 8px; padding: 0 0 20px; overflow-x: auto; border-bottom: 1px solid var(--line); }.field-filmstrip button { display: grid; min-width: 180px; min-height: 88px; gap: 3px; padding: 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); color: var(--ink); text-align: left; }.field-filmstrip button[aria-current='true'] { border-color: var(--accent); background: var(--accent-soft); }.field-filmstrip small,.field-filmstrip span { color: var(--soft); }.field-filmstrip span { max-width:22ch; overflow:hidden; font-size:.75rem; text-overflow:ellipsis; white-space:nowrap; }
 .automatic-resolution-details { margin:18px 0 0; border:1px solid var(--line); border-radius:10px; background:var(--surface); }.automatic-resolution-details summary { display:flex; min-height:48px; align-items:center; justify-content:space-between; gap:16px; padding:10px 14px; cursor:pointer; }.automatic-resolution-details summary > span { display:grid; gap:2px; font-weight:650; }.automatic-resolution-details summary small { flex:none; }.automatic-resolution-details summary small { color:var(--soft); }.automatic-resolution-list { display:grid; grid-template-columns:minmax(0,1fr); border-top:1px solid var(--line); }.automatic-resolution-row { display:grid; padding:12px 14px; border-bottom:1px solid var(--line); }.automatic-resolution-row:not(.is-unchanged) { box-shadow:inset 3px 0 var(--notice); }.automatic-resolution-row strong { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; }.automatic-resolution-row:last-child { border-bottom:0; }.automatic-resolution-row small { display:block; min-width:0; overflow-wrap:anywhere; }.automatic-resolution-row small { margin-top:3px; color:var(--soft); }
-.decision-canvas { padding-top: 16px; }.decision-canvas > header { display: flex; justify-content: space-between; gap: 24px; }.decision-canvas > header p { max-width:68ch; margin: 0 0 7px; color: var(--soft); }.decision-canvas > header > div > p:first-child { color: var(--accent-strong); font-size: .75rem; font-weight:700; letter-spacing: .07em; text-transform: uppercase; }.decision-canvas dl { display: flex; flex:0 0 auto; gap: 18px; margin: 0; color: var(--soft); font-size: .78rem; }.decision-canvas dt { margin-bottom: 4px; }.decision-canvas dd { margin: 0; color: var(--ink); font-weight: 700; }.queue-movement { display:flex; justify-content:flex-end; gap:8px; margin:0 0 12px; }.queue-movement button,.decision-retry { min-height:44px; padding:0 13px; border:1px solid var(--line-strong); border-radius:8px; background:var(--surface); color:var(--accent-strong); font-weight:650; }.queue-movement button:disabled { opacity:.45; }.decision-retry { margin:14px 0 0; }.decision-failure { max-width:66ch; margin:14px 0 0; color:var(--danger); font-weight:650; }.decision-retry + .decision-failure { margin-top:8px; }.decision-retry + p,.description-advice-preparation > button + p { margin-top:8px; }
+.decision-canvas { padding-top: 16px; }.decision-canvas > header { display: flex; justify-content: space-between; gap: 24px; }.decision-canvas > header p { max-width:68ch; margin: 0 0 7px; color: var(--soft); }.decision-canvas > header > div > p:first-child { color: var(--accent-strong); font-size: .75rem; font-weight:700; letter-spacing: .07em; text-transform: uppercase; }.decision-canvas dl { display: flex; flex:0 0 auto; gap: 18px; margin: 0; color: var(--soft); font-size: .78rem; }.decision-canvas dt { margin-bottom: 4px; }.decision-canvas dd { margin: 0; color: var(--ink); font-weight: 700; }.queue-movement { display:flex; justify-content:flex-end; gap:8px; margin:0 0 12px; }.queue-movement button,.decision-retry { min-height:44px; padding:0 13px; border:1px solid var(--line-strong); border-radius:8px; background:var(--surface); color:var(--accent-strong); font-weight:650; }.queue-movement button:disabled { opacity:.45; }.decision-retry { margin:14px 0 0; }.decision-failure { max-width:66ch; margin:14px 0 0; color:var(--danger); font-weight:650; }.decision-retry + .decision-failure { margin-top:8px; }.decision-retry + p,.description-advice-preparation > button + p { margin-top:8px; }.description-advice-preparation:not(:empty) { margin-top:14px; }
 .decision-context { max-width:66ch; margin:8px 0 0; color:var(--soft); line-height:1.55; }
 .context-value { display:grid; max-width:66ch; gap:10px; margin-top:14px; padding:14px 16px; border:1px solid var(--line); border-radius:10px; background:var(--surface); }
 .context-value dl,.context-value dd { margin:0; }.context-value dt { color:var(--soft); font-size:.75rem; font-weight:700; letter-spacing:.05em; text-transform:uppercase; }.context-value dd { margin-top:4px; overflow-wrap:anywhere; font:600 1rem/1.45 Georgia,'Times New Roman',serif; }.context-value .choice-evidence { margin:0 -16px -14px; border-radius:0 0 10px 10px; background:var(--surface); }
@@ -991,7 +983,10 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .attention-rail { align-self: stretch; min-width:0; padding: 24px 18px; border-left: 1px solid var(--line); background: var(--page); }.attention-rail header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap:12px; margin-bottom: 14px; }.attention-rail header > div { flex: 1 1 8rem; min-width: 0; }.attention-rail h2,.attention-rail header p { margin: 0; }.attention-rail h2 + p { margin-top:.45rem; }.attention-rail header p { color:var(--soft); font-size:.75rem; }.attention-rail header button { flex:none; min-width:44px; min-height: 44px; white-space:nowrap; border: 0; background: transparent; color: var(--accent-strong); font-weight: 700; }.attention-work-group { padding: 13px 0; border-bottom: 1px solid var(--line); }.attention-work-identity { display: grid; grid-template-columns:24px minmax(0,1fr) auto; align-items:start; gap:9px; }.attention-work-identity > span:nth-child(2), .attention-work-identity strong, .attention-work-identity small { display:block; min-width:0; overflow-wrap:break-word; }.attention-work-identity small { margin-top:3px; color:var(--soft); font-size:.75rem; font-weight:500; }.attention-position { display:grid; width:22px; height:22px; place-items:center; border-radius:50%; background:var(--surface); color:var(--soft); font-size:.75rem; font-weight:700; }.attention-work-count { color:var(--soft); font-size:.75rem; white-space:nowrap; }
 /* Where the rail is narrow for its text, as at 200%, a work's count goes under its title so the title keeps the width (#1530). */
 .attention-rail { container:attention-rail / inline-size; }
-@container attention-rail (max-width:20em) { .attention-work-identity { grid-template-columns:auto minmax(0,1fr); }.attention-work-count { grid-column:2; } }.attention-field-rows { margin: 7px 0 0; padding: 0; list-style: none; }.attention-queue-item { display: flex; width: 100%; min-height:44px; align-items:center; padding: 8px 8px 8px 33px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); text-align: left; }.attention-queue-item[aria-current='true'] { background:var(--accent-soft); }.attention-queue-copy,.attention-queue-copy b { display:block; min-width:0; overflow-wrap:break-word; }.attention-queue-copy b { color:var(--accent-strong); font-size:.75rem; }.attention-load-more { min-height: 44px; margin-top: 14px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--accent-strong); font-weight:650; }
+@container attention-rail (max-width:20em) { .attention-work-identity { grid-template-columns:auto minmax(0,1fr); }.attention-work-count { grid-column:2; } }.attention-field-rows { display:grid; gap:4px; margin: 7px 0 0; padding: 0; list-style: none; }.attention-queue-item { display: flex; width: 100%; min-height:44px; align-items:center; padding: 8px 8px 8px 32px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); text-align: left; }
+/* Every field row has the same edge; the open one is marked as the chosen card is, with an accent edge, and its work's number fills. */
+.attention-queue-item[aria-current='true'] { border-color:var(--accent); box-shadow:inset 3px 0 0 var(--accent); }
+.attention-work-group:has(.attention-queue-item[aria-current='true']) .attention-position { color:var(--surface); background:var(--accent-strong); }.attention-queue-copy,.attention-queue-copy b { display:block; min-width:0; overflow-wrap:break-word; }.attention-queue-copy b { color:var(--accent-strong); font-size:.75rem; }.attention-load-more { min-height: 44px; margin-top: 14px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--accent-strong); font-weight:650; }
 @media (min-width:761px) and (max-width:1199px) { .variant-m-workspace .library-workspace,.variant-m-workspace .library-workspace.attention-open { position:relative; grid-template-columns:minmax(250px,.78fr) minmax(0,1.55fr); }.variant-m-workspace .library-workspace.has-selection .library-works { display:block; }.variant-m-workspace .library-works { padding:20px; }.variant-m-workspace .lenses a { padding-inline:.35rem; }.workspace-detail { padding:26px clamp(20px,3vw,34px) 48px; }.variant-m-workspace .library-workspace.attention-open .attention-rail { position:fixed; z-index:70; top:84px; right:16px; bottom:16px; width:min(360px,calc(100% - 32px)); overflow:auto; border:1px solid var(--line-strong); border-radius:14px; box-shadow:0 14px 34px rgb(18 30 25 / .2); }.selected-work-header { grid-template-columns:auto minmax(0,1fr); }.selected-work-status { grid-column:1 / -1; justify-content:flex-start; text-align:left; }.workspace-detail .direct-choice-grid { grid-template-columns:1fr; } }
 /* Beside Attention, three columns need about 46rem of shell, or the rail's titles break mid-word (#1530). Narrower with enlarged text, Attention drops below
    the selected work in its column, in the flow and in reading order, and the works index spans both rows. */
@@ -1897,6 +1892,10 @@ dialog.first-review-guide.covers-intro { width:min(34rem,calc(100vw - 2rem)); }
 .cover-choice:has(> .library-cover-card:hover:not(:disabled)) { background:color-mix(in srgb, var(--accent-soft) 45%, var(--surface-strong)); }
 .cover-choice:has(> .library-cover-card.is-selected) { border-color:var(--accent); background:var(--accent-soft); box-shadow:inset 0 0 0 1px var(--accent); }
 .cover-choice > .choice-evidence-toggle { margin:-6px 0 2px; padding:0 10px; border:0; background:transparent; text-decoration:underline; text-underline-offset:3px; }
+/* What the frame holds below the cover keeps the cover's 10px inset, so no box meets the frame's edge and every link starts on one line. */
+.cover-choice > :is(.cover-observation, .choice-evidence) { margin-inline:10px; }
+.cover-choice > :is(.cover-observation, .choice-evidence):last-child { margin-bottom:10px; }
+.cover-choice > .choice-evidence { padding-inline:12px; border-radius:7px; }
 .library-cover-pinned > aside { padding:0; border:0; background:none; }
 .library-cover-pinned > aside { grid-row:2; }
 /* Current and proposed sit side by side as equals: the current value and the
@@ -2139,7 +2138,7 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
 /* The status icon's tooltip stays hidden while its popover is open below it. */
 .icon-button:is(:hover, :focus-visible):not([data-tooltip='dismissed'], [aria-expanded='true']) > .masthead-tooltip { display:block; visibility:visible; }
 .masthead-tooltip::before { position:absolute; inset:-.35rem 0 100%; content:''; }
-@container shell (min-width:64.0625rem) {
+@container shell not (max-width:47.5rem) {
   .icon-button:hover:not([data-tooltip='dismissed'], [aria-expanded='true']) > .masthead-tooltip { pointer-events:auto; }
 }
 .preparation-popover .source-lookups { display:grid; gap:.5rem; padding:.7rem 0; border-bottom:1px solid var(--line); }

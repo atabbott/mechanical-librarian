@@ -78,6 +78,7 @@ class ReviewBrowseValueError(ValueError):
 
 _REPORT = closed_document(
     "audio",
+    "carried_records",
     "companion",
     "comparison_version",
     "covers",

@@ -184,7 +184,7 @@ vendored. Errors are fixed value-free codes.
 
 Everything is `private, no-store` except content-hashed assets and
 session-checked cover previews addressed by digest (`private,
-max-age=31536000, immutable`). Logout keeps the browser cache, so that profile
+max-age=31536000, immutable`). Logout keeps the browser cache, which
 can show a viewed cover for up to a year. The library cover route serves only
 the preview the current report binds to the item's cover, digest-verified and
 never decoded.
@@ -193,7 +193,9 @@ The preparation panel's book names (at most five current and eight recent)
 never enter update-stream frames, logs, audit identifiers, diagnostics,
 support bundles or reviewer input. `GET /api/v1/updates` streams
 invalidation, never state: each frame is a sequence, a topic and an optional
-case identity, and the session is re-checked while the stream runs.
+case identity, and the session is re-checked throughout. Only an
+authenticated shell names its stream position, non-secret, granting
+nothing: `after` only picks exact replay or resync (#2117).
 
 ### Settings API
 
@@ -255,7 +257,7 @@ it answers `503 unavailable`, and the browser asks the owner to check the
 link before choosing again.
 
 An [identifiers file](../reference/identifiers-file.md) is sent as its own
-bytes, as `text/plain`, and refused above 1 MiB before it is read. It is
+`text/plain` bytes and refused above 1 MiB before it is read. It is
 decoded as strict UTF-8 and parsed in process in linear time. Its paths are matched in memory only: no path, row or item ID is
 kept, logged or answered. The preview is held in process memory for its
 session for 15 minutes. Import and withdraw each need an `Idempotency-Key`.
@@ -264,12 +266,12 @@ Withdraw this import changes only links that are still current.
 
 ### Transport
 
-Transport modes and their rules are in
+Transport modes and rules are in
 [origin, TLS and proxies](../reference/configuration.md#origin-tls-and-proxies)
 and [network access](../operations/deployment.md#network-access)
 ([ADR-0072](decisions/0072-explicit-local-transport.md)). HTTP carries
-credentials, sessions and metadata in plaintext, so it is for an
-owner-controlled network or VPN only. There is no TLS-disable flag. Direct
+credentials, sessions and metadata in plaintext: owner-controlled
+network or VPN only. There is no TLS-disable flag. Direct
 TLS validates certificate and key as one identity before the database or
 listener opens and limits TLS 1.2 to ECDHE AEAD ciphers. The edge admits at
 most 100 connections, limits incomplete events to 16 KiB and closes a
@@ -295,7 +297,7 @@ transport detail.
 ### Providers and recovery
 
 Metadata providers, provider cover admission and provider recovery are
-specified in [provider egress](provider-egress.md), which is part of this
+specified in [provider egress](provider-egress.md), part of this
 authority: a change there is reviewed exactly as a change here.
 
 ## Parsers and hostile input
@@ -696,8 +698,8 @@ state refuses.
 ### Read caches
 
 In-memory caches ([sizes](data-privacy.md#what-surfaces-show)) hold only
-admitted documents, never credentials, and grant no authority. Browse
-documents are reused only for the exact bytes they were validated from; a
+admitted documents, never credentials, and grant no authority. Browse, detail
+and worker documents are reused by exact text, row checks still run, and a
 refusal is never cached
 ([ADR-0083](decisions/0083-validated-browse-document-reuse.md)). Activity
 facts are re-verified against source rows

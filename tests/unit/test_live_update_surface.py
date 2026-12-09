@@ -16,6 +16,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import cast
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -122,6 +123,7 @@ def _subscribe(
     web: ReviewWebContext[FakeReviewRepository],
     headers: dict[str, str],
     once_reading: Callable[[], None] = lambda: None,
+    path: str = "/api/v1/updates",
 ) -> str:
     """Read one whole stream by ending it, rather than by waiting on a clock.
 
@@ -144,7 +146,7 @@ def _subscribe(
     closer = threading.Thread(target=close_once_reading)
     closer.start()
     try:
-        response = web.client.get("/api/v1/updates", headers=headers)
+        response = web.client.get(path, headers=headers)
     finally:
         ready.set()
         closer.join(timeout=5)
@@ -237,6 +239,102 @@ def test_a_resume_position_is_honoured_rather_than_replayed_from_the_start(
 
     payloads = _frames(
         _subscribe(web, {**web.origin, "Last-Event-ID": f"{channel.epoch}-{first}"})
+    )
+
+    assert [payload["topic"] for payload in payloads] == ["activity"]
+
+
+def test_a_first_subscribe_at_the_current_position_is_told_nothing(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """The position an authenticated shell names answers its first connect exactly."""
+    web.login()
+    channel = _channel(web)
+    channel.publish("preparation")
+
+    payloads = _frames(
+        _subscribe(
+            web,
+            web.origin,
+            path=f"/api/v1/updates?after={channel.epoch}-{channel.sequence}",
+        )
+    )
+
+    assert payloads == []
+
+
+def test_a_first_subscribe_behind_the_current_position_gets_exactly_what_it_missed(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    web.login()
+    channel = _channel(web)
+    served = channel.publish("preparation")
+    channel.publish("case", _CASE)
+    channel.publish("activity")
+
+    payloads = _frames(
+        _subscribe(
+            web, web.origin, path=f"/api/v1/updates?after={channel.epoch}-{served}"
+        )
+    )
+
+    assert payloads == [
+        {"sequence": 2, "subject": _CASE, "topic": "case"},
+        {"sequence": 3, "subject": None, "topic": "activity"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "after",
+    (
+        "0000000000000000-1",
+        "garbled",
+        "",
+        "{epoch}-99",
+        "{epoch}-\u00b2",
+        "{epoch}-\u0661",
+    ),
+    ids=(
+        "foreign_epoch",
+        "garbled",
+        "empty",
+        "ahead_of_this_order",
+        "superscript_two",
+        "arabic_indic_one",
+    ),
+)
+def test_a_first_subscribe_at_a_position_it_cannot_name_is_resynced(
+    web: ReviewWebContext[FakeReviewRepository], after: str
+) -> None:
+    web.login()
+    channel = _channel(web)
+    channel.publish("preparation")
+
+    payloads = _frames(
+        _subscribe(
+            web,
+            web.origin,
+            path="/api/v1/updates?after=" + quote(after.format(epoch=channel.epoch)),
+        )
+    )
+
+    assert payloads == [{"sequence": 1, "subject": None, "topic": RESYNC}]
+
+
+def test_a_reconnect_position_beats_the_position_its_page_was_served_at(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    web.login()
+    channel = _channel(web)
+    first = channel.publish("preparation")
+    channel.publish("activity")
+
+    payloads = _frames(
+        _subscribe(
+            web,
+            {**web.origin, "Last-Event-ID": f"{channel.epoch}-{first}"},
+            path=f"/api/v1/updates?after={channel.epoch}-{channel.sequence}",
+        )
     )
 
     assert [payload["topic"] for payload in payloads] == ["activity"]

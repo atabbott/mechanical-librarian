@@ -87,7 +87,7 @@ status line that says who accepted it and when.
 | [0074](0074-headers-only-media-health-facts.md) | accepted | State media health from header facts |
 | [0075](0075-independent-evidence-led-titles.md) | accepted | Elect ISBN-linked ebook titles independently |
 | [0076](0076-dependency-build-provenance.md) | accepted; partly superseded by 0087 | Separate dependency build provenance from qualification |
-| [0077](0077-owned-responsive-review-reads.md) | accepted | Own responsive review reads with compact currentness checks |
+| [0077](0077-owned-responsive-review-reads.md) | accepted; #2117 amendment proposed | Own responsive review reads with compact currentness checks |
 | [0078](0078-preparation-claim-and-crash-recovery.md) | accepted | Keep preparation ownership and recover from crashes |
 | [0079](0079-supported-title-preservation-and-recovery.md) | accepted | Preserve supported titles and requeue explicit recovery |
 | [0080](0080-isbn-evidence-without-image.md) | accepted | Verify ebook ISBNs without image retrieval |
@@ -121,3 +121,4 @@ status line that says who accepted it and when.
 | [0108](0108-ledger-and-derived-state.md) | accepted | Keep owner state in a ledger, regenerate derived state offline, and keep one record of the owner's answer per field |
 | [0109](0109-direct-lab-reviewer-access.md) | accepted | Replace Codex with direct Anthropic and OpenAI access |
 | [0110](0110-qualify-model-families-on-a-private-pack.md) | accepted | Qualify reviewer model families on a frozen private case pack |
+| [0111](0111-look-a-matched-record-up-before-letting-it-go.md) | accepted | Look a matched record up before a search lets it go |

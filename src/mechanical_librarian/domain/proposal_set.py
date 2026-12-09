@@ -62,6 +62,8 @@ from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
     AUDIOBOOK_PROVIDER_AUTHORITIES,
     CORROBORATED_RULE_AUTHORITY,
+    RECORD_LOOKUP_SOURCES,
+    CarriedRecord,
     ClaimKind,
     ClaimScope,
     Comparison,
@@ -89,6 +91,7 @@ from mechanical_librarian.domain.metadata_report import (
     _provider_candidate_has_work_identity_veto,
     canonical_asin,
     canonical_json,
+    carried_record_identity,
     complete_creator_identity_bindings,
     creator_comparison_key,
     creator_list_relation,
@@ -1244,6 +1247,45 @@ def _supported_work_source(
         ).admitted
         and provider_candidate_represents_target_work(report, provider, candidate)
     )
+
+
+def admitted_source_records(report: MetadataReport) -> tuple[CarriedRecord, ...]:
+    """The record each lookup source matched in this report, to carry (#1353).
+
+    A source carries the one record that is its exact work source here
+    (`_supported_work_source`): a Hardcover book (an edition stands for its
+    book), an Open Library edition or an Inventaire work. A source that
+    matched more than one record, or none, carries nothing, unless one of
+    them is the record this report carried, which it carries again. The
+    caller reads the current report of the same file and leaves every carry
+    out while the owner's link stands (ADR-0111).
+    """
+    carried: list[CarriedRecord] = []
+    for provider in report.providers:
+        authority = provider.authority
+        if authority is None or authority not in RECORD_LOOKUP_SOURCES:
+            continue
+        matched = {
+            carried_record_identity(authority, candidate) or candidate.identity
+            for candidate in provider.candidates
+            if _supported_work_source(report, provider, candidate)
+        }
+        kept = matched & {
+            record.identity
+            for record in report.carried_records
+            if record.provider == provider.provider
+        }
+        if len(kept) == 1:
+            matched = kept
+        if len(matched) != 1:
+            continue
+        try:
+            carried.append(CarriedRecord(provider.provider, authority, matched.pop()))
+        except ReportValueError:
+            # A record no key reads (an Open Library work without an
+            # edition) cannot be looked up, so it is not carried.
+            continue
+    return tuple(sorted(carried, key=lambda value: value.provider))
 
 
 def audiobook_review_scope(report: MetadataReport) -> AudiobookReviewScope | None:
@@ -4125,6 +4167,25 @@ def _target_backed_lookup_contains(
                     }
                 )
             )
+            # A record kept through a lookup is target-backed by repeating the
+            # exact admission it was kept by (#1353, ADR-0111).
+            or (
+                lane.kind is ProviderQueryKind.RECORD
+                and expected_title is not None
+                and bool(expected_authors)
+                and any(
+                    record.provider == provider.provider
+                    and record.identity == candidate.identity
+                    and record.lane_identity == lane.identity
+                    for record in report.carried_records
+                )
+                and provider_candidate_exact_work_identity_admission(
+                    candidate,
+                    expected_title,
+                    expected_authors,
+                    audiobook=report.audio is not None,
+                ).admitted
+            )
         )
         for lane in provider.lanes
         if required_lane is None or lane == required_lane
@@ -4339,7 +4400,15 @@ def provider_candidate_represents_target_work(
         lane_candidates = tuple(
             candidates_by_identity[value.edition_identity] for value in lane.candidates
         )
-        if lane.kind is ProviderQueryKind.ISBN:
+        if lane.kind is ProviderQueryKind.RECORD:
+            admission = provider_candidate_set_exact_work_identity_admission(
+                lane_candidates,
+                expected_title,
+                expected_authors,
+                audiobook=report.audio is not None,
+            )
+            lineage_matches = True
+        elif lane.kind is ProviderQueryKind.ISBN:
             provider_isbn_families = tuple(
                 family
                 for claim in candidate.claims
@@ -7922,6 +7991,7 @@ def _projection(value: object, maximum: int) -> str:
 
 __all__ = [
     "BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA",
+    "admitted_source_records",
     "LEVEL_READ_DESTINATIONS",
     "LevelEvidence",
     "LevelAdmissionRecord",

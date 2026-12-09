@@ -801,6 +801,12 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             "DROP TABLE owner_links;"
             "DROP TABLE identifier_import_events;"
             "DROP TABLE identifier_imports;"
+            # The listing and cover read indexes came later (#2116).
+            "DROP INDEX review_cases_listing;"
+            "DROP INDEX cover_considerations_case;"
+            "DROP INDEX cover_considerations_currentness;"
+            "DROP INDEX cover_consideration_events_consideration_kind;"
+            "DROP INDEX description_advice_candidates_attempt;"
             # The taste judge's tables, its request task and reviewer-access-v6
             # came later (#1372 PR 4).
             "DROP TABLE cover_automatic_held;"

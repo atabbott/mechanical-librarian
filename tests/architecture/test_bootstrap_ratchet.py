@@ -118,8 +118,14 @@ CEILING = {
     # the lab factory keyword and the description identity's lab profile.
     # 3305 since #2122 gated the Activity projector on admission: one
     # parameter on each opener, the history reader's argument, and in each
-    # mode one Event, its reader keyword and its admit keyword.
-    "composition.py": 3305,
+    # mode one Event, its reader keyword and its admit keyword. 3308 since
+    # #1353 passed the scheduled search's two marks and its refresh flag to
+    # the report service: one keyword argument line each, straight-line wiring.
+    # 3314 since #2115 handed the process's document store to the store
+    # generation's repository (one keyword, wrapped over three lines) and, in
+    # file mode, created one and passed it to the root and its Activity
+    # readers: straight-line wiring.
+    "composition.py": 3314,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -158,7 +164,8 @@ RESIDUAL: dict[str, int | None] = {
     # Report composer shared by the CLI, run_batch and the review pipeline;
     # builds the target reader, artifact store and provider adapters per call.
     # 187 since #1064 binds each provider factory to the response store.
-    _C + "run_metadata_report_loaded": 187,
+    # 190 since #1353 passes the scheduled search's two marks and refresh flag.
+    _C + "run_metadata_report_loaded": 190,
     # Chooses an adapter class per provider configuration; needs the adapters.
     # 107 since #1064 passes each adapter its response reuse.
     _C + "_metadata_provider": 107,
@@ -197,7 +204,9 @@ RESIDUAL: dict[str, int | None] = {
     # activation's owner search limits. 262 since #2056 removed Codex. 263
     # since #1342 passed the mounts' service paths to it. 266 since #2122
     # gated its Activity projector on admission: one Event and two keywords.
-    _C + "compose_store_runtime_generation": 266,
+    # 269 since #2115 handed the activation's document store to its
+    # repository: one keyword, wrapped over three lines.
+    _C + "compose_store_runtime_generation": 269,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file-authority branch still duplicates
@@ -206,8 +215,10 @@ RESIDUAL: dict[str, int | None] = {
     # 363 since #1336 passed the write plan's export reader to it.
     # 373 since #1477 built the pacers once and passed the owner search to it.
     # 375 since #2122 gated its Activity projector on admission: one Event
-    # and two keywords.
-    _C + "run_review_server": 375,
+    # and two keywords. 380 since #2115 created file mode's one document
+    # store and passed it to the root and its Activity readers: one
+    # constructor and two keywords.
+    _C + "run_review_server": 380,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments.

@@ -72,7 +72,7 @@
       "needs_attention": true,
       "no_change_required": false,
       "notices": ["unique_typed_candidate"],
-      "offer_digest": "f8f3630244d0102dfc9f31f61805ff6e02c4cae8cdf0880626f1782e01ae3e10",
+      "offer_digest": "fb633988924c7ca197766a4c3cae3fc9596cda26d14706bf3073695fbde1ed80",
       "owner_control": null,
       "pin": null,
       "pin_control": {
@@ -80,7 +80,7 @@
         "unpin": false
       },
       "preservation_only": false,
-      "proposal_id": "review_proposal_e7ad515c65ba20ab99092dde35f74fe247c98a067b0d8986de4792c12547ffc7",
+      "proposal_id": "review_proposal_d095a48f1382c207e8a40799b05b440af36593af6c113bd5c0c394038eeaa686",
       "proposed_formatted": [null],
       "proposed_values": [
         {
@@ -170,7 +170,7 @@
       "needs_attention": true,
       "no_change_required": false,
       "notices": ["unique_typed_candidate"],
-      "offer_digest": "28882a10c59dc0ab6b18c30c72356d47c0c21810c38a9ad58e238a841cced37d",
+      "offer_digest": "1122c120a90b9d2169250b415a188eb454891408bdb995aecda5bb619da1dcf6",
       "owner_control": {
         "clear": true,
         "current": null,
@@ -195,7 +195,7 @@
         "unpin": false
       },
       "preservation_only": false,
-      "proposal_id": "review_proposal_4c23d94fd7da982ff02c3823f5635d7fd667b12b113eed63a59c4928dd59c79b",
+      "proposal_id": "review_proposal_28e2b548fabd34019a4b06ea12b606beac52a9a80f88d916866e547a5440f6ea",
       "proposed_formatted": [null],
       "proposed_values": [
         {
@@ -289,7 +289,7 @@
       "needs_attention": true,
       "no_change_required": false,
       "notices": ["manifestation_verification_required"],
-      "offer_digest": "9d42a9a418a3484dc8e23a61c8366d5716daf9d74cf817221325a385482e3ca7",
+      "offer_digest": "b852961cf38bb63996b95701ee7f23ac1e024a675d5648c845d373ea97750c41",
       "owner_control": null,
       "pin": null,
       "pin_control": {
@@ -297,7 +297,7 @@
         "unpin": false
       },
       "preservation_only": false,
-      "proposal_id": "review_proposal_f9fe72be74b84807b1c42339b5bf0a11d3562249d8337639acbcb696b03c8a61",
+      "proposal_id": "review_proposal_ba91455f2b02f7d50c32a5150a1c467315cca71dcdf450e5563c526b14f4308e",
       "proposed_formatted": [null],
       "proposed_values": [
         {
@@ -396,7 +396,7 @@
       "needs_attention": false,
       "no_change_required": false,
       "notices": ["positive_preservation_evidence"],
-      "offer_digest": "f8f3630244d0102dfc9f31f61805ff6e02c4cae8cdf0880626f1782e01ae3e10",
+      "offer_digest": "fb633988924c7ca197766a4c3cae3fc9596cda26d14706bf3073695fbde1ed80",
       "owner_control": {
         "clear": false,
         "current": "Real Tigers",
@@ -414,7 +414,7 @@
         "unpin": false
       },
       "preservation_only": true,
-      "proposal_id": "review_proposal_c94a02b3379485819030893e68634d89715f0d8d758d7cba1eb74b2c21f9c356",
+      "proposal_id": "review_proposal_ce2218a496b2c445e79fdfce23ad379158cadf49eb484f3a142f2584e9197782",
       "proposed_formatted": [],
       "proposed_values": [],
       "provenance": ["provider_2971cd71b126c09d2fa6302f11d2415450509930da157f8b1d8be7f2ce069efc"],
@@ -474,7 +474,7 @@
       "needs_attention": false,
       "no_change_required": false,
       "notices": ["no_supported_evidence"],
-      "offer_digest": "f8f3630244d0102dfc9f31f61805ff6e02c4cae8cdf0880626f1782e01ae3e10",
+      "offer_digest": "fb633988924c7ca197766a4c3cae3fc9596cda26d14706bf3073695fbde1ed80",
       "owner_control": null,
       "pin": null,
       "pin_control": {
@@ -482,7 +482,7 @@
         "unpin": false
       },
       "preservation_only": false,
-      "proposal_id": "review_proposal_b47da79153349db67b19c4898c6d276ef4ac250c8deed39365af9d3bcd99fe34",
+      "proposal_id": "review_proposal_b9d90edd7d07c8885108effb704b729241a165531d8adb6abe654f96fe4e61c5",
       "proposed_formatted": [],
       "proposed_values": [],
       "provenance": [],
@@ -572,7 +572,7 @@
       "needs_attention": false,
       "no_change_required": false,
       "notices": ["positive_preservation_evidence"],
-      "offer_digest": "6487b45d92650cffd2a8c3d5412094f8cec38f15a7c3897c5b21748ed7e6f1e7",
+      "offer_digest": "fe0587b5c58f1da26b88616b3080a5ce6c718bad8bdc0bc7639e8728601adea1",
       "owner_control": {
         "clear": false,
         "current": ["Mick Herron"],
@@ -591,7 +591,7 @@
         "unpin": false
       },
       "preservation_only": true,
-      "proposal_id": "review_proposal_5731b53a81ccadf1891c1b5f0a8ea4656e46a0a8ebb023c3da0ea0f5564e0d89",
+      "proposal_id": "review_proposal_970a494b371d31dae2e3994c9e8d329320abe03f998c3392f7890af616dc5823",
       "proposed_formatted": [],
       "proposed_values": [],
       "provenance": ["provider_ea8a4dca284e531ebea622b06ded41aadb8982dd803f8ef277e870c4232dfb87"],
@@ -651,7 +651,7 @@
       "needs_attention": false,
       "no_change_required": false,
       "notices": ["no_supported_evidence"],
-      "offer_digest": "dd3d26b07322da9c6651063f475220366425494ef0ff13da48ffee11ec0eda82",
+      "offer_digest": "9f933c4429fcfcddc2463b2ceddbebd276dc1959e0a0710afb2205e174d3eb41",
       "owner_control": null,
       "pin": null,
       "pin_control": {
@@ -659,7 +659,7 @@
         "unpin": false
       },
       "preservation_only": false,
-      "proposal_id": "review_proposal_e1d45d033c707379ae6d8e710e677d3558ab9395d7ea0b5f546fcd2df54ee73b",
+      "proposal_id": "review_proposal_03fbd51b9bedb662ccb78be8ff64642955e10e3a253ce43a1b8e71f3fbfb3ef5",
       "proposed_formatted": [],
       "proposed_values": [],
       "provenance": [],
@@ -719,7 +719,7 @@
       "needs_attention": false,
       "no_change_required": false,
       "notices": ["no_supported_evidence"],
-      "offer_digest": "a33b1108bde43bd9fcbd4774a6d721de25d349630575d33c81ce091ff74409b7",
+      "offer_digest": "2ffcacab0a227edc5cf1a6ba3991a33766d2a9fa76404a6d850680c4e7f669f4",
       "owner_control": null,
       "pin": null,
       "pin_control": {
@@ -727,7 +727,7 @@
         "unpin": false
       },
       "preservation_only": false,
-      "proposal_id": "review_proposal_743de5a2760fedfae71d2dd14826cb890ae56eed052105245b3ab6d45a6f2a63",
+      "proposal_id": "review_proposal_4b69258049677b96d3c82321d95689efe673bfcf7e762364b859791d12d63866",
       "proposed_formatted": [],
       "proposed_values": [],
       "provenance": [],
@@ -808,9 +808,9 @@
           "access_revision": 2,
           "policy_generation": 2,
           "preferences_digest": "ccdf2f65a66a45be28064fef054651b5a80f806f055f4e025c5daa5a39a6a67e",
-          "proposal_set_id": "proposal_set_c48589edc126ca39c9fa0f502b007e2680e8deb997b06cd29dde6e92d70d9b27",
-          "report_id": "report_476eb9d5fd43988fdb06ef03da5754b67fc836c36d25568973c71feb635cbfc7",
-          "review_case_id": "review_case_ed2b84ff57cc1785138a11daa2387a42532df7755b9404d5cee519e9fff5d6ea",
+          "proposal_set_id": "proposal_set_c6cbe283fada2067138363c4dbf0e9efaa4996112357a2a940c0e35312195b8c",
+          "report_id": "report_a6032110b8a75096dac672e32230a031b9068965bf55ddd1dec6a7d56abcaa50",
+          "review_case_id": "review_case_8933d9dd14dc3d5cc3fb142b58b82b7a9c7a5b69afea36c52dc1ab7c30110019",
           "target_fingerprint": "5d418c0fbf3c194f5c896605bda3edcc0e4b244bacb5b2172f66925fbf9b3598"
         },
         "candidate": null,
@@ -825,9 +825,9 @@
             "access_revision": 2,
             "policy_generation": 2,
             "preferences_digest": "ccdf2f65a66a45be28064fef054651b5a80f806f055f4e025c5daa5a39a6a67e",
-            "proposal_set_id": "proposal_set_c48589edc126ca39c9fa0f502b007e2680e8deb997b06cd29dde6e92d70d9b27",
-            "report_id": "report_476eb9d5fd43988fdb06ef03da5754b67fc836c36d25568973c71feb635cbfc7",
-            "review_case_id": "review_case_ed2b84ff57cc1785138a11daa2387a42532df7755b9404d5cee519e9fff5d6ea",
+            "proposal_set_id": "proposal_set_c6cbe283fada2067138363c4dbf0e9efaa4996112357a2a940c0e35312195b8c",
+            "report_id": "report_a6032110b8a75096dac672e32230a031b9068965bf55ddd1dec6a7d56abcaa50",
+            "review_case_id": "review_case_8933d9dd14dc3d5cc3fb142b58b82b7a9c7a5b69afea36c52dc1ab7c30110019",
             "target_fingerprint": "5d418c0fbf3c194f5c896605bda3edcc0e4b244bacb5b2172f66925fbf9b3598"
           },
           "candidate": {
@@ -860,9 +860,9 @@
             "access_revision": 2,
             "policy_generation": 2,
             "preferences_digest": "ccdf2f65a66a45be28064fef054651b5a80f806f055f4e025c5daa5a39a6a67e",
-            "proposal_set_id": "proposal_set_c48589edc126ca39c9fa0f502b007e2680e8deb997b06cd29dde6e92d70d9b27",
-            "report_id": "report_476eb9d5fd43988fdb06ef03da5754b67fc836c36d25568973c71feb635cbfc7",
-            "review_case_id": "review_case_ed2b84ff57cc1785138a11daa2387a42532df7755b9404d5cee519e9fff5d6ea",
+            "proposal_set_id": "proposal_set_c6cbe283fada2067138363c4dbf0e9efaa4996112357a2a940c0e35312195b8c",
+            "report_id": "report_a6032110b8a75096dac672e32230a031b9068965bf55ddd1dec6a7d56abcaa50",
+            "review_case_id": "review_case_8933d9dd14dc3d5cc3fb142b58b82b7a9c7a5b69afea36c52dc1ab7c30110019",
             "target_fingerprint": "5d418c0fbf3c194f5c896605bda3edcc0e4b244bacb5b2172f66925fbf9b3598"
           },
           "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
@@ -893,7 +893,7 @@
       "needs_attention": false,
       "no_change_required": false,
       "notices": ["positive_preservation_evidence"],
-      "offer_digest": "4dbf91ad24f00b7a0a1db756d24047dd311449448c7db4cd5e5a36ea2c673745",
+      "offer_digest": "27d5d97e69fc1e8d5be88ce5285334b3ed7c0885e95b216f51f7f6c6171fd024",
       "owner_control": null,
       "pin": null,
       "pin_control": {
@@ -901,7 +901,7 @@
         "unpin": false
       },
       "preservation_only": true,
-      "proposal_id": "review_proposal_5720726334053b835794ccc5ce24d941efb4292b07b859c4e396e88681fe8033",
+      "proposal_id": "review_proposal_078bcf9408432f2eacb272f1a2ddb79b677962d58414f165c2c9514c2d256f60",
       "proposed_formatted": [],
       "proposed_values": [],
       "provenance": ["provider_8d5555b014ce6a5575d245545fd197836a76c7f8e5f496697d90521e01e2e5e4"],
@@ -961,7 +961,7 @@
       "needs_attention": false,
       "no_change_required": false,
       "notices": ["no_supported_evidence"],
-      "offer_digest": "bc31a9b8068f127b12fd8be8855d3f29c1ddb34202c840fd36dbe41bfbc26228",
+      "offer_digest": "9859090e9fd1b53a5b01a85a57a8690a5acf0449cc60d0ef03719dd20cb743cf",
       "owner_control": null,
       "pin": null,
       "pin_control": {
@@ -969,7 +969,7 @@
         "unpin": false
       },
       "preservation_only": false,
-      "proposal_id": "review_proposal_86dd657d2c5f30bc37c4642a4be563e93107ec1d729d10764a5cf8bd11db8815",
+      "proposal_id": "review_proposal_ea247f3766ee6d3d09329e854c2f56f56814a6deb2c208bc7a303dee1869a885",
       "proposed_formatted": [],
       "proposed_values": [],
       "provenance": [],
@@ -1029,7 +1029,7 @@
       "needs_attention": false,
       "no_change_required": false,
       "notices": ["no_supported_evidence"],
-      "offer_digest": "5d4e3cd9aebe4b964d4f743933081cc39167805a4e698102798ce7e260cb3193",
+      "offer_digest": "50ce98c75a26c86fa4e9acf6816cd849ad6a80e39f90adbcda926a3a0d0d85ac",
       "owner_control": null,
       "pin": null,
       "pin_control": {
@@ -1037,7 +1037,7 @@
         "unpin": false
       },
       "preservation_only": false,
-      "proposal_id": "review_proposal_11c0516032928dff4da67264bead909df97f43f9db1dbbfdd940ba08f89152ff",
+      "proposal_id": "review_proposal_d9aa4e756eeb1dd13ec2951fab4eb6e2fb631990215e4232e093a02756bd67aa",
       "proposed_formatted": [],
       "proposed_values": [],
       "provenance": [],
@@ -1114,7 +1114,7 @@
       "needs_attention": false,
       "no_change_required": false,
       "notices": ["unique_typed_candidate"],
-      "offer_digest": "f2b5a91dc1f55e8974e26caf9d6cf642f77f7c7cd12b007f301f7a05b27d6e09",
+      "offer_digest": "9678f9ebfa6efaa2389933dac11fcde5e34b5fe4f92acc6328a2c53586949f3f",
       "owner_control": null,
       "pin": null,
       "pin_control": {
@@ -1122,7 +1122,7 @@
         "unpin": false
       },
       "preservation_only": false,
-      "proposal_id": "review_proposal_e21fe9cfc69ee04d95cb209067881e9fee89a7e3a23f6b928dad420d6663369c",
+      "proposal_id": "review_proposal_b60d64c84efdafee4594ae2d485469b779533b833155a4ac83511d3602e78aac",
       "proposed_formatted": [null],
       "proposed_values": [
         {
@@ -1187,12 +1187,12 @@
       "needs_attention": false,
       "no_change_required": false,
       "notices": ["no_supported_evidence"],
-      "offer_digest": "2e5ee03c698446b039d44c79bce12b38ad6fd49e5fcc3e4d3db4313d698246bc",
+      "offer_digest": "fde590a6ad1993af509848b8dd54db69270163d0a96ae2bb2697516af0fd1c8a",
       "owner_control": null,
       "pin": null,
       "pin_control": null,
       "preservation_only": false,
-      "proposal_id": "review_proposal_6ff65f4cce2b2f848604851e34519c50cde6d9c47d545e3925d8cc26f01c9677",
+      "proposal_id": "review_proposal_42b32cc867592701cc2b206f14447e920b65771022be96d189573b7bc3e43ce1",
       "proposed_formatted": [],
       "proposed_values": [],
       "provenance": [],
@@ -1206,7 +1206,7 @@
   "media_health": [],
   "recording_admission_basis": null,
   "recording_identity_basis": null,
-  "review_case_id": "review_case_ed2b84ff57cc1785138a11daa2387a42532df7755b9404d5cee519e9fff5d6ea",
+  "review_case_id": "review_case_8933d9dd14dc3d5cc3fb142b58b82b7a9c7a5b69afea36c52dc1ab7c30110019",
   "schema_version": "review-case-detail-v17",
   "target": {
     "authors": ["Mick Herron"],

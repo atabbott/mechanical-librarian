@@ -475,7 +475,7 @@ _PROVIDER_EVENT_FIELDS: dict[str, FieldCheck] = {
     "provider": matching(re.compile(r"[a-z][a-z0-9_-]{0,63}")),
     "item_ref": matching(re.compile(r"item-[0-9a-f]{16}")),
     "phase": one_of("discovery", "link", "asin_feed", "recovery"),
-    "lane_kind": one_of("isbn", "work", "asin", "link", "mixed"),
+    "lane_kind": one_of("isbn", "work", "asin", "link", "record", "mixed"),
     "query_family": one_of("identifier", "asserted", "path_leaf", "title_tag", "mixed"),
     "outcome_class": one_of(
         "held", *(value.value for value in FailureCategory), *RECOVERY_OUTCOMES

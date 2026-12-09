@@ -76,7 +76,12 @@ workflow.
 ## Findings and CI
 
 CI failures and review findings are fixed on the same branch and pull request.
-Every new head repeats the affected review and qualification. Open a new pull
+Every new head repeats the affected review and qualification. The one external
+review is CodeRabbit, which reviews only when a maintainer comments
+`@coderabbitai review` on a qualified head; [`.coderabbit.yaml`](../../.coderabbit.yaml)
+keeps it from reviewing, replying or editing on its own. A pull request from a
+branch in this repository is reviewed under its own `.coderabbit.yaml`, so a
+change to that file is reviewed by a maintainer directly. Open a new pull
 request only for a genuinely separate outcome or a required security or privacy
 separation.
 

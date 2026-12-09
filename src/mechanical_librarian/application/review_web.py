@@ -5090,8 +5090,8 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Replace the file, then scan this library again.",
     ),
     "multi_file_budget_exceeded": (
-        "This audiobook has more audio than Mechanical Librarian reads as one book.",
-        "Use fewer or smaller audio files, then scan this library again.",
+        "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one book.",
+        "Use fewer or smaller files, or shorten their tags, then scan this library again.",
     ),
     "missing_required_input": (
         "Something this book needs for preparation is missing.",
@@ -5144,6 +5144,9 @@ _TRACK_ROOT_STATUSES = frozenset(
 # the writer emits and the refusing-file sentence and the media-health
 # observation agree by construction.
 _TRACK_ROOT = re.compile(r"track_([1-9]\d{0,2})")
+# Statuses whose recorded track is only where reading stopped, not the cause:
+# an oversized audiobook is too large as a whole, so no track is named.
+_UNNAMED_TRACK_STATUSES = frozenset(("multi_file_budget_exceeded",))
 
 
 def _refusing_track_sentence(status: str, root: str | None) -> str:
@@ -5154,7 +5157,11 @@ def _refusing_track_sentence(status: str, root: str | None) -> str:
     a file they can open. A single-file item records no root and reads
     exactly as it did before.
     """
-    if status not in _TRACK_ROOT_STATUSES or root is None:
+    if (
+        status not in _TRACK_ROOT_STATUSES
+        or status in _UNNAMED_TRACK_STATUSES
+        or root is None
+    ):
         return ""
     matched = _TRACK_ROOT.fullmatch(root)
     if matched is None:

@@ -50,7 +50,11 @@ from mechanical_librarian.domain.field_effect import (
 )
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.metadata_report import MetadataReport
-from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
+from mechanical_librarian.domain.proposal_set import (
+    ProposalSet,
+    admitted_source_records,
+    evaluate_report,
+)
 from mechanical_librarian.domain.review_case import ReviewAdmissionResult
 from tests.integration.test_policy_activation_waiting_writes import (
     _CLOSED,
@@ -61,11 +65,16 @@ from tests.integration.test_policy_activation_waiting_writes import (
     _owner_decision_id,
     _reopen_fields,
 )
+from tests.support.author_evidence import author_report
 from tests.support.owner_field_record import hold_root
 from tests.support.owner_values import rewritten
 from tests.support.prepared_library import PRODUCER as _PRODUCER
 from tests.support.prepared_library import Library as _Library
 from tests.support.prepared_library import library as library
+from tests.support.prepared_library import prepared
+from tests.unit.test_record_lookup import _Hardcover, _hc_book
+from tests.unit.test_record_lookup import _prepare as _record_prepare
+from tests.unit.test_record_lookup import _store as _record_store
 from tests.unit.test_unmatched_recording_research import _restamped
 from tests.unit.test_waiting_plan_identity import (
     _cleanup,
@@ -702,6 +711,69 @@ def test_a_scheduled_search_that_changes_nothing_keeps_the_waiting_write(
     lane.reconnect()
     assert lane.sent == [waiting_id]
     _reopen_fields(library, tmp_path)
+
+
+def test_a_scheduled_search_that_drops_a_matched_record_keeps_the_waiting_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hardcover's search no longer lists the book it matched, and the record
+    looked up directly is unchanged: the report proposes what the search did,
+    so the case, the owner's decision and the waiting write all stay
+    (#1353, ADR-0111 over ADR-0102)."""
+    target = author_report(tmp_path / "probe", "supported").target
+    title = cast(str, target.fields[0].value)
+    book = _hc_book(title, author="Current Writer")
+    observed = tmp_path / "observed"
+    observed.mkdir(mode=0o700)
+    store = _record_store(observed)
+    searched = _record_prepare(
+        store, _Hardcover([book]).binding(), title=title, fields=target.fields
+    )
+    looked_up = _record_prepare(
+        store,
+        _Hardcover([], [book]).binding(),
+        research=True,
+        title=title,
+        fields=target.fields,
+    )
+    assert looked_up.carried_records == admitted_source_records(searched) != ()
+    with prepared(
+        tmp_path, automatic=True, providers=searched.providers, local=searched
+    ) as library:
+        decision_id, waiting_id, lane = _waiting_field(library, tmp_path)
+        case_before = library.case_id()
+        before = _review_rows(library)
+        again = MetadataReport.create(
+            target=library.report.target,
+            file=library.report.file,
+            local_claims=library.report.local_claims,
+            local_reasons=library.report.local_reasons,
+            providers=looked_up.providers,
+            cover_sources=library.report.cover_sources,
+            carried_records=looked_up.carried_records,
+        )
+        assert again.report_id != library.report.report_id
+
+        at = _search_again(library, again, monkeypatch, scheduled=True)
+
+        assert _review_rows(library) == before
+        assert library.case_id() == case_before
+        assert _decision_plans(library.root, decision_id) == [(waiting_id, *_WAITING)]
+        work = _work(library)
+        assert work[1:6] == (
+            "complete",
+            "complete",
+            "case",
+            library.report.report_id,
+            case_before,
+        )
+        assert work[6] == next_research_slot(
+            str(work[0]), at + RESEARCH_INTERVAL_SECONDS
+        )
+        assert library.root.get(again.report_id)
+        lane.reconnect()
+        assert lane.sent == [waiting_id]
+        _reopen_fields(library, tmp_path)
 
 
 def _changed_search_rows(

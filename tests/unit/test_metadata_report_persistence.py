@@ -1031,6 +1031,11 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
                 "DROP INDEX description_decisions_case;"
                 "DROP INDEX current_review_case_lineages_case;"
                 "DROP INDEX current_review_packages_case;"
+                "DROP INDEX review_cases_listing;"
+                "DROP INDEX cover_considerations_case;"
+                "DROP INDEX cover_considerations_currentness;"
+                "DROP INDEX cover_consideration_events_consideration_kind;"
+                "DROP INDEX description_advice_candidates_attempt;"
                 "DROP TABLE review_case_episodes;"
                 "DROP TABLE review_case_level_offers;"
                 "DROP TABLE level_decision_notes;"
@@ -2565,6 +2570,8 @@ def test_current_schema_cannot_relabel_falsely_valid_predecessor_title() -> None
     document["local"]["cover_recovery"] = None
     # v82 added what preparation read through an owner link (#1477).
     document["owner_link"] = None
+    # v86 added the records a scheduled search carries (#1353).
+    document["carried_records"] = []
     document.pop("report_id")
     document["report_id"] = (
         "report_" + hashlib.sha256(canonical_json(document).encode()).hexdigest()
@@ -2846,6 +2853,11 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP INDEX description_decisions_case;"
                     "DROP INDEX current_review_case_lineages_case;"
                     "DROP INDEX current_review_packages_case;"
+                    "DROP INDEX review_cases_listing;"
+                    "DROP INDEX cover_considerations_case;"
+                    "DROP INDEX cover_considerations_currentness;"
+                    "DROP INDEX cover_consideration_events_consideration_kind;"
+                    "DROP INDEX description_advice_candidates_attempt;"
                     "DROP TABLE review_case_episodes;"
                     "DROP TABLE review_case_level_offers;"
                     "DROP TABLE level_decision_notes;"
@@ -2881,6 +2893,11 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP TABLE level_proposal_sets;"
                     "DROP TABLE review_case_level_reconciliation;"
                     "ALTER TABLE review_preparation_control DROP COLUMN work_identity_level;"
+                    "DROP INDEX review_cases_listing;"
+                    "DROP INDEX cover_considerations_case;"
+                    "DROP INDEX cover_considerations_currentness;"
+                    "DROP INDEX cover_consideration_events_consideration_kind;"
+                    "DROP INDEX description_advice_candidates_attempt;"
                     "DROP INDEX metadata_policy_resolutions_resolved;"
                     "CREATE INDEX metadata_policy_resolutions_resolved "
                     "ON metadata_policy_resolutions(library_name,resolved_policy_id,generation);"

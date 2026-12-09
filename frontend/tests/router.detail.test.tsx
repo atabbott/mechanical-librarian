@@ -1422,7 +1422,8 @@ describe('Library review ownership', () => {
         fields: [{ ...field, resumeFailed: false, humanDecision: ownDecision(field) }],
       })),
     })
-    await screen.findByRole('heading', { level: 2 })
+    // The work and Works now arrive together (#2117): wait for the work's own.
+    await screen.findByRole('heading', { level: 2, name: 'A Book' })
     expect(screen.queryByText(R1)).toBeNull()
   })
 

@@ -179,7 +179,10 @@ class SQLiteProposalSetRepository(ConnectionScoped):
             raise MetadataReportError("persisted proposal is invalid") from error
 
 
-def _validate_proposal_row(row: tuple[object, ...]) -> str:
+def _validate_proposal_row(
+    row: tuple[object, ...],
+    parse_proposal: Callable[[str], ProposalSet] | None = None,
+) -> str:
     if len(row) != 4:
         raise MetadataReportError("persisted proposal is invalid")
     proposal_set_id, report_id, policy_version, document = row
@@ -190,7 +193,7 @@ def _validate_proposal_row(row: tuple[object, ...]) -> str:
     ):
         raise MetadataReportError("persisted proposal is invalid")
     try:
-        proposal_set = ProposalSet.from_json(document)
+        proposal_set = (parse_proposal or ProposalSet.from_json)(document)
     except ProposalValueError as error:
         raise MetadataReportError("persisted proposal is invalid") from error
     if (

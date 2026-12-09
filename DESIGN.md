@@ -284,9 +284,9 @@ tooltip on hover and keyboard focus. The masthead is sticky only
 while it takes at most a sixth of the viewport; taller—a
 phone, a short window, enlarged text—it scrolls away with the page, so it
 never covers what the owner reads or focuses, and sticky regions then sit at
-the top of the window. Between 1025px and 1199px of shell width the product
-name recedes and the mark remains. Attention stays contextual to Library
-instead of competing as a permanent destination.
+the top of the window. Below 1200px of shell width the product name recedes
+and the mark remains, and the masthead keeps one row above 760px. Attention
+stays contextual to Library instead of competing as a permanent destination.
 
 Wide task surfaces use asymmetric grids. Library pairs a sticky 310–380px work
 index with a flexible preview; Policy pairs a 220px chapter index with notebook
@@ -451,8 +451,9 @@ open, since both belong to it. At compact widths, the product name and
 secondary shell labels recede while Library, Policy, Activity, and Settings
 remain visible as four equal targets, never scrolled out of view. Attention is
 opened from Library as a contextual queue, not represented as permanent
-navigation. The theme switch shows a moon in the light theme and a sun in the
-dark one, and Sign out shows a door; neither shows a word.
+navigation. Its field rows share one edge; the open one adds an accent edge
+and fills its work's number. The theme switch shows a moon in the light theme
+and a sun in the dark one, and Sign out shows a door; neither shows a word.
 
 A page still loading says so as a small sans-serif line beside a dot that
 pulses when motion is welcome, not as a display headline the page's own then
