@@ -51,7 +51,7 @@ from mechanical_librarian.application.metadata_report import (
     ProviderCoverDescriptor,
     TargetFile,
     TargetSnapshot,
-    _audiobook_link_stands,
+    _link_stands,
 )
 from mechanical_librarian.application.owner_link_preparation import (
     owner_link_anchor_moved,
@@ -527,8 +527,8 @@ def test_any_standing_audiobook_link_supersedes_the_carried_admission(
         "audible_catalog" if scope is OwnerLinkScope.RECORDING else "hardcover",
         "B0SYNREC01" if scope is OwnerLinkScope.RECORDING else "4321",
     )
-    assert _audiobook_link_stands(link) is stands
-    assert not _audiobook_link_stands(None)
+    assert _link_stands(link, "audiobook") is stands
+    assert not _link_stands(None, "audiobook")
 
 
 class _DescriptorObserver:

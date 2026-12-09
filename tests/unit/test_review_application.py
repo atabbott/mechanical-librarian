@@ -196,6 +196,9 @@ def test_settings_commit_updates_live_cover_policy_inside_the_application_gate(
         def read(self):
             return SimpleNamespace(document=document)
 
+        def read_document(self):
+            return document
+
         def write(
             self,
             _document,
@@ -274,6 +277,9 @@ def test_a_save_of_only_switching_binds_the_same_cover_policy(
         def read(self):
             return SimpleNamespace(document=documents[0])
 
+        def read_document(self):
+            return documents[0]
+
         def write(
             self, document, _revision, _secrets, live_update=None, *, accepted_at=0
         ):
@@ -335,6 +341,9 @@ def test_live_cover_binding_fault_is_a_fixed_settings_failure(
     class Settings:
         def read(self):
             return SimpleNamespace(document=document)
+
+        def read_document(self):
+            return document
 
         def write(
             self,
@@ -1373,6 +1382,9 @@ def test_library_progress_follows_settings_order_and_names(repository):
         def read(self):
             return SimpleNamespace(document=document)
 
+        def read_document(self):
+            return document
+
     application = compose_review_application(
         state_owner=repository,
         session_store=repository,
@@ -1424,9 +1436,9 @@ def test_library_display_rename_preserves_case_and_target_identity(repository):
     class Settings:
         reads = 0
 
-        def read(self):
+        def read_document(self):
             self.reads += 1
-            return SimpleNamespace(document=document)
+            return document
 
     settings = Settings()
     application = compose_review_application(

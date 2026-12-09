@@ -6,7 +6,7 @@ import random
 import re
 import time
 from dataclasses import replace
-from typing import Any, Callable, cast
+from typing import Any, Callable
 
 import httpx
 
@@ -49,6 +49,8 @@ from mechanical_librarian.application.metadata_report import (
     provider_isbn_applicability,
     provider_observation,
     qualify_provider_observation,
+    record_lookup_permitted,
+    record_read_key,
 )
 from mechanical_librarian.domain.cover_evidence import (
     CoverDesignation,
@@ -87,7 +89,6 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.owner_link import (
     OWNER_SEARCH_PAGE,
     OWNER_SEARCH_REQUEST_LIMIT,
-    OwnerLinkLookup,
     OwnerSearchAnswer,
     OwnerSearchCover,
     OwnerSearchQuery,
@@ -241,7 +242,10 @@ class InventaireMetadataProvider(SchemaRejections):
         results: list[ProviderLaneResult] = []
         with provider_client_lifetime(self._client):
             for lane in provider_discovery_lane_order(plan):
-                if identifier_suppresses_discovery(plan, results, lane):
+                if identifier_suppresses_discovery(plan, results, lane) or (
+                    lane.kind is ProviderQueryKind.RECORD
+                    and not record_lookup_permitted(plan, results)
+                ):
                     ledger.suppress(
                         kind=lane.kind.value,
                         matched_family=lane.matched_family,
@@ -257,6 +261,11 @@ class InventaireMetadataProvider(SchemaRejections):
                     lane.authors,
                     lane.matched_family,
                     owner_link=plan.owner_link,
+                    carried_record=(
+                        plan.carried_record
+                        if lane.kind is ProviderQueryKind.RECORD
+                        else None
+                    ),
                 )
                 lane_result, _ = ledger.resolve(
                     kind=lookup.kind.value,
@@ -358,8 +367,9 @@ class InventaireMetadataProvider(SchemaRejections):
     def _observe_kind(
         self, lookup: MetadataLookup, *, deadline: float | None
     ) -> ProviderObservation:
-        """An owner link's key lookup (#1477), or any other lane's lookup."""
-        if lookup.kind is ProviderQueryKind.LINK:
+        """A key lookup, an owner link's (#1477) or a carried record's
+        (#1353), or any other lane's lookup."""
+        if lookup.kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}:
             return self._observe_link(lookup, deadline=deadline)
         return self._observe_lookup(lookup, deadline=deadline)
 
@@ -445,19 +455,20 @@ class InventaireMetadataProvider(SchemaRejections):
     def _observe_link(
         self, lookup: MetadataLookup, *, deadline: float | None
     ) -> ProviderObservation:
-        """Read the one work entity an owner's link names (#1477, ADR-0104).
+        """Read the one work entity an owner's link, or a carried record,
+        names (#1477, ADR-0104; #1353, ADR-0111).
 
         An entity the answer does not hold is `missing`; one it redirects was
         merged into another, and the redirect is never followed. The work is
         shaped exactly as a search's work is.
         """
-        link = cast("OwnerLinkLookup", lookup.owner_link)
+        key, _expected = record_read_key(lookup)
         try:
             payload = self._request(
                 INVENTAIRE_ENTITIES_URL,
                 httpx.QueryParams(
                     [
-                        ("uris", link.identity),
+                        ("uris", key),
                         *(("attributes", value) for value in _ENTITY_ATTRIBUTES),
                         ("lang", "en"),
                     ]
@@ -474,7 +485,7 @@ class InventaireMetadataProvider(SchemaRejections):
                 or len(entities) > 1
             ):
                 raise ValueError("provider entities are malformed")
-            if link.identity in redirects:
+            if key in redirects:
                 return replace(
                     self._result(lookup, ProviderStatus.NO_MATCH),
                     diagnostics=(
@@ -482,10 +493,10 @@ class InventaireMetadataProvider(SchemaRejections):
                         OWNER_LINK_MERGED_DIAGNOSTIC,
                     ),
                 )
-            if link.identity in missing or link.identity not in entities:
+            if key in missing or key not in entities:
                 return self._result(lookup, ProviderStatus.NO_MATCH)
-            work = entities[link.identity]
-            if type(work) is not dict or _entity_uri(work) != link.identity:
+            work = entities[key]
+            if type(work) is not dict or _entity_uri(work) != key:
                 raise ValueError("provider entity identity is inconsistent")
             labels = self._resolve_labels((work,), deadline=deadline)
             candidate = _work_candidate(self._name, work, lookup.local_claims, labels)

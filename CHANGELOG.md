@@ -67,6 +67,10 @@ brackets are GitHub issues.
 - **Derived regeneration required.** Open Library covers now offer the cover
   Open Library lists first on the record, which is the one it shows, instead
   of the record's oldest (#1757).
+- **Derived regeneration required.** When a scheduled search no longer lists
+  a book Hardcover, Open Library or Inventaire had matched, that source is
+  asked for the record directly, and the match stays if the record is
+  unchanged, so the book is not asked about again (#1353).
 - A field Automatic decided says "You can change it here." only where the field
   offers a choice or a value of your own, as your own decisions already do
   (#2034).
@@ -1071,6 +1075,9 @@ brackets are GitHub issues.
   Library's progress now read only the rows they show instead of every cover
   comparison, cover event and description suggestion in the library, so they
   stay quick as the library grows (#2116).
+- Library, Attention, Library's progress, an opened work and the motion
+  setting no longer count how far Book matching has come on every read; only
+  Settings and Policy, which show it, do (#2116).
 - Opening a work now asks for that work first, so its field choice no longer
   waits behind Library and Attention, and the next work in a run of decisions
   is fetched ahead so it opens at once. A page load no longer reads the open

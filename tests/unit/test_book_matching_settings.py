@@ -144,12 +144,16 @@ def test_file_authority_reads_the_matching_check_for_its_level(tmp_path: Path) -
         asked.append(level)
         return repository.matching_check(level)
 
+    operations = OwnerSettingsOperations(FileOwnerSettingsRepository.of(view, counted))
     try:
-        read = OwnerSettingsOperations(
-            FileOwnerSettingsRepository.of(view, counted)
-        ).read()
+        # A library name or the motion preference needs the document alone,
+        # so reading it counts nothing (#2116).
+        document = operations.read_document()
+        assert asked == []
+        read = operations.read()
     finally:
         repository.close()
+    assert document == read.document
     assert asked == ["title_and_creator_exact"]
     assert read.authority == "file"
     assert read.document == view.document

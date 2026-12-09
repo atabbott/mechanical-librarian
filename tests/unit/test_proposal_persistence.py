@@ -325,10 +325,12 @@ def test_actual_v32_baseline_table_refuses_before_rows_without_mutation(
     # source v60 added (#1316), in the comparison version v61 moved
     # (#1307), in the library languages v62 added (#1315), in the companion
     # section v63 added (#1319), in the EPUB cover recovery (#1357), in
-    # the owner-link facts v82 added (#1477) and in the description's
-    # formatted copy v83 added (#1995).
+    # the owner-link facts v82 added (#1477), in the description's
+    # formatted copy v83 added (#1995) and in the carried records v86 added
+    # (#1353).
     produced = report.to_data()
     produced.pop("owner_link")
+    produced.pop("carried_records")
     produced.pop("library_languages")
     produced.pop("companion")
     produced["local"].pop("cover_recovery")

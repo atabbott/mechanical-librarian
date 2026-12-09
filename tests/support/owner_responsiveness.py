@@ -356,6 +356,9 @@ class OwnerResponsivenessFixture:
                             }
                         ),
                         settings.secrets,
+                        # As file mode composes it, so a read that builds the
+                        # whole Settings view pays for Book matching (#2116).
+                        self.repository.matching_check,
                     )
                 ),
                 policy_libraries=tuple((f"books-{index}", None) for index in range(5)),

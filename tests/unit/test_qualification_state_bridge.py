@@ -95,6 +95,8 @@ def _v26_document(
     data.pop("companion")
     # v26 predates the owner link (#1477).
     data.pop("owner_link")
+    # v26 predates the carried records (#1353).
+    data.pop("carried_records")
     # v26 predates the EPUB cover recovery (#1357).
     data["local"].pop("cover_recovery")
     data["schema_version"] = "metadata-report-v26"

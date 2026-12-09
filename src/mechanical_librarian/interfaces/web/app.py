@@ -1767,8 +1767,9 @@ class _ProviderOutcome(_ClosedModel):
     # iTunes asked for an audiobook's cover alone (#1779).
     cover_only: bool
     provider_requests: int = Field(ge=0)
-    # `link` reads an owner link's record by its key (#1477).
-    lane_kind: Literal["isbn", "work", "asin", "discovery", "none", "link"]
+    # `link` reads an owner link's record by its key (#1477); `record` a
+    # carried record a scheduled search let go (#1353).
+    lane_kind: Literal["isbn", "work", "asin", "discovery", "none", "link", "record"]
     # A WORK lane asked with the linked record's title and authors (#1477).
     anchored: bool
     provider: str = Field(max_length=128)
@@ -4146,10 +4147,10 @@ def _register_settings_routes(
         if not application.settings_available:
             raise HTTPException(503, detail={"code": "settings_unavailable"})
         try:
-            value = cast(SettingsView, application.owner_settings())
+            document = application.owner_settings_document()
         except ReviewApplicationError:
             raise HTTPException(503, detail={"code": "settings_unavailable"}) from None
-        return _AppearanceResponse(reduced_motion=value.document.reduced_motion)
+        return _AppearanceResponse(reduced_motion=document.reduced_motion)
 
     @app.get(
         "/api/v1/settings",
