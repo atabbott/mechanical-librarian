@@ -4147,10 +4147,10 @@ def _register_settings_routes(
         if not application.settings_available:
             raise HTTPException(503, detail={"code": "settings_unavailable"})
         try:
-            value = cast(SettingsView, application.owner_settings())
+            document = application.owner_settings_document()
         except ReviewApplicationError:
             raise HTTPException(503, detail={"code": "settings_unavailable"}) from None
-        return _AppearanceResponse(reduced_motion=value.document.reduced_motion)
+        return _AppearanceResponse(reduced_motion=document.reduced_motion)
 
     @app.get(
         "/api/v1/settings",

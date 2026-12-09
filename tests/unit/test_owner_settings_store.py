@@ -327,6 +327,7 @@ def test_composed_settings_and_reviewer_aliases_serialize_transactions(
     "owner",
     (
         "read",
+        "read_document",
         "activate_runtime",
         "acknowledge_runtime",
         "write",
@@ -355,6 +356,8 @@ def test_owner_settings_transaction_owners_rollback_process_control(
     def operation() -> object:
         if owner == "read":
             return store.read()
+        if owner == "read_document":
+            return store.read_document()
         if owner == "activate_runtime":
             return store.activate_runtime()
         if owner == "acknowledge_runtime":
@@ -694,6 +697,8 @@ def test_store_read_refuses_corrupt_canonical_authority(statement: str) -> None:
 
     with pytest.raises(OwnerSettingsError, match="owner settings are unavailable"):
         store.read()
+    with pytest.raises(OwnerSettingsError, match="owner settings are unavailable"):
+        store.read_document()
 
 
 def _verifier_store() -> tuple[OwnerSettingsStore, str]:
@@ -1482,6 +1487,7 @@ def test_legacy_disabled_association_loads_suppressed_and_canonicalises_on_save(
     view = store.read()
 
     assert view.document.libraries[0].provider_connections == ["open"]
+    assert store.read_document() == view.document
     assert store._connection.execute(
         "SELECT document FROM owner_settings WHERE singleton=1"
     ).fetchone() == (encoded,)

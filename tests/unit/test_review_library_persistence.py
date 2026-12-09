@@ -3814,7 +3814,9 @@ def test_active_labels_filter_current_and_terminal_before_count_and_page(
         settings=OwnerSettingsOperations(settings),
     )
     try:
-        with patch.object(settings, "read", wraps=settings.read) as reads:
+        with patch.object(
+            settings, "read_document", wraps=settings.read_document
+        ) as reads:
             first = application.library(
                 lens="all", search="100%_", limit=1, cursor=None
             ).to_data()
@@ -3847,7 +3849,9 @@ def test_active_labels_filter_current_and_terminal_before_count_and_page(
             ).total
             == 0
         )
-        with patch.object(settings, "read", wraps=settings.read) as reads:
+        with patch.object(
+            settings, "read_document", wraps=settings.read_document
+        ) as reads:
             attention = application.attention(
                 search="100%_", limit=1, cursor=None
             ).to_data()

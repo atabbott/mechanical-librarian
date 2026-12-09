@@ -70,6 +70,20 @@ class OwnerSettingsStore(ConnectionScoped):
 
         return self._serialized(read)
 
+    def read_document(self) -> OwnerSettingsDocument:
+        """The document ``read`` projects, without Book matching's counts (#2116)."""
+
+        def read() -> OwnerSettingsDocument:
+            try:
+                document, _ = _load_owner_settings_authority(self._connection)
+                return _available_settings_document(document)
+            except OwnerSettingsError:
+                raise
+            except sqlite3.Error as error:
+                raise OwnerSettingsError("owner settings are unavailable") from error
+
+        return self._serialized(read)
+
     def activate_runtime(self) -> tuple[SettingsView, dict[str, str], str]:
         """Snapshot complete store authority without acknowledging its application."""
         transaction = self._transaction("activate_owner_runtime")

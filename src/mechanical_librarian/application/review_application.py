@@ -1215,6 +1215,15 @@ class ReviewApplication:
         except OwnerSettingsError as error:
             raise ReviewApplicationError("settings_unavailable") from error
 
+    def owner_settings_document(self) -> OwnerSettingsDocument:
+        """The settings document alone, for a read that shows no Settings view."""
+        if self._settings is None:
+            raise ReviewApplicationError("settings_unavailable")
+        try:
+            return self.serialized(self._settings.read_document)
+        except OwnerSettingsError as error:
+            raise ReviewApplicationError("settings_unavailable") from error
+
     def write_owner_settings(
         self, document: object, revision: int, secrets: object
     ) -> object:
@@ -1530,7 +1539,7 @@ class ReviewApplication:
             if self._settings is None
             else {
                 (item.connection, item.name): item.display_name or item.name
-                for item in self._settings.read().document.libraries
+                for item in self._settings.read_document().libraries
             }
         )
 

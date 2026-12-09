@@ -1562,6 +1562,111 @@ def test_preview_reads_reach_each_derived_row_by_index(tmp_path: Path) -> None:
         fixture.close()
 
 
+def test_document_reads_leave_the_book_matching_counts_to_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Library names and appearance read the settings document alone (#2116).
+
+    Each Library, Attention, progress, detail and appearance read built the
+    whole Settings view for a library name or the motion preference, so it
+    counted Book matching's progress over every work for a value only the
+    Settings view shows.
+    """
+    from fastapi.testclient import TestClient
+
+    from mechanical_librarian.adapters.persistence import owner_settings
+    from mechanical_librarian.adapters.persistence.documents import _canonical_json
+    from mechanical_librarian.application.owner_settings import (
+        OwnerSettingsOperations,
+    )
+    from mechanical_librarian.interfaces.web import create_review_app
+
+    counted: list[str] = []
+    original = owner_settings.matching_check_counts
+
+    def counting(connection: sqlite3.Connection, level: str) -> tuple[int, int, int]:
+        counted.append(level)
+        return original(connection, level)
+
+    monkeypatch.setattr(owner_settings, "matching_check_counts", counting)
+    fixture = OwnerResponsivenessFixture(tmp_path, 6, mixed=True)
+    try:
+        application = fixture.application
+        file_settings = application._settings
+        assert file_settings is not None
+        document = file_settings.read().document
+        connection = fixture.repository._connection
+        connection.execute(
+            "INSERT INTO owner_settings(singleton,revision,document) VALUES(1,1,?)",
+            (_canonical_json(document.model_dump()),),
+        )
+        connection.execute(
+            "INSERT INTO owner_setting_secrets(field_id,value) VALUES(?,?)",
+            ("connection.primary.key", "synthetic-target-key"),
+        )
+        connection.commit()
+        store = fixture.repository.owner_settings_store()
+        application._settings = OwnerSettingsOperations(store)
+        origin = fixture.review.canonical_origin
+        case = fixture.cases[2]
+        library = str(case.target["library"])
+        routes = {
+            "library": "/api/v1/library?lens=all&limit=25",
+            "attention": "/api/v1/attention?limit=25",
+            "progress": "/api/v1/library/progress",
+            "detail": f"/api/v1/review-cases/{case.review_case_id}",
+            "appearance": "/api/v1/appearance",
+        }
+        with TestClient(
+            create_review_app(application, fixture.review),
+            base_url=origin,
+            headers={"Origin": origin},
+        ) as client:
+            assert (
+                client.post(
+                    "/api/v1/session/login", json={"password": "synthetic-owner"}
+                ).status_code
+                == 200
+            )
+            for name, route in routes.items():
+                response = client.get(route)
+                assert response.status_code == 200, name
+                assert counted == [], name
+            detail = client.get(routes["detail"]).json()
+            assert detail["target"]["library_display_name"] == "Owner room " + library
+            assert client.get(routes["appearance"]).json() == {
+                "reduced_motion": "follow_system"
+            }
+            settings = client.get("/api/v1/settings")
+            assert settings.status_code == 200
+            assert counted == ["identifier"]
+            assert settings.json()["matching_check"] == {
+                "current_works": len(fixture.cases),
+                "checking": 0,
+                "failed": 0,
+            }
+            # A rename commits a new document; the next read shows it.
+            renamed_document = document.model_copy(
+                update={
+                    "revision": 2,
+                    "libraries": [
+                        item.model_copy(update={"display_name": "Renamed room"})
+                        for item in document.libraries
+                    ],
+                }
+            )
+            connection.execute(
+                "UPDATE owner_settings SET revision=2,document=? WHERE singleton=1",
+                (_canonical_json(renamed_document.model_dump()),),
+            )
+            connection.commit()
+            renamed = client.get(routes["detail"]).json()
+            assert renamed["target"]["library_display_name"] == "Renamed room"
+            assert counted == ["identifier"]
+    finally:
+        fixture.close()
+
+
 def test_a_cases_no_change_decisions_are_the_ones_its_no_changes_name() -> None:
     """The case-led no-change read returns what the no-change-led one did (#2116)."""
     connection = sqlite3.connect(":memory:")
