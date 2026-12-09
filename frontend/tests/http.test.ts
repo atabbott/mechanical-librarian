@@ -915,11 +915,20 @@ describe('ReviewApiClient', () => {
       )
 
     expect((await detail([{ name: 'Archive', sequence: '2.5' }])).fields[0]?.currentValue).toBe(
-      'Archive · 2.5',
+      'Archive (2.5)',
     )
     expect((await detail([{ name: 'Standalone', sequence: null }])).fields[0]?.currentValue).toBe(
       'Standalone',
     )
+    // Each membership reads `Name (position)`, as Activity states a series.
+    expect(
+      (
+        await detail([
+          { name: 'The Cosmere', sequence: '35' },
+          { name: 'Arcanum Unbounded', sequence: '1' },
+        ])
+      ).fields[0]?.currentValue,
+    ).toBe('The Cosmere (35) · Arcanum Unbounded (1)')
     // The schema requires the key; the mapper used to read its absence as null.
     await expect(detail([{ name: 'Standalone' }])).rejects.toMatchObject(
       refused('required@/fields/0/current/value/0/sequence'),

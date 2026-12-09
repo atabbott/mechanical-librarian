@@ -2504,6 +2504,18 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             )
             <= 1
         )
+        # It also fills its side, so the panel's foot is level on both sides.
+        single_box = single_proposal.bounding_box()
+        current_box = current_choice.bounding_box()
+        assert (
+            abs(
+                single_box["y"]
+                + single_box["height"]
+                - current_box["y"]
+                - current_box["height"]
+            )
+            <= 1
+        )
         for width, height in ((1440, 900), (900, 900), (390, 844)):
             page.set_viewport_size({"width": width, "height": height})
             assert page.evaluate("() => document.documentElement.scrollWidth") <= width

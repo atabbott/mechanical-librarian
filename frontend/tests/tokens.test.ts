@@ -241,6 +241,60 @@ describe('Design tokens', () => {
     ])
   })
 
+  it("draws a chosen card's accent edge above its contents", () => {
+    // An open Evidence panel paints its own background; the edge sits over it.
+    const body = (selector: string) =>
+      rules(styles).find((rule) => rule.selector === selector)?.body ?? ''
+    expect(
+      property(
+        body('.metadata-choice.is-selected, .metadata-choice.is-selected:hover'),
+        'box-shadow',
+      ),
+    ).toBeUndefined()
+    const edge = body('.metadata-choice.is-selected::after')
+    expect(
+      ['position', 'inset', 'border-radius', 'box-shadow', 'pointer-events'].map((name) =>
+        property(edge, name),
+      ),
+    ).toEqual(['absolute', '0', 'inherit', 'inset 0 0 0 2px var(--accent)', 'none'])
+    // Focus rings the card where the edge was, as it did before.
+    expect(
+      property(
+        body('.metadata-choice.is-selected:has(> .choice-select:focus-visible)::after'),
+        'box-shadow',
+      ),
+    ).toBe('none')
+    expect(property(body('.metadata-choice:has(> .choice-select:focus-visible)'), 'outline')).toBe(
+      '3px solid var(--focus)',
+    )
+    expect(
+      rules(styles).filter(({ selector }) => selector.includes('.metadata-choice::after')),
+    ).toEqual([])
+  })
+
+  it('stretches a single proposed card beside the current value only side by side', () => {
+    const selector =
+      '.protected-choice .direct-choice-grid:has(> .current-choice-list) > .proposed-choice-list.has-one-choice'
+    const start = styles.indexOf(
+      '@media (min-width:1025px) {\n  .protected-choice .direct-choice-grid { margin-top:14px; }',
+    )
+    const wide = styles.slice(start, styles.indexOf('\n}\n', start))
+    const rows = (css: string) =>
+      rules(css)
+        .filter((rule) => rule.selector === selector)
+        .map(({ body }) => property(body, 'grid-template-rows'))
+        .filter((value) => value !== undefined)
+    expect(start).toBeGreaterThan(-1)
+    // The current side stretches the same way, so both cards share a foot.
+    expect(
+      rules(wide)
+        .filter(({ selector }) => selector === '.protected-choice .current-choice-list')
+        .map(({ body }) => property(body, 'grid-template-rows')),
+    ).toEqual(['auto 1fr'])
+    expect(rows(wide)).toEqual(['auto 1fr'])
+    expect(rows(styles.replace(wide, ''))).toEqual([])
+  })
+
   it('sets no type below the .75rem floor', () => {
     expect(belowFloor(sheets)).toEqual([])
     expect(

@@ -867,6 +867,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A Series choice states each evidence fact once and each source's series
+  with its position, `The Cosmere (35)`, on the card and in Evidence. The chosen card's
+  edge stays whole with Evidence open, and says `Chosen automatically` (#2112).
 - The masthead stays on one row above 760px. Every Attention row has the
   same edge, and the open one is marked by an accent edge and its work's
   filled number. Retry description advice and a cover card's visual checks

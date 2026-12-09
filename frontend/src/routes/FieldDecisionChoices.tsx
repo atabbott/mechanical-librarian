@@ -358,10 +358,11 @@ export function MetadataChoice({
   const choiceName = beforeChange
     ? `Choose the ${longDescription ? 'description before your change' : `value before your change: ${value}`}`
     : `Choose ${kind} ${longDescription ? 'description' : `value: ${value}`}`
-  const eyebrow = `${label}${context?.recommendation === 'recommended' ? `${label ? ' · ' : ''}Recommended` : ''}`
+  // A card Automatic chose says so once: its badge, not a Recommended eyebrow too.
+  const eyebrow = `${label}${context?.recommendation === 'recommended' && !(selected && automatic) ? `${label ? ' · ' : ''}Recommended` : ''}`
   // A pin carried from an earlier case marks a card no decision of this case chose.
   const badge = selected
-    ? `${automatic ? 'Automatic’s choice' : 'Your choice'}${pinned ? ' · Pinned' : ''}`
+    ? `${automatic ? 'Chosen automatically' : 'Your choice'}${pinned ? ' · Pinned' : ''}`
     : pinned
       ? 'Pinned'
       : null

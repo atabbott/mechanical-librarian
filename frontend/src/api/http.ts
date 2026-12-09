@@ -3128,8 +3128,9 @@ export const displayValue = (value: unknown): string =>
       ? String(value)
       : Array.isArray(value)
         ? value.map(displayValue).join(' · ')
-        : record(value) && typeof value.name === 'string'
-          ? `${value.name}${typeof value.sequence === 'string' ? ` · ${value.sequence}` : ''}`
+        : // A series membership reads `Name (position)`, as Activity states it.
+          record(value) && typeof value.name === 'string'
+          ? `${value.name}${typeof value.sequence === 'string' && value.sequence ? ` (${value.sequence})` : ''}`
           : 'Unavailable'
 // A target field that holds no value says whether Audiobookshelf has none or
 // could not be read, in Audiobookshelf's own name (#1286).

@@ -107,7 +107,7 @@ describe('a metadata choice card’s accessible description', () => {
     expect(chosen).toHaveAccessibleDescription('Your choice')
   })
 
-  it('says Automatic’s choice and Pinned, and Pinned alone on a card no decision chose', () => {
+  it('says Chosen automatically and Pinned, and Pinned alone on a card no decision chose', () => {
     render(
       <>
         <MetadataChoice {...card({ automatic: true, pinned: true, selected: true })} />
@@ -123,7 +123,7 @@ describe('a metadata choice card’s accessible description', () => {
     )
     const automatic = screen.getByRole('radio', { name: 'Choose proposed value: New title' })
     expectIdsResolve(automatic)
-    expect(automatic).toHaveAccessibleDescription('Automatic’s choice · Pinned')
+    expect(automatic).toHaveAccessibleDescription('Chosen automatically · Pinned')
     expect(
       screen.getByRole('radio', { name: 'Choose proposed value: Pinned title' }),
     ).toHaveAccessibleDescription('Pinned')
@@ -146,6 +146,27 @@ describe('a metadata choice card’s accessible description', () => {
     const radio = screen.getByRole('radio', { name: 'Choose proposed value: New title' })
     expectIdsResolve(radio)
     expect(radio).toHaveAccessibleDescription('Proposed · Recommended Your choice Recording…')
+  })
+
+  it('drops Recommended from the eyebrow of the card Automatic chose, keeping its label', () => {
+    render(
+      <MetadataChoice
+        {...card({
+          automatic: true,
+          context: context({
+            recommendation: 'recommended',
+            recommendationReason: 'Your settings choose this value.',
+          }),
+          label: 'Proposed',
+          selected: true,
+        })}
+      />,
+    )
+    const radio = screen.getByRole('radio', { name: 'Choose proposed value: New title' })
+    expectIdsResolve(radio)
+    expect(radio).toHaveAccessibleDescription(
+      'Proposed Chosen automatically Your settings choose this value.',
+    )
   })
 
   it('leaves the long description’s Choose line out, as the name already says it', () => {

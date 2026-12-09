@@ -1249,7 +1249,7 @@ describe('a pin on each value', () => {
     expect(card(CURRENT)).not.toHaveTextContent('Your choice')
     expect(card(CURRENT)).toHaveClass('is-selected')
     expect(screen.getByRole('radio', { name: PROPOSED })).not.toBeChecked()
-    expect(card(PROPOSED)).not.toHaveTextContent('Automatic’s choice')
+    expect(card(PROPOSED)).not.toHaveTextContent('Chosen automatically')
     expect(within(card(CURRENT)).getByRole('button', { name: 'Unpin' })).toHaveClass('is-on')
     expect(within(card(PROPOSED)).getByRole('button', { name: 'Pin this value' })).toBeVisible()
     expect(screen.getByText('You can choose another value.')).toBeVisible()
