@@ -5411,8 +5411,8 @@ def test_masthead_tooltips_never_take_a_destinations_click() -> None:
             expect(link).to_have_attribute("aria-current", "page")
         text = "100%"
         # The masthead keeps one row from the 760px step up (#2143).
-        for width in (761, 960, 1024, 1440):
-            page.set_viewport_size({"width": width, "height": 900})
+        for shell in (761, 960, 1024, 1440):
+            width = _viewport_for_shell(page, shell)
             page.goto("https://react-platform.invalid/settings?group=connection")
             page.get_by_role("heading", name="Settings", exact=True).wait_for()
             for icon in _MASTHEAD_ICONS:
@@ -5433,6 +5433,18 @@ def test_masthead_tooltips_never_take_a_destinations_click() -> None:
         page.mouse.move(x, toggle["y"] + toggle["height"] / 2)
         page.mouse.move(x, (tip["top"] + tip["bottom"]) / 2, steps=12)
         assert page.evaluate(_OPEN_TOOLTIP, ".theme-toggle")["shown"], tip
+
+
+def _viewport_for_shell(page: Page, shell: int) -> int:
+    """Size the viewport so the shell is `shell` px wide. A classic scrollbar's
+    reserved gutter (`scrollbar-gutter: stable`) narrows the shell below the
+    viewport wherever scrollbars are not overlaid, which would put a width just
+    above a container step below it."""
+    page.set_viewport_size({"width": shell, "height": 900})
+    gutter = page.evaluate("() => innerWidth - document.documentElement.clientWidth")
+    width = shell + int(gutter)
+    page.set_viewport_size({"width": width, "height": 900})
+    return width
 
 
 _MASTHEAD_ROWS = """() => {
@@ -5457,11 +5469,16 @@ def test_masthead_keeps_one_row_down_to_the_760px_step() -> None:
         page = browser.new_page(viewport={"width": 1440, "height": 900}, locale="en-US")
         page.add_init_script(_LIVE_UPDATE_STREAM)
         _serve_cohort(page)
+        page.goto("https://react-platform.invalid/settings?group=connection")
         for width in (1199, 1024, 960, 761, 760):
-            page.set_viewport_size({"width": width, "height": 900})
+            _viewport_for_shell(page, width)
             page.goto("https://react-platform.invalid/settings?group=connection")
             page.get_by_role("heading", name="Settings", exact=True).wait_for()
             page.evaluate(_TWO_FRAMES)
+            assert (
+                page.evaluate("() => document.querySelector('.app-shell').clientWidth")
+                == width
+            )
             rows = page.evaluate(_MASTHEAD_ROWS)
             nav = rows.pop(".masthead nav")
             assert len(set(rows.values())) == 1, f"{width}px: {rows}"
