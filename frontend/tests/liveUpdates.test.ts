@@ -2,6 +2,7 @@ import {
   invalidateBackgroundQueries,
   invalidateForegroundQueries,
   mountBackgroundWork,
+  prefetchBackgroundQuery,
 } from '../src/queryWork'
 import {
   InfiniteQueryObserver,
@@ -20,7 +21,12 @@ import {
 } from '../src/liveInvalidation'
 import { createLiveUpdateStream, readLiveUpdate } from '../src/liveUpdates'
 import type { LiveUpdate } from '../src/liveUpdates'
-import { beginDecisionEcho, endDecisionEcho, settleDecisionEcho } from '../src/decisionEcho'
+import {
+  beginDecisionEcho,
+  endDecisionEcho,
+  settleDecisionEcho,
+  submitDecisionCase,
+} from '../src/decisionEcho'
 
 // These harnesses own a complete query lifetime, separately from its stream bridge.
 const startOwnedLiveInvalidation = (...args: Parameters<typeof startLiveInvalidation>) => {
@@ -1090,7 +1096,7 @@ describe('live invalidation', () => {
     stop()
   })
 
-  it('defers an untouched foreground burst and resyncs once on owner input', () => {
+  it('defers an untouched foreground burst and reads what it deferred once on owner input', () => {
     const queryClient = new QueryClient()
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined)
     const timers = new Map<number, { delay: number; run: () => void }>()
@@ -1130,14 +1136,14 @@ describe('live invalidation', () => {
       timers.delete(queued[0])
       queued[1].run()
     }
+    // Case and Activity frames are never deferred while idle, so their reads
+    // are already current and owner input does not read them again (#2117).
     expect(invalidate.mock.calls.map(([argument]) => argument?.queryKey)).toEqual([
       ['review-preparation'],
       ['library'],
       ['attention'],
       ['covers'],
       ['duplicates'],
-      ['activity'],
-      ['review-case'],
     ])
     stop()
   })
@@ -1205,8 +1211,6 @@ describe('live invalidation', () => {
       ['attention'],
       ['covers'],
       ['duplicates'],
-      ['activity'],
-      ['review-case'],
     ])
     stop()
   })
@@ -1252,5 +1256,157 @@ describe('live invalidation', () => {
     timers[0]?.()
     expect(invalidate.mock.calls.map(([argument]) => argument?.queryKey)).toEqual(expected)
     stop()
+  })
+})
+
+describe('a changed work nothing holds (#2117)', () => {
+  const OTHER = `review_case_${'b'.repeat(64)}`
+  const PINNED = `review_case_${'c'.repeat(64)}`
+  const harness = () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const timers: (() => void)[] = []
+    const listeners: ((update: LiveUpdate) => void)[] = []
+    let visibilityListener: (() => void) | undefined
+    let hidden = false
+    const stream = {
+      state: 'live' as const,
+      subscribe(listener: (update: LiveUpdate) => void) {
+        listeners.push(listener)
+        return () => undefined
+      },
+      observeState: () => () => undefined,
+      close: () => undefined,
+    }
+    const stop = startOwnedLiveInvalidation(stream, queryClient, {
+      schedule: (run) => {
+        timers.push(run)
+        return timers.length
+      },
+      cancel: () => undefined,
+      visible: () => !hidden,
+      observeVisibility: (listener) => {
+        visibilityListener = listener
+        return () => undefined
+      },
+      observeActivity: () => () => undefined,
+    })
+    onTestFinished(stop)
+    const reads: string[] = []
+    const seed = (id: string) => {
+      queryClient.setQueryData(['review-case', id], { id })
+      queryClient.setQueryData(['review-case', id, 'evidence'], { id })
+    }
+    const options = (id: string) => ({
+      queryKey: ['review-case', id],
+      queryFn: () => {
+        reads.push(id)
+        return Promise.resolve({ id })
+      },
+    })
+    const cached = (key: readonly unknown[]) =>
+      queryClient.getQueryCache().find({ queryKey: key, exact: true })
+    const announce = (update: LiveUpdate) => {
+      for (const listener of listeners) listener(update)
+      timers.splice(0).forEach((run) => run())
+    }
+    const returnToTab = () => {
+      hidden = true
+      visibilityListener?.()
+      hidden = false
+      visibilityListener?.()
+      timers.splice(0).forEach((run) => run())
+    }
+    return { queryClient, seed, options, cached, announce, returnToTab, reads }
+  }
+
+  it('drops an unheld detail on its case frame and keeps everything else', () => {
+    const h = harness()
+    h.seed(CASE)
+    h.seed(OTHER)
+    h.announce({ sequence: 1, subject: CASE, topic: 'case' })
+    expect(h.cached(['review-case', CASE])).toBeUndefined()
+    // Its other reads, and other works, are only marked stale as before.
+    expect(h.cached(['review-case', CASE, 'evidence'])?.state.isInvalidated).toBe(true)
+    expect(h.cached(['review-case', OTHER])?.state.isInvalidated).toBe(false)
+  })
+
+  it('drops every unheld detail on a resync, and keeps and reads the one on screen', async () => {
+    const h = harness()
+    h.seed(CASE)
+    h.seed(OTHER)
+    const unsubscribe = new QueryObserver(h.queryClient, h.options(OTHER)).subscribe(
+      () => undefined,
+    )
+    onTestFinished(unsubscribe)
+    const shown = h.cached(['review-case', OTHER])
+    h.returnToTab()
+    expect(h.cached(['review-case', CASE])).toBeUndefined()
+    expect(h.cached(['review-case', OTHER])).toBe(shown)
+    await vi.waitFor(() => expect(h.reads).toEqual([OTHER]))
+  })
+
+  it('drops a warming read nothing holds while it is still in flight', async () => {
+    const h = harness()
+    let finish: (() => void) | undefined
+    prefetchBackgroundQuery(h.queryClient, {
+      queryKey: ['review-case', CASE],
+      queryFn: () =>
+        new Promise<{ id: string }>((resolve) => (finish = () => resolve({ id: CASE }))),
+    })
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    expect(h.cached(['review-case', CASE])?.state.fetchStatus).toBe('fetching')
+    h.announce({ sequence: 1, subject: CASE, topic: 'case' })
+    expect(h.cached(['review-case', CASE])).toBeUndefined()
+    finish?.()
+  })
+
+  it.each([
+    [
+      'its case frame',
+      (h: ReturnType<typeof harness>) => h.announce({ sequence: 1, subject: CASE, topic: 'case' }),
+    ],
+    ['a resync', (h: ReturnType<typeof harness>) => h.returnToTab()],
+  ])('keeps an awaited read nothing holds through %s, and it resolves', async (_, land) => {
+    const h = harness()
+    let finish: (() => void) | undefined
+    const awaited = h.queryClient.query({
+      queryKey: ['review-case', CASE],
+      queryFn: () =>
+        new Promise<{ id: string }>((resolve) => (finish = () => resolve({ id: CASE }))),
+      staleTime: 0,
+    })
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    const read = h.cached(['review-case', CASE])
+    expect(read?.getObserversCount()).toBe(0)
+    land(h)
+    expect(h.cached(['review-case', CASE])).toBe(read)
+    finish?.()
+    await expect(awaited).resolves.toEqual({ id: CASE })
+  })
+
+  it('never drops a pinned decision read on a case frame or a resync', async () => {
+    const h = harness()
+    h.seed(PINNED)
+    const pinned = h.cached(['review-case', PINNED])
+    let acknowledge: (() => void) | undefined
+    const submitted = submitDecisionCase(
+      h.queryClient,
+      PINNED,
+      () =>
+        new Promise((resolve) => {
+          acknowledge = () =>
+            resolve({
+              confirmation: { status: 'unavailable' },
+            } as unknown as Awaited<ReturnType<Parameters<typeof submitDecisionCase>[2]>>)
+        }),
+    )
+    // Submitted: the exact read is pinned by a disabled observer until it settles.
+    await vi.waitFor(() => expect(acknowledge).toBeDefined())
+    expect(pinned?.getObserversCount()).toBe(1)
+    h.announce({ sequence: 1, subject: PINNED, topic: 'case' })
+    h.returnToTab()
+    expect(h.cached(['review-case', PINNED])).toBe(pinned)
+    acknowledge?.()
+    await submitted
   })
 })

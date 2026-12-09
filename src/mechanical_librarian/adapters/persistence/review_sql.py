@@ -189,11 +189,15 @@ _LANDED_IN_EPISODE_SQL = (
     _LANDED_SQL + ">COALESCE((SELECT event_floor FROM review_case_episodes "
     "WHERE review_case_id=?),0) "
 )
+# `rc` is searched from each current package, never walked: review cases are
+# append-only history, so a walk would grow with every re-preparation
+# (#2116). CROSS JOIN keeps the planner from reordering it.
 _CURRENT_REVIEW_FROM_SQL = (
     "FROM current_review_packages c "
     "JOIN current_review_packages ml ON ml.connection_name=c.connection_name "
     "AND ml.library_name=c.library_name AND ml.item_id=c.item_id "
-    "JOIN review_cases rc ON rc.review_case_id=c.review_case_id "
+    "CROSS JOIN review_cases rc INDEXED BY review_cases_listing "
+    "ON rc.review_case_id=c.review_case_id "
     "JOIN metadata_reports mr ON mr.report_id=rc.report_id "
 )
 _CURRENT_LIBRARY_FROM_SQL = (
@@ -202,7 +206,8 @@ _CURRENT_LIBRARY_FROM_SQL = (
     "LEFT JOIN current_review_packages c "
     "ON c.connection_name=ml.connection_name "
     "AND c.library_name=ml.library_name AND c.item_id=ml.item_id "
-    "LEFT JOIN review_cases rc ON rc.review_case_id=ml.review_case_id"
+    "LEFT JOIN review_cases rc INDEXED BY review_cases_listing "
+    "ON rc.review_case_id=ml.review_case_id"
 )
 _REVIEW_MANUAL_BIBLIOGRAPHIC_SQL = "result.manual_bibliographic_attention=1"
 # Original case-bound policy only: automatic projection must not become Ask.
@@ -1094,6 +1099,7 @@ _ATTENTION_FACT_CURRENT_SQL = (
     "(f.cover_consideration_id IS NULL OR (f.cover_policy_reference=? AND "
     "CASE ml_cover_consideration_current((SELECT pointed.currentness_document "
     "FROM cover_considerations pointed "
+    "INDEXED BY cover_considerations_currentness "
     "WHERE pointed.consideration_id=f.cover_consideration_id),?) "
     "WHEN 1 THEN 1 WHEN 2 THEN f.cover_refresh_admits ELSE 0 END=1))"
 )

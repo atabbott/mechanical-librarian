@@ -28,7 +28,7 @@ type OwnerFetchMeta = NonNullable<Query['state']['fetchMeta']> & {
 const backgroundFetch: OwnerFetchMeta = { ownerWorkClass: 'background' }
 const foregroundFetch: OwnerFetchMeta = { ownerWorkClass: 'foreground' }
 const fetchesMore = (meta: Query['state']['fetchMeta'] | undefined) => meta?.fetchMore !== undefined
-const isBackground = (meta: Query['state']['fetchMeta']) =>
+export const isBackground = (meta: Query['state']['fetchMeta']) =>
   meta !== null && 'ownerWorkClass' in meta && meta.ownerWorkClass === 'background'
 
 /** Read the purpose of this actual fetch, including an offline-resumed fetch. */

@@ -196,6 +196,9 @@ def test_settings_commit_updates_live_cover_policy_inside_the_application_gate(
         def read(self):
             return SimpleNamespace(document=document)
 
+        def read_document(self):
+            return document
+
         def write(
             self,
             _document,
@@ -274,6 +277,9 @@ def test_a_save_of_only_switching_binds_the_same_cover_policy(
         def read(self):
             return SimpleNamespace(document=documents[0])
 
+        def read_document(self):
+            return documents[0]
+
         def write(
             self, document, _revision, _secrets, live_update=None, *, accepted_at=0
         ):
@@ -335,6 +341,9 @@ def test_live_cover_binding_fault_is_a_fixed_settings_failure(
     class Settings:
         def read(self):
             return SimpleNamespace(document=document)
+
+        def read_document(self):
+            return document
 
         def write(
             self,
@@ -1373,6 +1382,9 @@ def test_library_progress_follows_settings_order_and_names(repository):
         def read(self):
             return SimpleNamespace(document=document)
 
+        def read_document(self):
+            return document
+
     application = compose_review_application(
         state_owner=repository,
         session_store=repository,
@@ -1424,9 +1436,9 @@ def test_library_display_rename_preserves_case_and_target_identity(repository):
     class Settings:
         reads = 0
 
-        def read(self):
+        def read_document(self):
             self.reads += 1
-            return SimpleNamespace(document=document)
+            return document
 
     settings = Settings()
     application = compose_review_application(
@@ -1776,3 +1788,88 @@ def test_preparation_dependencies_outlive_all_accepted_reads(
         fixture.close()
         if successor is not None:
             successor.close()
+
+
+def test_opening_a_work_parses_each_document_once_per_text(tmp_path, monkeypatch):
+    """Detail reads each stored text once; a repeat read parses none (#2115).
+
+    What remains on a repeat read is outside the store: the two direct case
+    builds, each with the proposal parse inside it, and the cover
+    consideration's own report checks.
+    """
+    import traceback
+    from collections import Counter
+
+    from mechanical_librarian.adapters.persistence import activity_documents
+    from mechanical_librarian.domain.metadata_report import MetadataReport
+    from mechanical_librarian.domain.proposal_set import ProposalSet
+    from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+    from tests.support.owner_responsiveness import OwnerResponsivenessFixture
+
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    fixture = OwnerResponsivenessFixture(root, 3, mixed=True)
+    try:
+        fixture.repository.enter_shadow_preview(1, ())
+        for index, case in enumerate(fixture.cases):
+            fixture.repository.persist_shadow_outcome(case.review_case_id, index + 2)
+        # Start cold: the fixture's own reads already filled the store.
+        cold = activity_documents.ActivityDocuments()
+        for aggregate in (
+            fixture.repository._review_cases,
+            fixture.repository._review_projections,
+            fixture.repository._field_effect_activity,
+        ):
+            aggregate._documents = cold
+        owner = threading.get_ident()
+        parsed: Counter[tuple[str, object]] = Counter()
+        covers = ("cover_consideration_documents.py", "cover_consideration.py")
+
+        def counting(name, original):
+            def counted(*args, **kwargs):
+                if threading.get_ident() == owner:
+                    text = args[0] if args and type(args[0]) is str else None
+                    if any(
+                        frame.filename.endswith(covers)
+                        for frame in traceback.extract_stack()
+                    ):
+                        name_seen = name + " for a cover consideration"
+                    else:
+                        name_seen = name
+                    parsed[(name_seen, text)] += 1
+                return original(*args, **kwargs)
+
+            return counted
+
+        for kind in (MetadataReport, ReviewCase, ProposalSet, ShadowOutcomeSet):
+            monkeypatch.setattr(
+                kind, "from_json", counting(kind.__name__, kind.from_json)
+            )
+        monkeypatch.setattr(
+            ReviewCase,
+            "create_from_data",
+            counting("create_from_data", ReviewCase.create_from_data),
+        )
+        monkeypatch.setattr(
+            activity_documents,
+            "evaluate_report",
+            counting("evaluate", activity_documents.evaluate_report),
+        )
+        review_case_id = fixture.cases[0].review_case_id
+        first = fixture.application.case_detail(review_case_id).to_data()
+        for label in ("MetadataReport", "ReviewCase", "ShadowOutcomeSet", "evaluate"):
+            counts = [count for (name, _), count in parsed.items() if name == label]
+            # This fixture's detail reads no outcome set without a policy.
+            assert set(counts) == ({1} if label != "ShadowOutcomeSet" else set()), label
+        assert sum(n for (name, _), n in parsed.items() if name == "evaluate") == 1
+        parsed.clear()
+        assert fixture.application.case_detail(review_case_id).to_data() == first
+        totals: Counter[str] = Counter()
+        for (name, _), count in parsed.items():
+            totals[name] += count
+        for label in ("MetadataReport", "ReviewCase", "ShadowOutcomeSet", "evaluate"):
+            assert totals[label] == 0, label
+        assert totals["create_from_data"] > 0
+        assert totals["ProposalSet"] == totals["create_from_data"]
+    finally:
+        fixture.close()

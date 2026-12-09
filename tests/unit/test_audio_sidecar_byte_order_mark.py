@@ -39,6 +39,10 @@ from mechanical_librarian.application.metadata_report import (
     TargetFile,
     TargetSnapshot,
     audiobook_discovery_plan,
+    keeping_claims,
+)
+from mechanical_librarian.application.review_pipeline import (
+    audio_inspection_failure_code,
 )
 from mechanical_librarian.bootstrap import audio_child
 from mechanical_librarian.domain import metadata_report
@@ -1130,16 +1134,76 @@ def test_an_audio_section_that_fits_only_without_records_succeeds(
     assert _record(removed, "folder.nfo") is None
     assert removed.claims == full.claims
 
-    monkeypatch.setattr(isolated_audio, "MAX_AUDIO_BYTES", sizes[2] - 1)
+    # Past the smallest step, one file would give up the claims read last
+    # (#2130), but this section names none of them: it is as small without
+    # them, so nothing it could give up would fit.
+    floor = len(
+        canonical_json(
+            audio_record_rungs(keeping_claims(full, 0).audio)[-1].to_data()
+        ).encode("utf-8")
+    )
+    assert floor == sizes[2]
+    # Only a section too large with no claims at all ends the item, and it
+    # ends as a file too complex to read, with or without a mark.
+    monkeypatch.setattr(isolated_audio, "MAX_AUDIO_BYTES", floor - 1)
     with pytest.raises(AudioItemInspectionError) as raised:
         _inspect(tmp_path, documents)
-    assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+    assert raised.value.outcome is AudioInspectionOutcome.RESOURCE_LIMIT
+    assert raised.value.track is None
+    assert audio_inspection_failure_code(raised.value.outcome) == "parser_refused"
     monkeypatch.setattr(
         isolated_audio, "run_audio_inspector_child", _BoundedChild(blind=True)
     )
     with pytest.raises(AudioItemInspectionError) as twin:
         _inspect(tmp_path, documents)
     assert twin.value.outcome is raised.value.outcome
+
+
+def test_a_single_file_gives_up_its_sidecar_claims_before_its_own(
+    tmp_path: Path, child: _BoundedChild, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The claims read last go first: the folder's document, then the file's.
+
+    One file has no item budget, so claims its report cannot hold are left
+    out, unrecorded, in the order the child's own trim uses (#1798, #2130).
+    """
+    documents: dict[str, str | bytes] = {
+        "folder.nfo": _nfo(
+            f"Title: {_TITLE}",
+            f"Author: {_AUTHOR}",
+            f"ASIN: {_ASIN}",
+            *(f"Narrator: Narrator {index}" for index in range(5)),
+        )
+    }
+    full = _inspect(tmp_path, documents)
+    own = [claim for claim in full.claims if claim.basis != "sidecar"]
+    [entry] = full.audio.sidecars
+    assert own and full.claims[: len(own)] == tuple(own)
+    assert len(entry.claims) == len(full.claims) - len(own) == 6
+    keep = len(own) + 3
+    measured = keeping_claims(full, keep)
+    monkeypatch.setattr(
+        isolated_audio,
+        "MAX_REPORT_BYTES",
+        len(
+            canonical_json([claim.to_data() for claim in measured.claims]).encode(
+                "utf-8"
+            )
+        )
+        + len(canonical_json(measured.audio.to_data()).encode("utf-8")),
+    )
+
+    result = _inspect(tmp_path, documents)
+
+    assert result.claims == full.claims[:keep]
+    assert [claim for claim in result.claims if claim.basis != "sidecar"] == own
+    [kept] = result.audio.sidecars
+    assert kept.claims == entry.claims[:3]
+    assert kept.claims == tuple(
+        claim.reference for claim in result.claims if claim.basis == "sidecar"
+    )
+    assert result == measured
+    _report(result.audio, result)
 
 
 def test_no_marked_value_or_association_text_reaches_a_log_or_stderr(

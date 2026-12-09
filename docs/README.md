@@ -85,6 +85,7 @@ How the pipeline prepares each work, stage by stage:
   - [Description advice qualification](operations/description-advice-qualification.md)
   - [Ebook evidence batches](operations/ebook-evidence-batches.md)
   - [Hardcover series sample](operations/hardcover-series-sample.md)
+  - [Match-dropout measurement](operations/match-dropout-measurement.md)
   - [Model qualifier](operations/model-qualifier.md)
   - [Owner labels](operations/owner-labels.md)
   - [Provider evidence replay](development/provider-evidence-replay.md)

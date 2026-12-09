@@ -35,6 +35,9 @@ from mechanical_librarian.adapters.providers.google_books_metadata import (
 from mechanical_librarian.adapters.providers.hardcover_metadata import (
     HardcoverMetadataProvider,
 )
+from mechanical_librarian.application import (
+    metadata_report as application_metadata_report,
+)
 from mechanical_librarian.application.batch import BatchSelection, CatalogueSnapshot
 from mechanical_librarian.application.batch_run import ForegroundBatchRun
 from mechanical_librarian.application.catalogue import CatalogueEntry
@@ -72,6 +75,7 @@ from mechanical_librarian.application.metadata_report import (
     TargetSnapshot,
     UnsupportedMediaError,
     asin_fallback_permitted,
+    keeping_claims,
     provider_discovery_lane_order,
     provider_observation,
     qualify_provider_lane,
@@ -95,6 +99,7 @@ from mechanical_librarian.application.review_pipeline import (
     audio_inspection_failure_code,
 )
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+from mechanical_librarian.domain import metadata_report as domain_metadata_report
 from mechanical_librarian.domain.audio_inspection import (
     AudioChapter,
     AudioChapterComposition,
@@ -148,6 +153,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
     ProviderQueryKind,
     ProviderStatus,
+    ReportSizeError,
     ReportValueError,
     TargetDestination,
     TargetFacts,
@@ -1720,9 +1726,29 @@ def _most_claims_past_the_floor() -> int:
     return count
 
 
-def _too_large_to_report():
+def _two_tracks(result):
+    """The same evidence set, read as a set of two files."""
+    digests = ("1" * 64, "2" * 64)
+    return replace(
+        result,
+        content_digest=audio_set_content_digest(digests),
+        audio=replace(
+            result.audio,
+            tracks=tuple(
+                AudioTrackDigest(
+                    ordinal, f"{ordinal}" * 64, digest, "m4b", f"{ordinal:02d}.m4b"
+                )
+                for ordinal, digest in enumerate(digests, 1)
+            ),
+            composition=AudioChapterComposition.EMBEDDED_CONCATENATED,
+        ),
+    )
+
+
+def _too_large_to_report(result=None, *, tracks: int = 1):
     """The most claims the inspector's floor passes, which no report can hold."""
-    count = _most_claims_past_the_floor()
+    if result is None:
+        result = _wide_description_result(_most_claims_past_the_floor())
     selected = TargetFile("a" * 64, "book.m4b", "m4b")
     target = FakeTarget(
         [
@@ -1735,15 +1761,43 @@ def _too_large_to_report():
     service = _audiobook_service(
         target,
         repository,
-        FakeAudioInspector(_wide_description_result(count)),
+        FakeAudioInspector(result if tracks == 1 else _two_tracks(result)),
         activity=activity,
     )
     return service, repository, activity
 
 
-def test_an_audiobook_too_large_to_report_fails_alone_as_its_budget() -> None:
-    """Past the inspector's floor, the whole report is measured (#1798)."""
-    service, repository, activity = _too_large_to_report()
+def test_a_single_file_too_large_to_report_is_prepared_with_what_fits() -> None:
+    """Past the inspector's floor, one file gives up its last claims (#2130).
+
+    Claims cannot be dropped from a report whose providers were asked with
+    them, so the file is prepared once more with fewer, and that report is
+    published.
+    """
+    whole = _wide_description_result(_most_claims_past_the_floor())
+    service, repository, activity = _too_large_to_report(whole)
+
+    published = service.run("item-1", 0)
+
+    [document] = repository.values.values()
+    assert published == document
+    assert len(document.encode("utf-8")) <= MAX_REPORT_BYTES
+    report = MetadataReport.from_json(document)
+    kept = tuple(
+        claim for claim in report.local_claims if claim.basis == "embedded_tag"
+    )
+    assert 0 < len(kept) < len(whole.claims)
+    assert kept == whole.claims[: len(kept)]
+    assert report.audio is not None
+    assert report.audio.tracks == whole.audio.tracks
+    # Both preparations asked the providers; one report was published.
+    assert activity.count("provider") == 2
+    assert repository.closed
+
+
+def test_a_set_of_files_too_large_to_report_fails_alone_as_its_budget() -> None:
+    """Past the inspector's floor, a set's whole report is measured (#1798)."""
+    service, repository, activity = _too_large_to_report(tracks=2)
 
     with pytest.raises(AudioItemInspectionError) as raised:
         service.run("item-1", 0)
@@ -1753,8 +1807,62 @@ def test_an_audiobook_too_large_to_report_fails_alone_as_its_budget() -> None:
     assert audio_inspection_failure_code(raised.value.outcome) == (
         "multi_file_budget_exceeded"
     )
-    # The providers were asked; nothing was published and the handle is released.
-    assert "provider" in activity
+    # The providers were asked once; nothing was published and the handle is
+    # released.
+    assert activity.count("provider") == 1
+    assert repository.values == {}
+    assert repository.closed
+
+
+def test_a_single_file_whose_claims_cannot_cover_the_overflow_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no claims to give up, the file is too complex to read (#2130)."""
+    service, repository, activity = _too_large_to_report(
+        audio_result(((ClaimKind.ASIN, "B0CW1KL2QD", "embedded_tag", None),))
+    )
+    for module in (domain_metadata_report, application_metadata_report):
+        monkeypatch.setattr(module, "MAX_REPORT_BYTES", 1_024)
+
+    with pytest.raises(AudioItemInspectionError) as raised:
+        service.run("item-1", 0)
+
+    assert raised.value.outcome is AudioInspectionOutcome.RESOURCE_LIMIT
+    assert raised.value.track is None
+    assert isinstance(raised.value.__cause__, ReportValueError)
+    assert audio_inspection_failure_code(raised.value.outcome) == "parser_refused"
+    assert activity.count("provider") == 1
+    assert repository.values == {}
+    assert repository.closed
+
+
+def test_a_single_file_still_too_large_once_prepared_again_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The file is prepared again once, never twice (#2130)."""
+    service, repository, activity = _too_large_to_report()
+    built: list[int] = []
+
+    def over(**_: object) -> MetadataReport:
+        built.append(len(built))
+        raise ReportSizeError(
+            "report exceeds its byte limit",
+            MAX_REPORT_BYTES + 1,
+            (ProviderStatus.RATE_LIMITED,) if len(built) == 1 else (),
+        )
+
+    monkeypatch.setattr(application_metadata_report.MetadataReport, "create", over)
+
+    with pytest.raises(AudioItemInspectionError) as raised:
+        service.run("item-1", 0)
+
+    assert raised.value.outcome is AudioInspectionOutcome.RESOURCE_LIMIT
+    assert isinstance(raised.value.__cause__, ReportSizeError)
+    # The first attempt's refusal survives the second overflow, so a batch
+    # still stops on it.
+    assert raised.value.__cause__.statuses == (ProviderStatus.RATE_LIMITED,)
+    assert built == [0, 1]
+    assert activity.count("provider") == 2
     assert repository.values == {}
     assert repository.closed
 
@@ -1781,7 +1889,7 @@ def test_a_batch_continues_past_an_audiobook_too_large_to_report() -> None:
     def report(value: CatalogueEntry) -> tuple[str, tuple[ProviderStatus, ...]]:
         if value.item_id == "item-2":
             return ("report", ())
-        service, _, _ = _too_large_to_report()
+        service, _, _ = _too_large_to_report(tracks=2)
         return (service.run(value.item_id, 0), ())
 
     lines: list[dict[str, object]] = []
@@ -1809,6 +1917,107 @@ def test_a_batch_continues_past_an_audiobook_too_large_to_report() -> None:
     assert [line.get("outcome") for line in lines[:-1]] == [
         "item_failed",
         "completed",
+    ]
+    assert result is True
+
+
+def _ebook_too_large_to_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[GenerateMetadataReport, FakeReportRepository]:
+    """An ebook report over its byte bound, with the bound lowered to reach it."""
+    monkeypatch.setattr(
+        "mechanical_librarian.domain.metadata_report.MAX_REPORT_BYTES", 64
+    )
+    selected = TargetFile("a" * 64, "book.epub", "epub")
+    repository = FakeReportRepository()
+    service = GenerateMetadataReport(
+        target=FakeTarget([TargetSnapshot("ebook", "Title", (selected,))] * 2),
+        inspector=FakeInspector(InspectionResult("c" * 64, ())),
+        repository_factory=lambda: cast(ReportRepository, repository),
+        providers=(),
+        connection=TargetConnectionConfiguration(
+            "primary", "https://example.invalid", "/private/target"
+        ),
+        library=LibraryConfiguration(
+            "ebooks", "primary", "library-id", "ebook", "books", ()
+        ),
+        mount=MediaMountConfiguration("books", "/media", "/library", True),
+        limits=ReportLimits(),
+    )
+    return service, repository
+
+
+def test_a_batch_continues_past_an_ebook_too_large_to_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner chose to skip such an ebook and carry on, as #1798 does."""
+    service, repository = _ebook_too_large_to_report(monkeypatch)
+
+    # Preparation itself is unchanged: the size refusal escapes as it is, and
+    # nothing is published.
+    with pytest.raises(ReportSizeError):
+        service.run("item-1", 0)
+    assert repository.values == {}
+    assert repository.closed
+
+    def entry(item: str) -> CatalogueEntry:
+        return CatalogueEntry(
+            "primary",
+            "ebooks",
+            "library-id",
+            item,
+            1,
+            "title",
+            (),
+            True,
+            False,
+            "singular-supported",
+            "a" * 64,
+            "book.epub",
+            "epub",
+            "books",
+        )
+
+    def report(value: CatalogueEntry) -> tuple[str, tuple[ProviderStatus, ...]]:
+        if value.item_id == "item-2":
+            return ("report", ())
+        oversized, _ = _ebook_too_large_to_report(monkeypatch)
+        return (oversized.run(value.item_id, 0), ())
+
+    lines: list[dict[str, object]] = []
+    result = ForegroundBatchRun(
+        snapshot=CatalogueSnapshot(1, "b" * 64, (entry("item-1"), entry("item-2"))),
+        selections=tuple(
+            BatchSelection(
+                "primary",
+                "ebooks",
+                "library-id",
+                item,
+                "a" * 64,
+                "singular-supported",
+                True,
+            )
+            for item in ("item-1", "item-2")
+        ),
+        projection=lambda: "p",
+        expected_projection="p",
+        current_entry=lambda *key: entry(key[-1][-1]),
+        report=report,
+        emit=lines.append,
+    ).run()
+
+    assert lines == [
+        {"item": "item-1", "outcome": "item_failed"},
+        {"item": "item-2", "outcome": "completed", "report": "report"},
+        {
+            "summary": {
+                "completed": 1,
+                "skipped": 0,
+                "failed": 1,
+                "entries": 2,
+                "stopped": False,
+            }
+        },
     ]
     assert result is True
 
@@ -5064,6 +5273,60 @@ def test_an_item_that_names_its_own_asin_carries_nothing() -> None:
         for value in plans[0].lanes
         if value.kind is ProviderQueryKind.ASIN
     ]
+
+
+def test_an_item_whose_own_asin_was_given_up_to_fit_carries_nothing() -> None:
+    """Leaving a claim out of a one-file report keeps its ASIN its own (#2130).
+
+    The tag's ASIN was read last and given up to fit, so the report names no
+    ASIN; the item still names its own edition, and ADR-0088 carries nothing
+    for such an item rather than asking about an earlier one.
+    """
+    selected = TargetFile("a" * 64, "book.m4b", "m4b")
+    repository = _PriorReportRepository()
+    _carrying_run(repository, _fed_snapshot(selected), _fed_inspector(), "B0CW1KL2QD")
+    whole = audio_result(
+        (
+            (ClaimKind.DURATION, _FED_RUNTIME, "embedded_tag", None),
+            (ClaimKind.ASIN, "B0OWNASIN1", "embedded_tag", None),
+        )
+    )
+    shed = keeping_claims(whole, 1)
+    assert shed.own_asin_given_up
+    # A later trim keeps the record of it.
+    assert keeping_claims(shed, 0).own_asin_given_up
+
+    second, plans, order, _fed = _carrying_run(
+        repository, _fed_snapshot(selected), FakeAudioInspector(shed), "B0SIBLING1"
+    )
+
+    assert not any(value.kind is ClaimKind.ASIN for value in second.local_claims)
+    assert [ProviderQueryKind.WORK] == order
+    assert not any(value.kind is ProviderQueryKind.ASIN for value in plans[0].lanes)
+
+
+def test_giving_up_claims_that_name_no_asin_still_carries_the_admission() -> None:
+    selected = TargetFile("a" * 64, "book.m4b", "m4b")
+    whole = audio_result(
+        (
+            (ClaimKind.DURATION, _FED_RUNTIME, "embedded_tag", None),
+            (ClaimKind.TITLE, "A Long Title", "embedded_tag", None),
+        )
+    )
+    shed = keeping_claims(whole, 1)
+    assert not shed.own_asin_given_up
+    repository = _PriorReportRepository()
+    _carrying_run(repository, _fed_snapshot(selected), _fed_inspector(), "B0CW1KL2QD")
+
+    second, _plans, order, _fed = _carrying_run(
+        repository, _fed_snapshot(selected), FakeAudioInspector(shed), "B0SIBLING1"
+    )
+
+    carried = next(
+        value for value in second.local_claims if value.basis == "prior_admission"
+    )
+    assert "B0CW1KL2QD" == carried.canonical
+    assert [ProviderQueryKind.ASIN, ProviderQueryKind.WORK] == order
 
 
 def test_the_persisted_discovery_titles_are_the_ones_a_lane_may_ask() -> None:

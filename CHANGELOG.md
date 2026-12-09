@@ -67,6 +67,10 @@ brackets are GitHub issues.
 - **Derived regeneration required.** Open Library covers now offer the cover
   Open Library lists first on the record, which is the one it shows, instead
   of the record's oldest (#1757).
+- **Derived regeneration required.** When a scheduled search no longer lists
+  a book Hardcover, Open Library or Inventaire had matched, that source is
+  asked for the record directly, and the match stays if the record is
+  unchanged, so the book is not asked about again (#1353).
 - A field Automatic decided says "You can change it here." only where the field
   offers a choice or a value of your own, as your own decisions already do
   (#2034).
@@ -249,6 +253,26 @@ brackets are GitHub issues.
 - A library whose Activity history takes more than five seconds to load starts
   normally; startup no longer fails with "book matching alignment failed"
   (#2122).
+- In a contributor `batch-run`, an ebook whose report is too large to hold
+  its evidence now fails on its own and the run carries on, as an audiobook
+  already does, instead of stopping the run. A provider that refused access
+  while such an ebook or audiobook was prepared still stops it (#2129).
+- A work's Recorded evidence reads a performance as Unabridged, Abridged,
+  Dramatised or Full cast, and shows rows that read the same once, so an
+  audiobook its record marks as a drama twice lists one Dramatised row
+  (#2073).
+- A single-file audiobook whose facts do not all fit in its report is now
+  prepared with the facts that fit, leaving out the ones read last, its sidecar
+  files' before its own, instead of failing as too large to read as one book.
+  A book of several files still fails that way (#2130).
+- An audiobook with more files, audio or tag text than Mechanical Librarian
+  reads as one book now says "Audiobook too large to read", not "Too many
+  audio files", and asks for fewer or smaller files or shorter tags (#2136).
+- Tooling: a read-only workbench script measures, per source, how often a
+  record that matched a book is still matched, listed but not admitted, no
+  longer listed or replaced when the book is searched again, with what each
+  book kept, the evidence for which sources get a direct lookup of a dropped
+  match. The rebuild checks run it too (#1353).
 
 ## 0.38.0 — Owner-directed matching (in progress)
 
@@ -843,6 +867,10 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- The masthead stays on one row above 760px. Every Attention row has the
+  same edge, and the open one is marked by an accent edge and its work's
+  filled number. Retry description advice and a cover card's visual checks
+  no longer touch the edges around them (#2143).
 - Activity notes when a row's result no longer tells the whole story. An
   owner choice the field is asking about again reads "Asked again", and a
   planned automatic write reads "Held back" while Automatic is off, so it
@@ -1047,6 +1075,21 @@ brackets are GitHub issues.
 - With writes off, the write worker reads pending decisions a hundred at a
   time, rests once it has read them all, then checks only the works you
   decide on, so Library reads no longer wait behind it (#2115).
+- **Derived regeneration required.** Opening a work, Library, Attention and
+  Library's progress now read only the rows they show instead of every cover
+  comparison, cover event and description suggestion in the library, so they
+  stay quick as the library grows (#2116).
+- Library, Attention, Library's progress, an opened work and the motion
+  setting no longer count how far Book matching has come on every read; only
+  Settings and Policy, which show it, do (#2116).
+- Opening a work now asks for that work first, so its field choice no longer
+  waits behind Library and Attention, and the next work in a run of decisions
+  is fetched ahead so it opens at once. A page load no longer reads the open
+  work twice (#2117).
+- Opening a work, and the write worker's check of a waiting automatic
+  decision, now reuse a stored report, case, proposal set or outcome set they
+  have already validated instead of validating it again at each step, so
+  both take less time (#2115).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

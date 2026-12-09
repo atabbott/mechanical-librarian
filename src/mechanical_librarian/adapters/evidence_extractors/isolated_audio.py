@@ -27,6 +27,7 @@ from mechanical_librarian.application.metadata_report import (
     AudioItemInspectionError,
     MetadataReportError,
     TargetFile,
+    keeping_claims,
 )
 from mechanical_librarian.domain.audio_composition import (
     InspectedTrack,
@@ -154,8 +155,17 @@ class IsolatedAudioInspector:
             inspected = _with_associated_facts(read, sidecars, outcomes)
             composed = compose_audio_inspections(inspected)
             if len(composed.facts) > MAX_AUDIO_FACTS:
-                raise AudioItemInspectionError(
-                    AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+                if len(tracks) > 1:
+                    raise AudioItemInspectionError(
+                        AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+                    )
+                # One file has no item budget: it keeps the facts it read
+                # first, as the child's own trim does (#1798, #2130).  The
+                # child's bound makes this unreachable for a real answer.
+                composed = dataclasses.replace(
+                    composed,
+                    facts=composed.facts[:MAX_AUDIO_FACTS],
+                    provenance=composed.provenance[:MAX_AUDIO_FACTS],
                 )
             claims = tuple(
                 LocalClaim.create(
@@ -215,31 +225,41 @@ class IsolatedAudioInspector:
                     (),
                 ),
             )
-            # An audio section the retained report cannot hold is evidence that
-            # can never be published, and half of it is not the item's evidence
-            # set.  Records of what readings without a byte-order mark add are
-            # given up first, so a mark never denies an item (#1796).  A claim
-            # set that cannot fit beside the section is the same failure, named
-            # here rather than refused when the report is built (#1798).
-            published = next(
-                (
-                    rung
-                    for rung in audio_record_rungs(audio)
-                    if len(canonical_json(rung.to_data()).encode("utf-8"))
-                    <= MAX_AUDIO_BYTES
-                ),
-                None,
-            )
-            if published is None or not _claims_fit_beside(claims, published):
-                raise AudioItemInspectionError(
-                    AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
-                )
-            return AudioInspectionResult(
+            result = AudioInspectionResult(
                 audio_set_content_digest(
                     tuple(value.digest for value in composed.tracks)
                 ),
                 claims,
+                audio,
+            )
+            # An audio section the retained report cannot hold is evidence that
+            # can never be published.  Records of what readings without a
+            # byte-order mark add are given up first, so a mark never denies
+            # an item (#1796).  For a set of files, half of it is not the
+            # item's evidence set, and a claim set that cannot fit beside the
+            # section is the same failure, named here rather than refused when
+            # the report is built (#1798).  One file has no item budget: it
+            # gives up the claims read last instead, its sidecars' before its
+            # own, unrecorded, and is prepared with the rest (#2130).
+            if len(tracks) == 1:
+                kept = _claims_that_fit(result)
+                if kept is None:
+                    # Not even the section alone fits: the file is too complex
+                    # to read, not an item past a budget it does not have.
+                    raise AudioItemInspectionError(
+                        AudioInspectionOutcome.RESOURCE_LIMIT
+                    )
+                result = kept
+            published = _published_rung(result.audio)
+            if published is None or not _claims_fit_beside(result.claims, published):
+                raise AudioItemInspectionError(
+                    AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+                )
+            return AudioInspectionResult(
+                result.content_digest,
+                result.claims,
                 published,
+                result.own_asin_given_up,
             )
         except MetadataReportError:
             raise
@@ -743,6 +763,54 @@ def _serialized_bytes(value: dict[str, object]) -> int:
     return len(canonical_json(value).encode("utf-8"))
 
 
+def _published_rung(audio: AudioFacts) -> AudioFacts | None:
+    """The largest step of the audio section the retained report can hold."""
+    return next(
+        (
+            rung
+            for rung in audio_record_rungs(audio)
+            if _serialized_bytes(rung.to_data()) <= MAX_AUDIO_BYTES
+        ),
+        None,
+    )
+
+
+def _claims_that_fit(result: AudioInspectionResult) -> AudioInspectionResult | None:
+    """One file's evidence with the longest prefix of its claims that fits.
+
+    Claims are in the order they were read -- the composed duration, the
+    file's own facts, then its sidecars' -- so the ones read last go first,
+    as in the child's own trim (#1798).  Fitting is decided on the section's
+    smallest step, so a byte-order-mark record never changes which claims are
+    kept (#1796).  Fewer claims only shorten the claim list and the
+    manifests' references, so fitting is monotone in the count kept and a
+    binary search finds the longest; a set that fits whole is returned
+    unchanged after one measure.  ``None`` when not even the section without
+    claims fits.
+    """
+
+    def fits(keep: int) -> bool:
+        candidate = keeping_claims(result, keep)
+        smallest = audio_record_rungs(candidate.audio)[-1]
+        return _serialized_bytes(
+            smallest.to_data()
+        ) <= MAX_AUDIO_BYTES and _claims_fit_beside(candidate.claims, candidate.audio)
+
+    count = len(result.claims)
+    if fits(count):
+        return result
+    if not fits(0):
+        return None
+    low, high = 0, count - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if fits(middle):
+            low = middle
+        else:
+            high = middle - 1
+    return keeping_claims(result, low)
+
+
 def _claims_fit_beside(claims: tuple[LocalClaim, ...], audio: AudioFacts) -> bool:
     """Whether the claims and the audio section could share one retained report.
 
@@ -753,14 +821,16 @@ def _claims_fit_beside(claims: tuple[LocalClaim, ...], audio: AudioFacts) -> boo
     carries anyway (#1255).  So the claims' bytes and this section's,
     measured at its smallest step (the one report construction falls back to
     last, #1796), are a floor on the report's own.  A claim set past
-    ``MAX_REPORT_BYTES`` beside it can never be retained, and ADR-0066 names
-    that the item's own budget failure, here, before any provider is asked
-    (#1798).
+    ``MAX_REPORT_BYTES`` beside it can never be retained.  For a set of files
+    ADR-0066 names that the item's own budget failure, here, before any
+    provider is asked (#1798); one file keeps the claims that fit instead
+    (#2130).
 
     This is a floor and not a guarantee: the target, provider, field-result
     and identifier sections the report adds are not counted.  A report
-    still over its limit once built ends the same way, in preparation
-    (``GenerateMetadataReport``).
+    still over its limit once built is handled in preparation
+    (``GenerateMetadataReport``): a set of files ends the same way, and one
+    file is prepared once more with fewer claims.
     """
     smallest = audio_record_rungs(audio)[-1]
     return (

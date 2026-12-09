@@ -14,7 +14,11 @@ import {
 } from '../src/api/http'
 import labsWire from './wire/get-reviewer-access-labs.200.json'
 import descriptionAdviceFixture from './descriptionAdviceFixture.json'
-import { coalesceMilliseconds, libraryRefreshMilliseconds } from '../src/liveInvalidation'
+import {
+  coalesceMilliseconds,
+  libraryRefreshMilliseconds,
+  ownerIdleMilliseconds,
+} from '../src/liveInvalidation'
 import { UNOFFERED_DISSENT_TEXT } from '../src/fieldReasons'
 import { descriptionAdviceStatus } from '../src/descriptionAdviceStatus'
 import { reconciliationKey } from '../src/reviewDecisionController'
@@ -3496,6 +3500,60 @@ describe('Library route', () => {
           within(condition).getByRole('link', { name: 'Settings → Background work' }),
         ).toHaveAttribute('href', '/settings?group=background')
       }
+    },
+  )
+
+  it.each([
+    [
+      'multi_file_budget_exceeded',
+      'Audiobook too large to read',
+      'This audiobook has more files, audio or tag text than Mechanical Librarian reads as one book.',
+      'Use fewer or smaller files, or shorten their tags, then scan this library again.',
+    ],
+    [
+      'unreadable_media',
+      'Unreadable media while reading the file',
+      'A file of this book could not be read. It is track 3 of its audio files.',
+      'Replace it with a readable copy, then scan this library again.',
+    ],
+  ] as const)(
+    'heads a %s work panel with its label and stage as the status decides',
+    async (status, heading, reason, recovery) => {
+      const firstWork = library.works[0]
+      if (!firstWork) throw new Error('library fixture requires one work')
+      const baseWork = { ...firstWork }
+      delete baseWork.reviewCaseId
+      const stopped = {
+        ...baseWork,
+        id: 'library_work_stopped',
+        workId: 'library_work_stopped',
+        title: 'Stopped audiobook',
+        attentionCount: 0,
+        attention: 'preparation_failed' as const,
+        detailUrl: null,
+        detailKind: null,
+        preparation: {
+          attempt: 1,
+          checkGivenUp: false,
+          diagnosticReference: 'prep-0123456789abcdef',
+          mediaHealth: [],
+          provider: 'provider',
+          reason,
+          recovery,
+          recoveryAttempt: 0,
+          stage: 'extraction' as const,
+          status,
+        },
+      }
+      renderRoute('/library?lens=all&work=library_work_stopped', {
+        ...createHttp(),
+        getLibrary: vi.fn(async () => ({ ...library, works: [...library.works, stopped] })),
+      })
+      const condition = await screen.findByRole('complementary', {
+        name: 'Preparation condition',
+      })
+      expect(condition.querySelector('strong')).toHaveTextContent(new RegExp(`^${heading}$`, 'u'))
+      expect(condition).toHaveTextContent(`${reason} ${recovery}`)
     },
   )
 
@@ -11286,7 +11344,10 @@ describe('Library route', () => {
     )
     expect(await screen.findByRole('heading', { name: 'Off-page successor' })).toBeVisible()
     expect(http.getCaseDetail).toHaveBeenCalledWith('case-1', expect.any(AbortSignal), 'foreground')
-    expect(http.getCaseDetail).toHaveBeenCalledWith('case-2', expect.any(AbortSignal), 'foreground')
+    // The next work was warmed while this one was open, and opened from it (#2117).
+    expect(vi.mocked(http.getCaseDetail).mock.calls.filter(([id]) => id === 'case-2')).toEqual([
+      ['case-2', expect.any(AbortSignal), 'background'],
+    ])
   })
 
   it('retains completion identity and a return path after the completed work leaves its lens', async () => {
@@ -11835,6 +11896,9 @@ describe('Library route', () => {
     }
     const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', http, updates)
     await waitFor(() => expect(http.getCaseDetail).toHaveBeenCalled())
+    // The route asks for the work before the page opens (#2117); the frame
+    // arrives once the page shows it loading.
+    expect(await screen.findByText('Loading selected work…')).toBeVisible()
 
     stale = true
     await act(async () => {
@@ -11879,6 +11943,9 @@ describe('Library route', () => {
         'foreground',
       ),
     )
+    // The route asks for the work before the page opens (#2117); the frame
+    // arrives once the page shows it loading.
+    expect(await screen.findByText('Loading selected work…')).toBeVisible()
 
     stale = true
     await act(async () => {
@@ -19260,5 +19327,247 @@ describe('New since the last visit (#1351)', () => {
     await waitFor(() => expect(http.getActivity).toHaveBeenCalled())
     await userEvent.setup().keyboard('{Tab}')
     expect(http.recordLibraryVisit).not.toHaveBeenCalled()
+  })
+})
+
+describe('the open work, read first and once (#2117)', () => {
+  const titleField = detail.fields[0]
+  if (!titleField) throw new Error('detail fixture requires a title field')
+  const firstWork = library.works[0]
+  if (!firstWork) throw new Error('library fixture requires a work')
+  const queueItem = (id: string, title: string) => ({
+    id,
+    destination: 'title' as const,
+    title,
+    authors: [],
+    library: 'Books',
+    mediaKind: 'epub' as const,
+    notices: [],
+    provenance: [],
+    workAttentionCount: 1,
+  })
+  const secondDetail: CaseDetailView = {
+    ...detail,
+    id: 'case-2',
+    title: 'Second work',
+    fields: [{ ...titleField, currentValue: 'Second title', currentRaw: 'Second title' }],
+  }
+  const decided: CaseDetailView = {
+    ...detail,
+    fields: [
+      {
+        ...titleField,
+        needsAttention: false,
+        humanDecision: {
+          actor: 'owner',
+          application: 'apply' as const,
+          application_reason: null,
+          decision_id: 'decision-first',
+          destination: 'title' as const,
+          occurred_at: 1,
+          outcome: 'keep_current',
+          proposal_id: titleField.proposalId,
+          review_case_id: 'case-1',
+          selected_value: null,
+          target_fingerprint: titleField.targetFingerprint,
+        },
+      },
+    ],
+  }
+  // Two works, both asking about their title, the first one open.
+  const twoWorks = (): ReviewHttp => {
+    let first = detail
+    return {
+      ...createHttp(),
+      getLibrary: vi.fn<ReviewHttp['getLibrary']>(async () => ({
+        ...library,
+        counts: { ...library.counts, attention: 2, all: 2 },
+        works: [
+          firstWork,
+          {
+            ...firstWork,
+            id: 'case-2',
+            reviewCaseId: 'case-2',
+            workId: 'library_work_2',
+            title: 'Second work',
+            detailUrl: '/review/case-2',
+          },
+        ],
+      })),
+      getAttention: vi.fn<ReviewHttp['getAttention']>(async () => ({
+        total: 2,
+        items: [queueItem('case-1', 'A Book'), queueItem('case-2', 'Second work')],
+      })),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async (id) =>
+        id === 'case-2' ? secondDetail : first,
+      ),
+      recordDecision: vi.fn<ReviewHttp['recordDecision']>(async () => {
+        first = decided
+        return {
+          confirmation: { status: 'confirmed' as const, case: decided },
+          invalidation_sequences: [],
+          schema_version: 'human-decision-ack-v2' as const,
+          actor: 'owner',
+          application: 'apply' as const,
+          application_reason: null,
+          decision_id: 'decision-first',
+          destination: 'title' as const,
+          occurred_at: 1,
+          outcome: 'keep_current' as const,
+          proposal_id: titleField.proposalId,
+          review_case_id: 'case-1',
+          selected_value: null,
+          target_fingerprint: titleField.targetFingerprint,
+        }
+      }),
+    }
+  }
+  const detailReads = (http: ReviewHttp, id: string) =>
+    vi.mocked(http.getCaseDetail).mock.calls.filter(([read]) => read === id)
+  // The owner stops for longer than the idle bound: the bridge's clock jumps.
+  const ownerGoesIdle = () => {
+    const real = performance.now.bind(performance)
+    let offset = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => real() + offset)
+    onTestFinished(() => clock.mockRestore())
+    return () => {
+      offset += ownerIdleMilliseconds + 1_000
+    }
+  }
+  const settle = () =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, coalesceMilliseconds + 80))
+    })
+
+  it('asks for the open work before Library and shows its choice while Library and Attention wait', async () => {
+    const held = (_search: unknown, signal: AbortSignal | undefined) =>
+      new Promise<never>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+      })
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getLibrary: vi.fn<ReviewHttp['getLibrary']>(held),
+      getAttention: vi.fn<ReviewHttp['getAttention']>(held),
+    }
+    renderRoute('/library?lens=all&preview=case-1&field=title', http)
+
+    expect(
+      await screen.findByRole('radio', { name: 'Choose current value: Old title' }),
+    ).toBeVisible()
+    const [detailStarted] = vi.mocked(http.getCaseDetail).mock.invocationCallOrder
+    const [libraryStarted] = vi.mocked(http.getLibrary).mock.invocationCallOrder
+    expect(detailStarted).toBeDefined()
+    expect(libraryStarted).toBeDefined()
+    expect(detailStarted).toBeLessThan(libraryStarted ?? 0)
+    expect(http.getCaseDetail).toHaveBeenCalledWith('case-1', expect.any(AbortSignal), 'foreground')
+    expect(screen.getByText('Loading works…')).toBeVisible()
+  })
+
+  it.each([
+    {
+      navigation: 'an Attention row',
+      open: async (user: ReturnType<typeof userEvent.setup>) => {
+        const rail = await screen.findByLabelText('Attention queue')
+        await user.click(within(rail).getByRole('button', { name: /, Second work$/u }))
+      },
+    },
+    {
+      navigation: 'Review next work',
+      open: async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(screen.getByRole('button', { name: 'Review next work →' }))
+      },
+    },
+    {
+      navigation: 'a Works row',
+      open: async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(screen.getByRole('button', { name: /^Second work\./u }))
+      },
+    },
+  ])(
+    'reads the work $navigation opens once, even after the owner was idle',
+    async ({ navigation, open }) => {
+      const user = userEvent.setup()
+      const http = twoWorks()
+      const updates = createLiveStream()
+      const goIdle = ownerGoesIdle()
+      renderRoute('/library?lens=all&preview=case-1&field=title&attention=open', http, updates)
+      const choice = await screen.findByRole('radio', { name: 'Choose current value: Old title' })
+      expect(await screen.findByRole('button', { name: /^Second work\./u })).toBeVisible()
+      if (navigation === 'Review next work') {
+        await user.click(choice)
+        expect(await screen.findByRole('button', { name: 'Review next work →' })).toBeVisible()
+      }
+      await settle()
+      // Preparation publishes while the owner is away; the tab defers it.
+      goIdle()
+      act(() => updates.announce({ sequence: 1, subject: null, topic: 'library' }))
+
+      await open(user)
+      expect(
+        await screen.findByRole('radio', { name: 'Choose current value: Second title' }),
+      ).toBeVisible()
+      await settle()
+      await settle()
+      expect(detailReads(http, 'case-2')).toHaveLength(1)
+      // The owner's return still reads what was deferred while they were away.
+      expect(vi.mocked(http.getLibrary).mock.calls.length).toBeGreaterThan(1)
+    },
+  )
+
+  it('warms the work Review next work would open, and opens it without another read', async () => {
+    const user = userEvent.setup()
+    const http = twoWorks()
+    const { router } = renderRoute('/library?lens=all&preview=case-1&field=title', http)
+    await user.click(await screen.findByRole('radio', { name: 'Choose current value: Old title' }))
+    await waitFor(() =>
+      expect(http.getCaseDetail).toHaveBeenCalledWith(
+        'case-2',
+        expect.any(AbortSignal),
+        'background',
+      ),
+    )
+    await user.click(await screen.findByRole('button', { name: 'Review next work →' }))
+    expect(
+      await screen.findByRole('radio', { name: 'Choose current value: Second title' }),
+    ).toBeVisible()
+    expect(router.state.location.search.preview).toBe('case-2')
+    await settle()
+    expect(detailReads(http, 'case-2')).toHaveLength(1)
+  })
+
+  it('does not show a warmed work a case frame has since changed, and reads it on opening', async () => {
+    const user = userEvent.setup()
+    const http = twoWorks()
+    const updates = createLiveStream()
+    const { queryClient } = renderRoute(
+      '/library?lens=all&preview=case-1&field=title',
+      http,
+      updates,
+    )
+    expect(
+      await screen.findByRole('radio', { name: 'Choose current value: Old title' }),
+    ).toBeVisible()
+    await waitFor(() => expect(queryClient.getQueryData(['review-case', 'case-2'])).toBeDefined())
+    act(() => updates.announce({ sequence: 2, subject: 'case-2', topic: 'case' }))
+    await settle()
+    expect(
+      queryClient.getQueryCache().find({ queryKey: ['review-case', 'case-2'] }),
+    ).toBeUndefined()
+
+    let release: (value: CaseDetailView) => void = () => undefined
+    vi.mocked(http.getCaseDetail).mockImplementation((id) =>
+      id === 'case-2'
+        ? new Promise((resolve) => {
+            release = resolve
+          })
+        : Promise.resolve(detail),
+    )
+    await user.click(screen.getByRole('button', { name: /^Second work\./u }))
+    expect(await screen.findByText('Loading selected work…')).toBeVisible()
+    expect(screen.queryByRole('radio', { name: 'Choose current value: Second title' })).toBeNull()
+    await act(async () => release(secondDetail))
+    expect(
+      await screen.findByRole('radio', { name: 'Choose current value: Second title' }),
+    ).toBeVisible()
   })
 })

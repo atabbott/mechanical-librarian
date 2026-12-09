@@ -17,6 +17,7 @@ saved under a fixed name in a new owner-only folder:
   when the copies hold ``config.json``, otherwise ``--bootstrap``;
 - ``work-route-measurement.json`` and ``work-route-provenance.json`` from
   ``work_route_measurement.py``, plain and with ``--provenance``;
+- ``match-dropout-measurement.json`` from ``match_dropout_measurement.py``;
 - ``hardcover-series-sample.txt`` from ``hardcover_series_sample.py``, with the
   address the install's own settings file records;
 - ``partial-author-replay.json`` from ``partial_author_replay.py`` when this
@@ -60,11 +61,13 @@ try:
     from scripts import (
         cold_start_report,
         hardcover_series_sample,
+        match_dropout_measurement,
         work_route_measurement,
     )
 except ImportError:  # pragma: no cover - direct `python scripts/...` execution
     import cold_start_report  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
     import hardcover_series_sample  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
+    import match_dropout_measurement  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
     import work_route_measurement  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
 
 _DESCRIPTION = (
@@ -75,6 +78,7 @@ _DESCRIPTION = (
 COLD_START_FILE = "cold-start-report.json"
 WORK_ROUTE_FILE = "work-route-measurement.json"
 PROVENANCE_FILE = "work-route-provenance.json"
+MATCH_DROPOUT_FILE = "match-dropout-measurement.json"
 HARDCOVER_FILE = "hardcover-series-sample.txt"
 REPLAY_FILE = "partial-author-replay.json"
 SUMMARY_FILE = "summary.txt"
@@ -284,6 +288,12 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
         ["--database", application, "--provenance"],
         PROVENANCE_FILE,
         "work_route_measurement",
+    )
+    check(
+        match_dropout_measurement.main,
+        ["--database", application],
+        MATCH_DROPOUT_FILE,
+        "match_dropout_measurement",
     )
 
     if settings is None:

@@ -494,6 +494,16 @@ def next_research_slot(work_id: str, after: int) -> int:
     return after + 1 + (phase - after - 1) % REFRESH_INTERVAL_SECONDS
 
 
+def _slot_passed(work_id: str, mark: int, at: int) -> bool:
+    """Whether a search fired by `mark` is its period's slot search at `at`.
+
+    A slot search is one where a slot time has passed since the previous
+    publication; any other is a weekly search (ADR-0102 decision 5). A
+    publication marks at least a week ahead, so that is `mark` less a week.
+    """
+    return next_research_slot(work_id, mark - RESEARCH_INTERVAL_SECONDS) <= at
+
+
 def _research_mark(work_id: str, completed_at: int, recording_unmatched: bool) -> int:
     """When a work prepared at `completed_at` is next searched again.
 
@@ -810,7 +820,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     # Only a mark that has fired makes the claim a scheduled
                     # search, which asks live (ADR-0102).
                     "stage='extraction' AND research_not_before IS NOT NULL "
-                    "AND research_not_before<=? "
+                    "AND research_not_before<=?,research_not_before,"
+                    "stage='extraction' AND refresh_requested=1 "
                     "FROM review_preparation_work WHERE state='queued' AND library_name=? "
                     "AND NOT EXISTS(SELECT 1 FROM review_preparation_connection_conditions c "
                     "WHERE c.connection_name=review_preparation_work.connection_name "
@@ -861,6 +872,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     work[18],
                     recovery_attempt=work[19],
                     research=work[20] == 1,
+                    research_slot=work[20] == 1
+                    and _slot_passed(work[0], work[21], claimed_at),
+                    refreshed=work[22] == 1,
                 )
                 self._pending_claim = (action,)
                 transaction.commit(after_commit=self.commit_review_pipeline_claim)
@@ -1043,7 +1057,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 "AND lineage.review_case_id=review_preparation_work.review_case_id),"
                 "(SELECT generation FROM metadata_policy_state WHERE singleton=1),recovery_attempt,"
                 "stage='extraction' AND research_not_before IS NOT NULL "
-                "AND research_not_before<=? "
+                "AND research_not_before<=?,research_not_before,"
+                "stage='extraction' AND refresh_requested=1 "
                 "FROM review_preparation_work WHERE work_id=? AND state='queued' "
                 "AND EXISTS(SELECT 1 FROM review_preparation_scans s "
                 "WHERE s.scan_id=review_preparation_work.scan_id AND s.state='processing')",
@@ -1087,6 +1102,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 work[18],
                 recovery_attempt=work[19],
                 research=work[20] == 1,
+                research_slot=work[20] == 1
+                and _slot_passed(work[0], work[21], claimed_at),
+                refreshed=work[22] == 1,
             )
             self._pending_claim = (action,)
             transaction.commit(after_commit=self.commit_review_pipeline_claim)
@@ -2456,12 +2474,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         failed = _report_failed(new_report) and not _report_failed(
             self._stored_report(kept_report_id)
         )
-        # A slot search is one where a slot time has passed since the previous
-        # publication; any other is a weekly search.
-        slot_search = (
-            next_research_slot(action.action_id, marked[0] - RESEARCH_INTERVAL_SECONDS)
-            <= completed_at
-        )
+        slot_search = _slot_passed(action.action_id, marked[0], completed_at)
         # A weekly search of an audiobook that still admits no recording keeps
         # its case (ADR-0089), and a search of any kind that now identifies
         # nothing never takes a case away (ADR-0102).

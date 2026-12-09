@@ -24,6 +24,10 @@ from mechanical_librarian.domain.owner_settings import (
 class OwnerSettingsRepository(Protocol):
     def read(self) -> SettingsView: ...
 
+    def read_document(self) -> OwnerSettingsDocument:
+        """``read().document`` without the view's Book matching counts (#2116)."""
+        ...
+
     def write(
         self,
         document: OwnerSettingsDocument,
@@ -41,6 +45,9 @@ class OwnerSettingsOperations:
 
     def read(self) -> SettingsView:
         return self._repository.read()
+
+    def read_document(self) -> OwnerSettingsDocument:
+        return self._repository.read_document()
 
     def write(
         self,
@@ -96,6 +103,9 @@ class FileOwnerSettingsRepository:
             if self._matching_check is None
             else self._matching_check(self._document.matching.work_identity),
         )
+
+    def read_document(self) -> OwnerSettingsDocument:
+        return self._document
 
     def write(
         self,

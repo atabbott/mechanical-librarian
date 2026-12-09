@@ -554,11 +554,23 @@ class PipelineAction:
     # transient failure. It asks every provider live rather than reusing a
     # held answer (#1064).
     research: bool = False
+    # Such an extraction claimed once a slot time has passed since the work's
+    # previous publication: its period's slot search, never an unmatched
+    # audiobook's weekly one (ADR-0102 decision 5), so it looks up a record
+    # the search lets go (#1353, ADR-0111).
+    research_slot: bool = False
+    # Such an extraction the owner started afresh while it waited (a verified
+    # write or an owner-link change): it asks live but carries no record
+    # (ADR-0111 decision 1).
+    refreshed: bool = False
 
     def __post_init__(self) -> None:
         if (
             self.stage not in _STAGES
             or type(self.research) is not bool
+            or type(self.research_slot) is not bool
+            or (self.research_slot and not self.research)
+            or type(self.refreshed) is not bool
             or type(self.attempt) is not int
             or self.attempt < 1
             or type(self.recovery_attempt) is not int

@@ -299,6 +299,7 @@ def prepared(
     automatic: bool,
     covers: tuple[CoverSource, ...] = (),
     providers: tuple[ProviderObservation, ...] | None = None,
+    local: MetadataReport | None = None,
     before_projection: Callable[[ReviewPipelineRepository, Any], None] | None = None,
     cover_order: str | None = None,
     library_model: Literal["publication", "advance"] | None = None,
@@ -309,6 +310,8 @@ def prepared(
     With `automatic` false the owner stays in Preview, so the work is first
     prepared there and nothing is decided automatically. `covers` become the
     report's cover sources and `providers`, when given, its providers.
+    `local`, when given, lends the report its local claims and reasons, so
+    providers observed for them keep their input references.
     `before_projection`, when given, runs before each projection as the cover
     stage does in production. `cover_order`, when given, makes covers
     automatic under that cover-order option.
@@ -325,12 +328,12 @@ def prepared(
     """
     database = tmp_path / "application.sqlite3"
     report = author_report(tmp_path / "media", "supported")
-    if covers or providers is not None:
+    if covers or providers is not None or local is not None:
         report = MetadataReport.create(
             target=report.target,
             file=report.file,
-            local_claims=report.local_claims,
-            local_reasons=report.local_reasons,
+            local_claims=(report if local is None else local).local_claims,
+            local_reasons=(report if local is None else local).local_reasons,
             providers=report.providers if providers is None else providers,
             cover_sources=covers,
         )

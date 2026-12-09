@@ -217,6 +217,7 @@ export const lookupLabels = {
   discovery: 'Search',
   none: 'No lookup',
   link: 'Linked record',
+  record: 'Earlier matched record',
 } satisfies Record<ProviderQueryKind, string>
 
 // The ISBN lane an audiobook's companion EPUB planned (#1723). An audiobook
@@ -295,6 +296,20 @@ export const claimKindLabels = {
   adult_product: 'Adult content',
 } satisfies Record<ClaimKind, string>
 
+// A recorded performance claim's canonical value, as the screen says it (#2073).
+// Anything outside this vocabulary keeps its recorded text.
+const performanceTypeLabels = {
+  unabridged: 'Unabridged',
+  abridged: 'Abridged',
+  dramatized: 'Dramatised',
+  full_cast: 'Full cast',
+} satisfies Record<string, string>
+
+export const performanceTypeLabel = (value: string): string =>
+  Object.hasOwn(performanceTypeLabels, value)
+    ? performanceTypeLabels[value as keyof typeof performanceTypeLabels]
+    : value
+
 export const claimBasisLabels = {
   opening_matter: 'Opening pages',
   package_metadata: 'EPUB metadata',
@@ -345,7 +360,7 @@ export const preparationStatusLabels = {
   unsupported_media: 'Unsupported media',
   unreadable_media: 'Unreadable media',
   parser_refused: 'Media too complex to read',
-  multi_file_budget_exceeded: 'Too many audio files',
+  multi_file_budget_exceeded: 'Audiobook too large to read',
   missing_required_input: 'Required input missing',
   malformed_retained_data: 'Saved preparation data unreadable',
   internal_failure: 'Preparation stopped',
@@ -359,6 +374,12 @@ export const unreadItemStatuses: ReadonlySet<PreparationFailureStatus> = new Set
   'item_no_media',
   'item_unreadable',
   'item_oversized',
+])
+// These labels say what stopped on their own, so no stage phrase follows them.
+// An oversized audiobook is stopped by its whole size, not by one stage.
+export const standaloneLabelStatuses: ReadonlySet<PreparationFailureStatus> = new Set([
+  ...unreadItemStatuses,
+  'multi_file_budget_exceeded',
 ])
 export const preparationStageLabels = {
   extraction: 'while reading the file',

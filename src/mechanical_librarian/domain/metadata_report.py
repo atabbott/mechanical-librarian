@@ -120,10 +120,10 @@ from mechanical_librarian.domain.work_identity import (
 if TYPE_CHECKING:
     from mechanical_librarian.domain.owner_link import OwnerLinkLookup
 
-# v85: an Open Library cover source takes the record's first listed cover id,
-# where v84 took its smallest, so a v84 report cannot be read as current
-# (#1757).
-REPORT_SCHEMA = "metadata-report-v85"
+# v86: the report records the records it carried from the current report of
+# the same file and each source's `record` lane, which looks one up when a
+# scheduled search lets it go (#1353, ADR-0111).
+REPORT_SCHEMA = "metadata-report-v86"
 COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v6"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
@@ -241,8 +241,22 @@ class ReportSizeError(ReportValueError):
     """A report being built is over `MAX_REPORT_BYTES` after every drop.
 
     Typed apart so a caller can name an item too large to report (#1798)
-    without catching any other report refusal.
+    without catching any other report refusal.  ``size`` is the report's
+    measured byte length, so a one-file audiobook can be prepared again with
+    claims that cover what is over (#2130). It carries the providers'
+    statuses, because a provider that refused access is still the run's
+    concern when the item it was asked about cannot be reported.
     """
+
+    def __init__(
+        self,
+        message: str,
+        size: int,
+        statuses: tuple[ProviderStatus, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.size = size
+        self.statuses = statuses
 
 
 def provider_access_time(timestamp: float) -> str:
@@ -790,6 +804,9 @@ class ProviderQueryKind(StrEnum):
     # An owner link's record read by its key (#1477, ADR-0104): a Hardcover
     # book id, an Open Library key or an Inventaire URI.
     LINK = "link"
+    # A carried record read by its key once a scheduled search let it go
+    # (#1353, ADR-0111): never an owner link's lane.
+    RECORD = "record"
 
 
 PROVIDER_LANE_KINDS = frozenset(
@@ -798,8 +815,97 @@ PROVIDER_LANE_KINDS = frozenset(
         ProviderQueryKind.WORK,
         ProviderQueryKind.ASIN,
         ProviderQueryKind.LINK,
+        ProviderQueryKind.RECORD,
     }
 )
+# The sources whose matched record a scheduled search looks up by its key
+# before letting it go (#1353, ADR-0111), each with the grammar of the
+# candidate identity it carries: a Hardcover book, an Open Library edition,
+# an Inventaire work.
+RECORD_LOOKUP_SOURCES = frozenset({"hardcover", "open_library", "inventaire"})
+_CARRIED_RECORD_IDENTITY = {
+    "hardcover": re.compile(r"hardcover-work-[0-9]{10}"),
+    "open_library": re.compile(r"open-library-edition-OL[1-9][0-9]{0,11}M"),
+    "inventaire": re.compile(
+        r"inventaire-work-(?:wd-Q[1-9][0-9]{0,11}|inv-[0-9a-f]{32})"
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class CarriedRecord:
+    """The one record a source matched in the current report of this file.
+
+    Carried into the next scheduled search's report as a fact of its own, so
+    that search's `record` lane, a provider-retry successor and replay all
+    read it from the report (#1353, ADR-0111).
+    """
+
+    provider: str
+    authority: str
+    identity: str
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.provider) is not str
+            or re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", self.provider) is None
+            or self.authority not in RECORD_LOOKUP_SOURCES
+            or type(self.identity) is not str
+            or _CARRIED_RECORD_IDENTITY[self.authority].fullmatch(self.identity) is None
+        ):
+            raise ReportValueError("carried record is invalid")
+
+    @property
+    def key(self) -> str:
+        """What the source reads the record by: a book id, an edition key or
+        an entity URI."""
+        if self.authority == "hardcover":
+            return str(int(self.identity.removeprefix("hardcover-work-")))
+        if self.authority == "open_library":
+            return "/books/" + self.identity.removeprefix("open-library-edition-")
+        return self.identity.removeprefix("inventaire-work-").replace("-", ":", 1)
+
+    @property
+    def lane_identity(self) -> str:
+        return discovery_lane_identity(
+            {
+                "kind": ProviderQueryKind.RECORD.value,
+                "provider": self.provider,
+                "record": self.identity,
+            }
+        )
+
+    def to_data(self) -> dict[str, str]:
+        return {
+            "authority": self.authority,
+            "identity": self.identity,
+            "provider": self.provider,
+        }
+
+
+def carried_record_identity(authority: str, candidate: ProviderCandidate) -> str | None:
+    """The record a lookup source carries for this candidate (#1353, ADR-0111).
+
+    The candidate itself when it is in the grammar the source carries, else
+    the work it belongs to: a Hardcover edition stands for its book. None when
+    neither is a record the source can read by key.
+    """
+    grammar = _CARRIED_RECORD_IDENTITY[authority]
+    return next(
+        (
+            value
+            for value in (candidate.identity, candidate.work_identity)
+            if grammar.fullmatch(value) is not None
+        ),
+        None,
+    )
+
+
+def carried_record_from_data(value: object) -> CarriedRecord:
+    item = _object(value, {"authority", "identity", "provider"})
+    return CarriedRecord(item["provider"], item["authority"], item["identity"])
+
+
 PROVIDER_AUTHORITIES = frozenset(
     {
         None,
@@ -2946,8 +3052,9 @@ class ProviderLaneObservation:
                 or not self.input_references
             ):
                 raise ReportValueError("provider ISBN lane is invalid")
-        elif self.kind is ProviderQueryKind.LINK:
-            # A link lane is asked with the owner's link alone (#1477).
+        elif self.kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}:
+            # A link lane is asked with the owner's link alone (#1477), and a
+            # record lane with the report's carried record alone (#1353).
             if self.matched_family is not None or self.input_references:
                 raise ReportValueError("provider link lane inputs are invalid")
         elif self.matched_family is not None or not self.input_references:
@@ -5957,6 +6064,9 @@ class MetadataReport:
     # What preparation read through the item's owner link (#1477), or `None`
     # when the item had no current link.
     owner_link: OwnerLinkFacts | None = None
+    # The records a scheduled search carried from the current report of the
+    # same file, one per source at most, sorted by provider (#1353).
+    carried_records: tuple[CarriedRecord, ...] = ()
 
     def _validate_companion_lanes(self, is_audio: bool) -> None:
         """Replay what an audiobook's companion EPUB contributed (#1468).
@@ -6065,6 +6175,7 @@ class MetadataReport:
         self._validate_derived_results()
         self._validate_lane_references(is_audio)
         self._validate_owner_link({**planned, **ebook_planned})
+        self._validate_record_lookups()
         self._validate_admission_bases(planned)
         self._validate_identity_refused()
         # An observation that names a candidate is a comparison, and a
@@ -6088,8 +6199,13 @@ class MetadataReport:
                 raise ReportValueError("audio observation cites an unknown candidate")
         if self.report_id != report_content_address(self._identity_data()):
             raise ReportValueError("report identity is inconsistent")
-        if len(self.to_json().encode("utf-8")) > MAX_REPORT_BYTES:
-            raise ReportSizeError("report exceeds its byte limit")
+        size = len(self.to_json().encode("utf-8"))
+        if size > MAX_REPORT_BYTES:
+            raise ReportSizeError(
+                "report exceeds its byte limit",
+                size,
+                tuple(provider.status for provider in self.providers),
+            )
 
     def _validate_sections(self) -> bool:
         """Check each section's own shape; return whether the file is audio."""
@@ -6382,6 +6498,57 @@ class MetadataReport:
             for lane in provider.lanes
         ):
             raise ReportValueError("provider work lane is not anchored")
+
+    def _validate_record_lookups(self) -> None:
+        """Replay each `record` lane against its carried record (#1353).
+
+        A standing owner link carries nothing. A source's one record lane
+        reads that source's carried record, which no other lane of its
+        observation holds, and keeps only that record, and only where it
+        passes the exact title-and-author admission a search match passes.
+        """
+        records = self.carried_records
+        if (
+            type(records) is not tuple
+            or any(type(value) is not CarriedRecord for value in records)
+            or tuple(value.provider for value in records)
+            != tuple(sorted({value.provider for value in records}))
+            or (records and self.owner_link is not None and self.owner_link.stands)
+        ):
+            raise ReportValueError("carried records are invalid")
+        carried = {value.provider: value for value in records}
+        context = report_work_identity_context(self)
+        for provider in self.providers:
+            lanes = tuple(
+                lane for lane in provider.lanes if lane.kind is ProviderQueryKind.RECORD
+            )
+            if not lanes:
+                continue
+            record = carried.get(provider.provider)
+            if (
+                len(lanes) != 1
+                or record is None
+                or record.authority != provider.authority
+                or lanes[0].identity != record.lane_identity
+            ):
+                raise ReportValueError("provider record lane is invalid")
+            candidates = {value.identity: value for value in provider.candidates}
+            if any(
+                member.edition_identity == record.identity
+                for lane in provider.lanes
+                if lane is not lanes[0]
+                for member in lane.candidates
+            ) or any(
+                member.edition_identity != record.identity
+                or context is None
+                or not provider_candidate_exact_work_identity_admission(
+                    candidates[member.edition_identity],
+                    *context,
+                    audiobook=self.audio is not None,
+                ).admitted
+                for member in lanes[0].candidates
+            ):
+                raise ReportValueError("provider record lane does not replay")
 
     def _validate_work_lane_plan(
         self,
@@ -7088,6 +7255,7 @@ class MetadataReport:
         library_languages: tuple[str, ...] = (),
         cover_recovery: EpubCoverRecovery | None = None,
         owner_link: OwnerLinkFacts | None = None,
+        carried_records: tuple[CarriedRecord, ...] = (),
     ) -> Self:
         local_status = (
             "candidate"
@@ -7190,6 +7358,7 @@ class MetadataReport:
                     library_languages,
                     cover_recovery,
                     owner_link,
+                    carried_records,
                 )
                 data.pop("report_id")
                 address = report_content_address(data)
@@ -7219,6 +7388,7 @@ class MetadataReport:
             library_languages=library_languages,
             cover_recovery=cover_recovery,
             owner_link=owner_link,
+            carried_records=carried_records,
         )
 
     def _identity_data(self) -> dict[str, object]:
@@ -7243,6 +7413,7 @@ class MetadataReport:
             self.library_languages,
             self.cover_recovery,
             self.owner_link,
+            self.carried_records,
         )
 
     def to_json(self) -> str:
@@ -8791,9 +8962,11 @@ def _report_data(
     library_languages: tuple[str, ...] = (),
     cover_recovery: EpubCoverRecovery | None = None,
     owner_link: OwnerLinkFacts | None = None,
+    carried_records: tuple[CarriedRecord, ...] = (),
 ) -> dict[str, object]:
     return {
         "audio": None if audio is None else audio.to_data(),
+        "carried_records": [value.to_data() for value in carried_records],
         "companion": None if companion is None else companion.to_data(),
         "file": file.to_data(),
         "library_languages": list(library_languages),
@@ -8828,6 +9001,7 @@ def _report_from_data(value: object) -> MetadataReport:
         value,
         {
             "audio",
+            "carried_records",
             "companion",
             "comparison_version",
             "covers",
@@ -8898,6 +9072,9 @@ def _report_from_data(value: object) -> MetadataReport:
         if local["cover_recovery"] is None
         else EpubCoverRecovery.from_data(local["cover_recovery"]),
         owner_link_facts_from_data(root["owner_link"]),
+        tuple(
+            carried_record_from_data(item) for item in _list(root["carried_records"])
+        ),
     )
 
 
@@ -9885,7 +10062,10 @@ __all__ = [
     "AudioDiscoveryTitle",
     "AudioFacts",
     "COMPANION_EBOOK_CLAIM_KINDS",
+    "CarriedRecord",
     "CompanionEbook",
+    "RECORD_LOOKUP_SOURCES",
+    "carried_record_from_data",
     "MetadataReport",
     "ProviderCandidate",
     "ProviderClaim",

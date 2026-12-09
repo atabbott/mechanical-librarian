@@ -12107,6 +12107,17 @@ def test_description_advice_displays_real_persisted_outcomes(state, monkeypatch)
                         )
                     else:
                         expect(select).to_be_enabled()
+                        # With advice ready no status line sits above Retry,
+                        # which keeps its own gap from the choices (#2143).
+                        retry = page.get_by_role(
+                            "button", name="Retry description advice"
+                        )
+                        gap = retry.evaluate(
+                            "node => Math.round(node.getBoundingClientRect().top - "
+                            "node.parentElement.previousElementSibling"
+                            ".getBoundingClientRect().bottom)"
+                        )
+                        assert gap == 14, gap
                         card = select.locator("xpath=ancestor::article[1]")
                         shown = card.locator(".description-choice-content strong")
                         expect(shown).to_have_text("Authored text stays text.")

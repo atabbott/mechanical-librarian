@@ -258,8 +258,9 @@ All owner surfaces need a session and are `private, no-store`.
   recovery bytes and retained originals are excluded.
 
 The process also keeps validated documents in memory to serve these reads:
-up to 64 MiB of Activity facts, report text for Activity bounded at 48 Mi
-characters, browse documents and up to 16,384 cover currentness documents.
+up to 64 MiB of Activity facts, report text bounded at 48 Mi characters,
+case, proposal and outcome text and evaluations bounded at 8 Mi characters,
+browse documents and up to 16,384 cover currentness documents.
 They are never persisted and disappear with the process
 ([ADR-0082](decisions/0082-runtime-activity-facts.md),
 [ADR-0083](decisions/0083-validated-browse-document-reuse.md)).

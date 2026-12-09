@@ -987,6 +987,13 @@ const LibraryRouteComponent = () => {
 const LibraryWorksRoute = ({ showListing }: { showListing: ShowLibraryListing }) => {
   const { http } = rootRoute.useRouteContext()
   const search = libraryRoute.useSearch()
+  // The open work's read starts before the collection reads, under the key the
+  // page reads it by, so its choice renders from it while Library and Attention
+  // are still pending once the page opens (#2117).
+  useQuery({
+    ...detailQuery(http, search.preview ?? ''),
+    enabled: Boolean(search.preview) && !search.preparation,
+  })
   const query = useRetainedQuery(libraryQuery(http, search))
   const handoff = useQuery(handoffConsentQuery(http))
   const names = useLibraryName(http, handoffNeedsLibraryNames(handoff.data))

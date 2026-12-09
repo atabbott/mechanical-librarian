@@ -17,6 +17,9 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
+from mechanical_librarian.adapters.persistence.review_projections import (
+    _CASE_NO_CHANGE_DECISIONS_SQL,
+)
 from mechanical_librarian.adapters.persistence.review_sql import (
     _CURRENT_REVIEW_CASE_COUNT_SQL,
     _LATEST_PREPARATION_WORK_SQL,
@@ -54,6 +57,7 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase, ReviewTransition
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 from tests.support.proposal_evidence import (
     _claim as _proposal_claim,
 )
@@ -616,6 +620,12 @@ def test_representative_attention_expectation_counts_only_remaining_owner_action
         "automatic_description_decisions_case",
         "current_review_case_lineages_case",
         "current_review_packages_case",
+        "review_cases_listing",
+        "cover_considerations_case",
+        "cover_considerations_currentness",
+        "automatic_cover_selections_consideration",
+        "cover_consideration_events_consideration_kind",
+        "description_advice_candidates_attempt",
     ],
 )
 def test_exact_schema_requires_each_measured_index(index_name: str) -> None:
@@ -734,7 +744,12 @@ def test_case_reads_reach_lineage_and_package_by_index() -> None:
 
 
 def test_library_progress_reads_attention_facts_by_key() -> None:
-    """Both progress statements reach a work's attention facts by key (#1335)."""
+    """Both progress statements reach a work's attention facts by key (#1335).
+
+    The field count reaches a case's ids from their covering index after the
+    facts, so it searches them by the work's key alone, or, where the planner
+    leads with the facts, walks them once as its outer loop (#2116).
+    """
     with tempfile.TemporaryDirectory() as directory:
         connection = _representative_database(
             Path(directory) / "application.sqlite3", works=24
@@ -747,12 +762,16 @@ def test_library_progress_reads_attention_facts_by_key() -> None:
             assert len(statements) == 2
             for statement in statements:
                 plan = _plan(connection, statement, ())
-                assert any(
-                    "SEARCH f USING PRIMARY KEY (connection_name=? AND "
-                    "library_name=? AND item_id=? AND report_id=?)" in step
+                assert plan[0] == "SCAN f" or any(
+                    step.startswith(
+                        "SEARCH f USING PRIMARY KEY (connection_name=? AND "
+                        "library_name=? AND item_id=?"
+                    )
                     for step in plan
                 ), statement[:40]
-                assert not any(re.match(r"SCAN (f|pointed)\b", step) for step in plan)
+                assert not any(
+                    re.match(r"SCAN (f|pointed)\b", step) for step in plan[1:]
+                )
         finally:
             repository.close()
 
@@ -1464,3 +1483,266 @@ def test_combined_browse_preserves_package_and_case_report_disagreement(
                 repository.read_current_attention_page(None, 50, 0)
     finally:
         repository.close()
+
+
+# The derived tables a preview read reaches rows of, which no preview read may
+# walk whole (#2116).
+_PREVIEW_TABLES = (
+    "cover_considerations",
+    "automatic_cover_selections",
+    "cover_consideration_events",
+    "description_advice_candidates",
+    "field_effect_no_changes",
+    "review_cases",
+    "human_decisions",
+)
+
+
+def test_preview_reads_reach_each_derived_row_by_index(tmp_path: Path) -> None:
+    """Opening a work, Library, Attention and progress read only their rows (#2116).
+
+    Each Library row's automatic decisions scanned every cover selection, each
+    detail its comparisons' events, no-changes and description candidates,
+    and the listing joins read each wide case and comparison row for a few
+    narrow columns. The listing joins name their covering indexes, because
+    the planner keeps the wide rows' primary-key indexes otherwise.
+    """
+    fixture = OwnerResponsivenessFixture(tmp_path, 30, mixed=True)
+    try:
+        application = fixture.application
+        connection = fixture.repository._connection
+        case_id = fixture.cases[2].review_case_id
+        reads: dict[str, Callable[[], object]] = {
+            "detail": lambda: application.case_detail(case_id),
+            "library": lambda: application.library(
+                lens="all", search=None, limit=25, cursor=None
+            ),
+            "attention": lambda: application.attention(
+                search=None, limit=25, cursor=None
+            ),
+            "progress": lambda: application.library_progress(),
+        }
+        steps: set[str] = set()
+        for name, read in reads.items():
+            for statement in _traced_selects(connection, read):
+                aliases = {
+                    *_PREVIEW_TABLES,
+                    *(
+                        alias
+                        for table in _PREVIEW_TABLES
+                        for alias in re.findall(rf"\b{table} (\w+)", statement)
+                    ),
+                }
+                plan = _plan(connection, statement, ())
+                assert not [
+                    step
+                    for step in plan
+                    for alias in aliases
+                    if re.match(rf"SCAN {alias}\b", step)
+                ], (name, statement[:120])
+                steps.update(plan)
+        assert {
+            "SEARCH consideration USING COVERING INDEX cover_considerations_case "
+            "(review_case_id=?)",
+            "SEARCH selection USING INDEX automatic_cover_selections_consideration "
+            "(consideration_id=?)",
+            "SEARCH event USING COVERING INDEX "
+            "cover_consideration_events_consideration_kind "
+            "(consideration_id=? AND kind=?)",
+            "SEARCH human USING INDEX human_decisions_case_destination "
+            "(review_case_id=?)",
+            "SEARCH no_change USING PRIMARY KEY (decision_id=?)",
+            "SEARCH c USING INDEX description_advice_candidates_attempt "
+            "(attempt_id=?) LEFT-JOIN",
+            "SEARCH rc USING COVERING INDEX review_cases_listing (review_case_id=?)",
+            "SEARCH pointed USING COVERING INDEX cover_considerations_currentness "
+            "(consideration_id=?)",
+        } <= steps
+    finally:
+        fixture.close()
+
+
+def test_document_reads_leave_the_book_matching_counts_to_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Library names and appearance read the settings document alone (#2116).
+
+    Each Library, Attention, progress, detail and appearance read built the
+    whole Settings view for a library name or the motion preference, so it
+    counted Book matching's progress over every work for a value only the
+    Settings view shows.
+    """
+    from fastapi.testclient import TestClient
+
+    from mechanical_librarian.adapters.persistence import owner_settings
+    from mechanical_librarian.adapters.persistence.documents import _canonical_json
+    from mechanical_librarian.application.owner_settings import (
+        OwnerSettingsOperations,
+    )
+    from mechanical_librarian.interfaces.web import create_review_app
+
+    counted: list[str] = []
+    original = owner_settings.matching_check_counts
+
+    def counting(connection: sqlite3.Connection, level: str) -> tuple[int, int, int]:
+        counted.append(level)
+        return original(connection, level)
+
+    monkeypatch.setattr(owner_settings, "matching_check_counts", counting)
+    fixture = OwnerResponsivenessFixture(tmp_path, 6, mixed=True)
+    try:
+        application = fixture.application
+        file_settings = application._settings
+        assert file_settings is not None
+        document = file_settings.read().document
+        connection = fixture.repository._connection
+        connection.execute(
+            "INSERT INTO owner_settings(singleton,revision,document) VALUES(1,1,?)",
+            (_canonical_json(document.model_dump()),),
+        )
+        connection.execute(
+            "INSERT INTO owner_setting_secrets(field_id,value) VALUES(?,?)",
+            ("connection.primary.key", "synthetic-target-key"),
+        )
+        connection.commit()
+        store = fixture.repository.owner_settings_store()
+        application._settings = OwnerSettingsOperations(store)
+        origin = fixture.review.canonical_origin
+        case = fixture.cases[2]
+        library = str(case.target["library"])
+        routes = {
+            "library": "/api/v1/library?lens=all&limit=25",
+            "attention": "/api/v1/attention?limit=25",
+            "progress": "/api/v1/library/progress",
+            "detail": f"/api/v1/review-cases/{case.review_case_id}",
+            "appearance": "/api/v1/appearance",
+        }
+        with TestClient(
+            create_review_app(application, fixture.review),
+            base_url=origin,
+            headers={"Origin": origin},
+        ) as client:
+            assert (
+                client.post(
+                    "/api/v1/session/login", json={"password": "synthetic-owner"}
+                ).status_code
+                == 200
+            )
+            for name, route in routes.items():
+                response = client.get(route)
+                assert response.status_code == 200, name
+                assert counted == [], name
+            detail = client.get(routes["detail"]).json()
+            assert detail["target"]["library_display_name"] == "Owner room " + library
+            assert client.get(routes["appearance"]).json() == {
+                "reduced_motion": "follow_system"
+            }
+            settings = client.get("/api/v1/settings")
+            assert settings.status_code == 200
+            assert counted == ["identifier"]
+            assert settings.json()["matching_check"] == {
+                "current_works": len(fixture.cases),
+                "checking": 0,
+                "failed": 0,
+            }
+            # A rename commits a new document; the next read shows it.
+            renamed_document = document.model_copy(
+                update={
+                    "revision": 2,
+                    "libraries": [
+                        item.model_copy(update={"display_name": "Renamed room"})
+                        for item in document.libraries
+                    ],
+                }
+            )
+            connection.execute(
+                "UPDATE owner_settings SET revision=2,document=? WHERE singleton=1",
+                (_canonical_json(renamed_document.model_dump()),),
+            )
+            connection.commit()
+            renamed = client.get(routes["detail"]).json()
+            assert renamed["target"]["library_display_name"] == "Renamed room"
+            assert counted == ["identifier"]
+    finally:
+        fixture.close()
+
+
+def test_a_cases_no_change_decisions_are_the_ones_its_no_changes_name() -> None:
+    """The case-led no-change read returns what the no-change-led one did (#2116)."""
+    connection = sqlite3.connect(":memory:")
+    try:
+        _create_schema(connection)
+        cases = ("review_case_" + "a" * 64, "review_case_" + "b" * 64)
+
+        def digest(value: str) -> str:
+            return hashlib.sha256(value.encode()).hexdigest()
+
+        def decision(number: int, case_id: str) -> str:
+            decision_id = "human_decision_" + digest(f"decision-{number}")
+            connection.execute(
+                "INSERT INTO human_decisions(decision_id,review_case_id,proposal_id,"
+                "target_fingerprint,destination,actor,outcome,"
+                "selected_value_document,idempotency_digest,request_digest,"
+                "occurred_at,document,connection_name,library_name,item_id,"
+                "target_field_document) VALUES(?,?,?,?,'title','owner','accept',"
+                "'null',?,?,0,'{}','primary','books','item','null')",
+                (
+                    decision_id,
+                    case_id,
+                    "review_proposal_" + digest(f"proposal-{number}"),
+                    digest("target"),
+                    digest(f"idempotency-{number}"),
+                    digest(f"request-{number}"),
+                ),
+            )
+            return decision_id
+
+        def no_change(decision_id: str, case_id: str, origin: str) -> None:
+            connection.execute(
+                "INSERT INTO field_effect_no_changes(decision_id,review_case_id,"
+                "report_id,connection_name,library_name,work_id,destination,"
+                "target_fingerprint,target_version,origin,occurred_at,event_id) "
+                "VALUES(?,?,?,'primary','books','item','title','target','1',?,0,?)",
+                (
+                    decision_id,
+                    case_id,
+                    "report_" + "0" * 64,
+                    origin,
+                    "event-" + decision_id,
+                ),
+            )
+
+        first = decision(1, cases[0])
+        decision(2, cases[0])
+        no_change(first, cases[0], "human")
+        no_change(decision(3, cases[1]), cases[1], "human")
+        no_change(
+            "automatic_decision_" + digest("automatic"), cases[0], "automatic_policy"
+        )
+
+        before = (
+            "SELECT no_change.decision_id FROM field_effect_no_changes "
+            "no_change JOIN human_decisions human "
+            "ON human.decision_id=no_change.decision_id "
+            "WHERE no_change.review_case_id=?"
+        )
+        results = {
+            case_id: (
+                set(connection.execute(before, (case_id,))),
+                set(connection.execute(_CASE_NO_CHANGE_DECISIONS_SQL, (case_id,))),
+            )
+            for case_id in (*cases, "review_case_" + "c" * 64)
+        }
+        assert results == {
+            cases[0]: ({(first,)}, {(first,)}),
+            cases[1]: (results[cases[1]][0], results[cases[1]][0]),
+            "review_case_" + "c" * 64: (set(), set()),
+        }
+        assert len(results[cases[1]][0]) == 1
+        assert _plan(connection, _CASE_NO_CHANGE_DECISIONS_SQL, (cases[0],)) == (
+            "SEARCH human USING INDEX human_decisions_case_destination "
+            "(review_case_id=?)",
+            "SEARCH no_change USING PRIMARY KEY (decision_id=?)",
+        )
+    finally:
+        connection.close()
