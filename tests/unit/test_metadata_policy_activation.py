@@ -13,6 +13,9 @@ from unittest.mock import patch
 import pytest
 
 from mechanical_librarian.adapters.persistence import field_effect_activity
+from mechanical_librarian.adapters.persistence.activity_documents import (
+    ActivityDocuments,
+)
 from mechanical_librarian.adapters.persistence.decisions import (
     _REPLACEMENT_BLOCKING_EFFECT_SQL,
 )
@@ -2912,12 +2915,16 @@ def test_field_effect_authority_rejects_a_non_list_fields_projection(
     assert (
         repository.field_effect_authority_source(decision)["review_case_id"] == case_id
     )
+    decoder = _CaseWithTargetFields(fields)
+
+    class _Documents(ActivityDocuments):
+        # The authority read decodes its current case through its store.
+        def case(self, document: str) -> ReviewCase:
+            return cast(ReviewCase, decoder.from_json(document))
+
     with (
-        patch.object(
-            field_effect_activity,
-            "ReviewCase",
-            _CaseWithTargetFields(fields),
-        ),
+        patch.object(field_effect_activity, "ReviewCase", decoder),
+        patch.object(repository._field_effect_activity, "_documents", _Documents(0, 0)),
         pytest.raises(FieldEffectError, match="authority_binding"),
     ):
         repository.field_effect_authority_source(decision)

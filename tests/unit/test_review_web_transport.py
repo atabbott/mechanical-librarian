@@ -20,7 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 import pytest
 from argon2 import PasswordHasher
@@ -4101,6 +4101,7 @@ def test_composition_uses_one_application_owner_for_worker_threads(
             cross_thread=True,
             admission=admission,
             recover_stale_bindings=True,
+            activity_documents=ANY,
         ),
     ]
 
