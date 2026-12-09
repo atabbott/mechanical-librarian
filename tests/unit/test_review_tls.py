@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import httpx
 import pytest
@@ -466,6 +466,7 @@ def test_server_uses_validated_tls_before_opening_the_database(mode: str) -> Non
             cross_thread=True,
             admission=repository.operation_admission,
             recover_stale_bindings=True,
+            activity_documents=ANY,
         )
         assert pipeline.call_args.kwargs["admission"] is repository.operation_admission
         assert composed.call_args.kwargs["admission"] is repository.operation_admission

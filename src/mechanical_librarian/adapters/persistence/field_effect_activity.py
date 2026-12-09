@@ -1444,6 +1444,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         description_authority_value: Callable[
             [AuthoredDescriptionDecision], tuple[object, str | None]
         ],
+        documents: ActivityDocuments,
     ) -> None:
         super().__init__(connection, binding)
         self._review_case_accepts_authority = review_case_accepts_authority
@@ -1507,10 +1508,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         # A configured reader's pending counts and readiness example, each with
         # the revision and file identity it was read at (#1223).
         self._pending_reads: dict[str, tuple[_ActivityStamp, object]] | None = None
-        # A configured reader keeps the reports it validated (#1231). Keyed by
-        # the exact document text, it maps bytes read in the current snapshot
-        # to their parse, so it never serves a value a later commit replaced.
-        self._reused_report: Callable[[str], MetadataReport] | None = None
+        # What each exact report, case, proposal and outcome text validated
+        # as (#1231, #2115). Keyed by the exact text, it maps what the current
+        # snapshot read to its parse, so it never serves a value a later
+        # commit replaced; every row check around a parse still runs.
+        self._documents = documents
         self._reused_case: Callable[[str], ReviewCase] | None = None
         self._reused_outcome: Callable[[str], ShadowOutcomeSet] | None = None
         # Within one write-plan snapshot, each current case is validated once
@@ -1848,7 +1850,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     def _parsed_report(self, document: str) -> MetadataReport:
         cached = self._plan_reuse
         return (
-            MetadataReport.from_json(document)
+            self._documents.report(document)
             if cached is None
             else cached.parse_report(document)
         )
@@ -1856,7 +1858,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     def _parsed_proposal(self, document: str) -> ProposalSet:
         cached = self._plan_reuse
         return (
-            ProposalSet.from_json(document)
+            self._documents.proposal(document)
             if cached is None
             else cached.parse_proposal(document)
         )
@@ -1864,7 +1866,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     def _parsed_outcome(self, document: str) -> ShadowOutcomeSet:
         cached = self._plan_reuse
         return (
-            ShadowOutcomeSet.from_json(document)
+            self._documents.outcome(document)
             if cached is None
             else cached.parse_outcome(document)
         )
@@ -1883,9 +1885,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self._plan_reuse = _PlanReuse(
             case=lru_cache(maxsize=_PLAN_REUSE)(self._read_current_case),
             report=lru_cache(maxsize=_PLAN_REUSE)(self._read_plan_report),
-            parse_report=lru_cache(maxsize=_PLAN_REUSE)(
-                self._reused_report or MetadataReport.from_json
-            ),
+            parse_report=lru_cache(maxsize=_PLAN_REUSE)(self._documents.report),
             parse_proposal=lru_cache(maxsize=_PLAN_REUSE)(ProposalSet.from_json),
             parse_outcome=lru_cache(maxsize=_PLAN_REUSE)(ShadowOutcomeSet.from_json),
         )
@@ -1935,7 +1935,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             or type(envelope.get("case")) is not dict
         ):
             raise FieldEffectError("authority_binding")
-        return ReviewCase.from_json(_canonical_json(envelope["case"]))
+        return self._documents.case(_canonical_json(envelope["case"]))
 
     def _automatic_authority_value(
         self,
@@ -1973,7 +1973,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     case,
                     self._parsed_report(report_row[0]),
                     self._parsed_proposal(proposal_row[0]),
-                    expand_cover_consideration(*consideration_row),
+                    expand_cover_consideration(
+                        *consideration_row, parse_report=self._documents.report
+                    ),
                 )
             else:
                 # A decision authorizes a write only against its case's
@@ -3886,7 +3888,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 ):
                     raise MetadataReportError("persisted report is invalid")
                 reports[report_row[0]] = _validated_report_row(
-                    report_row, self._reused_report
+                    report_row, self._documents.report
                 )
                 report_documents[report_row[0]] = report_row[8]
         except MetadataReportError as error:
@@ -4551,7 +4553,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     if cover_rows[1] == cover_case.proposal_document
                     else ProposalSet.from_json(cover_rows[1]),
                     expand_cover_consideration(
-                        *cover_rows[2:], parse_report=self._reused_report
+                        *cover_rows[2:], parse_report=self._documents.report
                     ),
                 )
             else:
@@ -4883,8 +4885,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
         ``readiness_window`` is shared with the generation's permission reader.
         ``documents`` may already hold what root schema validation parsed; this
-        reader keeps every report, case, proposal and outcome it validates
-        there (#1231).
+        reader keeps there the reports it validates, and the cases, proposal
+        sets and outcome sets a write-plan or authority read validates outside
+        one projection (#1231, #2115).
         """
 
         try:
@@ -4904,9 +4907,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self._pending_reads = {}
         if readiness_window is not None:
             self._readiness_window = readiness_window
-        self._reused_report = (
-            ActivityDocuments() if documents is None else documents
-        ).report
+        self._documents = ActivityDocuments() if documents is None else documents
 
     @staticmethod
     def _retryable_activity_page_busy(error: FieldEffectError) -> bool:

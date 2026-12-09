@@ -1699,15 +1699,33 @@ def record_lookup_permitted(
     Every lane the source asked before it must have answered, with records or
     none, and none may have kept the carried record: a failed search asks
     nothing more, and a search that still lists the record needs nothing
-    (#1353, ADR-0111). A plan narrowed to that lane alone, a retry of it,
-    permits it outright.
+    (#1353, ADR-0111). An edition of a carried Hardcover book lists the book
+    only when the lane's whole answer is admitted as that one work against the
+    title and creators the record's lane holds, as the report admits it: a
+    sibling edition the variant veto refuses keeps the lookup. A plan narrowed
+    to that lane alone, a retry of it, permits it outright.
     """
     record = plan.carried_record
-    return record is not None and all(
-        result.status in {ProviderStatus.CANDIDATES, ProviderStatus.NO_MATCH}
-        and all(
-            candidate.identity != record.identity for candidate in result.candidates
+    if record is None:
+        return False
+    lane = next(
+        (value for value in plan.lanes if value.identity == record.lane_identity),
+        None,
+    )
+
+    def lists(candidates: tuple[ProviderCandidate, ...]) -> bool:
+        if any(candidate.identity == record.identity for candidate in candidates):
+            return True
+        if lane is None or lane.title is None:
+            return False
+        admission = provider_candidate_set_exact_work_identity_admission(
+            candidates, lane.title, lane.authors, audiobook=plan.audio is not None
         )
+        return admission.admitted and admission.work_identity == record.identity
+
+    return all(
+        result.status in {ProviderStatus.CANDIDATES, ProviderStatus.NO_MATCH}
+        and not lists(result.candidates)
         for result in results
     )
 

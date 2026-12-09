@@ -398,9 +398,9 @@ prepared after the list was read is left out and counted, and one prepared
 later is absent. A fault, a browser that goes away or a closing application
 ends the file at the next chunk. A download nobody is reading is stopped
 after a minute, and the page then says the file was not downloaded; a second
-download waits for the first to end. Besides the shared report cache every
-Activity reader uses (#1231), parsed documents are reused only inside one
-such transaction, in bounded caches cleared when it ends (#1336).
+download waits for the first to end. Besides the process's shared document
+store, keyed by exact text (#1231, #2115), parsed documents are reused only
+inside one such transaction, in bounded caches cleared when it ends (#1336).
 
 ### Library and Attention
 

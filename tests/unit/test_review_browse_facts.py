@@ -569,7 +569,9 @@ def test_lineage_disagreement_still_refuses() -> None:
             read(case_document, other)
 
 
-def test_a_detail_read_parses_its_report_four_times(tmp_path: Path) -> None:
+def test_a_repeat_detail_read_parses_its_report_only_for_its_cover(
+    tmp_path: Path,
+) -> None:
     fixture = OwnerResponsivenessFixture(tmp_path, 10, mixed=True)
     try:
         review_case_id = fixture.cases[2].review_case_id
@@ -587,17 +589,13 @@ def test_a_detail_read_parses_its_report_four_times(tmp_path: Path) -> None:
             fixture.application.case_detail(review_case_id)
     finally:
         fixture.close()
-    # Down from 13 before #1191, and from 5 before #1202. What remains, by
-    # caller chain:
-    # - `get_review_case`, through `_validated_report_row`, once for the
-    #   snapshot's case, whose document `get_review_case_decisions` reuses;
-    # - `get_review_case_source_report`, through `_validated_report_row`, whose
-    #   typed report the snapshot now carries to `review_web._read`;
+    # Down from 13 before #1191, from 5 before #1202, and from 4 before #2115,
+    # since the case read and the source report reuse what the first read
+    # validated. What remains is the cover consideration's own checks:
     # - `current_cover_consideration_document`, in
     #   `compact_cover_consideration`;
     # - `project_for_review`, once, in `_validated_cover_consideration`.
     assert Counter(callers) == {
-        "_validated_report_row": 2,
         "compact_cover_consideration": 1,
         "_validated_cover_consideration": 1,
     }

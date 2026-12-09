@@ -1082,6 +1082,10 @@ brackets are GitHub issues.
   waits behind Library and Attention, and the next work in a run of decisions
   is fetched ahead so it opens at once. A page load no longer reads the open
   work twice (#2117).
+- Opening a work, and the write worker's check of a waiting automatic
+  decision, now reuse a stored report, case, proposal set or outcome set they
+  have already validated instead of validating it again at each step, so
+  both take less time (#2115).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

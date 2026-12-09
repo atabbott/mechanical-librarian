@@ -698,8 +698,8 @@ state refuses.
 ### Read caches
 
 In-memory caches ([sizes](data-privacy.md#what-surfaces-show)) hold only
-admitted documents, never credentials, and grant no authority. Browse
-documents are reused only for the exact bytes they were validated from; a
+admitted documents, never credentials, and grant no authority. Browse, detail
+and worker documents are reused by exact text, row checks still run, and a
 refusal is never cached
 ([ADR-0083](decisions/0083-validated-browse-document-reuse.md)). Activity
 facts are re-verified against source rows

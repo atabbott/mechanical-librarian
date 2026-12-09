@@ -33,6 +33,9 @@ from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from typing import Iterator, cast
 
+from mechanical_librarian.adapters.persistence.activity_documents import (
+    ActivityDocuments,
+)
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
 from mechanical_librarian.adapters.persistence.decisions import (
     _automatic_decision_documents,
@@ -118,13 +121,11 @@ from mechanical_librarian.domain.metadata_report import (
     ReportValueError,
     TargetFieldState,
 )
-from mechanical_librarian.domain.proposal_set import ProposalSet
 from mechanical_librarian.domain.review_case import (
     ReviewCase,
     ReviewCaseValueError,
 )
 from mechanical_librarian.domain.review_field_classification import ReviewFieldCause
-from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 
 # The record's rows for the book of current case `:case`, each field's
 # answer, as `{alias}` (ADR-0108).
@@ -184,8 +185,12 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             tuple[tuple[str, object], ...],
         ],
         written_field_values: Callable[[str], tuple[tuple[str, object], ...]],
+        documents: ActivityDocuments,
     ) -> None:
         super().__init__(connection, binding)
+        # Detail reads its case, proposal set and outcome sets once per exact
+        # text (#2115).
+        self._documents = documents
         self._require_staged_shadow_projection_current = (
             require_staged_shadow_projection_current
         )
@@ -680,7 +685,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         """Read retained explanation independently of effect-bearing decisions."""
         if policy is None:
             return None
-        case = ReviewCase.create_from_data(json.loads(case_document)["case"])
+        case = self._documents.case(_canonical_json(json.loads(case_document)["case"]))
         row = self._connection.execute(
             "SELECT o.document,o.outcome_set_id,o.source_decision_set_id,s.generation "
             "FROM shadow_decision_outcomes o CROSS JOIN metadata_policy_state s "
@@ -697,7 +702,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         ).fetchone()
         if row is None:
             return None
-        outcome = ShadowOutcomeSet.from_json(row[0])
+        outcome = self._documents.outcome(row[0])
         if (
             outcome.outcome_set_id != row[1]
             or outcome.source_decision_set_id != row[2]
@@ -741,7 +746,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         )
         if not decisions and not earlier_documents:
             return (), ()
-        case = ReviewCase.create_from_data(json.loads(case_document)["case"])
+        case = self._documents.case(_canonical_json(json.loads(case_document)["case"]))
         row = self._connection.execute(
             "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
             (case.proposal_set_id,),
@@ -750,13 +755,13 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             if decisions:
                 raise MetadataReportError("review case snapshot is unavailable")
             return (), ()
-        proposal = ProposalSet.from_json(row[0])
+        proposal = self._documents.proposal(row[0])
         # Outcome ids repeat across generations, so each decision binds to the
         # outcome set of its own generation (#1575).
         sources = {
             (source.policy_generation, field.outcome_id): source
             for document in source_documents
-            for source in (ShadowOutcomeSet.from_json(document),)
+            for source in (self._documents.outcome(document),)
             for field in source.outcomes
         }
         values: list[tuple[str, dict[str, object]]] = []
