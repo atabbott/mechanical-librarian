@@ -2570,6 +2570,8 @@ def test_current_schema_cannot_relabel_falsely_valid_predecessor_title() -> None
     document["local"]["cover_recovery"] = None
     # v82 added what preparation read through an owner link (#1477).
     document["owner_link"] = None
+    # v86 added the records a scheduled search carries (#1353).
+    document["carried_records"] = []
     document.pop("report_id")
     document["report_id"] = (
         "report_" + hashlib.sha256(canonical_json(document).encode()).hexdigest()

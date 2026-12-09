@@ -118,8 +118,10 @@ CEILING = {
     # the lab factory keyword and the description identity's lab profile.
     # 3305 since #2122 gated the Activity projector on admission: one
     # parameter on each opener, the history reader's argument, and in each
-    # mode one Event, its reader keyword and its admit keyword.
-    "composition.py": 3305,
+    # mode one Event, its reader keyword and its admit keyword. 3308 since
+    # #1353 passed the scheduled search's two marks and its refresh flag to
+    # the report service: one keyword argument line each, straight-line wiring.
+    "composition.py": 3308,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -158,7 +160,8 @@ RESIDUAL: dict[str, int | None] = {
     # Report composer shared by the CLI, run_batch and the review pipeline;
     # builds the target reader, artifact store and provider adapters per call.
     # 187 since #1064 binds each provider factory to the response store.
-    _C + "run_metadata_report_loaded": 187,
+    # 190 since #1353 passes the scheduled search's two marks and refresh flag.
+    _C + "run_metadata_report_loaded": 190,
     # Chooses an adapter class per provider configuration; needs the adapters.
     # 107 since #1064 passes each adapter its response reuse.
     _C + "_metadata_provider": 107,

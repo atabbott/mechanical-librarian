@@ -55,6 +55,8 @@ from mechanical_librarian.application.metadata_report import (
     provider_isbn_applicability,
     provider_observation,
     qualify_provider_observation,
+    record_lookup_permitted,
+    record_read_key,
     refit_companion_books,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
@@ -122,12 +124,10 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.owner_link import (
     OWNER_SEARCH_PAGE,
-    OwnerLinkLookup,
     OwnerSearchAnswer,
     OwnerSearchCover,
     OwnerSearchQuery,
     OwnerSearchRecord,
-    link_record_identity,
     owner_search_failure,
 )
 from mechanical_librarian.domain.work_identity import (
@@ -202,7 +202,7 @@ def _projection(kind: ProviderQueryKind) -> str:
     """The constant query document one lane kind sends."""
     if kind is ProviderQueryKind.ISBN:
         return _ISBN_QUERY
-    if kind is ProviderQueryKind.LINK:
+    if kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}:
         return _BOOK_BY_ID_QUERY
     return _BOOKS_QUERY
 
@@ -405,6 +405,7 @@ class HardcoverMetadataProvider(SchemaRejections):
                     ProviderQueryKind.ISBN,
                     ProviderQueryKind.WORK,
                     ProviderQueryKind.LINK,
+                    ProviderQueryKind.RECORD,
                 }
             ),
         )
@@ -426,13 +427,16 @@ class HardcoverMetadataProvider(SchemaRejections):
         fan_out = _EditionCoverFanOut()
         with provider_client_lifetime(self._client):
             for lane in provider_discovery_lane_order(served):
-                if identifier_suppresses_discovery(served, results, lane):
+                if identifier_suppresses_discovery(served, results, lane) or (
+                    lane.kind is ProviderQueryKind.RECORD
+                    and not record_lookup_permitted(served, results)
+                ):
                     ledger.suppress(
                         kind=lane.kind.value,
                         matched_family=lane.matched_family,
                         title=lane.title,
                         authors=lane.authors,
-                        projection=_BOOKS_QUERY,
+                        projection=_projection(lane.kind),
                     )
                     continue
                 self._cover_descriptors = ()
@@ -449,6 +453,11 @@ class HardcoverMetadataProvider(SchemaRejections):
                     companion=plan.companion,
                     owner_link=plan.owner_link,
                     companion_linked_asins=plan.companion_linked_asins,
+                    carried_record=(
+                        plan.carried_record
+                        if lane.kind is ProviderQueryKind.RECORD
+                        else None
+                    ),
                 )
                 attempts_before = len(self._session.attempt_records)
                 incomplete_causes_before = len(self._session.incomplete_causes)
@@ -526,8 +535,9 @@ class HardcoverMetadataProvider(SchemaRejections):
     def _observe_kind(
         self, lookup: MetadataLookup, *, deadline: float | None
     ) -> ProviderObservation:
-        """An owner link's key lookup (#1477), or any other lane's lookup."""
-        if lookup.kind is ProviderQueryKind.LINK:
+        """A key lookup, an owner link's (#1477) or a carried record's
+        (#1353), or any other lane's lookup."""
+        if lookup.kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}:
             return self._observe_link(lookup, deadline=deadline)
         return self._observe_lookup(lookup, deadline=deadline)
 
@@ -734,7 +744,8 @@ class HardcoverMetadataProvider(SchemaRejections):
     def _observe_link(
         self, lookup: MetadataLookup, *, deadline: float | None
     ) -> ProviderObservation:
-        """Read the one book an owner's work link names (#1477, ADR-0104).
+        """Read the one book an owner's work link, or a carried record, names
+        (#1477, ADR-0104; #1353, ADR-0111).
 
         No book is `missing`. A book whose `canonical_id` names another book
         was merged into it: the pointer is never followed, and the lane says
@@ -742,9 +753,8 @@ class HardcoverMetadataProvider(SchemaRejections):
         the books-first search reads one, and kept only when it is the linked
         book itself.
         """
-        link = cast("OwnerLinkLookup", lookup.owner_link)
-        book = int(link.identity)
-        expected = link_record_identity(link)
+        key, expected = record_read_key(lookup)
+        book = int(key)
 
         def result(
             status: ProviderStatus,
@@ -902,6 +912,7 @@ class HardcoverMetadataProvider(SchemaRejections):
                 ProviderQueryKind.WORK,
                 ProviderQueryKind.ISBN,
                 ProviderQueryKind.LINK,
+                ProviderQueryKind.RECORD,
             }
             or lookup.audio is None
             or observation.status is not ProviderStatus.CANDIDATES
@@ -978,6 +989,7 @@ class HardcoverMetadataProvider(SchemaRejections):
                 ProviderQueryKind.ISBN,
                 ProviderQueryKind.WORK,
                 ProviderQueryKind.LINK,
+                ProviderQueryKind.RECORD,
             }
             or observation.status is not ProviderStatus.CANDIDATES
             or not library_languages

@@ -297,7 +297,8 @@ def retained_report_as_current(document: str) -> MetadataReport:
     producer kept nothing of a refused WORK answer (#1355). v82 added the
     report's `owner_link`: null here, since a v49 item had no owner link
     (#1477). v83 added each description's `formatted` copy: null here, since
-    a v49 report kept none (#1995).
+    a v49 report kept none (#1995). v86 added the report's `carried_records`:
+    empty here, since a v49 report carried no matched record (#1353).
     """
     with pytest.raises(ReportValueError):
         MetadataReport.from_json(document)
@@ -308,6 +309,7 @@ def retained_report_as_current(document: str) -> MetadataReport:
     data["library_languages"] = []
     data["companion"] = None
     data["owner_link"] = None
+    data["carried_records"] = []
     data["local"]["cover_recovery"] = None
     for cover in data["covers"]:
         cover["final_host"] = (

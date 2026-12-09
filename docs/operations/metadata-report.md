@@ -4,9 +4,8 @@ A metadata report is the immutable, single-item record of what is known about
 one book before anyone proposes a change: the current Audiobookshelf metadata,
 the evidence read from the book's own files, and what each provider said.
 Review preparation builds one per item through the `GenerateMetadataReport`
-application operation. The report decides nothing; the
-[ProposalSet](proposal-set.md) evaluates it. The report schema version is
-listed under
+operation. The report decides nothing; the
+[ProposalSet](proposal-set.md) evaluates it. Its schema version is under
 [current versions](../reference/compatibility.md#current-versions).
 
 ## Running and reopening a report
@@ -625,29 +624,30 @@ An ebook, or an audiobook whose report admitted a recording, goes on to a
 [ProposalSet](proposal-set.md) and a [review case](review-case.md).
 
 An audiobook with no admitted recording completes as `evidence_only`. It stays
-browsable, and its library row links to a read-only evidence view. This is not
-a failure and does not fail its scan. Its work is searched again seven days
+browsable, and its library row links to a read-only evidence view. It is not
+a failure and fails no scan. Its work is searched again seven days
 after publication, or sooner when its 90-day time below comes first
 ([ADR-0089](../architecture/decisions/0089-unmatched-audiobook-research.md)).
 If that weekly search still admits nothing, an open case is unchanged; if it
-admits a recording, the case is replaced. Once the book's 90-day time has
-passed since its last preparation, the search follows the rules for every
-other book.
+admits a recording, the case is replaced. Once its 90-day time has
+passed, its search follows the rules for every other book.
 
-Every other finished book is searched again every 90 days, at a time fixed for
-that book so that about one ninetieth of the library comes due each day, and
-never within seven days of being prepared
+Every other finished book is searched again every 90 days, at a time fixed
+per book so about a ninetieth of the library comes due daily, never within
+seven days of being prepared
 ([ADR-0102](../architecture/decisions/0102-search-every-finished-book-again.md)).
 A search whose proposals equal the current ones leaves the case, its answers
-and its report as they were; one whose proposals differ is prepared again as
-after any change. A search in which a provider could not answer, as
+and its report as they were; one whose proposals differ is prepared again.
+A search in which a provider could not answer, as
 [provider recovery](provider-recovery.md) counts it, never replaces a report
 in which every provider answered, or its case, and is tried again within the
-week. A search that now identifies nothing never takes a case away. A changed
-file, a requested refresh, a scan reset because its library's settings
-changed, or any other fresh start prepares the book again and sets
-its next time anew. Each search keeps its report as history, about four
-reports per book a year.
+week. A search that now identifies nothing never takes a case away.
+Hardcover, Open Library and Inventaire read a matched record their search
+dropped on a `record` lane, kept only if it still matches exactly
+([ADR-0111](../architecture/decisions/0111-look-a-matched-record-up-before-letting-it-go.md)).
+A changed file, a requested refresh, a library-settings reset or any other
+fresh start prepares the book again and sets its next time anew. Each search's report is kept as
+history, about four per book a year.
 
 For an evidence-only item, a work match or an unavailable provider does not
 mean no recording exists. Check the provider statuses and the title, author and
