@@ -183,8 +183,8 @@ class RegenerationSession(Protocol):
         ...
 
     def back_up(self, *, keep_earlier: bool = False) -> None:
-        """Take the verified restore point; with `keep_earlier`, earlier
-        copies stay until the run's transaction commits."""
+        """Take the verified restore point; with `keep_earlier`, copies of
+        earlier epochs stay until the run's transaction commits."""
         ...
 
     def update_indexes(self) -> int | None:
@@ -299,8 +299,9 @@ def _run(
         )
     indexes_only = session.indexes_only()
     if indexes_only:
-        # An earlier restore point stays until something is saved, as the
-        # fallback may still stop at the gate or the report (#2149).
+        # The last regeneration's restore point stays until something is
+        # saved, as the fallback may still stop at the gate or the report
+        # (#2149).
         session.back_up(keep_earlier=True)
         tables = session.update_indexes()
         emit_derived_index_update(tables)

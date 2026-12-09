@@ -978,9 +978,10 @@ class SQLiteRegenerationSession:
     def back_up(self, *, keep_earlier: bool = False) -> None:
         """Fill a scratch copy with `VACUUM INTO`, sync and verify it, and
         rename it to `regeneration-backup/epoch-<n>.sqlite3`, replacing any
-        earlier copy (ADR-0108 step 5). With `keep_earlier` the earlier
-        copies stay until the run's transaction commits, so a run that then
-        stops at the gate or the report still holds them (#2149). A full
+        earlier copy (ADR-0108 step 5). With `keep_earlier` the copies of
+        earlier epochs stay until the run's transaction commits, so a run
+        that then stops at the gate or the report still holds them (#2149);
+        a copy of the current epoch is replaced as before. A full
         volume is the free-space refusal; any other error stops the run with
         nothing changed."""
         with self._named_failures():

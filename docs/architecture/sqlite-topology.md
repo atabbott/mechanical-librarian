@@ -650,7 +650,7 @@ cannot see update-only changes or rolled-back work.
   sorting in temporary files, drops the stored plain indexes of each affected
   table, creates the build's in creation order and runs the open's full
   validation. It writes no ledger row, keeps the epoch and every table row,
-  and appends no audit row. An earlier copy is kept until the update or the
-  regeneration commits. A full volume or temporary area rolls it back and
+  and appends no audit row. A copy of an earlier epoch is kept until the
+  update or the regeneration commits. A full volume or temporary area rolls it back and
   the run goes on as a regeneration
   ([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-plain-indexes-updated-in-place-2149)).

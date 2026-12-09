@@ -77,17 +77,18 @@ or 2, nothing was changed. A run that is interrupted rolls back; run it again.
 
 ### Index updates
 
-An **Index update** entry changes only the indexes the database is read
-through. Startup refuses with the same line, and the same steps apply. When
-the indexes are the only difference, the command takes the
-[restore point](#the-restore-point), then rebuilds them in place and prints
-`Updated in place.` It lists no waiting work, prints no report and needs no
-`--retire-pending`, because it keeps every answer, write and prepared work, and
-no library is read again. If the volume or its temporary space fills while it
+An **Index update** entry changes only plain indexes on derived tables, the
+indexes the database is read through. Startup refuses with the same line, and
+the same steps apply. When those indexes are the only difference, the command
+takes the [restore point](#the-restore-point), then rebuilds them in place and
+prints `Updated in place.` It lists no waiting work, prints no report and needs
+no `--retire-pending`, because it keeps every answer, write and prepared work,
+and no library is read again. Any other index difference is a regeneration or
+a refusal, as before. If the volume or its temporary space fills while it
 rebuilds them, it undoes the change and goes on as a regeneration, with the
-same restore point. An earlier restore point is kept until the update or the
-regeneration is saved. An index added or removed by hand is put right the same
-way.
+same restore point. The restore point from the last regeneration is kept until
+the update or the regeneration is saved. A plain index on a derived table
+added or removed by hand is put right the same way.
 
 ### Writes still under way
 

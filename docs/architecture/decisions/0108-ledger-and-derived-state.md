@@ -968,9 +968,12 @@ differs, the run is a regeneration or a refusal exactly as before.
 **Failure.** A failure rolls the transaction back and leaves the database as
 it was. A full volume or temporary area while the indexes are built rolls it
 back and the run goes on as a regeneration, under every rule of one, with the
-backup already taken. An earlier restore point is kept beside the new copy
+backup already taken. Copies of earlier epochs are kept beside the new copy
 until the update or the regeneration is saved, so a fallback that stops at the
-gate or the report removes no restore point.
+gate or the report keeps the restore point from the last regeneration. A copy
+of the current epoch, left by an earlier index update or by a run that saved
+nothing, is replaced as before: the new copy holds the database as it stands,
+and an update in place brings its indexes to either release.
 
 **Not an adoption plan.** No predecessor schema is named or frozen and no step
 is written per change. The only DDL the update runs is this build's own index
