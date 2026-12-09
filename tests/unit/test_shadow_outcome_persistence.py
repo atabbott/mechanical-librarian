@@ -7,6 +7,7 @@ import json
 import sqlite3
 import tempfile
 import threading
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -28,8 +29,11 @@ from mechanical_librarian.adapters.field_effect_fakes import (
     PrivateCoverRecoveryStore,
 )
 from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
+from mechanical_librarian.adapters.persistence import activity_documents, schema
 from mechanical_librarian.adapters.persistence import metadata_reports as metadata
-from mechanical_librarian.adapters.persistence import schema
+from mechanical_librarian.adapters.persistence.activity_documents import (
+    ActivityDocuments,
+)
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     compact_cover_consideration,
@@ -3195,9 +3199,14 @@ def test_rich_no_change_rejects_corrupted_explicit_proof(
         repository.close()
 
 
-def test_rich_no_change_rejects_a_superseded_report(tmp_path: Path) -> None:
+@pytest.mark.parametrize("held", [False, True], ids=["canonical", "held"])
+def test_rich_no_change_rejects_a_superseded_report(tmp_path: Path, held: bool) -> None:
+    """A writer whose store resolved the decision before still reads fresh."""
     report, category, option, _ = _automatic_no_change_inputs("series_source_order")
-    repository = open_repository(tmp_path / "reports.sqlite")
+    repository = open_repository(
+        tmp_path / "reports.sqlite",
+        activity_documents=ActivityDocuments() if held else None,
+    )
     try:
         (decision,) = _automatic_decisions(
             SimpleNamespace(repository=repository),
@@ -3206,6 +3215,8 @@ def test_rich_no_change_rejects_a_superseded_report(tmp_path: Path) -> None:
             option,
             qualified=True,
         )
+        if held:
+            repository.field_effect_authority_source(decision)
         replacement = _proposal_report(
             fields=_fields("Changed title"), providers=report.providers
         )
@@ -3217,6 +3228,127 @@ def test_rich_no_change_rejects_a_superseded_report(tmp_path: Path) -> None:
         ).fetchone() == (0,)
     finally:
         repository.close()
+
+
+def _worker_decisions(path: Path) -> tuple[AutomaticDecision, ...]:
+    """One case with a keep_current decision and two candidates (#2115)."""
+    report, category, option, _ = _automatic_no_change_inputs("genres_fill_empty")
+    repository = open_repository(path)
+    try:
+        return _automatic_decisions(
+            SimpleNamespace(repository=repository),
+            report,
+            category,
+            option,
+            qualified=True,
+            also=(("description_fill", "safe_plain_text"), ("tags", "fill_empty")),
+        )
+    finally:
+        repository.close()
+
+
+def _examine(
+    repository: SQLiteMetadataReportRepository, decision: AutomaticDecision
+) -> None:
+    """What the worker does with one waiting automatic decision."""
+    if not repository.record_current_field_effect_no_change(decision, 5):
+        PersistedFieldEffectAuthority(repository).resolve(decision)
+
+
+@pytest.mark.parametrize("outcome", ["keep_current", "candidate"])
+def test_one_worker_examination_parses_each_document_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    """Each stored text parses once and the case's evaluation runs once (#2115).
+
+    A candidate is resolved twice: inside the no-change transaction and again
+    for its plan. A second decision on the same case adds nothing.
+    """
+    path = tmp_path / "reports.sqlite"
+    decisions = _worker_decisions(path)
+    assert {value.outcome for value in decisions} == {"keep_current", "candidate"}
+    first, *others = sorted(
+        decisions, key=lambda value: (value.outcome != outcome, value.destination)
+    )
+    second = next(value for value in others if value.outcome == "candidate")
+    parsed: Counter[tuple[str, str]] = Counter()
+    for kind in (MetadataReport, ReviewCase, ProposalSet, ShadowOutcomeSet):
+        parse = kind.from_json
+
+        def counted(
+            document: str, *options: object, _kind: str = kind.__name__, _parse=parse
+        ) -> object:
+            parsed[(_kind, document)] += 1
+            return _parse(document, *options)
+
+        monkeypatch.setattr(kind, "from_json", counted)
+    evaluated: list[str] = []
+    evaluate = activity_documents.evaluate_report
+
+    def counted_evaluation(report: MetadataReport, *args: Any, **kwargs: Any) -> Any:
+        evaluated.append(report.report_id)
+        return evaluate(report, *args, **kwargs)
+
+    monkeypatch.setattr(activity_documents, "evaluate_report", counted_evaluation)
+    repository = open_repository(path, activity_documents=ActivityDocuments())
+    try:
+        parsed.clear()
+        _examine(repository, first)
+        assert {kind for kind, _ in parsed} == {
+            "MetadataReport",
+            "ReviewCase",
+            "ProposalSet",
+            "ShadowOutcomeSet",
+        }
+        assert set(parsed.values()) == {1}
+        assert len(evaluated) == 1
+        examined = dict(parsed)
+        _examine(repository, second)
+        assert dict(parsed) == examined
+        assert len(evaluated) == 1
+    finally:
+        repository.close()
+
+
+def test_a_held_report_still_answers_to_its_row(tmp_path: Path) -> None:
+    """A warm store refuses a tampered digest exactly as no store does (#2115)."""
+    path = tmp_path / "reports.sqlite"
+    decision = next(
+        value for value in _worker_decisions(path) if value.outcome == "candidate"
+    )
+    held = open_repository(path, activity_documents=ActivityDocuments())
+    canonical = open_repository(path, create=False, authority=held.authority)
+    try:
+        _examine(held, decision)
+        assert held._documents._reports.entries
+        connection = held._connection
+        (trigger,) = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' "
+            "AND name='metadata_reports_no_update'"
+        ).fetchone()
+        connection.execute("DROP TRIGGER metadata_reports_no_update")
+        connection.execute("UPDATE metadata_reports SET document_digest=?", ("0" * 64,))
+        connection.execute(trigger)
+        connection.commit()
+        refusals = []
+        for repository in (held, canonical):
+            with pytest.raises(MetadataReportError) as refused:
+                repository.get_review_case(decision.review_case_id)
+            with pytest.raises(Exception) as resolved:
+                repository.field_effect_authority_source(decision)
+            refusals.append(
+                (
+                    type(refused.value),
+                    str(refused.value),
+                    type(refused.value.__cause__),
+                    type(resolved.value),
+                    str(resolved.value),
+                )
+            )
+        assert refusals[0] == refusals[1]
+    finally:
+        canonical.close()
+        held.close()
 
 
 @pytest.mark.parametrize(

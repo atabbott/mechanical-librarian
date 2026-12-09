@@ -298,8 +298,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         authority: _PortableDatabaseAuthority | None = None,
         *,
         owns_authority: bool = False,
+        documents: ActivityDocuments | None = None,
     ) -> None:
         super().__init__(connection)
+        # Validated documents this repository's case reads, authority and
+        # Activity reuse by exact text (#2115). Without an injected store it
+        # holds nothing, so a pipeline or command repository parses as before.
+        self._documents = ActivityDocuments(0, 0) if documents is None else documents
         # Production opens already register the fold (#1199); repeating it
         # here lets directly constructed repositories, mainly in tests, insert
         # reports safely.
@@ -521,6 +526,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     )
                 )
             ),
+            documents=self._documents,
         )
         # The two cover references are rebound by `bind_current_cover_policy`
         # and `bind_current_cover_replay` long after this point, so the
@@ -572,6 +578,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 self._cover_considerations.require_owner_cover(document, artifact)
             ),
             description_authority_value=self._description_advice.authority_value,
+            documents=self._documents,
         )
         self._decisions = SQLiteDecisionRepository(
             connection,
@@ -678,6 +685,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             current_cover_authority=(lambda: self._cover_read_authority()),
             previous_field_values=self._field_effect_activity._previous_field_values,
             written_field_values=self._field_effect_activity._written_field_values,
+            documents=self._documents,
         )
         self.bind_operation_admission(None)
 
@@ -3654,6 +3662,7 @@ def open_repository(
             (information.st_dev, information.st_ino),
             portable_authority,
             owns_authority=owns_authority,
+            documents=activity_documents,
         )
         try:
             repository.reviewer_access_store().snapshot()
