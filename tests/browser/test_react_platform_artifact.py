@@ -5439,9 +5439,11 @@ def _viewport_for_shell(page: Page, shell: int) -> int:
     """Size the viewport so the shell is `shell` px wide. A classic scrollbar's
     reserved gutter (`scrollbar-gutter: stable`) narrows the shell below the
     viewport wherever scrollbars are not overlaid, which would put a width just
-    above a container step below it."""
+    above a container step below it. The page must already show the shell."""
     page.set_viewport_size({"width": shell, "height": 900})
-    gutter = page.evaluate("() => innerWidth - document.documentElement.clientWidth")
+    gutter = page.evaluate(
+        "() => innerWidth - document.querySelector('.app-shell').clientWidth"
+    )
     width = shell + int(gutter)
     page.set_viewport_size({"width": width, "height": 900})
     return width
@@ -5470,6 +5472,7 @@ def test_masthead_keeps_one_row_down_to_the_760px_step() -> None:
         page.add_init_script(_LIVE_UPDATE_STREAM)
         _serve_cohort(page)
         page.goto("https://react-platform.invalid/settings?group=connection")
+        page.get_by_role("heading", name="Settings", exact=True).wait_for()
         for width in (1199, 1024, 960, 761, 760):
             _viewport_for_shell(page, width)
             page.goto("https://react-platform.invalid/settings?group=connection")
