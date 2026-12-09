@@ -116,6 +116,14 @@ report's own link facts. Lookups and their diagnostics are value-free like
 every other provider request: no stored identifier, title or creator reaches
 a log, event or diagnostic.
 
+A record a source matched and its scheduled search no longer lists is read
+the same way, on a `record` lane
+([ADR-0111](decisions/0111-look-a-matched-record-up-before-letting-it-go.md)):
+a Hardcover book id, an Open Library edition key or an Inventaire work URI
+from the report's `carried_records`. It is asked only after that source's
+search answered without the record, and counts as one request toward the
+source's discovery budget.
+
 ## Owner search
 
 [Find this book](../product/find-this-book.md) sends the owner's typed title

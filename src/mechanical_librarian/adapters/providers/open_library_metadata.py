@@ -50,6 +50,8 @@ from mechanical_librarian.application.metadata_report import (
     provider_isbn_applicability,
     provider_observation,
     qualify_provider_observation,
+    record_lookup_permitted,
+    record_read_key,
 )
 from mechanical_librarian.domain.cover_evidence import (
     CoverContext,
@@ -97,7 +99,6 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.owner_link import (
     OWNER_SEARCH_REQUEST_LIMIT,
-    OwnerLinkLookup,
     OwnerSearchAnswer,
     OwnerSearchCover,
     OwnerSearchQuery,
@@ -320,6 +321,7 @@ class OpenLibraryMetadataProvider(SchemaRejections):
                     ProviderQueryKind.ISBN,
                     ProviderQueryKind.WORK,
                     ProviderQueryKind.LINK,
+                    ProviderQueryKind.RECORD,
                 }
             ),
         )
@@ -340,13 +342,16 @@ class OpenLibraryMetadataProvider(SchemaRejections):
         descriptors: tuple[ProviderCoverDescriptor, ...] = ()
         with provider_client_lifetime(self._client):
             for lane in provider_discovery_lane_order(served):
-                if identifier_suppresses_discovery(served, results, lane):
+                if identifier_suppresses_discovery(served, results, lane) or (
+                    lane.kind is ProviderQueryKind.RECORD
+                    and not record_lookup_permitted(served, results)
+                ):
                     ledger.suppress(
                         kind=lane.kind.value,
                         matched_family=lane.matched_family,
                         title=lane.title,
                         authors=lane.authors,
-                        projection=_WORK_SEARCH_PROJECTION,
+                        projection=_projection(lane.kind),
                     )
                     continue
                 self._cover_descriptors = ()
@@ -360,6 +365,11 @@ class OpenLibraryMetadataProvider(SchemaRejections):
                     companion=plan.companion,
                     owner_link=plan.owner_link,
                     companion_linked_asins=plan.companion_linked_asins,
+                    carried_record=(
+                        plan.carried_record
+                        if lane.kind is ProviderQueryKind.RECORD
+                        else None
+                    ),
                 )
                 lane_result, _ = ledger.resolve(
                     kind=lookup.kind.value,
@@ -455,8 +465,9 @@ class OpenLibraryMetadataProvider(SchemaRejections):
     def _observe_kind(
         self, lookup: MetadataLookup, *, deadline: float | None
     ) -> ProviderObservation:
-        """An owner link's key lookup (#1477), or any other lane's lookup."""
-        if lookup.kind is ProviderQueryKind.LINK:
+        """A key lookup, an owner link's (#1477) or a carried record's
+        (#1353), or any other lane's lookup."""
+        if lookup.kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}:
             return self._observe_link(lookup, deadline=deadline)
         return self._observe_lookup(lookup, deadline=deadline)
 
@@ -796,7 +807,8 @@ class OpenLibraryMetadataProvider(SchemaRejections):
     def _observe_link(
         self, lookup: MetadataLookup, *, deadline: float | None
     ) -> ProviderObservation:
-        """Read the work or edition an owner's link names (#1477, ADR-0104).
+        """Read the work or edition an owner's link, or the edition a carried
+        record, names (#1477, ADR-0104; #1353, ADR-0111).
 
         A work key reads the work, its first edition and at most four of its
         authors; an edition key reads the edition, its work and the same
@@ -804,7 +816,7 @@ class OpenLibraryMetadataProvider(SchemaRejections):
         record was merged, and the pointer is never followed. The record is
         then shaped exactly as a search's edition and work are.
         """
-        link = cast("OwnerLinkLookup", lookup.owner_link)
+        key, _expected = record_read_key(lookup)
 
         def result(
             status: ProviderStatus,
@@ -848,11 +860,11 @@ class OpenLibraryMetadataProvider(SchemaRejections):
             # The record itself is the lane's own request; every further read
             # is a counted detail, as a search's edition and work are.
             first = self._request(
-                OPEN_LIBRARY_ORIGIN + link.identity + ".json",
+                OPEN_LIBRARY_ORIGIN + key + ".json",
                 deadline=deadline,
                 classify=_classify_link,
             )
-            state = _link_record_state(first, link.identity)
+            state = _link_record_state(first, key)
             if state is not None:
                 return result(
                     ProviderStatus.NO_MATCH,
@@ -860,11 +872,11 @@ class OpenLibraryMetadataProvider(SchemaRejections):
                         (OWNER_LINK_MERGED_DIAGNOSTIC,) if state == "merged" else ()
                     ),
                 )
-            if link.identity.startswith("/works/"):
-                work_key, work = link.identity, first
+            if key.startswith("/works/"):
+                work_key, work = key, first
                 entries = _object_list(
                     read(
-                        link.identity + "/editions.json",
+                        key + "/editions.json",
                         {"limit": str(_LINK_EDITIONS_LIMIT)},
                     ).get("entries"),
                     _LINK_EDITIONS_LIMIT,
@@ -874,7 +886,7 @@ class OpenLibraryMetadataProvider(SchemaRejections):
                 edition_key = _key(entries[0].get("key"), _EDITION_KEY)
                 edition = read(edition_key + ".json")
             else:
-                edition_key, edition = link.identity, first
+                edition_key, edition = key, first
                 relations = _object_list(edition.get("works"), 8)
                 if not relations:
                     raise ValueError("edition work relation is malformed")
@@ -1108,7 +1120,7 @@ def _projection(kind: ProviderQueryKind) -> str:
     """The request family one lane kind sends."""
     if kind is ProviderQueryKind.ISBN:
         return _ISBN_SEARCH_PROJECTION
-    if kind is ProviderQueryKind.LINK:
+    if kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}:
         return _LINK_PROJECTION
     return _WORK_SEARCH_PROJECTION
 

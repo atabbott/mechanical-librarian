@@ -13422,7 +13422,8 @@
               "asin",
               "discovery",
               "none",
-              "link"
+              "link",
+              "record"
             ],
             "title": "Lane Kind",
             "type": "string"

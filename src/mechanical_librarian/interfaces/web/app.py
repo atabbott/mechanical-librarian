@@ -1767,8 +1767,9 @@ class _ProviderOutcome(_ClosedModel):
     # iTunes asked for an audiobook's cover alone (#1779).
     cover_only: bool
     provider_requests: int = Field(ge=0)
-    # `link` reads an owner link's record by its key (#1477).
-    lane_kind: Literal["isbn", "work", "asin", "discovery", "none", "link"]
+    # `link` reads an owner link's record by its key (#1477); `record` a
+    # carried record a scheduled search let go (#1353).
+    lane_kind: Literal["isbn", "work", "asin", "discovery", "none", "link", "record"]
     # A WORK lane asked with the linked record's title and authors (#1477).
     anchored: bool
     provider: str = Field(max_length=128)
