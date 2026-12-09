@@ -70,10 +70,11 @@ a search match is already shaped without them.
 4. **Only when the search let it go.** The lookup runs after that source's
    search, and only when the search answered and its admitted records do not
    include the carried one. A search that still lists the record, a search
-   that failed, and a disabled source ask nothing more. The lookup counts
-   toward `MAX_PROVIDER_DISCOVERY_QUERIES`, with the reads it needs for
-   creator names (Open Library: up to four author reads, as ADR-0104's read);
-   with no budget left it is not asked and the search's answer stands. Pacing and quotas are unchanged.
+   that failed, and a disabled source ask nothing more. The lookup counts as
+   one request toward `MAX_PROVIDER_DISCOVERY_QUERIES`; the reads it needs
+   for creator names (Open Library: the work and up to four authors) fall
+   under the provider session's usual limits, as ADR-0104's read does (owner,
+   9 Dec). With no budget left it is not asked and the search's answer stands. Pacing and quotas are unchanged.
 5. **A lane of its own.** The lookup is a new `ProviderQueryKind` (working
    name `record`), not `link`: a link lane carries owner-link semantics
    (anchors, identifier suppression, validation that needs owner-link facts)
