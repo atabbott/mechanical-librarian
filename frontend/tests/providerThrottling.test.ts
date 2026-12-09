@@ -73,10 +73,16 @@ describe('needsYou (#1494 acceptance 1)', () => {
 
   it('keeps the sentences the notice already says', () => {
     expect(throttleLine(entry(), new Date(NOW))).toBe(
-      'It is limiting requests. 214 lookups waiting. Retry due now.',
+      'Limiting requests. 214 lookups waiting. Retry due now.',
     )
     expect(throttleLine(entry({ deferred: 1, reasons: [], state: 'dormant' }), new Date(NOW))).toBe(
       '1 lookup waiting. No automatic retry. Fix the source, then retry.',
+    )
+  })
+
+  it('states no count while nothing waits on a throttled source', () => {
+    expect(throttleLine(entry({ deferred: 0 }), new Date(NOW))).toBe(
+      'Limiting requests. Retry due now.',
     )
   })
 })

@@ -16050,7 +16050,7 @@ def test_library_states_provider_throttling_and_idle_preparation_controls(
                 expect(entry).to_have_count(1)
                 expect(entry).to_contain_text("Google Books · books")
                 expect(entry).to_contain_text(
-                    "It is limiting requests. 3 lookups waiting. Next automatic retry "
+                    "Limiting requests. 3 lookups waiting. Next automatic retry "
                 )
                 # File-managed settings: the instruction, never a command.
                 expect(lookups).to_contain_text(

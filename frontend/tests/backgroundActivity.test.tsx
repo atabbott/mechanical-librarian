@@ -177,7 +177,7 @@ describe('BackgroundActivity popover (#1494 acceptance 5)', () => {
       'Google Books · Synthetic ebooks',
       'Inventaire · Synthetic ebooks',
     ])
-    expect(first).toHaveTextContent('It is limiting requests. 214 lookups waiting. Retry due now.')
+    expect(first).toHaveTextContent('Limiting requests. 214 lookups waiting. Retry due now.')
     expect(within(first).getByRole('link', { name: 'Add a Google Books API key' })).toHaveAttribute(
       'href',
       '/settings?group=providers',
@@ -193,6 +193,30 @@ describe('BackgroundActivity popover (#1494 acceptance 5)', () => {
     expect(order.indexOf('Source looku')).toBeGreaterThan(order.indexOf('Scan now pre'))
     expect(order.indexOf('Pause')).toBeGreaterThan(order.indexOf('Source looku'))
   })
+
+  it.each(['available', 'managed_by_file'] as const)(
+    'offers no %s retry while nothing waits (#2111)',
+    async (retry) => {
+      const user = userEvent.setup()
+      const http = {
+        ...createHttp(),
+        getPreparation: vi.fn(async () =>
+          preparation([entry({ remedy: 'add_api_key', deferred: 0 })], {}, 4, retry),
+        ),
+      }
+      renderActivity(http)
+      const section = within(await openPopover(user)).getByRole('region', {
+        name: 'Source lookups',
+      })
+      // The source still says why its next lookups wait, and how to fix it.
+      expect(section).toHaveTextContent('Limiting requests. Retry due now.')
+      expect(
+        within(section).getByRole('link', { name: 'Add a Google Books API key' }),
+      ).toBeVisible()
+      expect(within(section).queryByRole('button', { name: 'Retry now' })).toBeNull()
+      expect(section).not.toHaveTextContent('provider_recovery_generation')
+    },
+  )
 
   it('gives the file instruction in place of Retry now when retries are managed by file', async () => {
     const user = userEvent.setup()

@@ -635,6 +635,7 @@ export const ProviderThrottleNotice = () => {
   const now = new Date()
   // Only the entries that need the owner; routine waits live in the masthead.
   const entries = (throttling?.entries ?? []).filter((entry) => needsYou(entry, now.getTime()))
+  const retryable = (throttling?.entries ?? []).some((entry) => entry.deferred > 0)
   const names = useLibraryName(http, entries.length > 0)
   const retry = useProviderRetry(http, queryClient, throttling, 'notice')
   const pressedHere = retry.press?.origin === 'notice'
@@ -714,7 +715,8 @@ export const ProviderThrottleNotice = () => {
       {/* Mounted whenever the projection exists, so before any outcome. */}
       {throttling ? (
         <div className="provider-throttle-retry">
-          {entries.length > 0 && throttling.retry === 'available' ? (
+          {/* Retry now acts on every library, so it shows while any waits. */}
+          {entries.length > 0 && retryable && throttling.retry === 'available' ? (
             <div className="provider-throttle-command">
               <button
                 type="button"
@@ -726,7 +728,7 @@ export const ProviderThrottleNotice = () => {
               </button>
               <small>Retries the waiting lookups in every library.</small>
             </div>
-          ) : entries.length > 0 && throttling.retry === 'managed_by_file' ? (
+          ) : entries.length > 0 && retryable && throttling.retry === 'managed_by_file' ? (
             <p className="provider-throttle-file">{fileManagedRetry}</p>
           ) : null}
           <p

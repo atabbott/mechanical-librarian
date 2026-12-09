@@ -68,6 +68,7 @@ const SourceLookups = ({
   onNavigate: () => void
 }) => {
   const entries = throttling?.entries ?? []
+  const retryable = entries.some((entry) => entry.deferred > 0)
   const refusal = retry.press?.origin === 'popover' ? retry.press.refusal : ''
   const command = useRef<HTMLButtonElement>(null)
   const outcomeLine = useRef<HTMLParagraphElement>(null)
@@ -107,7 +108,8 @@ const SourceLookups = ({
           ))}
         </ul>
       ) : null}
-      {entries.length > 0 && throttling.retry === 'available' ? (
+      {/* Nothing waiting leaves nothing for Retry now to retry. */}
+      {retryable && throttling.retry === 'available' ? (
         <button
           ref={command}
           type="button"
@@ -127,7 +129,7 @@ const SourceLookups = ({
         >
           {retry.busy ? 'Retrying…' : 'Retry now'}
         </button>
-      ) : entries.length > 0 && throttling.retry === 'managed_by_file' ? (
+      ) : retryable && throttling.retry === 'managed_by_file' ? (
         <p className="source-lookups-file">{fileManagedRetry}</p>
       ) : null}
       {/* Only the place Retry now was pressed announces; the other copy is
