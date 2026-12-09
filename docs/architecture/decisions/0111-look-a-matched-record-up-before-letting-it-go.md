@@ -58,8 +58,10 @@ a search match is already shaped without them.
    closed constant, the current report of the same file (the same item and
    file identity, or the exact track set) names the record that source
    matched, as `_supported_work_source` reads it: a Hardcover book id, an Open
-   Library *edition* key, an Inventaire work URI. A source whose match is
-   ambiguous (more than one record) carries nothing. A standing owner link
+   Library *edition* key, an Inventaire work URI. A Hardcover edition stands
+   for its book. A source whose match is ambiguous (more than one record)
+   carries nothing, unless one of them is the record that report carried,
+   which it carries again (owner, 9 Dec). A standing owner link
    supersedes every carry for its item (as ADR-0104 does for ADR-0088). The
    carried identity is recorded in the new report as a fact of its own, so a
    provider-retry successor and replay rebuild the lookup from the report.
@@ -69,7 +71,8 @@ a search match is already shaped without them.
    new read and a later decision.
 4. **Only when the search let it go.** The lookup runs after that source's
    search, and only when the search answered and its admitted records do not
-   include the carried one. A search that still lists the record, a search
+   include the carried one; an edition of a carried Hardcover book includes
+   it. A search that still lists the record, a search
    that failed, and a disabled source ask nothing more. The lookup counts as
    one request toward `MAX_PROVIDER_DISCOVERY_QUERIES`; the reads it needs
    for creator names (Open Library: the work and up to four authors) fall
