@@ -1445,6 +1445,41 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             expect(
                 comparison.get_by_role("button", name="Retry visual review")
             ).to_have_count(1 if retry else 0)
+            if case_id == "case-1":
+                # Below the cover, the visual checks keep the cover's 10px
+                # inset inside the frame's 1px edge, level with Evidence's
+                # text (#2143).
+                insets = comparison.evaluate("""node => [...node.querySelectorAll(
+                    '.cover-choice:has(> .cover-observation)')].map(card => {
+                  const frame = card.getBoundingClientRect();
+                  const checks = card.querySelector(':scope > .cover-observation')
+                    .getBoundingClientRect();
+                  const toggle = card.querySelector(':scope > .choice-evidence-toggle');
+                  return [Math.round(checks.left - frame.left),
+                    Math.round(frame.right - checks.right),
+                    toggle ? Math.round(checks.left - toggle.getBoundingClientRect().left
+                      - parseFloat(getComputedStyle(toggle).paddingLeft)) : 0];
+                })""")
+                assert insets and all(inset == [11, 11, 0] for inset in insets), insets
+                # An open Evidence panel, the card's last part, keeps the same
+                # inset on three sides.
+                evidence_toggle = comparison.get_by_role(
+                    "button", name=re.compile(r"^Evidence for ")
+                ).first
+                evidence_toggle.click()
+                panel = comparison.locator(".cover-choice > .choice-evidence")
+                expect(panel).to_have_count(1)
+                inset = panel.evaluate(
+                    """node => {
+                      const frame = node.parentElement.getBoundingClientRect();
+                      const box = node.getBoundingClientRect();
+                      return [box.left - frame.left, frame.right - box.right,
+                        frame.bottom - box.bottom].map(Math.round);
+                    }"""
+                )
+                assert inset == [11, 11, 11], inset
+                evidence_toggle.click()
+                expect(panel).to_have_count(0)
             if case_id in {"case-1", "case-2"}:
                 capture_visual_proof(
                     "library-completed" if case_id == "case-1" else "library-failed"
@@ -1962,11 +1997,15 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             assert (
                 item.evaluate("node => getComputedStyle(node).whiteSpace") == "nowrap"
             )
-        # The destinations take a row of their own below the brand's.
-        assert page.locator(".masthead nav").bounding_box()["y"] >= (
-            page.locator(".brand").bounding_box()["y"]
-            + page.locator(".brand").bounding_box()["height"]
+        # Above the 760px step the destinations share the brand's row (#2143).
+        destinations, brand = (
+            page.locator(selector).bounding_box()
+            for selector in (".masthead nav", ".brand")
         )
+        assert destinations is not None and brand is not None
+        assert round(destinations["y"] + destinations["height"] / 2) == round(
+            brand["y"] + brand["height"] / 2
+        ), (destinations, brand)
         compact_evidence = page.get_by_role(
             "button", name="Evidence for Current value: Current <script> title"
         )
@@ -3820,6 +3859,33 @@ def test_library_attention_groups_works_and_counts_never_read_zero_while_loading
                 )
         current = rail.locator("button.attention-queue-item[aria-current='true']")
         expect(current).to_have_count(1)
+        # Every row has the same edge and fill; the open one adds an accent
+        # edge, and only its work's number fills (#2143).
+        looks = rows.evaluate_all(
+            """rows => rows.map(row => {
+              const style = getComputedStyle(row);
+              const number = getComputedStyle(row.closest('.attention-work-group')
+                .querySelector('.attention-position'));
+              return {current: row.getAttribute('aria-current') === 'true',
+                edge: style.borderTopWidth + ' ' + style.borderTopStyle,
+                fill: style.backgroundColor, accent: style.boxShadow !== 'none',
+                number: number.backgroundColor};
+            })"""
+        )
+        assert {(look["edge"], look["fill"]) for look in looks} == {
+            ("1px solid", looks[0]["fill"])
+        }, looks
+        assert [look["accent"] for look in looks] == [
+            look["current"] for look in looks
+        ], looks
+        numbers = groups.evaluate_all(
+            """groups => groups.map(group => [
+              !!group.querySelector(".attention-queue-item[aria-current='true']"),
+              getComputedStyle(group.querySelector('.attention-position')).backgroundColor])"""
+        )
+        filled = {fill for current, fill in numbers if current}
+        plain = {fill for current, fill in numbers if not current}
+        assert len(filled) == 1 and len(plain) == 1 and filled != plain, numbers
         # Keyboard: Tab reaches each row in order, and Enter selects the one focused.
         rows.first.focus()
         visited = []
@@ -4972,7 +5038,7 @@ def test_masthead_holds_still_as_a_page_becomes_scrollable() -> None:
     """With classic scrollbars, a page growing tall enough to scroll moves no
     part of the masthead, even at the widths where the scrollbar's gutter would
     cross one of its steps (#1291)."""
-    for width in (1025, 761):
+    for width in (1200, 761):
         with ExitStack() as stack:
             playwright = stack.enter_context(sync_playwright())
             # Headless Chromium hides scrollbars unless asked not to.
@@ -5298,8 +5364,8 @@ _MASTHEAD_ICONS = (".status-trigger", ".theme-toggle", ".sign-out")
 
 
 def test_masthead_tooltips_never_take_a_destinations_click() -> None:
-    """Where the destinations sit below the masthead icons (two rows, and the
-    three rows of a 19rem shell), each icon's tooltip stays on the screen,
+    """Where the destinations sit below the masthead icons (two rows below the
+    760px step or with enlarged text, and the three rows of a 19rem shell), each icon's tooltip stays on the screen,
     lies over no destination and never takes the pointer, and a destination
     takes its click while a tooltip is open. In the one-row masthead the
     tooltip falls below the masthead and can be hovered, across the gap above
@@ -5317,9 +5383,8 @@ def test_masthead_tooltips_never_take_a_destinations_click() -> None:
             ("100%", 320),
             ("200%", 320),
             ("100%", 390),
-            ("100%", 761),
-            ("100%", 900),
-            ("100%", 1024),
+            ("100%", 760),
+            ("200%", 1024),
         ):
             where = f"{text} text at {width}px"
             page.set_viewport_size({"width": width, "height": 844})
@@ -5345,14 +5410,20 @@ def test_masthead_tooltips_never_take_a_destinations_click() -> None:
             page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
             expect(link).to_have_attribute("aria-current", "page")
         text = "100%"
-        page.set_viewport_size({"width": 1440, "height": 900})
-        page.goto("https://react-platform.invalid/settings?group=connection")
-        page.get_by_role("heading", name="Settings", exact=True).wait_for()
-        for icon in _MASTHEAD_ICONS:
-            page.locator(f".masthead {icon}").hover()
-            tip = page.evaluate(_OPEN_TOOLTIP, icon)
-            assert tip["shown"] and tip["events"] == "auto", f"1440px {icon}: {tip}"
-            assert tip["over"] == [] and tip["right"] <= 1440, f"1440px {icon}: {tip}"
+        # The masthead keeps one row from the 760px step up (#2143).
+        for shell in (761, 960, 1024, 1440):
+            width = _viewport_for_shell(page, shell)
+            page.goto("https://react-platform.invalid/settings?group=connection")
+            page.get_by_role("heading", name="Settings", exact=True).wait_for()
+            for icon in _MASTHEAD_ICONS:
+                page.locator(f".masthead {icon}").hover()
+                tip = page.evaluate(_OPEN_TOOLTIP, icon)
+                assert tip["shown"] and tip["events"] == "auto", (
+                    f"{width}px {icon}: {tip}"
+                )
+                assert tip["over"] == [] and tip["right"] <= width, (
+                    f"{width}px {icon}: {tip}"
+                )
         page.locator(".masthead .theme-toggle").hover()
         toggle = page.locator(".masthead .theme-toggle").bounding_box()
         tip = page.evaluate(_OPEN_TOOLTIP, ".theme-toggle")
@@ -5362,6 +5433,62 @@ def test_masthead_tooltips_never_take_a_destinations_click() -> None:
         page.mouse.move(x, toggle["y"] + toggle["height"] / 2)
         page.mouse.move(x, (tip["top"] + tip["bottom"]) / 2, steps=12)
         assert page.evaluate(_OPEN_TOOLTIP, ".theme-toggle")["shown"], tip
+
+
+def _viewport_for_shell(page: Page, shell: int) -> int:
+    """Size the viewport so the shell is `shell` px wide. A classic scrollbar's
+    reserved gutter (`scrollbar-gutter: stable`) narrows the shell below the
+    viewport wherever scrollbars are not overlaid, which would put a width just
+    above a container step below it. The page must already show the shell."""
+    page.set_viewport_size({"width": shell, "height": 900})
+    gutter = page.evaluate(
+        "() => innerWidth - document.querySelector('.app-shell').clientWidth"
+    )
+    width = shell + int(gutter)
+    page.set_viewport_size({"width": width, "height": 900})
+    return width
+
+
+_MASTHEAD_ROWS = """() => {
+  const middle = (selector) => {
+    const box = document.querySelector(selector).getBoundingClientRect();
+    return Math.round(box.top + box.height / 2);
+  };
+  return Object.fromEntries(
+    ['.brand', '.masthead nav', '.shell-status', '.shell-actions'].map((s) => [s, middle(s)])
+  );
+}"""
+
+
+def test_masthead_keeps_one_row_down_to_the_760px_step() -> None:
+    """From 761px up, the mark, the destinations, the status and the actions
+    share one row; at 760px the destinations take a row of their own below
+    them, with the status still beside the actions (#2143)."""
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 1440, "height": 900}, locale="en-US")
+        page.add_init_script(_LIVE_UPDATE_STREAM)
+        _serve_cohort(page)
+        page.goto("https://react-platform.invalid/settings?group=connection")
+        page.get_by_role("heading", name="Settings", exact=True).wait_for()
+        for width in (1199, 1024, 960, 761, 760):
+            _viewport_for_shell(page, width)
+            page.goto("https://react-platform.invalid/settings?group=connection")
+            page.get_by_role("heading", name="Settings", exact=True).wait_for()
+            page.evaluate(_TWO_FRAMES)
+            assert (
+                page.evaluate("() => document.querySelector('.app-shell').clientWidth")
+                == width
+            )
+            rows = page.evaluate(_MASTHEAD_ROWS)
+            nav = rows.pop(".masthead nav")
+            assert len(set(rows.values())) == 1, f"{width}px: {rows}"
+            if width > 760:
+                assert nav == rows[".brand"], f"{width}px: {nav} {rows}"
+            else:
+                assert nav > rows[".brand"] + 22, f"{width}px: {nav} {rows}"
 
 
 # The popover's own controls and its end, against the finish tray: the end of
