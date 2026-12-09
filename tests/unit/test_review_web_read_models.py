@@ -5421,6 +5421,33 @@ def _throttle_row(
             [],
             id="nothing-deferred-and-not-throttled-is-dropped",
         ),
+        pytest.param(
+            (
+                _throttle_row(
+                    "google", "google_books", "books", "exhausted", "rate_limited", 0
+                ),
+                _throttle_row(
+                    "hc", "hardcover", "books", "exhausted", "burst_throttled", 1
+                ),
+            ),
+            {"google": True, "hc": True},
+            [("books", "hardcover", "exhausted", 1, None, None)],
+            id="exhausted-throttle-with-nothing-deferred-is-dropped",
+        ),
+        pytest.param(
+            (
+                _throttle_row(
+                    "spent", "google_books", "books", "exhausted", "rate_limited", 0
+                ),
+                _throttle_row(
+                    "busy", "google_books", "books", "waiting", "transient", 3, 4
+                ),
+            ),
+            {"spent": False, "busy": False},
+            # The dropped throttle lends its keyless sibling no key remedy.
+            [("books", "google_books", "waiting", 3, 4, None)],
+            id="dropped-member-leaves-its-group-unchanged",
+        ),
     ),
 )
 def test_provider_throttling_view_totals_each_library_and_source(

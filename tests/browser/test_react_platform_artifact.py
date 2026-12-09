@@ -3399,7 +3399,7 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
         entries = notice.get_by_role("listitem")
         expect(entries).to_have_count(3)
         expect(entries.nth(0)).to_contain_text(
-            "Google Books · Synthetic ebooks: It is limiting requests. "
+            "Google Books · Synthetic ebooks: Limiting requests. "
             "214 lookups waiting. Next automatic retry "
         )
         # The burst resets on the next day, so the time names the day.
@@ -3407,11 +3407,11 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
             re.compile(r"Next automatic retry [^.]+, [^.]+\.$")
         )
         expect(entries.nth(1)).to_contain_text(
-            "Hardcover · Synthetic ebooks: It refused the API key. "
+            "Hardcover · Synthetic ebooks: Refused the API key. "
             "1 lookup waiting. No automatic retry. Fix the source, then retry."
         )
         expect(entries.nth(2)).to_contain_text(
-            "Open Library · Synthetic audiobooks with a long library name: It did "
+            "Open Library · Synthetic audiobooks with a long library name: Did "
             "not answer. 10,000 lookups waiting. No automatic retry remains."
         )
         expect(
