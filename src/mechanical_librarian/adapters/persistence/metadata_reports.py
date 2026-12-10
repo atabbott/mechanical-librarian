@@ -789,13 +789,22 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     @contextmanager
     def _judge_cover_read(self) -> Iterator[tuple[str | None, str | None]]:
         """The live cover authority with provider fetching captured once, as
-        a browse read captures them; the bound pair when nothing captures."""
+        a browse read captures them; the bound pair when nothing captures.
+
+        The observation is installed only once this reader holds the operation
+        lease, so a concurrent browse read queues on admission instead of
+        meeting it as a second observation (#2158)."""
         observation = self.capture_browse_observation()
         if observation is None:
             yield self._current_cover_authority
             return
-        with self.install_browse_observation(observation):
-            yield observation[0]
+        lease = self._operation_lease()
+        lease.acquire()
+        try:
+            with self.install_browse_observation(observation):
+                yield observation[0]
+        finally:
+            lease.release()
 
     def _cover_read_authority(self) -> tuple[str | None, str | None]:
         return (

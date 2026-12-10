@@ -1167,13 +1167,19 @@ class ReviewApplication:
         """Covers → Taste profile: configured, builds and versions (#1372)."""
         if self._cover_taste is None:
             raise ReviewApplicationError("unavailable")
-        return self._cover_taste.read()
+        try:
+            return self._cover_taste.read()
+        except (MetadataReportError, AdmissionClosedError):
+            raise ReviewApplicationError("unavailable") from None
 
     def taste_preview(self, protection: str) -> dict[str, object]:
         """Covers → Taste profile's preview of switching by taste (#1372 PR 5)."""
         if self._cover_taste is None:
             raise ReviewApplicationError("unavailable")
-        return self._cover_taste.preview(protection)
+        try:
+            return self._cover_taste.preview(protection)
+        except (MetadataReportError, AdmissionClosedError):
+            raise ReviewApplicationError("unavailable") from None
 
     def retry_taste_build(self, build_id: str) -> None:
         if self._cover_taste is None:
@@ -1192,6 +1198,8 @@ class ReviewApplication:
             self._cover_taste.retry_judge(version)
         except CoverTasteRetryError:
             raise ReviewApplicationError("stale") from None
+        except (MetadataReportError, AdmissionClosedError):
+            raise ReviewApplicationError("unavailable") from None
         self._updates.publish("library")
 
     def edit_taste_rule(

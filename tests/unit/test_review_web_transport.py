@@ -51,6 +51,7 @@ from mechanical_librarian.application.duplicate_works import (
 )
 from mechanical_librarian.application.metadata_policy import PolicyTransition
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.operation_admission import AdmissionClosedError
 from mechanical_librarian.application.operations import (
     OperationalStatus,
     support_preparation_incidents,
@@ -4767,6 +4768,55 @@ def _taste_client(
         ),
         base_url="https://review.test",
     )
+
+
+class _RefusedTaste(_TasteEdits):
+    """A taste service whose every read and retry meets a refused store."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(["Bold art."])
+        self.error = error
+
+    def read(self) -> dict[str, object]:
+        raise self.error
+
+    def preview(self, _protection: str) -> dict[str, object]:
+        raise self.error
+
+    def retry_judge(self, _version: int) -> None:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        MetadataReportError("review snapshot is unavailable"),
+        AdmissionClosedError("database admission is closed"),
+    ],
+    ids=["refused_read", "admission_closed"],
+)
+def test_a_refused_taste_read_or_retry_answers_unavailable(
+    web: ReviewWebContext[FakeReviewRepository], error: Exception
+) -> None:
+    """A store refusal on the three taste routes is a handled 503, never an
+    unhandled 500 (#2158)."""
+    web.client.close()
+    web.client = _taste_client(web, _RefusedTaste(error))
+    web.cleanup.enter_context(web.client)
+    session = web.login()
+    responses = (
+        web.client.get("/api/v1/covers/taste"),
+        web.client.get("/api/v1/covers/taste/preview?protection=protected"),
+        web.client.post(
+            "/api/v1/covers/taste/suggestions/retry",
+            json={"version": 1},
+            headers={**web.origin, "x-csrf-token": str(session["csrf_token"])},
+        ),
+    )
+    for response in responses:
+        assert response.status_code == 503, response.text
+        assert response.json()["error"] == {"code": "unavailable"}
+        assert response.headers["cache-control"] == "no-store, private"
 
 
 def test_the_taste_preview_is_an_owner_only_no_store_read(
