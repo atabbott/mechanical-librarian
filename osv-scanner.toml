@@ -31,8 +31,3 @@
 # substantive reason -- so an acceptance cannot be written open-ended and cannot
 # rot unnoticed if the advisory itself is later withdrawn.
 #
-
-[[IgnoredVulns]]
-id = "GHSA-fc5q-39xc-vjpf"
-ignoreUntil = 2026-12-17
-reason = "No fixed picomatch release exists (4.0.7 is the latest and affected). It reaches only frontend build and test tooling (vite, vitest, typescript-eslint), never the shipped bundle, and matches only repository-authored globs. Remove when a fixed release lands; tracked in #1947."
