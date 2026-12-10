@@ -17,6 +17,8 @@
   in [Effect on other decisions](#effect-on-other-decisions) says
 - Supersedes: none until the cutover
 - Superseded by: none
+- Amended by: [plain indexes updated in place](#amendment-plain-indexes-updated-in-place-2149)
+  (#2149, accepted 2026-12-09)
 
 ## Owner answers this record rests on
 
@@ -537,6 +539,7 @@ Startup stays read-only before any mutation and reads `ledger_meta` first:
 | absent | created fresh |
 | ledger exact, derived exact | opens |
 | ledger exact, derived from another build | refuses before any write and names `regenerate-derived` |
+| ledger exact, derived this build's apart from plain indexes on derived tables | refuses before any write and names `regenerate-derived`, which updates them in place ([amendment](#amendment-plain-indexes-updated-in-place-2149)) |
 | ledger from another build, or no `ledger_meta` | refuses: clean rebuild required until C6; after C6, names `regenerate-derived`, which migrates the ledger |
 | an extra or altered object in either partition | refuses, as today |
 
@@ -547,8 +550,10 @@ every other error keeps failing closed as it does today.
 
 ### The offline command `regenerate-derived`
 
-The only operation that changes derived state outside ordinary work. The
-owner runs it on the stopped volume after their own backup:
+The only operation that changes derived state outside ordinary work. When
+only plain indexes on derived tables differ it updates them in place instead
+of regenerating ([amendment](#amendment-plain-indexes-updated-in-place-2149)).
+The owner runs it on the stopped volume after their own backup:
 `docker compose run --rm mechanical-librarian regenerate-derived`. The
 container entrypoint accepts exactly three argument vectors: none (the
 server, unchanged), `regenerate-derived`, and
@@ -702,10 +707,15 @@ comparisons, so until it has, Automatic switches no cover by taste.
   semantics revision, which fails when the derived digest moves without a new
   version and a **Derived regeneration required** entry. A semantic-only
   derived change that forgets the revision is caught by review, not by a test.
+  The derived DDL in that pin leaves out plain indexes on derived tables; a
+  second pin covers them and fails when they move without an **Index update**
+  entry ([amendment](#amendment-plain-indexes-updated-in-place-2149)).
 - **Markers.** Until the cutover lands every persisted-shape change declares
   **Clean rebuild required**, as today. From the cutover a derived-only change
   declares **Derived regeneration required**, and a ledger change declares
-  **Clean rebuild required** until C6, then **Ledger migration**.
+  **Clean rebuild required** until C6, then **Ledger migration**. A change to
+  plain indexes on derived tables alone declares **Index update**
+  ([amendment](#amendment-plain-indexes-updated-in-place-2149)).
 - **C6 is built before 1.0**, with the first ledger change after the cutover
   as its first consumer. Every ledger migration runs inside a regeneration,
   so the owner's experience of one is the same as a derived upgrade.
@@ -899,3 +909,97 @@ admission, evaluation, planning query and planner:
 - **C6:** a frozen synthetic v1 ledger migrates to v2 inside the command and
   matches the expected dump, a newer ledger is refused, and a kill during the
   migration rolls back with the retained backup intact.
+
+## Amendment: plain indexes updated in place (#2149)
+
+Accepted 2026-12-09, the owner's nine decisions as the investigation
+recommended them.
+
+**Context.** A derived index is a named derived object, so adding one moved
+`derived_schema_digest` and forced a regeneration and a full re-read. One of
+the six `DERIVED_VERSION` bumps after the cutover (#2116) changed six indexes
+and nothing else. A re-read reusing every stored provider answer took 79% of a
+first preparation on a 960-work test copy and downloaded every cover image
+again, so index changes were held back and batched. ADR-0013's adoption route
+was first made for this case and was retired here without a recorded reason;
+each earlier retirement had the same cause, a frozen predecessor stranded by
+the next schema change. This amendment freezes no predecessor.
+
+**Plain index.** Made by its own `CREATE INDEX` on a derived table; not
+unique; keyed only by stored columns in the binary collation; with no `WHERE`
+clause, or one that only compares stored columns with constants (`=`, `IS
+[NOT] NULL`, `[NOT] IN` a list of constants, joined by `AND`). SQLite's own
+description decides it (`pragma_index_list`, `pragma_index_xinfo`,
+`pragma_table_xinfo` and the stored SQL), read by a strict tokenizer that
+refuses anything else. Not plain: a unique index, an index over an expression,
+a collation or an application function, an index SQLite makes for a
+constraint, and every index on a ledger table. Those regenerate or migrate as
+before.
+
+**Digest.** `derived_schema_digest` and the `DERIVED_VERSION` pin cover every
+derived object except plain indexes. A change to plain indexes alone moves
+neither, takes no new `DERIVED_VERSION`, and declares **Index update** against
+a second pin of the plain-index set. A derived table's other indexes are
+created before its plain ones, so an update keeps a fresh build's per-table
+index order.
+
+**Startup** gains no authority. It accepts only a database whose every object
+is exactly this build's and never creates or drops an index. When the ledger
+is exact, `ledger_meta` names this build's derived version and digest, its
+browse facts are current, and the only differences are plain indexes on
+derived tables, it refuses before any write with the regeneration words,
+`DerivedIndexUpdateRequired`, in file and store mode.
+
+**The index update.** `regenerate-derived` admits such a database as any
+other, with the same reserve and ledger dry run, and takes the verified
+retained backup (step 5). It applies no gate, prints no report and needs no
+flag, because it retires nothing. In one `BEGIN EXCLUSIVE` transaction, with
+temporary files for sorting, it drops the stored plain indexes of each
+affected derived table, creates that table's plain indexes from this build's
+DDL in creation order, and runs the open's whole validation over the result,
+`integrity_check` included. It writes no ledger row, moves no epoch, and reads
+or changes no table row. An extra plain index put on a derived table by hand
+goes the same way. One value-free operational event records each update; no
+`derived_regenerations` row is written and the ledger format is unchanged.
+
+**Anything else.** If any object other than a plain index on a derived table
+differs, the run is a regeneration or a refusal exactly as before.
+
+**Failure.** A failure rolls the transaction back and leaves the database as
+it was. A full volume or temporary area while the indexes are built rolls it
+back and the run goes on as a regeneration, under every rule of one, with the
+backup already taken. Copies of earlier epochs are kept beside the new copy
+until the update or the regeneration is saved, so a fallback that stops at the
+gate or the report keeps the restore point from the last regeneration. A copy
+of the current epoch, left by an earlier index update or by a run that saved
+nothing, is replaced as before: the new copy holds the database as it stands,
+and an update in place brings its indexes to either release.
+
+**Not an adoption plan.** No predecessor schema is named or frozen and no step
+is written per change. The only DDL the update runs is this build's own index
+DDL and `DROP INDEX` on a plain index it does not declare, so a build with this
+amendment also puts its own plain indexes back over a later build's database.
+
+**Consequences.** An index-only upgrade takes seconds, keeps every derived row
+and needs no re-read. The update also puts right plain indexes added or
+removed by hand, which startup refused outright before; that needs write
+access to the volume, changes no row, and the full open check runs before
+anything is saved. A build from before this amendment still regenerates when
+it meets a later build's indexes. The change that brought it takes
+`DERIVED_VERSION` 8, because the digest's definition changed. Reconciling
+indexes when the server opens the database, the re-read after evaluation-rule
+changes and cover re-downloads stay out of scope.
+
+**Validation.** Every index of the build is classified from SQLite's own
+description; negative controls move only the index pin for a plain index, the
+derived pin for a unique, expression, collation or application-function
+index, and the ledger pin for an index on a ledger table. From a populated
+store of another plain-index set the update gives a fresh store's objects and
+per-table index order with every row unchanged, in both directions, on
+development SQLite and on the shipped 3.40.1, and the review reads' plan
+assertions hold on the updated store. The ledger, `ledger_meta`, the epoch and
+every waiting plan, Resume and policy check are unchanged; any other
+difference leaves the update unrun; a kill inside the transaction or at commit
+leaves the earlier store, which the earlier build opens; a full temporary area
+rolls back to a regeneration with one backup; and startup refuses before any
+write in both modes.

@@ -129,6 +129,8 @@ in their own commit, for Python and TypeScript alike.
   [documentation standards](docs/development/documentation-standards.md).
 - Before 1.0.0, a persisted-schema change declares **Derived regeneration
   required** when it changes only derived state, with a new `DERIVED_VERSION`;
+  **Index update** when it changes only plain indexes on derived tables, with
+  a new index pin;
   **Ledger migration** when it changes the ledger, with a new
   `LEDGER_FORMAT_VERSION`, one migration step from the previous version and
   that version's frozen fixture; or **Clean rebuild required** when a ledger

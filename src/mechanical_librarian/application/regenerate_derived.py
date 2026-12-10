@@ -3,8 +3,13 @@
 The store side lives in `adapters/persistence/regeneration.py` and the words
 in `interfaces/cli/regenerate.py`. This module holds the order of the steps
 and the decision rule: admission, nothing to do, the free-space reserve, the
-gate, the report, the retained backup and the one transaction. A write that
-may have reached Audiobookshelf stops the run even with `--retire-pending`.
+index update, the gate, the report, the retained backup and the one
+transaction. When only plain indexes on derived tables differ, the run takes
+the retained backup and updates them in place, with no gate and no report, as
+it retires nothing; a full volume or temporary area rolls that back and the
+run goes on as a regeneration, with the backup it already took (#2149). A
+write that may have reached Audiobookshelf stops the run even with
+`--retire-pending`.
 Without the flag, anything the flag would retire and lists 3, 4 and 5 stop
 the run after the report is printed, so the flag only ever confirms a report
 the owner has read (ADR-0108 step 4). Admission's scratch
@@ -24,6 +29,9 @@ from typing import Literal, Protocol
 from mechanical_librarian.application.configuration import (
     ApplicationConfiguration,
     ConfigurationError,
+)
+from mechanical_librarian.application.failure_diagnostics import (
+    emit_derived_index_update,
 )
 from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
@@ -170,7 +178,19 @@ class RegenerationSession(Protocol):
 
     def inspect(self, configured: Libraries | None) -> Inspection: ...
 
-    def back_up(self) -> None: ...
+    def indexes_only(self) -> bool:
+        """Only plain indexes on derived tables differ from this build's."""
+        ...
+
+    def back_up(self, *, keep_earlier: bool = False) -> None:
+        """Take the verified restore point; with `keep_earlier`, copies of
+        earlier epochs stay until the run's transaction commits."""
+        ...
+
+    def update_indexes(self) -> int | None:
+        """Update the plain indexes in place after the backup; the number of
+        tables updated, or None when a full volume rolled it back."""
+        ...
 
     def regenerate(self, *, retire_pending: bool, inspection: Inspection) -> None: ...
 
@@ -199,6 +219,7 @@ class Outcome:
         "no_space",
         "gate",
         "report",
+        "indexes_updated",
         "regenerated",
     ]
     refusal: Refusal | None = None
@@ -233,7 +254,7 @@ def regenerate_derived(
     configuration: Callable[[], ApplicationConfiguration],
 ) -> Outcome:
     """Run the command once. Nothing is written unless it returns
-    `regenerated`."""
+    `indexes_updated` or `regenerated`."""
     try:
         session = store.admit()
     except (MetadataReportError, OSError) as error:
@@ -276,6 +297,16 @@ def _run(
         return Outcome(
             "no_space", free=free, needed=needed, backup_held=inspection.backup_held
         )
+    indexes_only = session.indexes_only()
+    if indexes_only:
+        # The last regeneration's restore point stays until something is
+        # saved, as the fallback may still stop at the gate or the report
+        # (#2149).
+        session.back_up(keep_earlier=True)
+        tables = session.update_indexes()
+        emit_derived_index_update(tables)
+        if tables is not None:
+            return Outcome("indexes_updated", backup_held=inspection.backup_held)
     if inspection.blocking:
         return Outcome("gate", items=inspection.blocking)
     stops = inspection.retirable or any(
@@ -288,7 +319,8 @@ def _run(
             reports=inspection.reports,
             backup_held=inspection.backup_held,
         )
-    session.back_up()
+    if not indexes_only:
+        session.back_up()
     session.regenerate(retire_pending=retire_pending, inspection=inspection)
     return Outcome(
         "regenerated",

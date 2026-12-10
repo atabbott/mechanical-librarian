@@ -639,6 +639,28 @@ def identifier_import_event(
     )
 
 
+# `regenerate-derived`'s index update (#2149) has its own allow-list: whether
+# it updated the database in place, or met a full volume or temporary area and
+# went on as a regeneration, and how many derived tables it updated. Never a
+# table or index name, a path or a value.
+_DERIVED_INDEX_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("derived_index_update"),
+    "outcome": one_of("updated", "full"),
+    "tables": bounded_integer(1, 1000),
+}
+
+
+def emit_derived_index_update(tables: int | None) -> None:
+    """One line for one index update: `updated` with its table count, or
+    `full` when it rolled back for space (`tables` None)."""
+    event: dict[str, object] = (
+        {"event": "derived_index_update", "outcome": "full"}
+        if tables is None
+        else {"event": "derived_index_update", "outcome": "updated", "tables": tables}
+    )
+    _emit_events(_DERIVED_INDEX_EVENT_FIELDS, lambda: (event,), {})
+
+
 def _emit_events(
     fields: Mapping[str, FieldCheck],
     build: Callable[..., Iterable[Mapping[str, object]]],

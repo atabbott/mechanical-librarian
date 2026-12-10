@@ -176,7 +176,9 @@ Every change must include the smallest appropriate combination of:
   owner-run offline `regenerate-derived` command: for derived regeneration
   and, from C6, code-defined exact-predecessor ledger migrations. A change
   that moves the derived digest takes a new `DERIVED_VERSION` and declares
-  **Derived regeneration required**; a ledger change takes a new
+  **Derived regeneration required**; a change to plain indexes on derived
+  tables alone moves only the index pin, which `regenerate-derived` updates
+  in place, and declares **Index update**; a ledger change takes a new
   `LEDGER_FORMAT_VERSION` and declares **Ledger migration**, with one
   migration step from the previous version and that version's frozen
   fixture, or **Clean rebuild required** when its meaning cannot be kept;

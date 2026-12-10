@@ -3,9 +3,10 @@
 Startup reads `ledger_meta` first. An absent file is created; an exact one
 opens; another build's derived partition, or an earlier ledger format this
 build's migrations reach, asks for `regenerate-derived`; any other ledger
-format, or no ledger record, asks for a clean rebuild; and an extra or
-altered object in either partition refuses as it did before. Startup never
-migrates.
+format, or no ledger record, asks for a clean rebuild; a difference only in
+plain indexes on derived tables asks for `regenerate-derived` too (#2149);
+and any other extra or altered object in either partition refuses as it did
+before. Startup never migrates and never creates or drops an index.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_shadow_preview_repository,
 )
 from mechanical_librarian.application.metadata_report import (
+    DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
     LedgerMigrationRequired,
     LedgerRebuildRequired,
@@ -142,7 +144,11 @@ def test_no_ledger_record_or_another_format_needs_a_clean_rebuild(
     "change",
     [
         "CREATE TABLE planted(value TEXT)",
-        "CREATE INDEX planted ON review_cases(report_id)",
+        "CREATE UNIQUE INDEX planted ON review_cases(report_id,review_case_id)",
+        "CREATE INDEX planted ON human_decisions(destination)",
+        # A plain index beside a unique one is not only a plain difference.
+        "CREATE INDEX planted ON review_cases(report_id,review_case_id); "
+        "CREATE UNIQUE INDEX planted_unique ON review_cases(review_case_id,report_id)",
         # Another build's trigger on a ledger table is derived (ADR-0108).
         "CREATE TRIGGER planted AFTER INSERT ON owner_links BEGIN SELECT 1; END",
         "ALTER TABLE owner_links ADD COLUMN planted TEXT",
@@ -153,6 +159,8 @@ def test_no_ledger_record_or_another_format_needs_a_clean_rebuild(
     ids=[
         "derived_table",
         "derived_index",
+        "ledger_index",
+        "plain_beside_unique",
         "trigger_on_ledger_table",
         "ledger_table",
         "ledger_table_and_derived",
@@ -170,18 +178,45 @@ def test_an_extra_or_altered_object_refuses_as_today(store: Path, change: str) -
 
 
 @pytest.mark.parametrize(
+    "change",
+    [
+        "CREATE INDEX planted ON review_cases(report_id,review_case_id)",
+        "DROP INDEX review_cases_report",
+        "DROP INDEX review_preparation_work_aged_claim; "
+        "CREATE INDEX review_preparation_work_aged_claim "
+        "ON review_preparation_work(state,library_name,updated_at,ordinal)",
+    ],
+    ids=["added", "dropped", "altered"],
+)
+def test_only_plain_index_differences_ask_for_regenerate_derived(
+    store: Path, change: str
+) -> None:
+    """Startup refuses before any write and names the command; it never puts
+    the indexes right itself (#2149)."""
+    connection = sqlite3.connect(store)
+    try:
+        connection.executescript(change)
+    finally:
+        connection.close()
+    refusal = _refusal(store)
+    assert type(refusal) is DerivedIndexUpdateRequired
+    assert str(refusal) == _REGENERATION
+
+
+@pytest.mark.parametrize(
     ("change", "family"),
     [
         (
             f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}",
             DerivedRegenerationRequired,
         ),
+        ("DROP INDEX review_cases_report", DerivedIndexUpdateRequired),
         (
             f"UPDATE ledger_meta SET ledger_format_version={_FORMAT + 1}",
             LedgerRebuildRequired,
         ),
     ],
-    ids=["derived", "ledger"],
+    ids=["derived", "plain_index", "ledger"],
 )
 def test_the_shadow_preview_open_raises_the_same_family(
     store: Path, change: str, family: type[PersistedStateRefusal]

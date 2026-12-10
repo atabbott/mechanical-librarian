@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,10 @@ from mechanical_librarian.application.regenerate_derived import (
 )
 from mechanical_librarian.domain import cover_qualification_policy
 from mechanical_librarian.domain.human_decision import HumanDecision
+from mechanical_librarian.domain.metadata_policy import (
+    MetadataPolicyProfile,
+    resolve_policy,
+)
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.integration.test_cover_rules_activation import (
@@ -60,6 +65,7 @@ from tests.integration.test_cover_taste_automatic import _republished
 from tests.integration.test_owner_field_record import _write_all, _writes
 from tests.support import ledger_fixture
 from tests.support.field_effects import CAPABILITY, Clock
+from tests.support.genre_reports import genre_report
 from tests.support.ledger_partition import opens, rewrite
 from tests.support.owner_field_record import (
     assert_record_recomputes,
@@ -68,6 +74,7 @@ from tests.support.owner_field_record import (
     request_resume,
     resume,
 )
+from tests.support.owner_values import OwnerStore
 from tests.support.prepared_library import (
     Library,
     accept,
@@ -77,6 +84,11 @@ from tests.support.prepared_library import (
     prepared,
     regenerate,
 )
+from tests.unit.test_metadata_policy_activation import (
+    _current_case_with_completed_work,
+    _draft,
+)
+from tests.unit.test_regenerate_derived import _stage
 
 
 def _store_mode() -> Any:
@@ -619,3 +631,104 @@ def test_the_recurring_case_writes_only_what_was_decided_after_the_run(
         else:
             proof(library)
         assert_record_recomputes(library.root._connection)
+
+
+# --- The index update keeps everything (#2149) -----------------------------------
+
+GENRES = {"kind": "list", "value": ["Fantasy"]}
+
+
+def _plan_in(state: str) -> Callable[[Path], Path]:
+    """A store holding one planned write moved to `state`, as the applier
+    leaves it when the server stops."""
+
+    def make(tmp_path: Path) -> Path:
+        root = tmp_path / "owner"
+        root.mkdir(mode=0o700)
+        owner = OwnerStore(root, genre_report())
+        try:
+            operation = owner.plan(owner.decide("accept", GENRES, destination="genres"))
+            _stage(owner, operation.plan.plan_id, state)
+        finally:
+            owner.close()
+        return root / "owner.sqlite"
+
+    return make
+
+
+def _open_resume(tmp_path: Path) -> Path:
+    """A Resume the owner asked through the real request, still open."""
+    with prepared(tmp_path, automatic=True) as library:
+        root = library.root
+        owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+        root.record_human_decision(owner)
+        assert request_resume(root, library.case_id(), "authors", 12) is not None
+        root.close()
+        return tmp_path / "application.sqlite3"
+
+
+def _policy_processing(tmp_path: Path) -> Path:
+    """A policy activation's check of works, still processing."""
+    path = tmp_path / "policy.sqlite"
+    repository, report, _, _ = _current_case_with_completed_work(path)
+    try:
+        draft = _draft()
+        repository.create_metadata_policy_draft(draft.canonical_json)
+        resolved = resolve_policy(draft, report.target.library)
+        transition = repository.activate_metadata_policy(
+            draft.policy_id,
+            MetadataPolicyProfile.builtin().policy_id,
+            ((report.target.library, resolved.resolved_id, resolved.canonical_json),),
+            30,
+            expected_active_generation=1,
+        )
+        assert transition is not None and transition.state == "processing"
+    finally:
+        repository.close()
+    return path
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        _plan_in("planned"),
+        _plan_in("claimed"),
+        _plan_in("applying"),
+        _plan_in("retryable"),
+        _open_resume,
+        _policy_processing,
+    ],
+    ids=[
+        "plan_planned",
+        "plan_claimed",
+        "plan_applying",
+        "plan_retryable",
+        "open_resume",
+        "policy_processing",
+    ],
+)
+def test_an_index_update_keeps_the_ledger_and_everything_waiting(
+    tmp_path: Path, make: Callable[[Path], Path]
+) -> None:
+    """With only a plain index changed, the run updates it in place with no
+    gate: every ledger table's rows, `ledger_meta` and the regeneration count
+    are as they were, so a plan in any state, an open Resume and a running
+    policy check are still waiting, and a later regeneration still stops for
+    them (#2149)."""
+    path = make(tmp_path)
+    rewrite(path, "DROP INDEX review_cases_report")
+    before = _ledger_digests(path)
+    regenerations = _rows(path, "SELECT count(*) FROM derived_regenerations")
+
+    status, lines, outcome = _run(path)
+
+    assert (status, lines, outcome.kind) == (
+        0,
+        [cli.INDEXES_UPDATED],
+        "indexes_updated",
+    )
+    assert _ledger_digests(path) == before
+    assert _rows(path, "SELECT count(*) FROM derived_regenerations") == regenerations
+    assert opens(path)
+    _another_build(path)
+    assert _run(path)[2].kind in {"gate", "report"}

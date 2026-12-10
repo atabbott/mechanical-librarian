@@ -144,6 +144,12 @@ REGENERATED_AS_LISTED = (
     "/data/regeneration-backup once you are satisfied; while it is there, "
     "unused cover files are kept."
 )
+# Only plain indexes differed, so they were updated in place (#2149).
+INDEXES_UPDATED = (
+    "Updated in place. Your answers, settings, write history and prepared work "
+    "are kept, and no library will be read again. Start the server. Delete "
+    "/data/regeneration-backup once you are satisfied."
+)
 
 
 def parse_container_arguments(arguments: Sequence[str]) -> bool | None:
@@ -256,7 +262,8 @@ def _regenerated(outcome: Outcome) -> list[str]:
 
 def render(outcome: Outcome, write: Callable[[str], object]) -> int:
     """Print what happened, one line per call, and return the exit status:
-    0 regenerated or nothing to do, 1 a refusal or a report."""
+    0 regenerated, updated in place or nothing to do, 1 a refusal or a
+    report."""
     lines: list[str]
     if outcome.kind == "refused":
         assert outcome.refusal is not None
@@ -278,11 +285,15 @@ def render(outcome: Outcome, write: Callable[[str], object]) -> int:
     elif outcome.kind == "report":
         waiting = [STILL_WAITING, *_gate_lines(outcome.items)] if outcome.items else []
         lines = [*waiting, *_reports(outcome, done=False), GO_AHEAD]
+    elif outcome.kind == "indexes_updated":
+        lines = [*([REPLACED] if outcome.backup_held else []), INDEXES_UPDATED]
     else:
         lines = _regenerated(outcome)
     for line in lines:
         write(line + "\n")
-    return 0 if outcome.kind in {"regenerated", "nothing_to_do"} else 1
+    return (
+        0 if outcome.kind in {"regenerated", "indexes_updated", "nothing_to_do"} else 1
+    )
 
 
 __all__ = ["USAGE", "parse_container_arguments", "render"]

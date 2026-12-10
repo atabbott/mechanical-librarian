@@ -20,7 +20,7 @@ In short:
   output, stored row) is hostile: bounded, strictly decoded and reduced to
   closed typed facts before use. Failures are value-free.
 - Persisted state is accepted only in its exact current schema. Only
-  `regenerate-derived` migrates, and only the ledger.
+  `regenerate-derived` migrates: the ledger, and plain derived indexes.
 
 ## Assets and actors
 
@@ -662,10 +662,10 @@ A store fails closed before any mutation on anything
 [the clean-state rule](../reference/compatibility.md#the-clean-state-rule)
 does not admit. Each accepted gap below needs write access to the volume:
 
-- The application database reads `ledger_meta` first: derived state from
-  another build, or an earlier ledger this build migrates, refuses and names
-  `regenerate-derived`; no record or any other format needs a clean rebuild.
-  First-boot detection passes both refusals through.
+- The application database reads `ledger_meta` first: derived state or plain
+  derived indexes from another build, or an earlier ledger this build
+  migrates, refuse and name `regenerate-derived`; no record or any other
+  format needs a clean rebuild. First-boot detection passes these through.
 - `regenerate-derived` checks an earlier ledger's rows only on a migrated
   scratch copy, so a value only the newer format admits is accepted.
 - A read-only open re-evaluates every CHECK constraint, because
@@ -733,14 +733,13 @@ None of these has target-write, media-write or startup authority.
   is test-state tooling with no credential, network or provider authority,
   and never writes its source.
 - The owner-run `regenerate-derived` command
-  ([ADR-0108](decisions/0108-ledger-and-derived-state.md)) is the one tool
-  that writes the canonical database. It runs on a stopped volume under the
-  binding's lock, never contacts Audiobookshelf or a provider, keeps a
-  verified backup before its one transaction, and replaces only derived state,
-  apart from migrating an earlier ledger, revoking authority, repointing cover
-  pointers and, with
-  `--retire-pending`, closing writes not yet sent. Its report names items by
-  item id and library, never a title, path, value or credential.
+  ([ADR-0108](decisions/0108-ledger-and-derived-state.md)) alone writes the
+  canonical database. On a stopped volume under the binding's lock,
+  contacting nothing, it keeps a verified backup, then in one transaction
+  replaces only derived state or its plain indexes, apart from migrating an
+  earlier ledger, revoking authority, repointing cover pointers and, with
+  `--retire-pending`, closing unsent writes. Its report names items by item
+  id and library, never a title, path, value or credential.
 - [Reviewer cost measurement](../development/reviewer-cost-measurement.md)
   is read-only by default; paid runs need explicit confirmation and a
   monitored budget, which an in-flight request may overshoot.

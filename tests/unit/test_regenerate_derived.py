@@ -4,7 +4,8 @@ Each test runs the real command over a store the product's own writers made.
 A store at this build has nothing to regenerate, so "another build" is made
 the way an upgrade leaves it: the ledger names another derived version, or
 the derived partition is the frozen earlier one in
-`tests/fixtures/derived/pre-cutover-mutated.sql`.
+`tests/fixtures/derived/pre-cutover-mutated.sql`. A store whose plain
+indexes alone differ is made by dropping or adding one (#2149).
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from mechanical_librarian.adapters.persistence.regeneration import (
 )
 from mechanical_librarian.application.metadata_policy import PolicyContentionError
 from mechanical_librarian.application.metadata_report import (
+    DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
     LedgerRebuildRequired,
     MetadataReportError,
@@ -637,9 +639,9 @@ def _swapped_before_the_gate(held: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
 def _swapped_before_the_copy(held: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     real = regeneration.SQLiteRegenerationSession.back_up
 
-    def back_up(self: Any) -> None:
+    def back_up(self: Any, *, keep_earlier: bool = False) -> None:
         _swap(held)
-        real(self)
+        real(self, keep_earlier=keep_earlier)
 
     monkeypatch.setattr(regeneration.SQLiteRegenerationSession, "back_up", back_up)
     return held
@@ -1004,6 +1006,245 @@ def test_the_regeneration_recreates_derived_state_and_keeps_the_ledger(
         schema.build_partition().derived_objects
     )
     assert sorted(counts) == sorted(regeneration._COUNT_KEYS)
+
+
+# --- The index update (#2149) --------------------------------------------------
+
+_PLAIN_ONLY = "DROP INDEX review_cases_report"
+
+
+def _change(path: Path, script: str) -> None:
+    connection = sqlite3.connect(path)
+    try:
+        connection.executescript(script)
+    finally:
+        connection.close()
+
+
+def _regenerations(path: Path) -> int:
+    connection = sqlite3.connect(path)
+    try:
+        (count,) = connection.execute(
+            "SELECT count(*) FROM derived_regenerations"
+        ).fetchone()
+    finally:
+        connection.close()
+    return int(count)
+
+
+def _objects(path: Path) -> list[tuple[str, str, str | None]]:
+    connection = sqlite3.connect(path)
+    try:
+        return connection.execute(
+            "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
+        ).fetchall()
+    finally:
+        connection.close()
+
+
+def test_a_plain_index_difference_is_updated_in_place(
+    owner: OwnerStore, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The run puts a missing plain index back, and one planted by hand goes;
+    every ledger and derived row and the epoch stay, and no regeneration is
+    recorded (#2149)."""
+    owner.plan(owner.decide("accept", GENRES, destination="genres"))
+    owner.close()
+    path = owner.root / "owner.sqlite"
+    expected = _objects(path)
+    _change(path, _PLAIN_ONLY)
+    ledger, derived = _ledger(path), _derived(path)
+    capsys.readouterr()
+    status, lines, _ = _run(path)
+    assert (status, lines) == (0, [cli.INDEXES_UPDATED])
+    assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
+        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
+    ]
+    assert _objects(path) == expected
+    assert (_ledger(path), _derived(path)) == (ledger, derived)
+    assert _regenerations(path) == 0
+    assert opens(path)
+    assert _run(path)[1] == [cli.NOTHING_TO_DO]
+    _change(path, "CREATE INDEX planted ON review_cases(report_id,review_case_id)")
+    assert _run(path)[:2] == (0, [cli.REPLACED, cli.INDEXES_UPDATED])
+    assert _objects(path) == expected
+    assert opens(path)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "CREATE TABLE planted(value TEXT)",
+        "CREATE TRIGGER planted AFTER INSERT ON review_cases BEGIN SELECT 1; END",
+        "CREATE VIEW planted AS SELECT 1",
+        "CREATE UNIQUE INDEX planted ON review_cases(report_id,review_case_id)",
+        "CREATE INDEX planted ON human_decisions(destination)",
+        "CREATE INDEX planted ON review_cases(report_id,review_case_id); "
+        "CREATE UNIQUE INDEX planted_unique ON review_cases(review_case_id,report_id)",
+    ],
+    ids=[
+        "derived_table",
+        "trigger",
+        "view",
+        "unique_index",
+        "ledger_table_index",
+        "planted_unique_beside_plain",
+    ],
+)
+def test_only_a_plain_index_difference_is_updated_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """Beside any other difference the update never runs, and the run is the
+    regeneration it is today."""
+    path = _fresh(tmp_path / "data")
+    _change(path, f"{_PLAIN_ONLY}; {change}")
+    monkeypatch.setattr(
+        regeneration,
+        "_update_plain_indexes",
+        _fails_with(AssertionError("the index update ran")),
+    )
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind, lines[-1]) == (0, "regenerated", cli.REGENERATED)
+    assert _regenerations(path) == 1
+    assert opens(path)
+
+
+@pytest.mark.parametrize("blocked", [False, True], ids=["regenerates", "gate"])
+def test_a_full_temporary_area_rolls_back_and_continues_as_a_regeneration(
+    owner: OwnerStore,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    blocked: bool,
+) -> None:
+    """A full temporary area or volume while the indexes are built rolls the
+    update back; the run goes on as a regeneration under every rule of one,
+    with the one backup it took (#2149)."""
+    operation = owner.plan(owner.decide("accept", GENRES, destination="genres"))
+    if blocked:
+        _stage(owner, operation.plan.plan_id, "applying")
+    owner.close()
+    path = owner.root / "owner.sqlite"
+    _change(path, _PLAIN_ONLY)
+    before = (_sha(path), _objects(path))
+    backups: list[bool] = []
+    real = regeneration.SQLiteRegenerationSession.back_up
+
+    def back_up(
+        session: regeneration.SQLiteRegenerationSession, *, keep_earlier: bool = False
+    ) -> None:
+        backups.append(keep_earlier)
+        real(session, keep_earlier=keep_earlier)
+
+    monkeypatch.setattr(regeneration.SQLiteRegenerationSession, "back_up", back_up)
+    _fails_in_the_transaction(monkeypatch, "_update_plain_indexes", _sqlite_full())
+    capsys.readouterr()
+    status, _, outcome = _run(path, retire_pending=True)
+    assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
+        {"event": "derived_index_update", "outcome": "full"}
+    ]
+    assert backups == [True]
+    assert os.listdir(path.parent / "regeneration-backup") == ["epoch-0.sqlite3"]
+    if blocked:
+        assert (status, outcome.kind) == (1, "gate")
+        assert (_sha(path), _objects(path)) == before
+        assert _regenerations(path) == 0
+    else:
+        assert (status, outcome.kind) == (0, "regenerated")
+        assert _regenerations(path) == 1
+        assert opens(path)
+
+
+@pytest.mark.parametrize(
+    ("state", "full", "retire_pending", "kind", "kept"),
+    [
+        ("planned", False, False, "indexes_updated", ["epoch-1.sqlite3"]),
+        ("planned", True, True, "regenerated", ["epoch-1.sqlite3"]),
+        ("applying", True, True, "gate", ["epoch-0.sqlite3", "epoch-1.sqlite3"]),
+        ("planned", True, False, "report", ["epoch-0.sqlite3", "epoch-1.sqlite3"]),
+    ],
+    ids=["updated", "regenerates", "gate", "report"],
+)
+def test_an_earlier_restore_point_is_kept_until_something_is_saved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    full: bool,
+    retire_pending: bool,
+    kind: str,
+    kept: list[str],
+) -> None:
+    """The index update keeps the restore point of the regeneration before it
+    until the update or its fallback regeneration commits; a fallback that
+    then stops at the gate or the report keeps both copies (#2149)."""
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    OwnerStore(root, None).close()
+    path = root / "owner.sqlite"
+    _another_build(path)
+    assert _run(path)[2].kind == "regenerated"
+    directory = root / "regeneration-backup"
+    earlier = (directory / "epoch-0.sqlite3").read_bytes()
+    store = OwnerStore(root, genre_report())
+    try:
+        operation = store.plan(store.decide("accept", GENRES, destination="genres"))
+        _stage(store, operation.plan.plan_id, state)
+    finally:
+        store.close()
+    _change(path, _PLAIN_ONLY)
+    if full:
+        _fails_in_the_transaction(monkeypatch, "_update_plain_indexes", _sqlite_full())
+    status, _, outcome = _run(path, retire_pending=retire_pending)
+    assert (status, outcome.kind) == (int(kind in {"gate", "report"}), kind)
+    assert sorted(os.listdir(directory)) == kept
+    if "epoch-0.sqlite3" in kept:
+        assert (directory / "epoch-0.sqlite3").read_bytes() == earlier
+
+
+def test_the_index_update_sorts_in_temporary_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No index is sorted without bound in memory (#2149)."""
+    path = _fresh(tmp_path / "data")
+    _change(path, _PLAIN_ONLY)
+    seen: list[tuple[int]] = []
+    real = regeneration._update_plain_indexes
+
+    def recording(connection: sqlite3.Connection, *arguments: Any) -> int:
+        seen.append(connection.execute("PRAGMA temp_store").fetchone())
+        return real(connection, *arguments)
+
+    monkeypatch.setattr(regeneration, "_update_plain_indexes", recording)
+    assert _run(path)[:2] == (0, [cli.INDEXES_UPDATED])
+    assert seen == [(1,)]
+
+
+def test_the_index_update_takes_the_verified_restore_point_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retained copy is taken and verified before the update, and holds
+    the database as it stood (#2149)."""
+    path = _fresh(tmp_path / "data")
+    _change(path, _PLAIN_ONLY)
+    ledger = _ledger(path)
+    order: list[str] = []
+    for name, step in (
+        ("_verify_copy", "verified"),
+        ("_update_plain_indexes", "update"),
+    ):
+        real = getattr(regeneration, name)
+
+        def recorded(*arguments: Any, _real: Any = real, _step: str = step) -> Any:
+            order.append(_step)
+            return _real(*arguments)
+
+        monkeypatch.setattr(regeneration, name, recorded)
+    assert _run(path)[:2] == (0, [cli.INDEXES_UPDATED])
+    assert order == ["verified", "update"]
+    backup = path.parent / "regeneration-backup" / "epoch-0.sqlite3"
+    assert backup.stat().st_mode & 0o777 == 0o600
+    assert _ledger(backup) == ledger
+    with pytest.raises(DerivedIndexUpdateRequired):
+        open_repository(backup, create=False)
 
 
 def test_the_restore_point_is_private_verified_and_restorable(tmp_path: Path) -> None:
@@ -1478,14 +1719,30 @@ def test_the_waiting_items_render_grouped_with_their_action_last() -> None:
 
 class _Session:
     """A session that admits a database of another build and records what
-    the run wrote."""
+    the run wrote. `plain_only` makes its only difference plain indexes,
+    whose update reports `updated` tables, or None for a full volume."""
 
-    def __init__(self, inspection: Inspection) -> None:
+    def __init__(
+        self,
+        inspection: Inspection,
+        *,
+        plain_only: bool = False,
+        updated: int | None = 1,
+    ) -> None:
         self.inspection = inspection
         self.written: list[str] = []
+        self.plain_only = plain_only
+        self.updated = updated
 
     def up_to_date(self) -> bool:
         return False
+
+    def indexes_only(self) -> bool:
+        return self.plain_only
+
+    def update_indexes(self) -> int | None:
+        self.written.append("update")
+        return self.updated
 
     def free_space(self) -> tuple[int, int]:
         return 1, 0
@@ -1496,8 +1753,8 @@ class _Session:
     def inspect(self, _configured: object) -> Inspection:
         return self.inspection
 
-    def back_up(self) -> None:
-        self.written.append("backup")
+    def back_up(self, *, keep_earlier: bool = False) -> None:
+        self.written.append("backup keep_earlier" if keep_earlier else "backup")
 
     def regenerate(self, *, retire_pending: bool, inspection: Inspection) -> None:
         assert inspection is self.inspection
@@ -1568,6 +1825,88 @@ def test_the_decision_rule(
         assert session.written == []
     if kind == "report":
         assert outcome.reports == (report,)
+
+
+@pytest.mark.parametrize(
+    ("blocking", "retirable", "report", "updated", "kind", "written"),
+    [
+        ((), (), _ONLY_LIST_1, 2, "indexes_updated", ["backup keep_earlier", "update"]),
+        (
+            (_SENT,),
+            (_WAITING,),
+            _AUTHORED,
+            2,
+            "indexes_updated",
+            ["backup keep_earlier", "update"],
+        ),
+        (
+            (),
+            (),
+            _ONLY_LIST_1,
+            None,
+            "regenerated",
+            ["backup keep_earlier", "update", "regenerate retire_pending=False"],
+        ),
+        ((_SENT,), (), _ONLY_LIST_1, None, "gate", ["backup keep_earlier", "update"]),
+        (
+            (),
+            (_WAITING,),
+            _ONLY_LIST_1,
+            None,
+            "report",
+            ["backup keep_earlier", "update"],
+        ),
+    ],
+    ids=[
+        "updated_in_place",
+        "no_gate_and_no_report",
+        "full_continues_as_a_regeneration",
+        "full_then_the_gate",
+        "full_then_the_report",
+    ],
+)
+def test_the_decision_rule_for_an_index_update(
+    capsys: pytest.CaptureFixture[str],
+    blocking: tuple[BlockingItem, ...],
+    retirable: tuple[BlockingItem, ...],
+    report: LibraryReport,
+    updated: int | None,
+    kind: str,
+    written: list[str],
+) -> None:
+    """When only plain indexes differ the run takes the backup, keeping any
+    earlier copy, and updates them, with no gate or report, as it retires
+    nothing. A full volume rolls the update back and the run goes on as a
+    regeneration under every rule of one, without a second backup (#2149)."""
+    session = _Session(
+        Inspection(blocking, retirable, (report,), False),
+        plain_only=True,
+        updated=updated,
+    )
+    outcome = regenerate_derived(
+        _Store(session), retire_pending=False, configuration=_store_mode
+    )
+    assert outcome.kind == kind
+    assert session.written == written
+    event = (
+        {"event": "derived_index_update", "outcome": "full"}
+        if updated is None
+        else {"event": "derived_index_update", "outcome": "updated", "tables": 2}
+    )
+    assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
+        event
+    ]
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["first", "replaced"])
+def test_an_index_update_says_what_was_kept(held: bool) -> None:
+    lines: list[str] = []
+    status = cli.render(Outcome("indexes_updated", backup_held=held), lines.append)
+    assert status == 0
+    assert lines == [
+        *([cli.REPLACED + "\n"] if held else []),
+        cli.INDEXES_UPDATED + "\n",
+    ]
 
 
 def test_an_unwritten_answer_is_reported_and_the_run_goes_ahead(

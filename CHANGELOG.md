@@ -12,7 +12,9 @@ preparation rebuilds: stop the container and run `regenerate-derived` before
 starting the new build, as [Upgrades](docs/operations/upgrades.md) says.
 An entry marked **Ledger migration** also changes the format your answers,
 settings and write history are stored in: run `regenerate-derived` the same
-way, and it converts them.
+way, and it converts them. An entry marked **Index update** changes only the
+indexes the database is read through: run `regenerate-derived` the same way,
+and it updates them in place, keeping prepared work.
 Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
 
@@ -874,6 +876,11 @@ brackets are GitHub issues.
   same edge, and the open one is marked by an accent edge and its work's
   filled number. Retry description advice and a cover card's visual checks
   no longer touch the edges around them (#2143).
+- **Derived regeneration required.** When only the database's indexes differ
+  from the new build, `regenerate-derived` now updates them in place in
+  seconds. Your answers, settings, write history and prepared work are kept,
+  and no library is read again. Later changes to indexes alone are marked
+  **Index update** (#2149).
 - Activity notes when a row's result no longer tells the whole story. An
   owner choice the field is asking about again reads "Asked again", and a
   planned automatic write reads "Held back" while Automatic is off, so it

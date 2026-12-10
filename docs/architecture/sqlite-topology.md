@@ -36,8 +36,9 @@ tables stay separate is recorded in
   application database's ledger migrations. What open-time admission checks
   is stated once in [Schema admission](security.md#schema-admission).
   Recovery from a refusal is `regenerate-derived` when only the application
-  database's derived state is from another build, or when its ledger is an
-  earlier format this build migrates, and otherwise a clean rebuild; both are
+  database's derived state, or only its plain indexes on derived tables, are
+  from another build, or when its ledger is an earlier format this build
+  migrates, and otherwise a clean rebuild; both are
   in [Upgrades](../operations/upgrades.md).
 - **Owner-only files.** The application, session, provider-response and
   catalogue databases are created `0600` and must be owned by the runtime
@@ -626,9 +627,11 @@ cannot see update-only changes or rolled-back work.
   notice.
 - Startup reads `ledger_meta` first. Derived state from another build refuses
   and names the offline `regenerate-derived` command, and an earlier ledger
-  format this build's migrations reach also names it; a missing record or any
-  other ledger format refuses as needing a clean rebuild; an extra or altered
-  object refuses as before. Startup never drops, regenerates or migrates.
+  format this build's migrations reach also names it, and so does a database
+  whose only difference is its plain indexes on derived tables; a missing
+  record or any other ledger format refuses as needing a clean rebuild; any
+  other extra or altered object refuses as before. Startup never drops,
+  creates, regenerates or migrates.
 - `regenerate-derived` opens the file through the server's binding, so it
   refuses while a server holds it, and validates the ledger alone. It keeps a
   verified copy in `regeneration-backup/`, then in one `BEGIN EXCLUSIVE`
@@ -642,3 +645,12 @@ cannot see update-only changes or rolled-back work.
   decision, its order, the record or its events, or makes authority current,
   stops the run and leaves the file as it was. The owner's steps are in
   [Upgrades](../operations/upgrades.md#upgrading-with-a-regeneration).
+- When only plain indexes on derived tables differ, `regenerate-derived`
+  keeps the same verified copy, then in one `BEGIN EXCLUSIVE` transaction,
+  sorting in temporary files, drops the stored plain indexes of each affected
+  table, creates the build's in creation order and runs the open's full
+  validation. It writes no ledger row, keeps the epoch and every table row,
+  and appends no audit row. A copy of an earlier epoch is kept until the
+  update or the regeneration commits. A full volume or temporary area rolls it back and
+  the run goes on as a regeneration
+  ([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-plain-indexes-updated-in-place-2149)).
