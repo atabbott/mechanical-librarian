@@ -58,7 +58,10 @@ from mechanical_librarian.application.cover_taste_switching import (
     TastePreviewWalk,
     taste_preview,
 )
-from mechanical_librarian.application.review_web import ReviewWebError
+from mechanical_librarian.application.review_web import (
+    CoverReadObservation,
+    ReviewWebError,
+)
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessApplicationError,
 )
@@ -796,6 +799,143 @@ def test_a_due_read_captures_provider_fetching_once_instead_of_per_row(
     repository.bind_cover_read_observation(capture)
     assert store.due(version, 64) == expected
     assert (captures, fetches) == (1, 0)
+
+
+_JUDGE_READERS: dict[str, Callable[[Any, int], object]] = {
+    "judge_read": lambda repository, _version: (
+        repository.cover_taste_store().judge_read(NOW, 50)
+    ),
+    "due": lambda repository, version: repository.cover_taste_judge_store().due(
+        version, 64
+    ),
+}
+
+
+def _observed(library: _Library) -> tuple[Any, int, list[CoverReadObservation]]:
+    """Bind admission and a capture whose every observation is a new object."""
+    import threading
+
+    from mechanical_librarian.application.operation_admission import (
+        OperationAdmission,
+    )
+
+    repository = library.repository
+    version = _version(repository)
+    admission = OperationAdmission()
+    repository.bind_operation_admission(admission, threading.RLock())
+    captured: list[CoverReadObservation] = []
+
+    def capture() -> CoverReadObservation:
+        policy, replay = repository._current_cover_authority
+        assert policy is not None and replay is not None
+        observation: CoverReadObservation = ((policy, replay), frozenset())
+        captured.append(observation)
+        return observation
+
+    repository.bind_cover_read_observation(capture)
+    return admission, version, captured
+
+
+@pytest.mark.parametrize("reader", sorted(_JUDGE_READERS))
+def test_each_cover_reader_alone_reads_and_one_thread_refuses_a_second_observation(
+    library, reader
+) -> None:
+    """Controls for the race below: each reader alone succeeds with the
+    capture bound, and one thread still cannot install a second observation."""
+    repository = library.repository
+    _admission, version, captured = _observed(library)
+    _JUDGE_READERS[reader](repository, version)
+    with repository.browse_observation():
+        repository.count_current_review_cases(None)
+        with (
+            pytest.raises(MetadataReportError),
+            repository.install_browse_observation(captured[0]),
+        ):
+            pass
+    assert repository._cover_read_observation is None
+
+
+@pytest.mark.parametrize("order", ["browse_first", "judge_first"])
+@pytest.mark.parametrize("reader", sorted(_JUDGE_READERS))
+def test_a_browse_read_and_a_judge_read_queue_instead_of_refusing_each_other(
+    library, reader, order
+) -> None:
+    """A Covers browse read and a taste or judge read on two threads both
+    complete, in either order, with their solo results; a judge reader waiting
+    for admission has installed no observation (#2158)."""
+    import threading
+
+    repository = library.repository
+    admission, version, captured = _observed(library)
+    hold, entered = threading.Event(), threading.Event()
+    hold.set()
+
+    def browse() -> object:
+        with repository.browse_observation():
+            entered.set()
+            hold.wait(10)
+            return repository.count_current_review_cases(None)
+
+    solo = {"browse": browse(), "judge": _JUDGE_READERS[reader](repository, version)}
+    hold.clear()
+    entered.clear()
+    results: dict[str, object] = {}
+    errors: dict[str, BaseException] = {}
+
+    def run(name: str, read: Callable[[], object]) -> threading.Thread:
+        def target() -> None:
+            try:
+                results[name] = read()
+            except BaseException as error:
+                errors[name] = error
+            finally:
+                with admission._condition:
+                    admission._condition.notify_all()
+
+        thread = threading.Thread(target=target, daemon=True)
+        thread.start()
+        return thread
+
+    def until(ready: Callable[[], bool]) -> bool:
+        with admission._condition:
+            return admission._condition.wait_for(ready, timeout=10)
+
+    def judge() -> object:
+        return _JUDGE_READERS[reader](repository, version)
+
+    held = False
+    threads: list[threading.Thread] = []
+    first = len(captured)
+    try:
+        if order == "browse_first":
+            threads.append(run("browse", browse))
+            assert entered.wait(10)
+            threads.append(run("judge", judge))
+            queued = until(lambda: bool(admission._waiting) or "judge" in errors)
+            installed = repository._cover_read_observation
+            expected = captured[first]
+        else:
+            hold.set()
+            admission.acquire()
+            held = True
+            threads.append(run("judge", judge))
+            queued = until(lambda: len(admission._waiting) == 1 or "judge" in errors)
+            installed = repository._cover_read_observation
+            expected = None
+            threads.append(run("browse", browse))
+            until(lambda: len(admission._waiting) == 2 or bool(errors))
+    finally:
+        if held:
+            admission.release()
+        hold.set()
+        for thread in threads:
+            thread.join(10)
+    assert not any(thread.is_alive() for thread in threads)
+    assert errors == {}
+    assert queued
+    assert installed is expected
+    assert results == solo
+    assert repository._cover_read_observation is None
 
 
 # K7: the preview walks what the judge stored under the version in use.
