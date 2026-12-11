@@ -540,7 +540,8 @@ Startup stays read-only before any mutation and reads `ledger_meta` first:
 | ledger exact, derived exact | opens |
 | ledger exact, derived from another build | refuses before any write and names `regenerate-derived` |
 | ledger exact, derived this build's apart from plain indexes on derived tables | refuses before any write and names `regenerate-derived`, which updates them in place ([amendment](#amendment-plain-indexes-updated-in-place-2149)) |
-| ledger from another build, or no `ledger_meta` | refuses: clean rebuild required until C6; after C6, names `regenerate-derived`, which migrates the ledger |
+| ledger from a newer build | refuses before any write and says a newer build upgraded the database: start that build again or put back the restore point (#2152) |
+| ledger from an earlier build, or no `ledger_meta` | refuses: clean rebuild required until C6; after C6, names `regenerate-derived`, which migrates the ledger |
 | an extra or altered object in either partition | refuses, as today |
 
 Startup never drops, migrates or regenerates. Each refusal raises one

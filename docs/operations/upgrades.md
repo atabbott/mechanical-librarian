@@ -167,6 +167,10 @@ While the folder holds anything, unused cover files in `/data/artifacts` are
 kept and released cover originals are not removed, so the copy and the
 artifact store stay a pair. An empty folder holds nothing back.
 
+After a **Ledger migration**, the build before it refuses the database with
+"This database was upgraded by a newer build. Start that build again, or put
+back the restore point. Upgrades has the steps." until you put the copy back.
+
 To go back to the build before the regeneration:
 
 1. Stop the container.
@@ -209,8 +213,8 @@ from before it fail closed.
 
 A clean rebuild means starting the application with an absent application
 database and an empty artifact store. It is needed when the changelog says
-**Clean rebuild required**, or when startup refuses the application database
-without naming `regenerate-derived`.
+**Clean rebuild required**, or when startup says the application database is
+from a build this one cannot read.
 
 What you lose from Mechanical Librarian: reports, proposals, review cases,
 owner and automatic decisions, consents, cover work, guarded-write history and
@@ -316,7 +320,8 @@ nothing:
 | Startup says | Cause | What to do |
 | --- | --- | --- |
 | "This database was prepared by another build. …" | What preparation made is from another build, or your answers and settings are stored in an earlier format this build converts | [Upgrading with a regeneration](#upgrading-with-a-regeneration) |
-| "This database is from a build this one cannot read, so it needs a clean rebuild. Upgrades has the steps." | Your answers and settings are stored in a newer build's format, in an earlier one this build cannot convert, or in one from before this format existed | [Clean rebuild](#clean-rebuild) |
+| "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | A newer build converted your answers and settings to its format | Start that build again, or put back its [restore point](#the-restore-point) |
+| "This database is from a build this one cannot read, so it needs a clean rebuild. Upgrades has the steps." | Your answers and settings are stored in an earlier format this build cannot convert, or in one from before this format existed | [Clean rebuild](#clean-rebuild) |
 
 Everything listed under
 [Not supported](../reference/compatibility.md#not-supported) is refused. Two

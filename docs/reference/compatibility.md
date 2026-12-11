@@ -25,7 +25,8 @@ command rebuilds those indexes in place and keeps every row. A build that
 changes the ledger is marked
 **Ledger migration**, and the same command converts the ledger in its run. A
 ledger change that cannot be converted is marked **Clean rebuild required**.
-Startup refuses a ledger from a newer build or one this build cannot convert.
+Startup refuses a ledger this build cannot convert, and one a newer build
+upgraded, which it says so you can go back to that build or its restore point.
 The other stores and documents keep the rule above.
 [Upgrades](../operations/upgrades.md) says how to do each.
 [ADR-0108](../architecture/decisions/0108-ledger-and-derived-state.md) records

@@ -869,6 +869,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Starting an earlier build over a database a newer build upgraded now says
+  so: "This database was upgraded by a newer build. Start that build again, or
+  put back the restore point." It no longer asks for a clean rebuild (#2152).
 - Covers no longer flashes "The server couldn't answer" while a library is
   prepared: a cover page and a taste profile read now wait their turn
   instead of refusing each other (#2158).
