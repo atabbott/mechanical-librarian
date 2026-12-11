@@ -381,7 +381,10 @@ class _Volume:
 def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Volume:
     # The seeded profile version is an owner edit without a build's history,
     # which the version check (tested in `test_cover_taste_persistence`)
-    # refuses at reopen; only the judge's answers are under test here.
+    # refuses at reopen; only the judge's answers are under test here. A
+    # "build" seed is not an option: the table's CHECK ties a NULL build_id to
+    # source 'edit', and a real build row needs seeded owner cover choices,
+    # which would change what this harness counts.
     monkeypatch.setattr(schema, "validate_cover_taste_versions", lambda _c: None)
     root = tmp_path / "data"
     root.mkdir(mode=0o700)

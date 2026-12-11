@@ -420,9 +420,9 @@ change cannot make old evidence current.
 Owner taste rules reach the builder and the
 [judge](ai-boundary.md#taste-judge) only as sealed packet data; edits are
 capped at 8 KiB. A judge verdict is admitted only by a reference sent in that
-request and rule numbers of its version. A verdict marks and orders a suggestion, and the owner's answer
-is the ordinary cover decision, with its own checks. Once qualified, a verdict
-may also choose an automatic write inside the eligible set, under its own
+request and rule numbers of its version. A verdict marks and orders a
+suggestion, and the owner's answer is the ordinary cover decision, with its
+own checks. Once qualified, a verdict may also choose an automatic write inside the eligible set, under its own
 identity and record; the owner's choice or hold refuses it when minted and
 again when written. It adds no egress or credential. Try again needs the
 owner session and its request token and must name the profile version in

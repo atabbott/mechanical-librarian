@@ -513,7 +513,11 @@ def _renamed(result: object, names: dict[str, str]) -> dict[str, object]:
         raise ValueError("cover observation output is invalid")
     observations = []
     for value in result["observations"]:
-        if type(value) is not dict or value.get("candidate_reference") not in names:
+        if (
+            type(value) is not dict
+            or type(value.get("candidate_reference")) is not str
+            or value["candidate_reference"] not in names
+        ):
             raise ValueError("cover observation candidate binding is invalid")
         observations.append(
             {**value, "candidate_reference": names[value["candidate_reference"]]}

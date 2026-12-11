@@ -570,7 +570,7 @@ a recovery command, can hold it at once.
 `/data/private/reviewer-answers.sqlite` holds one `STRICT`, `WITHOUT ROWID`
 table, `reviewer_answers`, keyed by the reviewer task (`description_rewrite`,
 `cover_observation` or `cover_taste_judge`) and the SHA-256 of that task's
-question, engine, model and settings
+question, engine, model and reviewer profile
 ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)). Each row is one
 answer that passed admission, compressed, with its SHA-256, length and the
 time it was kept in microseconds; no request text, header or credential.

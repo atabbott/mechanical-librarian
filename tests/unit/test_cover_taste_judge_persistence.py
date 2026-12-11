@@ -1320,6 +1320,28 @@ def test_a_kept_answer_is_stored_as_a_judgement_without_a_request_or_a_count(
     answers.close()
 
 
+def test_a_verdict_of_unknown_charge_is_used_but_not_kept(
+    tmp_path: Path, versions_unchecked: None
+) -> None:
+    """A reply without usage is admitted as today but never kept, so the next
+    read asks again (#2150, ADR-0112 decision 5)."""
+    answers = SQLiteReviewerAnswerStore.open(tmp_path / "reviewer-answers.sqlite")
+    library = _library(_root(tmp_path, "first"), _works("keep"))
+    _version(library.repository)
+    client = _Client(
+        library,
+        lambda _item, request: TasteJudgeReply(_verdict(request).text, False),
+    )
+    assert _kept_service(library, client, answers).wake(NOW)
+    assert len(client.items) == 1
+    assert [row[2] for row in _rows(library)] == ["succeeded"]
+    assert answers._connection.execute(
+        "SELECT count(*) FROM reviewer_answers"
+    ).fetchone() == (0,)
+    library.repository.close()
+    answers.close()
+
+
 def test_reuse_refuses_a_pair_already_attempted_or_waiting_for_try_again(
     library,
 ) -> None:

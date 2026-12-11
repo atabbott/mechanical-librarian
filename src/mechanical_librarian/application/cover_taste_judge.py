@@ -472,7 +472,8 @@ class CoverTasteJudgeService:
             # (or `unknown_charge` without usage).
             if reply.usage_reported:
                 failure = "unavailable"
-            if self._answers is not None and key is not None:
+            # A verdict of unknown charge is used but never kept (ADR-0112, 5).
+            if self._answers is not None and key is not None and reply.usage_reported:
                 self._answers.put(
                     "cover_taste_judge", key, kept_taste_reply(request, verdict)
                 )

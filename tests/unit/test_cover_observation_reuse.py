@@ -136,6 +136,8 @@ def _plant(store: SQLiteReviewerAnswerStore, change: str) -> str:
         observations.pop()
     elif change == "extra_picture":
         observations.append({**observations[0], "candidate_reference": "f" * 64})
+    elif change == "unhashable_reference":
+        observations[0]["candidate_reference"] = ["f" * 64]
     elif change == "wrong_label":
         observations[0]["placeholder"] = "planted label"
     else:
@@ -146,7 +148,14 @@ def _plant(store: SQLiteReviewerAnswerStore, change: str) -> str:
 
 @pytest.mark.parametrize(
     "change",
-    ("absent_picture", "missing_picture", "extra_picture", "wrong_label", "shape"),
+    (
+        "absent_picture",
+        "missing_picture",
+        "extra_picture",
+        "unhashable_reference",
+        "wrong_label",
+        "shape",
+    ),
 )
 def test_a_kept_observation_that_does_not_bind_is_deleted_and_asked_again(
     store: SQLiteReviewerAnswerStore,
