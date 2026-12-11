@@ -27,6 +27,7 @@ from mechanical_librarian.application.contained_reviewer_contract import (
 from mechanical_librarian.application.cover_packet_semantics import (
     validate_cover_preview,
 )
+from mechanical_librarian.application.reviewer_answers import reviewer_answer_key
 from mechanical_librarian.domain.cover_taste import (
     COVER_TASTE_VERDICT_SCHEMA,
     TASTE_JUDGE_MAX_ALTERNATIVES,
@@ -415,6 +416,92 @@ def taste_verdict_document(
     )
 
 
+def taste_judge_answer_key(
+    request: AdmittedTasteJudgeRequest, engine: str, model: str, profile: bytes
+) -> str:
+    """The kept-answer key of one judgement (ADR-0112): the profile's rules,
+    the medium, each picture by transport digest with its current marker and
+    size, the instruction and schemas, and the reviewer.
+
+    The version number, the nonce and the references are not in it: the
+    rules digest is the question, and the rest changes with every request.
+    """
+    packet = json.loads(request.packet_document)
+    digests = {
+        reference: hashlib.sha256(png).hexdigest() for reference, png in request.images
+    }
+    return reviewer_answer_key(
+        "cover_taste_judge",
+        {
+            "instruction_sha256": TASTE_JUDGE_INSTRUCTION_SHA256,
+            "medium": packet["medium"],
+            "packet_schema": COVER_TASTE_JUDGE_PACKET_SCHEMA,
+            "pictures": sorted(
+                [
+                    digests[candidate["reference"]],
+                    candidate["current"],
+                    candidate["width"],
+                    candidate["height"],
+                ]
+                for candidate in packet["candidates"]
+            ),
+            "profile_digest": request.profile_digest,
+            "schema_sha256": TASTE_JUDGE_SCHEMA_SHA256,
+        },
+        engine,
+        model,
+        profile,
+    )
+
+
+def kept_taste_reply(request: AdmittedTasteJudgeRequest, verdict: TasteVerdict) -> str:
+    """An admitted verdict as kept: the closed reply with its chosen picture
+    named by transport digest instead of this request's reference."""
+    opaque = {real: reference for reference, real in request.references}
+    digests = {
+        reference: hashlib.sha256(png).hexdigest() for reference, png in request.images
+    }
+    return canonical_json(
+        {
+            "candidate": (
+                None
+                if verdict.candidate is None
+                else digests[opaque[verdict.candidate]]
+            ),
+            "confidence": verdict.confidence,
+            "decision": verdict.decision,
+            "rules": list(verdict.rules),
+        }
+    )
+
+
+def taste_reply_from_kept(request: AdmittedTasteJudgeRequest, document: str) -> str:
+    """A kept reply put back into this request's terms, for
+    `admit_taste_verdict`: its chosen digest becomes the one reference whose
+    picture has it. A digest that names no picture, or more than one, is
+    refused as `invalid_output`; admission refuses the current one."""
+    try:
+        value = json.loads(
+            document,
+            object_pairs_hook=unique_json_object,
+            parse_constant=_refuse_constant,
+        )
+        if type(value) is not dict or "candidate" not in value:
+            raise ValueError
+        if value["candidate"] is not None:
+            matches = [
+                reference
+                for reference, png in request.images
+                if hashlib.sha256(png).hexdigest() == value["candidate"]
+            ]
+            if len(matches) != 1:
+                raise ValueError
+            value["candidate"] = matches[0]
+        return canonical_json(value)
+    except (RecursionError, TypeError, UnicodeError, ValueError) as error:
+        raise TasteJudgeOutputError("kept reply names no single picture") from error
+
+
 __all__ = [
     "COVER_TASTE_JUDGE_PACKET_SCHEMA",
     "TASTE_JUDGE_INSTRUCTION",
@@ -431,5 +518,8 @@ __all__ = [
     "TasteVerdict",
     "admit_taste_judge_request",
     "admit_taste_verdict",
+    "kept_taste_reply",
+    "taste_judge_answer_key",
+    "taste_reply_from_kept",
     "taste_verdict_document",
 ]

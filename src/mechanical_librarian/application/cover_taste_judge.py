@@ -27,16 +27,23 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
     TasteJudgeOutputError,
     admit_taste_judge_request,
     admit_taste_verdict,
+    kept_taste_reply,
+    taste_judge_answer_key,
+    taste_reply_from_kept,
     taste_verdict_document,
 )
 from mechanical_librarian.application.cover_taste_switching import (
     CoverTasteSwitching,
+)
+from mechanical_librarian.application.failure_diagnostics import (
+    emit_reviewer_answer_fault,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessApplicationError,
     ReviewerAccessOperations,
 )
+from mechanical_librarian.application.reviewer_answers import ReviewerAnswerStore
 from mechanical_librarian.domain.cover_taste import (
     TASTE_JUDGE_MAX_ALTERNATIVES,
     TASTE_JUDGE_NOTICE_SECONDS,
@@ -234,6 +241,10 @@ class CoverTasteJudgeRepository(Protocol):
         self, judgement_id: str, now: int, document: str, *, stop_day: bool = False
     ) -> bool: ...
 
+    def reuse(
+        self, consideration_id: str, version: int, now: int, model: str, document: str
+    ) -> bool: ...
+
     def interrupt_recovered(self, now: int) -> None: ...
 
 
@@ -246,12 +257,14 @@ class CoverTasteJudgeService:
         *,
         daily_limit: int,
         clock: Callable[[], int] = lambda: int(time.time()),
+        answers: ReviewerAnswerStore | None = None,
     ) -> None:
         self._repository = repository
         self._access = access
         self._read_preview = read_preview
         self._daily_limit = daily_limit
         self._clock = clock
+        self._answers = answers
         self._recovered = False
         self._idle_until = 0
         self._paused_until = 0
@@ -394,6 +407,36 @@ class CoverTasteJudgeService:
                     due.consideration_id, active.version, self._clock(), "unavailable"
                 )
                 return
+            key = kept = None
+            if self._answers is not None:
+                key = taste_judge_answer_key(request, engine, model, profile)
+                kept = self._answers.get("cover_taste_judge", key)
+            if kept is not None and key is not None and self._answers is not None:
+                # A kept answer is admitted as a reply would be and stored
+                # without a request or a count (ADR-0112); the pair's Try
+                # again, or an earlier attempt, leaves it to the live path.
+                try:
+                    verdict = admit_taste_verdict(
+                        request, taste_reply_from_kept(request, kept)
+                    )
+                except TasteJudgeOutputError:
+                    self._answers.discard("cover_taste_judge", key)
+                    emit_reviewer_answer_fault("cover_taste_judge", "answer_refused")
+                else:
+                    if repository.reuse(
+                        due.consideration_id,
+                        active.version,
+                        self._clock(),
+                        model,
+                        taste_verdict_document(
+                            request,
+                            verdict,
+                            consideration_id=due.consideration_id,
+                            engine=engine,
+                            model=model,
+                        ),
+                    ):
+                        return
             judgement_id = repository.claim(
                 due.consideration_id,
                 active.version,
@@ -429,6 +472,10 @@ class CoverTasteJudgeService:
             # (or `unknown_charge` without usage).
             if reply.usage_reported:
                 failure = "unavailable"
+            if self._answers is not None and key is not None:
+                self._answers.put(
+                    "cover_taste_judge", key, kept_taste_reply(request, verdict)
+                )
             repository.succeed(
                 judgement_id,
                 self._clock(),
