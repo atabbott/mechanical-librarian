@@ -168,10 +168,12 @@ kept and released cover originals are not removed, so the copy and the
 artifact store stay a pair. An empty folder holds nothing back.
 
 After a **Ledger migration**, the build before it refuses the database until
-you put the copy back. It says "This database was upgraded by a newer build.
-Start that build again, or put back the restore point. Upgrades has the
-steps." A build from before that message asks for a clean rebuild instead;
-putting the copy back is still all it needs.
+you put back the copy that run took. It says "This database was upgraded by a
+newer build. Start that build again, or put back the restore point. Upgrades
+has the steps." A build from before that message asks for a clean rebuild
+instead; putting the copy back is still all it needs. If a later update or
+regeneration has replaced that copy, put back your own backup from before the
+upgrade instead.
 
 To go back to the build before the regeneration:
 
@@ -322,7 +324,7 @@ nothing:
 | Startup says | Cause | What to do |
 | --- | --- | --- |
 | "This database was prepared by another build. …" | What preparation made is from another build, or your answers and settings are stored in an earlier format this build converts | [Upgrading with a regeneration](#upgrading-with-a-regeneration) |
-| "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | A newer build converted your answers and settings to its format | Start that build again, or put back its [restore point](#the-restore-point) |
+| "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | A newer build converted your answers and settings to its format | Start that build again, or put back the [restore point](#the-restore-point) its upgrade took; if a later run replaced it, your backup from before the upgrade |
 | "This database is from a build this one cannot read, so it needs a clean rebuild. Upgrades has the steps." | Your answers and settings are stored in an earlier format this build cannot convert, or in one from before this format existed | [Clean rebuild](#clean-rebuild) |
 
 Everything listed under
