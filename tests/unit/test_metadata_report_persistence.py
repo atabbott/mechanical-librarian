@@ -161,6 +161,26 @@ def test_absent_field_effect_consent_remains_a_semantic_absence() -> None:
     assert raised.value.code == "consent"
 
 
+def test_only_the_request_connection_holds_the_larger_page_cache(
+    tmp_path: Path,
+) -> None:
+    """Browse reads stay in SQLite's cache; workers keep the default (#2116)."""
+    path = tmp_path / "reports.sqlite"
+    root = open_repository(path, request_cache=True)
+    dependent = open_repository(path, create=False, authority=root.authority)
+    try:
+        sizes = [
+            repository._connection.execute("PRAGMA cache_size").fetchone()[0]
+            for repository in (root, dependent)
+        ]
+    finally:
+        dependent.close()
+        root.close()
+    default = sqlite3.connect(":memory:").execute("PRAGMA cache_size").fetchone()[0]
+    assert default != -64 * 1024
+    assert sizes == [-64 * 1024, default]
+
+
 def test_slow_external_currentness_does_not_hold_the_publication_lock() -> None:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "reports.sqlite"

@@ -37,8 +37,11 @@ services:
     # `epub_child.py` and `cover_child.py` cap at 256MiB of address space
     # apiece. So the worst case the code itself admits is 167.8 + 2 x 256 =
     # 680MiB. Reviewers run as HTTPS requests from the serving process and add
-    # no process of their own. The 2GiB limit predates that and stays until it
-    # is measured again; it leaves wide room above the 680MiB bound.
+    # no process of their own. The connection that serves requests may also
+    # hold a 64MiB SQLite page cache, and a sort on it as much again before it
+    # spills to /tmp; a Settings change briefly holds two such connections.
+    # That measurement predates them. The 2GiB limit predates all of it and
+    # stays until it is measured again; it leaves wide room above these bounds.
     # `memswap_limit` matches `mem_limit` so the cap is a real ceiling rather
     # than an invitation to swap.
     mem_limit: 2g
