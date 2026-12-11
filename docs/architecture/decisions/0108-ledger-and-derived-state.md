@@ -1088,7 +1088,9 @@ smallest upgrade also needs it run by hand.
 4. **The waiting page.** When a run is blocked the entry point does not
    exit. It serves liveness, readiness (`upgrade_waiting`, not ready) and
    one fixed page that names the reason and the next step, with no title,
-   item id, count or value, and no action. The process composes no
+   item id, count or value, and no action other than decision 8's reset
+   confirmation, which exists only once a change ships a reset step. The
+   process composes no
    Audiobookshelf, provider or reviewer client, scheduler, preparation or
    write worker. Each container start makes at most one attempt, and the
    lock is awaited for at most the compose file's stop grace period.
