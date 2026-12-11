@@ -118,7 +118,9 @@ only by item id and field, never by title, author, path or value. A list
 with nothing in it is left out:
 
 - answers not yet written, as a count, each kept if the next read asks the
-  same question and asked again otherwise;
+  same question and asked again otherwise (an answer under an open Resume
+  request or whose write stopped for your decision is asked again, so it is
+  not counted);
 - answers already written, as a count;
 - descriptions you wrote that are not yet in Audiobookshelf, each asked
   again, with Automatic staying off the description;
@@ -137,13 +139,16 @@ docker compose run --rm mechanical-librarian regenerate-derived --retire-pending
 ```
 
 With the flag the command closes the open Resume requests and policy checks
-it listed, and prints the report again as done. A policy change it closes
-reads as finished with failures and cannot be retried.
+it listed, and prints the report again as done. The answer under a Resume it
+closes is asked again. A policy change it closes reads as finished with
+failures and cannot be retried.
 
 Every run closes a write that was never sent, and keeps your answer: the next
 read writes it once if it asks the same question, and asks again otherwise. A
-write stopped for your decision is asked again on the next read, or decided
-again by Automatic where Automatic chose it.
+field whose write stopped for your decision is asked again on the next read,
+or decided again by Automatic where Automatic chose it. A write that was sent
+once and is waiting to be tried again may have reached Audiobookshelf, so it
+stops the run like any other.
 
 ### The restore point
 

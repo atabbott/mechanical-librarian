@@ -1606,18 +1606,48 @@ def test_without_the_flag_nothing_is_retired(owner: OwnerStore) -> None:
     assert not any(_counts(path)[key] for key in _CLOSURE_COUNTS)
 
 
+_RETRIED_AFTER_SENDING = (
+    "retryable-after-applying",
+    "connection-after-applying",
+    "claimed-after-applying",
+)
+
+
 @pytest.mark.parametrize(
     "state",
-    ["applying", "reconciling", "retryable-after-applying"],
-    ids=["applying", "reconciling", "retryable-after-applying"],
+    ["applying", "reconciling", *_RETRIED_AFTER_SENDING],
+    ids=["applying", "reconciling", *_RETRIED_AFTER_SENDING],
 )
 def test_a_write_that_reached_audiobookshelf_blocks_even_with_the_flag(
     owner: OwnerStore, state: str
 ) -> None:
+    """A write that was sent once stays unsettled while it is retried: when
+    its connection is down at the retry (`stale`, which the previous build
+    revives to `retryable` and settles by read-back) or it was claimed again
+    when the server stopped. No run closes it as a write never sent (#2162
+    review: closing it would tell the owner a write Audiobookshelf may hold
+    was never written)."""
     operation = owner.plan(owner.decide("accept", GENRES, destination="genres"))
-    if state == "retryable-after-applying":
+    plan_id = operation.plan.plan_id
+    if state in _RETRIED_AFTER_SENDING:
         owner.target.fail_next = True
-        assert owner.service.apply(operation.plan.plan_id).state == "retryable"
+        assert owner.service.apply(plan_id).state == "retryable"
+        if state == "connection-after-applying":
+            owner.repository.transition_field_effect(
+                plan_id, "retryable", "stale", owner.clock(), "connection"
+            )
+        elif state == "claimed-after-applying":
+            owner.repository.claim_field_effect(
+                plan_id, "retryable", "d" * 64, owner.clock()
+            )
+        assert (
+            owner.repository.get_field_effect(plan_id).state
+            == {
+                "retryable-after-applying": "retryable",
+                "connection-after-applying": "stale",
+                "claimed-after-applying": "claimed",
+            }[state]
+        )
     else:
         _stage(owner, operation.plan.plan_id, state)
     target = owner.case.target
@@ -1993,7 +2023,8 @@ def test_a_stopped_write_is_reported_and_the_run_goes_ahead(
     """A write stopped for the owner no longer stops a run (#2162): the
     report lists it, the run goes ahead without the flag and revokes only
     its authority, so it leaves Activity's count; the plan stays as it was,
-    and the answer stays the record's, still carried, with no event."""
+    and the answer stays the record's, still carried, with no event. The
+    answer is not counted as kept: the next read asks it again."""
     decision = owner.decide("accept", GENRES, destination="genres")
     operation = owner.plan(decision, seed=False)
     stopped = owner.service.apply(operation.plan.plan_id)
@@ -2005,7 +2036,6 @@ def test_a_stopped_write_is_reported_and_the_run_goes_ahead(
         0,
         [
             f"{target['connection']}/{target['library']}",
-            "  " + cli.UNWRITTEN.format(n=1),
             "  " + cli.STOPPED.format(n=1),
             f"    work {target['item']}, Genres",
             cli.UPPER_LIMITS,

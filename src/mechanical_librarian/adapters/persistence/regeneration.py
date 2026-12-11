@@ -624,12 +624,20 @@ def _indexes_only(connection: sqlite3.Connection) -> bool:
 
 # --- The gate, the report and the cover pointer plan (ledger rows only) ----
 
+# A plan that sent a write at some point. Retried after it, as `retryable`,
+# `claimed` again, or `stale` while its connection is down, the earlier
+# outcome is still unknown (the previous build settles it by read-back).
+_SENT_ONCE = (
+    "EXISTS (SELECT 1 FROM field_effect_events applying WHERE "
+    "applying.plan_id=plan.plan_id AND applying.kind='applying')"
+)
+_RETRIED = (
+    "(plan.state IN ('claimed','retryable') OR (plan.state='stale' "
+    "AND json_extract(plan.document,'$.failure')='connection'))"
+)
 # A plan every run closes: waiting to be sent and never sent.
 _RETIRABLE_PLAN = (
-    "(plan.state IN ('planned','claimed') OR (plan.state='retryable' AND NOT EXISTS "
-    "(SELECT 1 FROM field_effect_events applying WHERE applying.plan_id=plan.plan_id "
-    "AND applying.kind='applying')) OR (plan.state='stale' "
-    "AND json_extract(plan.document,'$.failure')='connection'))"
+    "(plan.state='planned' OR (" + _RETRIED + " AND NOT " + _SENT_ONCE + "))"
 )
 _RETIRABLE_SQL = (
     "SELECT plan.document FROM field_effects plan WHERE "
@@ -641,9 +649,7 @@ _RETIRABLE_SQL = (
 _SENT_SQL = (
     "SELECT plan.connection_name,plan.library_name,plan.work_id,plan.destination "
     "FROM field_effects plan WHERE plan.state IN ('applying','reconciling') "
-    "OR (plan.state='retryable' AND EXISTS (SELECT 1 FROM field_effect_events "
-    "applying WHERE applying.plan_id=plan.plan_id AND applying.kind='applying')) "
-    "ORDER BY plan.rowid"
+    "OR (" + _RETRIED + " AND " + _SENT_ONCE + ") ORDER BY plan.rowid"
 )
 # An open Resume request is one with no completion or supersession whose
 # latest event is not its failure: a failed request is not open (ADR-0108).
@@ -663,10 +669,22 @@ _POLICY_PROCESSING_SQL = (
     "WHERE transition.state='processing')"
 )
 # The record's answers with something to write, by whether each is written.
+# An unwritten answer is kept only while it can be carried: not one the
+# flag's Resume closure makes ineligible, nor one whose write stopped for the
+# owner, which the next read asks again (#2162). Those are in no count.
+_KEPT_SQL = (
+    "answer.carry_eligible=1 AND answer.open_resume_id IS NULL AND NOT EXISTS "
+    "(SELECT 1 FROM field_effects plan WHERE plan.decision_id=answer.answer_id "
+    "AND plan.state='stale' AND json_extract(plan.document,'$.failure') IN ("
+    + ",".join(f"'{failure}'" for failure in _OWNER_ACTION_FAILURES)
+    + "))"
+)
 _RECORD_SQL = (
     "SELECT answer.connection_name,answer.library_name,answer.item_id,"
     "answer.destination,answer.source,"
     + answer_written_sql("answer.answer_id")
+    + ","
+    + _KEPT_SQL
     + " FROM owner_field_answers answer WHERE answer.destination<>'cover' "
     "AND answer.outcome IN ('accept','owner_entered','authored') "
     "ORDER BY answer.connection_name,answer.library_name,answer.item_id,"
@@ -894,13 +912,14 @@ class SQLiteRegenerationSession:
             destination,
             source,
             done,
+            kept,
         ) in connection.execute(_RECORD_SQL).fetchall():
             entry = WorkField(item, destination)
             if done:
                 written[name, library] = written.get((name, library), 0) + 1
             elif source == "authored_description":
                 authored.setdefault((name, library), []).append(entry)
-            else:
+            elif kept:
                 unwritten.setdefault((name, library), []).append(entry)
         for name, library, item, replacement in _pointer_plan(connection):
             covers.setdefault((name, library), []).append(

@@ -213,8 +213,11 @@ def test_an_open_resume_refuses_until_the_flag_closes_it_over_its_answer(
         assert lines[-1] == cli.GO_AHEAD
         assert path.read_bytes() == before
         assert not (tmp_path / "regeneration-backup").exists()
+        # The answer under the Resume is asked again, not kept, so no report
+        # counts it (#2162 review).
+        assert cli.UNWRITTEN.format(n=1) not in "\n".join(lines)
         status, lines, _ = _run(path, retire_pending=True)
-        assert (status, lines[-1]) == (0, cli.REGENERATED_AS_LISTED), lines
+        assert (status, lines) == (0, [cli.REGENERATED]), lines
         assert opens(path)
         assert _rows(
             path,

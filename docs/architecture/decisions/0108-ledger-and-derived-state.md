@@ -581,12 +581,14 @@ a provider, and is composed with no network client.
    retained backup plus three file sizes (the rollback journal and crash
    recovery's copies of the file and journal).
 2. **The gate, from ledger rows only.** It always refuses while a plan is
-   `applying` or `reconciling`, or `retryable` after an `applying` event.
+   `applying` or `reconciling`, or `retryable`, `claimed` or `stale` for its
+   connection after an `applying` event (a retry whose earlier outcome is
+   still unknown).
    Without `--retire-pending` it also stops while a Resume request is open or
    the active policy generation's transition is still `processing`; with the
-   flag, step 4 closes these instead. A plan `planned`, `claimed`, `stale` for
-   its connection, or `retryable` with no `applying` event never stops a run:
-   step 4 closes it ([upgrade on start](#amendment-upgrade-on-start-2155),
+   flag, step 4 closes these instead. A plan `planned`, or `claimed`, `stale`
+   for its connection or `retryable` with no `applying` event, never stops a
+   run: step 4 closes it ([upgrade on start](#amendment-upgrade-on-start-2155),
    decision 2). It names, per blocking item,
    the reasons it can compute offline (writes paused, a destination or
    connection suspended, preparation paused, the library no longer
@@ -594,7 +596,9 @@ a provider, and is composed with no network client.
    Activity.
 3. **The report**, per library, naming items only by item key and
    destination, never a title, author, path or value: (1) unwritten answers,
-   kept if the same question is asked again and otherwise asked again; (2)
+   kept if the same question is asked again and otherwise asked again (not an
+   answer under an open Resume request or one whose plan list 5 names, which
+   is asked again); (2)
    written answers, counted; (3) authored descriptions not yet written; (4)
    owner cover choices not written, and what each work's owner pointer will
    name afterwards; (5) plans stopped for the owner, which leave Activity's
@@ -606,15 +610,15 @@ a provider, and is composed with no network client.
    Resume request or policy transition is open, and lists 3 and 4 are empty
    (lists 3 and 4 stop it only until decisions 10 and 7 of the
    upgrade-on-start amendment land); otherwise it prints the report, writes
-   nothing and exits non-zero. Every run moves `claimed` plans to `retryable`
-   (`not_sent`) and closes `planned`, `retryable` with no `applying` event and
-   connection-stale plans as `superseded` (`authority_superseded`) through the
-   existing revocation. `--retire-pending` is the owner's confirmation after
-   reading the report: it also closes open Resume requests
+   nothing and exits non-zero. Every run moves `claimed` plans with no
+   `applying` event to `retryable` (`not_sent`), and closes them, `planned`
+   plans, and `retryable` and connection-stale plans with no `applying` event
+   as `superseded` (`authority_superseded`) through the existing revocation.
+   `--retire-pending` is the owner's confirmation after reading the report:
+   it also closes open Resume requests
    `resume_superseded`, and settles a `processing` transition as
-   `completed_with_failures`. `applying`,
-   `reconciling` and `retryable` after an `applying` event refuse even with
-   the flag.
+   `completed_with_failures`. The plans step 2 always refuses for refuse even
+   with the flag.
 5. **Retained backup.** Before the transaction, under the held lock, it fills a
    private scratch copy with `VACUUM INTO`, syncs it, verifies it with
    `integrity_check` and a digest of every table against the source, and renames
@@ -827,8 +831,9 @@ markers, [Upgrades](../../operations/upgrades.md),
   artifact cleanup until the owner deletes it; a restore sets the
   provider-recovery store aside and loses its pending jobs.
 - The gate can stay shut while writes are paused, a connection is down or a
-  write's outcome is unknown; `applying`, `reconciling` and `retryable` after
-  an `applying` event need the previous release to finish them.
+  write's outcome is unknown; `applying`, `reconciling`, and `retryable`,
+  `claimed` or connection-stale after an `applying` event need the previous
+  release to finish them.
 - C2 is large (about 15 product files and 36 test files), and C2 and C4' cost
   owners one more clean rebuild.
 
