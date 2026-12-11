@@ -83,6 +83,10 @@ from mechanical_librarian.adapters.persistence.provider_responses import (
 from mechanical_librarian.adapters.persistence.review_sessions import (
     SQLiteReviewSessionRepository,
 )
+from mechanical_librarian.adapters.persistence.reviewer_answers import (
+    SQLiteReviewerAnswerStore,
+    open_reviewer_answer_store,
+)
 from mechanical_librarian.adapters.private_recovery import (
     PrivateCoverRecoveryStore,
     require_private_directory,
@@ -1592,6 +1596,14 @@ def create_review_pipeline(
         )
         if provider_responses is not None:
             stopping.callback(provider_responses.close)
+        # The reviewer's kept answers, beside them; the same rule (#2150).
+        reviewer_answers = (
+            None
+            if private_root is None
+            else open_reviewer_answer_store(private_root / "reviewer-answers.sqlite")
+        )
+        if reviewer_answers is not None:
+            stopping.callback(reviewer_answers.close)
 
         recover_artifacts_once, repository_factory, observation_repository_factory = (
             _pipeline_repositories(
@@ -1705,6 +1717,7 @@ def create_review_pipeline(
                 reviewer_access,
                 provider_recovery=provider_recovery,
                 retained_root=database_path.parent / "private" / "retained-covers",
+                answers=reviewer_answers,
             )
 
         stages = ReviewPipelineStages(
@@ -1724,6 +1737,7 @@ def create_review_pipeline(
                 prepare_staged_description,
                 reviewer_access=reviewer_access,
                 review=cast("ReviewWebConfiguration", configuration.review),
+                answers=reviewer_answers,
             ),
             admit_description=admit_staged_description,
             recovery_observer=provider_recovery,
@@ -1788,6 +1802,7 @@ def create_review_pipeline(
                     artifact_store_path,
                     review_configuration,
                     reviewer_access,
+                    reviewer_answers,
                 ),
                 CoverTasteSwitching(taste_lease.switching_store),
             ).wake,
@@ -3225,6 +3240,7 @@ def _compose_cover_taste_judge(
     artifact_store_path: Path,
     review: ReviewWebConfiguration,
     reviewer_access: ReviewerAccessOperations,
+    answers: SQLiteReviewerAnswerStore | None,
 ) -> CoverTasteJudgeService:
     """Wire the taste judge over the background lane's repository (#1372 PR 4)."""
     artifacts = lru_cache(maxsize=1)(
@@ -3235,6 +3251,7 @@ def _compose_cover_taste_judge(
         reviewer_access,
         lambda digest: artifacts().read_preview_digest(digest),
         daily_limit=review.cover_taste_judge_daily_requests,
+        answers=answers,
     )
 
 
@@ -3263,6 +3280,7 @@ def _compose_cover_considerations(
     currentness: ValidatedDocumentCache | None = None,
     *,
     retained_root: Path | None = None,
+    answers: SQLiteReviewerAnswerStore | None = None,
 ) -> CoverConsiderationService:
     artifacts: CoverArtifactStore | None = None
 
@@ -3305,6 +3323,7 @@ def _compose_cover_considerations(
         if retained_root is None
         else lambda digest: RetainedCoverStore(retained_root).require(digest),
         work_identity_level=review.work_identity,
+        answers=answers,
     )
     repository.bind_owner_cover_validation(service.require_owner_cover)
     repository.bind_cover_taste_switching(review.cover_taste_switching)
