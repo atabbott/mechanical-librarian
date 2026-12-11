@@ -1166,6 +1166,7 @@ def test_interrupted_explicit_attempt_does_not_fall_back_to_older_success_or_ret
         retry=True,
     )
     assert retry is not None and retry[0] != interrupted[0] and retry[1] is None
+    assert retry[2] is True
     assert reopened._connection.execute(
         "SELECT count(*) FROM description_advice_attempts"
     ).fetchone() == (3,)

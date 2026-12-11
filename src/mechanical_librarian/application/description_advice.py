@@ -13,7 +13,14 @@ from mechanical_librarian.application.contained_reviewer_contract import (
     ContainedReviewRequest,
     ContainedReviewResult,
 )
+from mechanical_librarian.application.failure_diagnostics import (
+    emit_reviewer_answer_fault,
+)
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
+from mechanical_librarian.application.reviewer_answers import (
+    ReviewerAnswerStore,
+    reviewer_answer_key,
+)
 from mechanical_librarian.application.reviewer_contracts import OpenRouterReviewerError
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
@@ -59,7 +66,7 @@ class DescriptionAdviceRepository(Protocol):
         *,
         retry: bool = False,
         reuse_only: bool = False,
-    ) -> tuple[str, DescriptionAdviceCandidate | None] | None: ...
+    ) -> tuple[str, DescriptionAdviceCandidate | None, bool] | None: ...
 
     def start(
         self, attempt_id: str, now: int, case_current: Callable[[], bool]
@@ -140,6 +147,18 @@ def admit_description_reply(
     return DescriptionAdviceOutput.model_validate(envelope["result"])
 
 
+def description_rewrite_answer_key(
+    request: ContainedReviewRequest, engine: str, model: str, profile: bytes
+) -> str:
+    """The kept-answer key of one rewrite (ADR-0112): the request's digest,
+    which binds the source texts, cleanup choices, instruction and schema,
+    and the reviewer. The settings revision is not in it: any reviewer save
+    moves that."""
+    return reviewer_answer_key(
+        "description_rewrite", {"request": request.digest}, engine, model, profile
+    )
+
+
 class DescriptionAdviceService:
     def __init__(
         self,
@@ -147,11 +166,14 @@ class DescriptionAdviceService:
         access: ReviewerAccessOperations,
         settings: Callable[[], DescriptionAdviceSettings],
         clock: Callable[[], int],
+        *,
+        answers: ReviewerAnswerStore | None = None,
     ) -> None:
         self._repository = repository
         self._access = access
         self._settings = settings
         self._clock = clock
+        self._answers = answers
 
     def prepare(
         self,
@@ -170,6 +192,11 @@ class DescriptionAdviceService:
         in place and the library's next scan is asked for, whose ordinary
         preparation serves it (#2062). A report with nothing to advise
         removes the case's pending request, which nothing could serve.
+
+        With an answer store, an answer kept for the same request, engine,
+        model and profile is admitted as a live reply would be and no request
+        is sent (ADR-0112); a refused one is deleted and the request is sent.
+        A retry always asks, and its answer replaces the kept one.
         """
         identity = self._access.current_description_rewrite_identity()
         if identity is None:
@@ -210,35 +237,14 @@ class DescriptionAdviceService:
         )
         if attempt is None:
             return None
-        attempt_id, reused = attempt
+        attempt_id, reused, retried = attempt
         if reused is not None:
             return reused
         if not self._repository.start(attempt_id, self._clock(), case_current):
             return None
-        candidate = None
-        failure: Literal["unavailable", "invalid_output"] | None = "unavailable"
-        try:
-            dispatch = self._access.dispatch_description_rewrite()
-            try:
-                if (
-                    dispatch.access_revision,
-                    dispatch.engine,
-                    dispatch.model,
-                    dispatch.profile,
-                ) != identity:
-                    raise ValueError("description dispatch changed")
-                document = dispatch.runner(
-                    profile,
-                    request.instruction.encode(),
-                    request.input_document.encode(),
-                    request.output_schema.encode(),
-                    (),
-                )
-            finally:
-                dispatch.close()
-            failure = "invalid_output"
-            output = admit_description_reply(request, document)
-            candidate = DescriptionAdviceCandidate.create(
+
+        def admitted_candidate(document: object) -> DescriptionAdviceCandidate:
+            return DescriptionAdviceCandidate.create(
                 attempt_id=attempt_id,
                 request_identity=request_identity,
                 request_digest=request.digest,
@@ -253,10 +259,51 @@ class DescriptionAdviceService:
                 engine=engine,
                 model=model,
                 access_revision=revision,
-                output=output,
+                output=admit_description_reply(request, document),
                 created_at=self._clock(),
             )
-            failure = None
+
+        candidate = None
+        key = description_rewrite_answer_key(request, engine, model, profile)
+        kept = (
+            None
+            if self._answers is None or retried
+            else self._answers.get("description_rewrite", key)
+        )
+        if kept is not None and self._answers is not None:
+            try:
+                candidate = admitted_candidate(kept)
+            except (ValueError, ContainedReviewerError):
+                self._answers.discard("description_rewrite", key)
+                emit_reviewer_answer_fault("description_rewrite", "answer_refused")
+        failure: Literal["unavailable", "invalid_output"] | None = (
+            None if candidate is not None else "unavailable"
+        )
+        try:
+            if candidate is None:
+                dispatch = self._access.dispatch_description_rewrite()
+                try:
+                    if (
+                        dispatch.access_revision,
+                        dispatch.engine,
+                        dispatch.model,
+                        dispatch.profile,
+                    ) != identity:
+                        raise ValueError("description dispatch changed")
+                    document = dispatch.runner(
+                        profile,
+                        request.instruction.encode(),
+                        request.input_document.encode(),
+                        request.output_schema.encode(),
+                        (),
+                    )
+                finally:
+                    dispatch.close()
+                failure = "invalid_output"
+                candidate = admitted_candidate(document)
+                if self._answers is not None:
+                    self._answers.put("description_rewrite", key, document)
+                failure = None
         except ContainedReviewerError as error:
             failure = (
                 "invalid_output"
@@ -288,6 +335,7 @@ def prepare_staged_description(
     reviewer_access: ReviewerAccessOperations,
     review: ReviewWebConfiguration,
     reuse_only: bool = False,
+    answers: ReviewerAnswerStore | None = None,
 ) -> None:
     """Prepare a staged review case's description advice, if it needs one.
 
@@ -342,6 +390,7 @@ def prepare_staged_description(
         reviewer_access,
         repository.description_advice_store().current_settings,
         lambda: int(time.time()),
+        answers=answers,
     ).prepare(
         report,
         binding,
