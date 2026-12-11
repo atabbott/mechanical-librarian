@@ -12,6 +12,7 @@ from mechanical_librarian.adapters.persistence.provider_responses import (
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
+    LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
     PersistedStateRefusal,
@@ -579,8 +580,13 @@ def test_a_v4_setup_record_left_mid_setup_fails_closed(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "refusal",
-    [DerivedRegenerationRequired, DerivedIndexUpdateRequired, LedgerRebuildRequired],
-    ids=["derived", "plain_index", "ledger"],
+    [
+        DerivedRegenerationRequired,
+        DerivedIndexUpdateRequired,
+        LedgerRebuildRequired,
+        LedgerFromNewerBuild,
+    ],
+    ids=["derived", "plain_index", "ledger", "newer_ledger"],
 )
 @pytest.mark.parametrize("probe", ["complete", "resume"], ids=["complete", "resume"])
 def test_a_persisted_state_refusal_passes_through_unchanged(

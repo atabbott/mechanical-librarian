@@ -35,6 +35,7 @@ from mechanical_librarian.application.metadata_policy import PolicyContentionErr
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
+    LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
 )
@@ -336,14 +337,15 @@ def test_a_running_server_refuses_with_its_own_message(tmp_path: Path) -> None:
     ("statement", "refusal"),
     [
         ("DROP TABLE ledger_meta", LedgerRebuildRequired),
+        # A newer build upgraded it: never a clean rebuild (#2152).
         (
             f"UPDATE ledger_meta SET ledger_format_version={_FORMAT + 1}",
-            LedgerRebuildRequired,
+            LedgerFromNewerBuild,
         ),
     ],
-    ids=["no_ledger_record", "another_ledger_format"],
+    ids=["no_ledger_record", "newer_ledger_format"],
 )
-def test_another_ledger_needs_a_clean_rebuild(
+def test_another_ledger_refuses_with_startups_line(
     tmp_path: Path, statement: str, refusal: type[Exception]
 ) -> None:
     path = _fresh(tmp_path / "data")
