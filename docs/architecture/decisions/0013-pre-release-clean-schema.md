@@ -16,7 +16,12 @@
   ADR-0108's [amendment](0108-ledger-and-derived-state.md#amendment-plain-indexes-updated-in-place-2149)
   (#2149, accepted 2026-12-09) has that command update plain indexes on
   derived tables in place, the case this record's adoption route was first
-  made for, with no predecessor frozen
+  made for, with no predecessor frozen; its
+  [upgrade-on-start amendment](0108-ledger-and-derived-state.md#amendment-upgrade-on-start-2155)
+  (#2155, accepted 2026-12-11) decides that the container entry point runs
+  that command's own steps before the server starts, and that **Clean
+  rebuild required** stays only for a database with no `ledger_meta` or an
+  altered object
 
 ## Context
 
