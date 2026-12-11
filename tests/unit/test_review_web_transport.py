@@ -4103,6 +4103,7 @@ def test_composition_uses_one_application_owner_for_worker_threads(
             admission=admission,
             recover_stale_bindings=True,
             activity_documents=ANY,
+            request_cache=True,
         ),
     ]
 
