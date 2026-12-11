@@ -167,9 +167,11 @@ While the folder holds anything, unused cover files in `/data/artifacts` are
 kept and released cover originals are not removed, so the copy and the
 artifact store stay a pair. An empty folder holds nothing back.
 
-After a **Ledger migration**, the build before it refuses the database with
-"This database was upgraded by a newer build. Start that build again, or put
-back the restore point. Upgrades has the steps." until you put the copy back.
+After a **Ledger migration**, the build before it refuses the database until
+you put the copy back. It says "This database was upgraded by a newer build.
+Start that build again, or put back the restore point. Upgrades has the
+steps." A build from before that message asks for a clean rebuild instead;
+putting the copy back is still all it needs.
 
 To go back to the build before the regeneration:
 
