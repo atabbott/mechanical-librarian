@@ -213,8 +213,8 @@ from before it fail closed.
 
 A clean rebuild means starting the application with an absent application
 database and an empty artifact store. It is needed when the changelog says
-**Clean rebuild required**, or when startup says the application database is
-from a build this one cannot read.
+**Clean rebuild required**, or when startup refuses the application database
+without naming `regenerate-derived` or a newer build.
 
 What you lose from Mechanical Librarian: reports, proposals, review cases,
 owner and automatic decisions, consents, cover work, guarded-write history and

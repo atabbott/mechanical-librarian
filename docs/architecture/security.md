@@ -664,7 +664,7 @@ does not admit. Each accepted gap below needs write access to the volume:
 
 - The application database reads `ledger_meta` first: another build's
   derived state or plain derived indexes, or an earlier ledger this build
-  migrates, name `regenerate-derived`; a later format names the newer build;
+  migrates, name `regenerate-derived`; a newer build's ledger says so;
   no record or other format needs a clean rebuild. First-boot detection
   passes these through.
 - `regenerate-derived` checks an earlier ledger's rows only on a migrated

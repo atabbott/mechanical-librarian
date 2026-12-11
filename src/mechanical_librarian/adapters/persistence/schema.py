@@ -3501,10 +3501,10 @@ def _validate_ledger_meta(connection: sqlite3.Connection) -> None:
     """Refuse another build's database before anything else is compared.
 
     The precedence is frozen (ADR-0108 "Startup"): no ledger record, or
-    another ledger format, needs a clean rebuild, except a later one, which
-    a newer build upgraded to and which names going back (#2152), and an
-    earlier one this build's migrations reach, which needs a regeneration,
-    both before any object is compared; an altered ledger object refuses as today; another build's
+    another ledger format, needs a clean rebuild; a later format, which a
+    newer build upgraded, names going back (#2152); an earlier one this
+    build's migrations reach needs a regeneration; all three before any
+    object is compared; an altered ledger object refuses as today; another build's
     derived partition, or browse facts folded under another Unicode version
     or rule list, needs a regeneration; the full comparison that follows
     refuses a planted or altered derived object as today.
