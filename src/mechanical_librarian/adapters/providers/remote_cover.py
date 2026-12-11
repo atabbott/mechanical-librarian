@@ -13,6 +13,10 @@ from typing import cast
 from urllib.parse import SplitResult, urlsplit
 
 from mechanical_librarian.application.metadata_report import CoverRedirects
+from mechanical_librarian.domain.cover_evidence import (
+    CoverEvidenceError,
+    CoverFinalHost,
+)
 
 # One ``socket.getaddrinfo`` row: (family, kind, protocol, canonical name,
 # socket address).  Only the address element is read here.
@@ -45,6 +49,7 @@ _ARCHIVE_DATANODE = re.compile(
     r"https://ia[0-9]{1,6}\.us\.archive\.org(?::443)?/view_archive\.php\?([^#%]*)"
 )
 _ARCHIVE_ITEM_PATH = re.compile(r"/[0-9]{1,4}/items/(.*)")
+_DATANODE_HOST = re.compile(r"ia[0-9]{1,6}\.us\.archive\.org")
 _UNSAFE_REDIRECT = "unsafe remote redirect"
 # IPv6 that stands for an IPv4 address or lies outside allocated global
 # unicast reads as global to ``is_global`` on Python 3.13 and 3.14 (#1758).
@@ -482,6 +487,25 @@ def _pinned_fetch(
             pass
 
 
+def final_host(redirects: CoverRedirects, url: str) -> CoverFinalHost | None:
+    """The closed family of the host a retrieved cover came from.
+
+    Only Open Library's fixed route has one. The transport admitted ``url`` on
+    that route, so any other host is an internal invariant failure: it
+    raises, and no host persists.
+    """
+    if redirects is not CoverRedirects.OPEN_LIBRARY_ARCHIVE:
+        return None
+    host = urlsplit(url).hostname
+    if host == "covers.openlibrary.org":
+        return CoverFinalHost.COVERS_OPEN_LIBRARY
+    if host == "archive.org":
+        return CoverFinalHost.ARCHIVE
+    if host is not None and _DATANODE_HOST.fullmatch(host) is not None:
+        return CoverFinalHost.US_ARCHIVE
+    raise CoverEvidenceError("cover final host is invalid")
+
+
 def fetch_remote_cover(
     url: str,
     *,
@@ -532,4 +556,5 @@ __all__ = [
     "RemoteCoverError",
     "RemoteCoverTimeout",
     "fetch_remote_cover",
+    "final_host",
 ]
