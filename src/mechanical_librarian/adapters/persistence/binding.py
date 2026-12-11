@@ -10,11 +10,13 @@ so every other persistence module may depend on it.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 import sqlite3
 import stat
 import sys
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote
@@ -665,3 +667,110 @@ def _unlink_created(path: Path, expected: tuple[int, int]) -> None:
             path.unlink()
     except OSError:
         pass
+
+
+def _open_private_cache(
+    path: Path,
+    statements: tuple[str, ...],
+    expected: tuple[tuple[str, str, str], ...],
+    refused: str,
+) -> sqlite3.Connection:
+    """Open or create one exact-schema private cache file, or refuse it.
+
+    The provider-answer and reviewer-answer stores (ADR-0101, ADR-0112) share
+    these rules: an absent file is created owner-only from `statements`, an
+    existing one must be the owner's regular `0600` delete-journal file whose
+    `sqlite_master` is exactly `expected` (sorted by type and name), and
+    anything else raises `MetadataReportError(refused)` unchanged. A file this
+    call created is removed again when it fails. No integrity check runs: each
+    row proves its own when it is read.
+    """
+    connection: sqlite3.Connection | None = None
+    descriptor = -1
+    created: tuple[int, int] | None = None
+    try:
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        if not nofollow:
+            raise MetadataReportError(refused)
+        flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | nofollow
+        exists = os.path.lexists(path)
+        descriptor = (
+            os.open(path, flags)
+            if exists
+            else os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+        )
+        information = os.fstat(descriptor)
+        if not exists:
+            created = (information.st_dev, information.st_ino)
+        if (
+            not stat.S_ISREG(information.st_mode)
+            or information.st_uid != os.geteuid()
+            or information.st_mode & 0o077
+        ):
+            raise MetadataReportError(refused)
+        if exists:
+            _validate_delete_mode_header(descriptor)
+        connection = _connect_bound(
+            path,
+            descriptor,
+            cross_thread=True,
+            allow_rollback_journal=exists,
+        )
+        if connection.execute("PRAGMA journal_mode").fetchone() != ("delete",):
+            raise MetadataReportError(refused)
+        connection.execute("PRAGMA synchronous=FULL")
+        connection.execute("PRAGMA busy_timeout=1000")
+        if created is not None:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                for statement in statements:
+                    connection.execute(statement)
+                connection.execute("COMMIT")
+            except sqlite3.Error:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
+        objects = connection.execute(
+            "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
+        ).fetchall()
+        if tuple(tuple(value) for value in objects) != expected:
+            raise MetadataReportError(refused)
+        return connection
+    except (MetadataReportError, OSError, sqlite3.Error) as error:
+        if connection is not None:
+            connection.close()
+        if created is not None:
+            _unlink_created(path, created)
+        if isinstance(error, MetadataReportError):
+            raise
+        raise MetadataReportError(refused) from error
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+
+
+def _verified(
+    payload_digest: object, payload_bytes: object, stored: object, limit: int
+) -> bytes | None:
+    """Inflate one cache row's stored value within its stated length of at
+    most `limit` bytes and check its SHA-256, or refuse it (None)."""
+    if (
+        type(stored) is not bytes
+        or type(payload_bytes) is not int
+        or not 1 <= payload_bytes <= limit
+    ):
+        return None
+    inflater = zlib.decompressobj()
+    try:
+        body = inflater.decompress(stored, payload_bytes + 1)
+    except zlib.error:
+        return None
+    if (
+        not inflater.eof
+        or inflater.unconsumed_tail
+        or inflater.unused_data
+        or len(body) != payload_bytes
+        or hashlib.sha256(body).hexdigest() != payload_digest
+    ):
+        return None
+    return body

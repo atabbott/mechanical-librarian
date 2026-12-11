@@ -9,6 +9,9 @@ import pytest
 from mechanical_librarian.adapters.persistence.provider_responses import (
     SQLiteProviderResponseStore,
 )
+from mechanical_librarian.adapters.persistence.reviewer_answers import (
+    SQLiteReviewerAnswerStore,
+)
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
@@ -172,15 +175,17 @@ def test_other_private_runtime_state_still_fails_closed(tmp_path: Path) -> None:
         _select(tmp_path, resume=True)
 
 
-def _kept_answers(root: Path, *, journal: bool = False) -> Path:
-    """Leave the provider answers a clean rebuild may keep (ADR-0101)."""
+def _kept_answers(
+    root: Path, *, journal: bool = False, name: str = "provider-responses.sqlite"
+) -> Path:
+    """Leave answers a clean rebuild may keep (ADR-0101, ADR-0112)."""
     private = root / "private"
-    private.mkdir(mode=0o700)
-    kept = private / "provider-responses.sqlite"
+    private.mkdir(mode=0o700, exist_ok=True)
+    kept = private / name
     kept.write_bytes(b"synthetic")
     kept.chmod(0o600)
     if journal:
-        beside = private / "provider-responses.sqlite-journal"
+        beside = private / (name + "-journal")
         beside.write_bytes(b"synthetic")
         beside.chmod(0o600)
     return kept
@@ -241,6 +246,85 @@ def test_a_real_kept_store_is_still_readable_after_setup_starts(
 
     store = SQLiteProviderResponseStore.open(private / "provider-responses.sqlite")
     assert store.get("open_library", digest) == (b"kept", 1)
+    store.close()
+
+
+_REVIEWER_ANSWERS = "reviewer-answers.sqlite"
+
+
+@pytest.mark.parametrize(
+    "stores",
+    (("reviewer",), ("provider", "reviewer")),
+    ids=("reviewer_alone", "both"),
+)
+@pytest.mark.parametrize("journal", [False, True], ids=["alone", "with_journal"])
+@pytest.mark.parametrize("resume", [False, True], ids=["first_run", "setup_resume"])
+def test_kept_reviewer_answers_do_not_block_setup(
+    tmp_path: Path, stores: tuple[str, ...], journal: bool, resume: bool
+) -> None:
+    kept = [_kept_answers(tmp_path, journal=journal, name=_REVIEWER_ANSWERS)]
+    if "provider" in stores:
+        kept.append(_kept_answers(tmp_path, journal=journal))
+    if resume:
+        (tmp_path / "application.sqlite3").touch()
+        (tmp_path / "private" / "review-sessions.sqlite").touch()
+        assert _select(tmp_path, resume=True) is FirstBootMode.RESUME_SETUP
+    else:
+        assert _select(tmp_path) is FirstBootMode.INITIALIZE_SETUP
+    assert all(path.read_bytes() == b"synthetic" for path in kept)
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    ("0644", "symlink", "journal_alone", "journal_beside_the_other_store"),
+)
+@pytest.mark.parametrize("resume", [False, True], ids=["first_run", "setup_resume"])
+def test_kept_reviewer_answers_other_than_owner_files_fail_closed(
+    tmp_path: Path, unsafe: str, resume: bool
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir()
+    private = root / "private"
+    kept = private / _REVIEWER_ANSWERS
+    if unsafe == "0644":
+        _kept_answers(root, name=_REVIEWER_ANSWERS).chmod(0o644)
+    elif unsafe == "symlink":
+        private.mkdir(mode=0o700)
+        target = tmp_path / "elsewhere"
+        target.write_bytes(b"synthetic")
+        target.chmod(0o600)
+        kept.symlink_to(target)
+    else:
+        if unsafe == "journal_beside_the_other_store":
+            _kept_answers(root)
+        else:
+            private.mkdir(mode=0o700)
+        journal = private / (_REVIEWER_ANSWERS + "-journal")
+        journal.write_bytes(b"synthetic")
+        journal.chmod(0o600)
+    if resume:
+        (root / "application.sqlite3").touch()
+    with pytest.raises(FirstBootError):
+        _select(root, resume=resume)
+
+
+def test_a_real_kept_reviewer_store_is_still_readable_after_setup_starts(
+    tmp_path: Path,
+) -> None:
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    store = SQLiteReviewerAnswerStore.open(private / _REVIEWER_ANSWERS)
+    store.put("description_rewrite", "a" * 64, "kept")
+    store.close()
+
+    assert _select(tmp_path) is FirstBootMode.INITIALIZE_SETUP
+    database = tmp_path / "application.sqlite3"
+    _open_review_session_store(database).close()
+    database.touch()
+    assert _select(tmp_path, resume=True) is FirstBootMode.RESUME_SETUP
+
+    store = SQLiteReviewerAnswerStore.open(private / _REVIEWER_ANSWERS)
+    assert store.get("description_rewrite", "a" * 64) == "kept"
     store.close()
 
 

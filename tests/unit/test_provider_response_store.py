@@ -178,9 +178,11 @@ def test_an_overlong_stored_value_is_refused_before_it_is_read(
     fetched: list[object] = []
     verified = provider_responses._verified
 
-    def spy(payload_digest: object, payload_bytes: object, stored: object) -> object:
+    def spy(
+        payload_digest: object, payload_bytes: object, stored: object, limit: int
+    ) -> object:
         fetched.append(stored)
-        return verified(payload_digest, payload_bytes, stored)
+        return verified(payload_digest, payload_bytes, stored, limit)
 
     monkeypatch.setattr(provider_responses, "_verified", spy)
     store = SQLiteProviderResponseStore.open(path)

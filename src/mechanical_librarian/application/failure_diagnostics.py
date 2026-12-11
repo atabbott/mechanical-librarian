@@ -661,6 +661,33 @@ def emit_derived_index_update(tables: int | None) -> None:
     _emit_events(_DERIVED_INDEX_EVENT_FIELDS, lambda: (event,), {})
 
 
+# The reviewer-answer store (#2150, ADR-0112) has its own allow-list: which
+# task, when known, and what kept it from serving or keeping an answer. Never
+# a key, digest, answer text, path or exception.
+_REVIEWER_ANSWER_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("reviewer_answer_store"),
+    "level": one_of("warning"),
+    "reviewer_task": one_of(
+        "description_rewrite", "cover_observation", "cover_taste_judge"
+    ),
+    "store_fault": one_of(
+        "unavailable", "read_failed", "write_failed", "row_corrupt", "answer_refused"
+    ),
+}
+
+
+def emit_reviewer_answer_fault(task: str | None, fault: str) -> None:
+    """One line for one reviewer-answer store fault; `task` None when the
+    store as a whole could not be opened."""
+    event: dict[str, object] = {
+        "event": "reviewer_answer_store",
+        "level": "warning",
+        "store_fault": fault,
+        **({} if task is None else {"reviewer_task": task}),
+    }
+    _emit_events(_REVIEWER_ANSWER_EVENT_FIELDS, lambda: (event,), {})
+
+
 def _emit_events(
     fields: Mapping[str, FieldCheck],
     build: Callable[..., Iterable[Mapping[str, object]]],

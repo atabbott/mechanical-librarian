@@ -19,17 +19,14 @@ event.
 from __future__ import annotations
 
 import hashlib
-import os
 import sqlite3
-import stat
 import threading
 import zlib
 from pathlib import Path
 
 from mechanical_librarian.adapters.persistence.binding import (
-    _connect_bound,
-    _unlink_created,
-    _validate_delete_mode_header,
+    _open_private_cache,
+    _verified,
 )
 from mechanical_librarian.application.failure_diagnostics import emit_provider_events
 from mechanical_librarian.application.metadata_report import MetadataReportError
@@ -94,68 +91,11 @@ class SQLiteProviderResponseStore:
     @classmethod
     def open(cls, path: Path) -> SQLiteProviderResponseStore:
         """Open or create the exact-current store at ``path``, or refuse it."""
-        connection: sqlite3.Connection | None = None
-        descriptor = -1
-        created: tuple[int, int] | None = None
-        try:
-            nofollow = getattr(os, "O_NOFOLLOW", 0)
-            if not nofollow:
-                raise MetadataReportError(_REFUSED)
-            flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | nofollow
-            exists = os.path.lexists(path)
-            descriptor = (
-                os.open(path, flags)
-                if exists
-                else os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+        return cls(
+            _open_private_cache(
+                path, (_TABLE_SQL, _INDEX_SQL), _EXPECTED_OBJECTS, _REFUSED
             )
-            information = os.fstat(descriptor)
-            if not exists:
-                created = (information.st_dev, information.st_ino)
-            if (
-                not stat.S_ISREG(information.st_mode)
-                or information.st_uid != os.geteuid()
-                or information.st_mode & 0o077
-            ):
-                raise MetadataReportError(_REFUSED)
-            if exists:
-                _validate_delete_mode_header(descriptor)
-            connection = _connect_bound(
-                path,
-                descriptor,
-                cross_thread=True,
-                allow_rollback_journal=exists,
-            )
-            if connection.execute("PRAGMA journal_mode").fetchone() != ("delete",):
-                raise MetadataReportError(_REFUSED)
-            connection.execute("PRAGMA synchronous=FULL")
-            connection.execute("PRAGMA busy_timeout=1000")
-            if created is not None:
-                connection.execute("BEGIN IMMEDIATE")
-                try:
-                    connection.execute(_TABLE_SQL)
-                    connection.execute(_INDEX_SQL)
-                    connection.execute("COMMIT")
-                except sqlite3.Error:
-                    if connection.in_transaction:
-                        connection.execute("ROLLBACK")
-                    raise
-            objects = connection.execute(
-                "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
-            ).fetchall()
-            if tuple(tuple(value) for value in objects) != _EXPECTED_OBJECTS:
-                raise MetadataReportError(_REFUSED)
-            return cls(connection)
-        except (MetadataReportError, OSError, sqlite3.Error) as error:
-            if connection is not None:
-                connection.close()
-            if created is not None:
-                _unlink_created(path, created)
-            if isinstance(error, MetadataReportError):
-                raise
-            raise MetadataReportError(_REFUSED) from error
-        finally:
-            if descriptor >= 0:
-                os.close(descriptor)
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -174,7 +114,9 @@ class SQLiteProviderResponseStore:
                 if row is None:
                     return None
                 fetched_at_us, payload_digest, payload_bytes, stored = row
-                body = _verified(payload_digest, payload_bytes, stored)
+                body = _verified(
+                    payload_digest, payload_bytes, stored, MAX_PAYLOAD_BYTES
+                )
                 if (
                     body is not None
                     and type(fetched_at_us) is int
@@ -276,32 +218,6 @@ class SQLiteProviderResponseStore:
                     self._connection.execute("ROLLBACK")
         except sqlite3.Error:
             pass
-
-
-def _verified(
-    payload_digest: object, payload_bytes: object, stored: object
-) -> bytes | None:
-    """Inflate one stored body within its stated length, or refuse it."""
-    if (
-        type(stored) is not bytes
-        or type(payload_bytes) is not int
-        or not 1 <= payload_bytes <= MAX_PAYLOAD_BYTES
-    ):
-        return None
-    inflater = zlib.decompressobj()
-    try:
-        body = inflater.decompress(stored, payload_bytes + 1)
-    except zlib.error:
-        return None
-    if (
-        not inflater.eof
-        or inflater.unconsumed_tail
-        or inflater.unused_data
-        or len(body) != payload_bytes
-        or hashlib.sha256(body).hexdigest() != payload_digest
-    ):
-        return None
-    return body
 
 
 def open_provider_response_store(path: Path) -> SQLiteProviderResponseStore | None:
