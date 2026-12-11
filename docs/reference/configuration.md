@@ -21,7 +21,7 @@ in [compatibility](compatibility.md).
 `/run/secrets/review-bootstrap.json` and one exact-current owner-settings
 document and owner verifier in `/data/application.sqlite3`. An empty `/data`
 volume, or one holding only
-[kept answers](../operations/upgrades.md#keeping-earlier-answers),
+[kept answers and covers](../operations/upgrades.md#keeping-earlier-answers),
 starts guided setup instead, and an incomplete setup store bound to the same
 bootstrap resumes it. Any other missing, malformed, mixed or orphaned
 state stops startup without fallback, import, migration or repair.

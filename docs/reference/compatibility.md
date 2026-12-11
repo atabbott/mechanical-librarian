@@ -161,8 +161,9 @@ refused.
 
 The session database (`/data/private/review-sessions.sqlite`), the provider
 recovery database (`/data/private/provider-recovery.sqlite`), the
-provider-response database (`/data/private/provider-responses.sqlite`) and the
-reviewer-answer database (`/data/private/reviewer-answers.sqlite`) have exact
+provider-response database (`/data/private/provider-responses.sqlite`), the
+reviewer-answer database (`/data/private/reviewer-answers.sqlite`) and the
+cover-download database (`/data/private/cover-downloads.sqlite`) have exact
 schemas of their own and no separate version string.
 
 ### HTTP API

@@ -213,3 +213,9 @@ The reviewer's answers are kept in a store of their own beside this one
 ([ADR-0112](0112-keep-the-reviewers-answers.md)). Decision 10 admits that file
 too: first-run setup starts on a `private/` holding either or both, each with
 its rollback journal, and nothing else.
+
+## Amendment: downloaded covers (#2151, ADR-0113)
+
+Cover image bytes, left out above, are kept in a store of their own
+([ADR-0113](0113-keep-downloaded-covers.md)) and fetched again when this
+decision asks a book's sources live. Decision 10 admits that file too.

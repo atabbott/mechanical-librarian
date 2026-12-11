@@ -67,6 +67,14 @@ owner's books, so the file is private evidence like the reports. No report,
 diagnostic or support bundle reads it, and the answers kept longest ago are
 removed past 512 MiB.
 
+**Cover downloads.** `/data/private/cover-downloads.sqlite` keeps the covers
+sources offered for the owner's books, and those previewed in Find this book,
+so a later read uses them instead of downloading again
+([ADR-0113](decisions/0113-keep-downloaded-covers.md)). A cover is kept under a
+digest of its address, never the address, a header or the contact email. No
+report, diagnostic or support bundle reads it, and the covers kept longest ago
+are removed past 8 GiB.
+
 **Derived records.** ProposalSets, review cases, policy-preview outcome sets
 and preparation work rows hold only bounded values, opaque identities,
 evidence references, hashed correlation groups and fixed codes already
@@ -142,7 +150,8 @@ No store, log, diagnostic, support bundle or API response contains:
 - a [Find this book](../product/find-this-book.md) search's text, results or
   cover previews. They are held only in server memory, for the session that
   searched, for 15 minutes, and a new search, logout or restart discards
-  them. A preview is never written to disk or the artifact store.
+  them. A preview is never written to disk or the artifact store; its
+  download is kept in the cover-download store.
 
 Fixed stderr lines contain no rejected value
 ([observability](../operations/observability.md)). Diagnostic timings are off

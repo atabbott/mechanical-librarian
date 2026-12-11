@@ -1,9 +1,9 @@
 # SQLite topology
 
-Mechanical Librarian keeps its state in six SQLite databases under the `/data`
-volume. Each database has one owner, its own connections and its own exact
-schema. The application database holds all review state; the other five hold
-state that must not queue behind it or that can be rebuilt.
+Mechanical Librarian keeps its state in seven SQLite databases under the
+`/data` volume. Each database has one owner, its own connections and its own
+exact schema. The application database holds all review state; the other six
+hold state that must not queue behind it or that can be rebuilt.
 
 | Database | Path | Holds | If it is lost |
 | --- | --- | --- | --- |
@@ -12,6 +12,7 @@ state that must not queue behind it or that can be rebuilt.
 | Provider recovery | `/data/private/provider-recovery.sqlite` | Provider retry health, recovery jobs and their append-only events | A fresh empty store is created on start; pending recovery jobs, retry backoff and recovery history are lost |
 | Provider responses | `/data/private/provider-responses.sqlite` | Provider answers kept for reuse | A fresh empty store is created on start; providers are asked again |
 | Reviewer answers | `/data/private/reviewer-answers.sqlite` | Reviewer answers kept for reuse | A fresh empty store is created on start; the reviewer is asked again |
+| Cover downloads | `/data/private/cover-downloads.sqlite` | Cover images sources offered, kept for reuse | A fresh empty store is created on start; covers are downloaded again |
 | Catalogue | `/data/catalogue.sqlite3` | The current bounded Audiobookshelf catalogue generation | A refresh rebuilds it |
 
 Cover originals and previews live in the artifact store at `/data/artifacts`,
@@ -587,6 +588,21 @@ time it was kept in microseconds; no request text, header or credential.
 - The busy timeout is 1,000 ms. A store that cannot be opened or used leaves
   every request sent, with one value-free event; it never stops startup or a
   preparation. A refused file is not changed.
+
+## Cover-download database
+
+`/data/private/cover-downloads.sqlite` holds two `STRICT` tables
+([ADR-0113](decisions/0113-keep-downloaded-covers.md)): `cover_downloads`,
+keyed by the SHA-256 of a cover's address as requested and its redirect route,
+with the media type, Open Library's final host family, fetch time and content
+digest; and `cover_download_contents`, each picture's bytes once by SHA-256.
+
+- It opens like the other two. A read refuses a value over 8 MiB unread and
+  checks length, digest, media type and host; a row that fails is deleted. A
+  hit writes nothing.
+- Past 8 GiB, the downloads fetched longest ago are removed through an age
+  index, then pictures no address names; a covering index serves the size
+  sum. The file never shrinks.
 
 ## Catalogue database
 

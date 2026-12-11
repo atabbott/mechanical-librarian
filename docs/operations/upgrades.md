@@ -186,7 +186,8 @@ To go back to the build before the regeneration:
 
 1. Stop the container.
 2. Move `/data/private/provider-recovery.sqlite` out of the volume. Keep
-   `private/provider-responses.sqlite` and `private/reviewer-answers.sqlite`.
+   `private/provider-responses.sqlite`, `private/reviewer-answers.sqlite`
+   and `private/cover-downloads.sqlite`.
 3. From the volume's directory on the host, put the copy in place of the
    database, owned by the container user:
 
@@ -241,8 +242,8 @@ File mode is selected whenever `/data/config.json` exists.
 1. Stop the container and back up `/data`.
 2. Move the old `/data` contents somewhere outside the volume and keep them
    offline if their history matters. The new build will not read them.
-3. Put back only `config.json`, and the earlier answers if you are
-   [keeping them](#keeping-earlier-answers). Leave the secret, password-hash
+3. Put back only `config.json`, and the earlier answers and covers if you
+   are [keeping them](#keeping-earlier-answers). Leave the secret, password-hash
    and TLS mounts it names as they are. If a changelog entry names a new configuration
    version, write that version instead; see
    [Configuration](../reference/configuration.md).
@@ -258,7 +259,7 @@ the application database, so a clean rebuild repeats first-run setup.
 1. Stop the container and back up `/data`.
 2. Move the old `/data` contents out of the volume, or start with a new empty
    volume. First-run setup only starts on an empty volume, or on one that
-   holds nothing but [kept answers](#keeping-earlier-answers).
+   holds nothing but [kept answers and covers](#keeping-earlier-answers).
 3. Start the container. Read the new setup claim token from
    `docker compose logs mechanical-librarian`.
 4. Complete the setup steps in
@@ -268,15 +269,16 @@ the application database, so a clean rebuild repeats first-run setup.
 
 ### Keeping earlier answers
 
-This step is optional and works in both modes. Two files in `private/` hold
-answers that preparation reuses instead of asking again:
+This step is optional and works in both modes. Three files in `private/`
+hold what preparation reuses instead of asking again:
 `provider-responses.sqlite`, the answers your sources gave
-([Held provider answers](metadata-report.md#held-provider-answers)), and
-`reviewer-answers.sqlite`, the answers your reviewer gave. Neither holds
+([Held provider answers](metadata-report.md#held-provider-answers)),
+`reviewer-answers.sqlite`, the answers your reviewer gave, and
+`cover-downloads.sqlite`, the covers your sources offered. None holds
 decisions or anything the new build depends on. A volume last run by a build
-before 0.37.0 has neither file, and one before 0.40.0 has no reviewer file.
+before 0.37.0 has none of them, and one before 0.40.0 has only the first.
 
-1. Before you move the old contents away, copy whichever of the two files
+1. Before you move the old contents away, copy whichever of the three files
    exist out of the stopped volume to a directory outside it. Copy each
    file's `-journal` file with it when there is one: it holds a write the
    file needs to undo.
@@ -292,18 +294,21 @@ before 0.37.0 has neither file, and one before 0.40.0 has no reviewer file.
    sudo install -d -m 0700 -o 65532 -g 65532 private
    sudo install -m 0600 -o 65532 -g 65532 ~/kept-answers/provider-responses.sqlite private/
    sudo install -m 0600 -o 65532 -g 65532 ~/kept-answers/reviewer-answers.sqlite private/
+   sudo install -m 0600 -o 65532 -g 65532 ~/kept-answers/cover-downloads.sqlite private/
    ```
 
 3. Continue with the steps for your mode.
 
 In either mode, a `private/` with another owner or mode stops startup. In
 store mode, first-run setup also refuses to start if `private/` holds anything
-else or either file has another owner or mode. A file that is damaged or was
-written by an incompatible build never stops startup: every source is asked
+else or any of the files has another owner or mode. A file that is damaged or
+was written by an incompatible build never stops startup: every source is asked
 live and a `provider_response_store` line says `unavailable`
 ([Rebuilding one store](#rebuilding-one-store)). A damaged or incompatible
 reviewer file never stops startup either: the reviewer is asked and a
-`reviewer_answer_store` line says `unavailable`.
+`reviewer_answer_store` line says `unavailable`. A damaged or incompatible
+cover file never stops startup either: covers are downloaded and a
+`cover_download_store` line says `unavailable`.
 
 ## Rebuilding one store
 
@@ -317,6 +322,7 @@ Some refusals affect one store only. Fix only that store.
 | Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Stop the container, move the file aside, restart. A fresh store is created; the next refresh rebuilds the catalogue. Pending provider recovery jobs, retry backoff and their history are lost. |
 | Provider-response database (`/data/private/provider-responses.sqlite`) | It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside with its `-journal` file if there is one, and restart. A fresh store is created and providers are asked again. |
 | Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with its `-journal` file if there is one, and restart. A fresh store is created and the reviewer is asked again. |
+| Cover-download database (`/data/private/cover-downloads.sqlite`) | It never stops startup: while refused, every cover is downloaded and a `cover_download_store` line says `unavailable`. To use it again, stop the container, move the file aside with its `-journal` file if there is one, and restart. A fresh store is created and covers are downloaded again. |
 
 ## Changes that need owner action without a rebuild
 

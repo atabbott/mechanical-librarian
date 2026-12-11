@@ -77,8 +77,10 @@ whenever the owner saves any reviewer setting or presses Refresh.
     review, the contributor tools and the scripts do not.
 11. **Kept across a clean rebuild.** The owner may carry this file across a
     clean rebuild like the provider answers. First-run setup starts on a
-    volume whose `private/` holds either or both files (each with its
-    rollback journal if one is beside it) and nothing else.
+    volume whose `private/` holds any of the kept files
+    ([ADR-0101](0101-reuse-stored-provider-answers.md), this one and
+    [ADR-0113](0113-keep-downloaded-covers.md)), each with its rollback
+    journal if one is beside it, and nothing else.
 
 ## Consequences
 
