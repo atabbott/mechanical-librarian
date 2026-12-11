@@ -662,10 +662,11 @@ A store fails closed before any mutation on anything
 [the clean-state rule](../reference/compatibility.md#the-clean-state-rule)
 does not admit. Each accepted gap below needs write access to the volume:
 
-- The application database reads `ledger_meta` first: derived state or plain
-  derived indexes from another build, or an earlier ledger this build
-  migrates, refuse and name `regenerate-derived`; no record or any other
-  format needs a clean rebuild. First-boot detection passes these through.
+- The application database reads `ledger_meta` first: another build's
+  derived state or plain derived indexes, or an earlier ledger this build
+  migrates, name `regenerate-derived`; a newer build's ledger says so;
+  no record or other format needs a clean rebuild. First-boot detection
+  passes these through.
 - `regenerate-derived` checks an earlier ledger's rows only on a migrated
   scratch copy, so a value only the newer format admits is accepted.
 - A read-only open re-evaluates every CHECK constraint, because
