@@ -18,7 +18,8 @@
 - Supersedes: none until the cutover
 - Superseded by: none
 - Amended by: [plain indexes updated in place](#amendment-plain-indexes-updated-in-place-2149)
-  (#2149, accepted 2026-12-09)
+  (#2149, accepted 2026-12-09); [upgrade on start](#amendment-upgrade-on-start-2155)
+  (#2155, accepted 2026-12-11)
 
 ## Owner answers this record rests on
 
@@ -868,7 +869,9 @@ decode old digests, reversing ADR-0087.
 ### Regenerate silently at startup
 
 It would retire unwritten decisions and in-flight writes without the owner's
-choice, and startup would gain migration authority.
+choice, and startup would gain migration authority. Reversed in part by the
+[upgrade-on-start amendment](#amendment-upgrade-on-start-2155), by the
+owner's answer.
 
 ## Validation
 
@@ -1004,3 +1007,225 @@ difference leaves the update unrun; a kill inside the transaction or at commit
 leaves the earlier store, which the earlier build opens; a full temporary area
 rolls back to a regeneration with one backup; and startup refuses before any
 write in both modes.
+
+## Amendment: upgrade on start (#2155)
+
+- Status: accepted (2026-12-11, the owner's own answer), as drafted on
+  #2155, with the stages fitted to the owner's split of #2155 the same day.
+- Issues: #2152 (the newer-build refusal), #2162 (waiting writes), #2163
+  (index update on start and the waiting page), #2164 (delete the restore
+  point), #2155 (upgrade on start), #2154 (cover choices kept across a
+  regeneration), #2153 (authored descriptions carried), #2156 (reset step,
+  deferred).
+
+### Owner answers this amendment rests on
+
+Given on 2026-12-09; the last on 2026-12-10.
+
+| Question | Answer |
+| --- | --- |
+| When an upgrade would set aside choices not yet in Audiobookshelf, go ahead and list them afterwards, or wait for a click? | Go ahead, list after |
+| Should an answer whose write was still waiting carry across an upgrade instead of being asked again? | Yes, carry it |
+| Should unwritten cover choices carry when the same cover is offered again? | Yes, carry them |
+| Keep the restore point until replaced or deleted by the owner, or delete it after a set time? | Keep until I delete |
+| Should ledger migrations also run on start? | Run on start |
+| When a change cannot keep answers, keep settings and reset only the answers? | Yes, keep settings |
+| Should a description the owner chose carry when the question is the same? | I think descriptions make sense to carry |
+| Does "Destructive work always remains separately authorized and never runs unattended" allow an upgrade on start that keeps the whole ledger? | Yes, I think it allows it |
+| Is it right that an index-only upgrade on start shows no notice? | Yes, no notice |
+
+### Context
+
+After the cutover the owner still had to stop the container and run
+`regenerate-derived` for every **Derived regeneration required** or
+**Ledger migration** entry: five and one in the first 13 days. A refused
+start exits, so it restart-loops under the supported compose file, and an
+owner who deploys through a stack manager has no convenient way to run a
+one-off command on the volume. The owner's words: "Every time a user
+updates we can't expect them to run that command every time."
+
+Two rules of the command were also stricter than an ordinary re-read. A
+re-read that moves a work to a new case closes every plan still waiting on
+the old case and leaves the record's carry eligibility alone (#1658);
+`--retire-pending` cleared it. A plan stopped for the owner holds only its
+own decision, and a changed value in Audiobookshelf already gives the work
+a new case that Automatic decides again (#1430); the command stopped at
+such a plan.
+
+Since #2149 the command updates plain indexes on derived tables in place
+when they are the only difference, in seconds and with every row kept.
+Startup still refuses such a database and names the command, so the
+smallest upgrade also needs it run by hand.
+
+### Decision
+
+1. **Upgrade on start.** The container entry point, before it composes the
+   server, admits the application database as `regenerate-derived` does.
+   When derived state is from another build, or the ledger is at an
+   earlier format this build's chain reaches, and nothing in decision 3
+   blocks, it runs the command's steps 1 to 6 as with `--retire-pending`
+   and then starts the server. A ledger migration runs the same way, and
+   an index update runs under decision 11. The
+   entry point gains no authority the command lacks: it uses the same
+   application service, gates, free-space reserve, verified retained
+   backup and single transaction, and composes no network client. The
+   server's own open never regenerates or migrates: "Startup never drops,
+   migrates or regenerates" now describes the server process.
+2. **Waiting writes, for every run, started by the command or on start.**
+   An automatic plan never sent is closed as `authority_superseded` (a
+   claimed one first goes to `retryable`, `not_sent`) and no longer stops
+   a run. An owner answer whose plan was never sent has that plan closed
+   the same way and keeps carry eligibility: it is an unwritten answer,
+   carried if the next read asks the same question and written once under
+   the consent then current. It gets no `retired` event. A plan stopped
+   for the owner no longer stops a run: an owner's record answer is asked
+   again, and Automatic decides its own field again from the next read, as
+   on any new case.
+3. **What blocks a run on start.** A plan `applying`, `reconciling`, or
+   `retryable` after an `applying` event, because only the previous build
+   can settle a write that may have reached Audiobookshelf; a refusal for
+   space, integrity, an unsafe backup folder or the lock; a ledger from a
+   newer build; and a reset step (decision 8).
+4. **The waiting page.** When a run is blocked the entry point does not
+   exit. It serves liveness, readiness (`upgrade_waiting`, not ready) and
+   one fixed page that names the reason and the next step, with no title,
+   item id, count or value, and no action other than decision 8's reset
+   confirmation, which exists only once a change ships a reset step. The
+   process composes no
+   Audiobookshelf, provider or reviewer client, scheduler, preparation or
+   write worker. Each container start makes at most one attempt, and the
+   lock is awaited for at most the compose file's stop grace period.
+5. **The notice.** After a run on start, the upgrade notice in Activity
+   and Attention lists what was set aside until dismissed, each with its
+   work: an authored description or a cover choice that could not be kept
+   (decisions 7 and 10), a Resume request closed and a policy check
+   settled. It also says that a restore point exists, which libraries'
+   consents lapsed, and that reviewer work for current comparisons is
+   being done again.
+6. **The restore point** is kept until the next run replaces it or the
+   owner deletes it from Settings. Nothing deletes it on a timer. Cover-
+   file cleanup and retained-cover removals wait while it exists, as
+   today, so the copy and the artifact store stay a pair. A ledger from a
+   newer build is refused in its own words, "This database was upgraded by
+   a newer build. Start that build again, or put back the restore point,"
+   never as a clean rebuild.
+7. **Cover choices are kept across a regeneration.** An owner cover
+   pointer that names an unwritten selection is no longer repointed or
+   deleted by the run. On the first read after it, the choice stands when
+   the work's new comparison offers a candidate with the same transport
+   digest as the record's cover answer; otherwise the cover is asked again
+   and shows the earlier choice. The record keeps Automatic off the cover
+   in both cases, as today. This replaces "Covers are not carried by the
+   question check."
+8. **Reset steps.** A ledger change whose meaning cannot be kept for some
+   ledger tables ships a code-defined step from the exact previous format
+   that empties only the tables it names, after the revocation, and keeps
+   `owner_settings`, `owner_setting_secrets`, `reviewer_access`,
+   `reviewer_access_secrets` and the owner part of preparation control. It
+   never runs by itself: the waiting page asks the signed-in owner to
+   confirm, with the session, Host, Origin, CSRF token, an idempotency key
+   and the digest of the report shown. It is not an import, a generic
+   migration or a downgrade. **Clean rebuild required** remains only for a
+   database with no `ledger_meta` or an altered object. No reset step is
+   built until a change needs one.
+9. **The command stays**, with its report and flag. Without the flag it
+   still stops at its report when a Resume request or policy check would
+   be closed and, until decisions 7 and 10 land, when a cover choice would
+   be repointed or an authored description asked again. It is how an
+   owner reads the report before anything is set aside.
+10. **An authored description is carried when the question is the same.**
+    The question check gains an offer part for an authored description:
+    the digest of the advice request the chosen text answered (the
+    instruction, the source descriptions tied to the work and the cleanup
+    choices), which the kept candidate document already holds. When the
+    new case's offer part and target part match, the server records the
+    authored description again for the new case, naming its original, and
+    it plans once under the consent then current. The reviewer's model,
+    key and access are not part of the question. Otherwise it is asked
+    again with the earlier text shown, as today. This applies to every
+    new case, after a regeneration or an ordinary re-read, and replaces
+    "An authored description is not carried" in the question check.
+11. **An index update runs on start too.** When the only difference is
+    plain indexes on derived tables, the entry point runs the index update
+    of the [plain-index amendment](#amendment-plain-indexes-updated-in-place-2149)
+    exactly as the command does, then starts the server. It changes no row
+    and no plan, so it sets nothing aside, raises no notice, and is not
+    blocked by a write under way; decisions 2 and 5 do not apply. Too
+    little space, a failed integrity check, an unsafe backup folder or the
+    lock show the waiting page. Its restore point replaces the earlier one
+    once the update is saved, as with the command. If the volume or the
+    temporary area fills and the update goes on as a regeneration, that
+    regeneration is a run on start under decisions 1 to 6. A plain index
+    put on a derived table by hand is removed the same way.
+
+### Effect on "Regenerate silently at startup"
+
+This amendment reverses that rejection in part, by the owner's answer. A
+run on start may set aside owner choices that are not yet written, without
+asking first. It is not silent: every item is listed afterwards with its
+work, a verified restore point is kept, nothing in Audiobookshelf changes,
+and no run starts while a write to Audiobookshelf is unsettled. Startup's
+new authority is the command's, no wider.
+
+### Effect on the plain-index amendment
+
+Its "Startup gains no authority" stays true of the server's open, which
+never creates or drops an index. The entry point now runs the update that
+amendment describes before the server opens anything, so "Reconciling
+indexes when the server opens the database" is still out of scope.
+
+### Effect on the product boundary
+
+`PRODUCT.md` keeps destructive work separately authorized and never
+unattended. By the owner's reading, that sentence is about the library
+and about state that cannot be made again. A run on start changes nothing
+in the library, keeps the whole ledger, drops only what preparation makes
+again, and leaves a verified restore point, so it is not destructive work
+in that sense. The one step that discards owner state, a reset step,
+never runs without the signed-in owner (decision 8).
+
+### Stages
+
+Decision 6's refusal wording lands first and by itself (#2152). Then each
+of these lands with its own change: decision 2, for the command (#2162);
+decisions 4 and 11, the index update on start and the waiting page (#2163);
+decision 6's Settings control (#2164); and decisions 1, 3, 5 and 9, the run
+on start (#2155), last of the four. Until #2155 lands, a start that needs a
+regeneration or a ledger migration, an index update that would go on as
+one included, shows the waiting page and names the command. Decisions 7 and
+10 each land with their own change (#2154, #2153), before or after; until
+then an unwritten cover choice is still repointed, an authored description
+is still asked again, and the notice lists both. Decision 8 is permitted
+now and built with the first change that needs it.
+
+### Consequences
+
+Positive: no owner runs a command to upgrade; a refused start no longer
+restart-loops; a rollback is never told to wipe the volume; an upgrade and
+an ordinary re-read treat a waiting answer the same way; an index-only
+upgrade takes seconds and asks nothing of the owner.
+
+Negative: the container entry point can write the canonical database; an
+open Resume and a running policy check, and until decisions 7 and 10 land
+a cover choice and an authored description, are set aside before the
+owner sees it; an upgrade can lapse consent and repeat
+reviewer work unattended; every upgrade but an index-only one still reads
+every library again, which on a 960-work throwaway copy took 79% of the
+first preparation's time; a plain index put on a derived table by hand is
+removed at the next start, where startup used to refuse.
+
+### Validation
+
+The startup matrix (absent, exact, plain indexes only, derived from
+another build, earlier ledger, newer ledger, no `ledger_meta`, altered object) by pending state,
+in file and store mode; a kill in the backup, inside the transaction and
+at commit, with one attempt and one copy per start; a second process on
+the lock; the waiting page's route table and composed clients; the
+owner-state proof of C4' through a run on start; each rule of decision 2
+run both across a re-read and across a regeneration, with the two
+agreeing; the notice's list against the ledger; decision 7 with the same
+cover offered again and with it gone; decision 10 with the same source
+descriptions and with one changed; decision 11 with a write under way,
+leaving every row and plan unchanged and raising no notice, and with a
+full temporary area, going on as a run on start; and a rollback drill
+across an index-only, a derived-only and a ledger upgrade.
