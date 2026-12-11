@@ -18,6 +18,14 @@ and it updates them in place, keeping prepared work.
 Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
 
+## 0.40.0 — Upgrades without a command (in progress)
+
+- After an upgrade or a `regenerate-derived` run, the reviewer is asked only
+  what it has not answered before. Its description rewrites, cover
+  observations and taste suggestions are kept in
+  `/data/private/reviewer-answers.sqlite`, checked again before each use, and
+  a kept suggestion does not count toward the daily limit (#2150).
+
 ## 0.39.0 — Owner trust (in progress)
 
 - **Clean rebuild required.** The application database keeps the owner's

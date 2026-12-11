@@ -51,8 +51,9 @@ What works today:
 
 [GitHub milestones](https://github.com/atabbott/mechanical-librarian/milestones)
 hold what comes next, and the [roadmap](docs/product/roadmap.md) summarises
-them. The next milestones improve audiobook matching, cover choice and series
-handling, and lead to the 1.0.0 first public release.
+them. The next milestones make an upgrade need no command, improve audiobook
+matching, cover choice and series handling, and lead to the 1.0.0 first public
+release.
 
 ## Running it
 
