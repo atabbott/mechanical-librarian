@@ -1,8 +1,8 @@
 # SQLite topology
 
-Mechanical Librarian keeps its state in five SQLite databases under the `/data`
+Mechanical Librarian keeps its state in six SQLite databases under the `/data`
 volume. Each database has one owner, its own connections and its own exact
-schema. The application database holds all review state; the other four hold
+schema. The application database holds all review state; the other five hold
 state that must not queue behind it or that can be rebuilt.
 
 | Database | Path | Holds | If it is lost |
@@ -11,6 +11,7 @@ state that must not queue behind it or that can be rebuilt.
 | Session | `/data/private/review-sessions.sqlite` | Owner session token digests and the failed-login throttle | The owner signs in again |
 | Provider recovery | `/data/private/provider-recovery.sqlite` | Provider retry health, recovery jobs and their append-only events | A fresh empty store is created on start; pending recovery jobs, retry backoff and recovery history are lost |
 | Provider responses | `/data/private/provider-responses.sqlite` | Provider answers kept for reuse | A fresh empty store is created on start; providers are asked again |
+| Reviewer answers | `/data/private/reviewer-answers.sqlite` | Reviewer answers kept for reuse | A fresh empty store is created on start; the reviewer is asked again |
 | Catalogue | `/data/catalogue.sqlite3` | The current bounded Audiobookshelf catalogue generation | A refresh rebuilds it |
 
 Cover originals and previews live in the artifact store at `/data/artifacts`,
@@ -563,6 +564,29 @@ request text, header or credential.
 
 Several processes may share it. Two Settings generations, or the server and
 a recovery command, can hold it at once.
+
+## Reviewer-answer database
+
+`/data/private/reviewer-answers.sqlite` holds one `STRICT`, `WITHOUT ROWID`
+table, `reviewer_answers`, keyed by the reviewer task (`description_rewrite`,
+`cover_observation` or `cover_taste_judge`) and the SHA-256 of that task's
+question, engine, model and settings
+([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)). Each row is one
+answer that passed admission, compressed, with its SHA-256, length and the
+time it was kept in microseconds; no request text, header or credential.
+
+- It opens like the provider-response database: exact schema, no integrity
+  check, delete journal and full synchronous writes. A read measures the
+  stored value, inflates it within its stated length and compares its digest;
+  a row that fails is deleted and is a miss. A kept answer is then admitted
+  exactly as a live reply, and one that fails is deleted and asked again.
+- An answer is at most 64 KiB. Each is written in one `BEGIN IMMEDIATE`
+  transaction that never replaces a later one, then removes the answers kept
+  longest ago until the stored bytes are under 512 MiB, through a covering
+  index on time and size. A hit writes nothing.
+- The busy timeout is 1,000 ms. A store that cannot be opened or used leaves
+  every request sent, with one value-free event; it never stops startup or a
+  preparation. A refused file is not changed.
 
 ## Catalogue database
 

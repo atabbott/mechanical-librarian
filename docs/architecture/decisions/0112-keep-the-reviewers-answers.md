@@ -1,0 +1,151 @@
+# ADR-0112: Keep the reviewer's answers and reuse them, checked like live ones
+
+- Status: proposed
+- Date: 2026-12-11
+- Owners: project maintainers
+- Issues: #2150
+- Amends: ADR-0101 (decision 10 and the reviewer observations it left out),
+  ADR-0108 (the taste judge after a regeneration)
+- Supersedes: none
+- Superseded by: none
+
+## Context
+
+The reviewer is the paid part of preparation. Its answers live in derived
+tables (ADR-0108): description advice attempts and candidates, each cover
+comparison's observation, and taste judgements and verdicts. A regeneration
+drops them, so the next read asks again for every description with a source
+text, every cover comparison and every due taste judgement, the last within
+the daily limit (5,000 by default). Main shipped six regenerations in the 13
+days after the cutover. Source lookups do not repeat, because their answers
+are kept outside the database (ADR-0101).
+
+An answer cannot be found again by the request it was sent with. A cover
+request names each picture by a reference built from the report's id, and
+the report's id changes whenever the report format does, which most upgrades
+do. A taste request is shuffled under references made from a random value. A
+description request carries the reviewer settings' revision, which changes
+whenever the owner saves any reviewer setting or presses Refresh.
+
+## Decision
+
+1. **Kept answers.** Preparation asks a store of the reviewer's earlier
+   answers before it sends a request, and keeps an answer once it has been
+   admitted. An answer found there is used in place of the request.
+2. **Keys.** An answer is kept under the question it answered, with nothing
+   that changes when the library is read again:
+   - description rewrite: the source descriptions, the cleanup choices, the
+     instruction and the output schema (the request's own digest), and the
+     engine, model and reviewer profile;
+   - cover observation: the set of pictures sent, by the digest of the image
+     the reviewer saw, the observer's instruction, labels and schema versions,
+     and the engine, model and reviewer profile;
+   - taste judgement: the profile's rules, the medium, each picture sent by
+     digest with whether it is current and its size, the instruction, the
+     output and packet schemas, and the engine, model and reviewer profile.
+   No case, report, comparison, attempt or epoch id, no reviewer settings
+   revision and no random value is in a key. Anything else changed is a new
+   question and is asked.
+3. **What is kept.** For a description, the reply as received. For a cover
+   observation and a taste verdict, the reply with each picture named by its
+   digest instead of the request's reference, so it can be put back into a
+   later request's terms. No request text, header, key or credential.
+4. **Checked like a live answer.** A kept answer goes through the same
+   admission as a live one before anything uses it: a description's envelope
+   and closed output, an observation's labels and one-per-picture binding, a
+   verdict's closed form and the rule numbers of the version in use. A kept
+   verdict whose chosen picture is not among the pictures sent, or is the
+   current one, is refused. A refused answer is deleted, one value-free event
+   is written, and the request is sent.
+5. **Only clean answers.** A failure, refusal, timeout, reply of unknown
+   charge or unreadable reply keeps nothing.
+6. **Retry asks.** A description Retry and a taste Try again ask the reviewer
+   and replace the kept answer. Retry visual review asks and keeps nothing.
+7. **Not a paid request.** A kept taste answer is stored as a judgement
+   without being counted against the day's limit. A day that has reached the
+   limit, or stopped, uses no kept answers either until it ends.
+8. **Store.** `/data/private/reviewer-answers.sqlite`, beside ADR-0101's
+   store and under the same rules: created owner-only when absent, the exact
+   schema accepted and anything else refused unchanged, each row checked
+   against its digest and length when read, no network inside a write. A
+   regeneration never touches it.
+9. **Bound.** A row holds at most 64 KiB. Past 512 MiB stored, the answers
+   kept longest ago are removed first.
+10. **Failure.** A store that cannot be opened or used never stops startup or
+    preparation: requests go out as before and one `reviewer_answer_store`
+    event names the fault. Preparation alone uses the store; Retry visual
+    review, the contributor tools and the scripts do not.
+11. **Kept across a clean rebuild.** The owner may carry this file across a
+    clean rebuild like the provider answers. First-run setup starts on a
+    volume whose `private/` holds either or both files (each with its
+    rollback journal if one is beside it) and nothing else.
+
+## Consequences
+
+### Positive
+
+- A regeneration, a clean rebuild that keeps the file, or a book that leaves
+  and comes back sends no reviewer request for a question already answered.
+- The daily limit is spent only on new questions.
+- Nothing in the application database changes; deleting the file costs only
+  requests.
+
+### Negative
+
+- The file holds rewritten descriptions of the owner's books. It is private
+  evidence like the provider answers and is read by no report, diagnostic or
+  support bundle.
+- An answer is reused for as long as it is kept. A provider that changes a
+  model behind the same name is not asked again.
+- A source that serves different bytes for the same cover makes a new
+  question.
+- Activity shows a reused description attempt as completed, like a live one.
+- A Retry visual review answer is asked again at the next upgrade.
+
+### Neutral or deferred
+
+- Cover downloads are still fetched again (#2151).
+- The upgrade notice's line about reviewer work comes with #2155.
+
+## Alternatives considered
+
+### A table in ADR-0101's store
+
+That store accepts only its exact schema, so a new table would make every
+existing file unusable and lose its kept source answers.
+
+### Keeping the request digest as the key
+
+Report-bound references and the taste shuffle change it on every upgrade or
+every request, so nothing would be found.
+
+### Keeping the reviewer settings' revision in the key
+
+It changes whenever any reviewer setting is saved, and restarts at a clean
+rebuild, so one unrelated save would ask everything again.
+
+### Keeping the answers in the ledger
+
+A cache is not owner authority. Every ledger migration would have to carry it.
+
+### Reusing cover observations picture by picture
+
+That would change the shape of the request and reduce first-time requests,
+which this decision does not set out to do.
+
+## Validation
+
+- `tests/unit/test_reviewer_answer_store.py`: admission, refusal unchanged,
+  per-row integrity, an overlong row refused unread, the ceiling and its
+  index, a hit writes nothing, two processes, a write killed mid-commit.
+- `tests/unit/test_reviewer_answer_keys.py`: each key is stable across a
+  re-read and changes with each of its inputs.
+- `tests/integration/test_reviewer_answer_reuse.py`: prepare, regenerate,
+  read again sends no request; one changed description sends one description
+  request only; a changed model, instruction or profile asks again for its
+  task only; a kept answer that fails admission is deleted and asked again
+  with one event; a kept verdict naming a picture not sent is refused; the
+  daily count does not move for a kept answer; the store survives the
+  command.
+- `tests/unit/test_first_boot.py`: setup starts and resumes with the file
+  kept; anything else in `private/` fails closed.

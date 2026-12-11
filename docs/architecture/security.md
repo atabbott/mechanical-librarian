@@ -408,7 +408,8 @@ child that also computes the perceptual hash.
 A model is untrusted ([ADR-0004](decisions/0004-ai-is-untrusted.md),
 [AI trust boundary](ai-boundary.md)). It never sees a target credential,
 chooses inputs, changes policy or gets write authority; everything it reads
-is evidence, never instructions.
+is evidence, never instructions. A kept answer is admitted exactly as a live
+one ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
 
 Reviewer access is separate authority
 ([ADR-0062](decisions/0062-owner-managed-reviewer-access.md)). Dispatch reads
@@ -419,8 +420,7 @@ change cannot make old evidence current.
 Owner taste rules reach the builder and the
 [judge](ai-boundary.md#taste-judge) only as sealed packet data; edits are
 capped at 8 KiB. A judge verdict is admitted only by a reference sent in that
-request and rule numbers of its version, so it can pick only among the covers
-it was shown. A verdict marks and orders a suggestion, and the owner's answer
+request and rule numbers of its version. A verdict marks and orders a suggestion, and the owner's answer
 is the ordinary cover decision, with its own checks. Once qualified, a verdict
 may also choose an automatic write inside the eligible set, under its own
 identity and record; the owner's choice or hold refuses it when minted and

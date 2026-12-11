@@ -179,7 +179,7 @@ To go back to the build before the regeneration:
 
 1. Stop the container.
 2. Move `/data/private/provider-recovery.sqlite` out of the volume. Keep
-   `private/provider-responses.sqlite`.
+   `private/provider-responses.sqlite` and `private/reviewer-answers.sqlite`.
 3. From the volume's directory on the host, put the copy in place of the
    database, owned by the container user:
 
@@ -206,7 +206,7 @@ Unused cover files are then removed as usual.
 ### After a regeneration
 
 Preparation reads every configured library from the start, reusing stored
-provider answers, and a preparation pause you set stays. The first read of
+provider and reviewer answers, and a preparation pause you set stays. The first read of
 each work keeps your answer on a field when it asks the same question, and
 asks again when the choices or the value in Audiobookshelf changed. Activity
 keeps your rows, every write and every "no change required" row, but loses
@@ -234,8 +234,8 @@ File mode is selected whenever `/data/config.json` exists.
 1. Stop the container and back up `/data`.
 2. Move the old `/data` contents somewhere outside the volume and keep them
    offline if their history matters. The new build will not read them.
-3. Put back only `config.json`, and the provider answers if you are
-   [keeping them](#keeping-provider-answers). Leave the secret, password-hash
+3. Put back only `config.json`, and the earlier answers if you are
+   [keeping them](#keeping-earlier-answers). Leave the secret, password-hash
    and TLS mounts it names as they are. If a changelog entry names a new configuration
    version, write that version instead; see
    [Configuration](../reference/configuration.md).
@@ -251,7 +251,7 @@ the application database, so a clean rebuild repeats first-run setup.
 1. Stop the container and back up `/data`.
 2. Move the old `/data` contents out of the volume, or start with a new empty
    volume. First-run setup only starts on an empty volume, or on one that
-   holds nothing but [kept provider answers](#keeping-provider-answers).
+   holds nothing but [kept answers](#keeping-earlier-answers).
 3. Start the container. Read the new setup claim token from
    `docker compose logs mechanical-librarian`.
 4. Complete the setup steps in
@@ -259,35 +259,38 @@ the application database, so a clean rebuild repeats first-run setup.
    `review-bootstrap.json` is reused as it is.
 5. Grant consent in Activity before anything is written.
 
-### Keeping provider answers
+### Keeping earlier answers
 
-This step is optional and works in both modes. The provider-response database
-holds the answers your sources gave to lookups that ended clean
-([Held provider answers](metadata-report.md#held-provider-answers)). It holds
-no decisions and nothing the new build depends on. If you carry it across the
-rebuild, preparation reuses those answers instead of asking every source again
-for every book. A volume last run by a build before 0.37.0 has no such file.
+This step is optional and works in both modes. Two files in `private/` hold
+answers that preparation reuses instead of asking again:
+`provider-responses.sqlite`, the answers your sources gave
+([Held provider answers](metadata-report.md#held-provider-answers)), and
+`reviewer-answers.sqlite`, the answers your reviewer gave. Neither holds
+decisions or anything the new build depends on. A volume last run by a build
+before 0.37.0 has neither file, and one before 0.40.0 has no reviewer file.
 
-1. Before you move the old contents away, copy
-   `private/provider-responses.sqlite` out of the stopped volume.
+1. Before you move the old contents away, copy whichever of the two files
+   exist out of the stopped volume.
 2. In the emptied or new volume, create `private/` with mode `0700` and put
-   the file back inside it with mode `0600`, both owned by the container user
-   (UID 65532). Put nothing else in `private/`. From the volume's directory
-   on the host, with your copy beside you:
+   the files back inside it with mode `0600`, all owned by the container user
+   (UID 65532). Put nothing else in `private/`. From the volume's directory on
+   the host, with your copies beside you:
 
    ```text
    sudo install -d -m 0700 -o 65532 -g 65532 private
-   sudo install -m 0600 -o 65532 -g 65532 provider-responses.sqlite private/
+   sudo install -m 0600 -o 65532 -g 65532 provider-responses.sqlite reviewer-answers.sqlite private/
    ```
 
 3. Continue with the steps for your mode.
 
 In either mode, a `private/` with another owner or mode stops startup. In
 store mode, first-run setup also refuses to start if `private/` holds anything
-else or the file has another owner or mode. A file that is damaged or was
+else or either file has another owner or mode. A file that is damaged or was
 written by an incompatible build never stops startup: every source is asked
 live and a `provider_response_store` line says `unavailable`
-([Rebuilding one store](#rebuilding-one-store)).
+([Rebuilding one store](#rebuilding-one-store)). A damaged or incompatible
+reviewer file never stops startup either: the reviewer is asked and a
+`reviewer_answer_store` line says `unavailable`.
 
 ## Rebuilding one store
 
@@ -300,6 +303,7 @@ Some refusals affect one store only. Fix only that store.
 | Configuration document | Replace it with the current version (`config-v14` or `review-bootstrap-v2`). No conversion is provided. |
 | Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Stop the container, move the file aside, restart. A fresh store is created; the next refresh rebuilds the catalogue. Pending provider recovery jobs, retry backoff and their history are lost. |
 | Provider-response database (`/data/private/provider-responses.sqlite`) | It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside and restart. A fresh store is created and providers are asked again. |
+| Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside and restart. A fresh store is created and the reviewer is asked again. |
 
 ## Changes that need owner action without a rebuild
 

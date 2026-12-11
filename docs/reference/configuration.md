@@ -21,7 +21,7 @@ in [compatibility](compatibility.md).
 `/run/secrets/review-bootstrap.json` and one exact-current owner-settings
 document and owner verifier in `/data/application.sqlite3`. An empty `/data`
 volume, or one holding only
-[kept provider answers](../operations/upgrades.md#keeping-provider-answers),
+[kept answers](../operations/upgrades.md#keeping-earlier-answers),
 starts guided setup instead, and an incomplete setup store bound to the same
 bootstrap resumes it. Any other missing, malformed, mixed or orphaned
 state stops startup without fallback, import, migration or repair.
@@ -563,6 +563,8 @@ images, within 24 MB. What is sent is in
 `cover_taste_judge_daily_requests` is how many requests the suggestion model
 may be sent in one UTC day, one per work it compares with the profile, with
 the same counting and stops; its answers are suggestions in To decide (#1372).
+A suggestion kept from before an upgrade is used without a request and is
+not counted.
 
 ### Current covers
 

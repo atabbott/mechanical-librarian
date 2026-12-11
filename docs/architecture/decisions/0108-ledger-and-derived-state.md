@@ -1229,3 +1229,12 @@ descriptions and with one changed; decision 11 with a write under way,
 leaving every row and plan unchanged and raising no notice, and with a
 full temporary area, going on as a run on start; and a rollback drill
 across an index-only, a derived-only and a ledger upgrade.
+
+## Amendment: the reviewer's answers are kept (#2150, ADR-0112)
+
+After a regeneration the cover taste judge judges the current comparisons
+again, but a question it answered before is answered from its kept answer
+without a request and without counting against the daily cap
+([ADR-0112](0112-keep-the-reviewers-answers.md)). Cover review and description
+advice likewise send no request for a question already answered; only new
+questions are paid for.
