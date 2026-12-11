@@ -2298,6 +2298,7 @@ def compose_store_runtime_generation(
         activity_documents=None
         if activation is None
         else activation.activity_documents,
+        request_cache=True,
     )
     # Released if composition fails, the pipeline first; a generation owns them.
     releases = ExitStack()
@@ -2876,6 +2877,7 @@ def run_review_server(
             admission=OperationAdmission(),
             recover_stale_bindings=True,
             activity_documents=documents,
+            request_cache=True,
         )
         try:
             session_store = _open_review_session_store(database_path)

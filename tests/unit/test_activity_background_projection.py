@@ -1811,6 +1811,8 @@ def test_a_store_root_hands_what_it_validated_to_its_activity_readers(
 
     def opened(*_args: object, **kwargs: object) -> object:
         seen["root"] = kwargs["activity_documents"]
+        # The control connection serves no browse read (#2116).
+        assert "request_cache" not in kwargs
         if mode is not None:
             raise Stop
         return Mock()
@@ -1890,6 +1892,7 @@ def test_a_store_generation_reuses_its_activations_documents(
             else None,
         )
     assert seen["activity_documents"] is (documents if activated else None)
+    assert seen["request_cache"] is True
 
 
 def test_a_file_root_holds_one_store_for_the_process(tmp_path: Path) -> None:
@@ -1902,6 +1905,7 @@ def test_a_file_root_holds_one_store_for_the_process(tmp_path: Path) -> None:
 
     def opened(*_args: object, **kwargs: object) -> object:
         seen["root"] = kwargs["activity_documents"]
+        seen["request_cache"] = kwargs["request_cache"]
         return Mock()
 
     def readers(*_args: object, **kwargs: object) -> object:
@@ -1961,6 +1965,7 @@ def test_a_file_root_holds_one_store_for_the_process(tmp_path: Path) -> None:
         )
     assert type(seen["root"]) is ActivityDocuments
     assert seen["readers"] is seen["root"]
+    assert seen["request_cache"] is True
 
 
 def _whole_history(repository: SQLiteMetadataReportRepository) -> object:

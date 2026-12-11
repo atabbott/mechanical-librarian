@@ -3535,6 +3535,12 @@ def open_existing_database(
     return descriptor, information
 
 
+# The connection that serves owner requests re-reads the same pages on every
+# browse read; SQLite's 2 MiB default sends them to the filesystem each time
+# (#2116). Every other connection keeps the default.
+_REQUEST_PAGE_CACHE_KIB = 64 * 1024
+
+
 def open_repository(
     path: Path,
     *,
@@ -3545,6 +3551,7 @@ def open_repository(
     admission: OperationAdmission | None = None,
     recover_stale_bindings: bool = False,
     activity_documents: ActivityDocuments | None = None,
+    request_cache: bool = False,
 ) -> SQLiteMetadataReportRepository:
     if type(recover_stale_bindings) is not bool or (
         recover_stale_bindings and authority is not None
@@ -3650,6 +3657,8 @@ def open_repository(
         connection.execute("PRAGMA journal_mode=DELETE")
         connection.execute("PRAGMA synchronous=FULL")
         connection.execute("PRAGMA busy_timeout=5000")
+        if request_cache:
+            connection.execute(f"PRAGMA cache_size=-{_REQUEST_PAGE_CACHE_KIB}")
         if created:
             _create_schema(connection)
         if not schema_validated:

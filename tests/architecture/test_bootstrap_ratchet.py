@@ -124,8 +124,10 @@ CEILING = {
     # 3314 since #2115 handed the process's document store to the store
     # generation's repository (one keyword, wrapped over three lines) and, in
     # file mode, created one and passed it to the root and its Activity
-    # readers: straight-line wiring.
-    "composition.py": 3314,
+    # readers: straight-line wiring. 3316 since #2116 marked the store
+    # generation's repository and file mode's root as the request connection:
+    # one keyword argument line each.
+    "composition.py": 3316,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -205,8 +207,9 @@ RESIDUAL: dict[str, int | None] = {
     # since #1342 passed the mounts' service paths to it. 266 since #2122
     # gated its Activity projector on admission: one Event and two keywords.
     # 269 since #2115 handed the activation's document store to its
-    # repository: one keyword, wrapped over three lines.
-    _C + "compose_store_runtime_generation": 269,
+    # repository: one keyword, wrapped over three lines. 270 since #2116
+    # marked that repository as the request connection: one keyword.
+    _C + "compose_store_runtime_generation": 270,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file-authority branch still duplicates
@@ -217,8 +220,9 @@ RESIDUAL: dict[str, int | None] = {
     # 375 since #2122 gated its Activity projector on admission: one Event
     # and two keywords. 380 since #2115 created file mode's one document
     # store and passed it to the root and its Activity readers: one
-    # constructor and two keywords.
-    _C + "run_review_server": 380,
+    # constructor and two keywords. 381 since #2116 marked file mode's root
+    # as the request connection: one keyword.
+    _C + "run_review_server": 381,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments.
