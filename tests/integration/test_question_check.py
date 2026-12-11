@@ -423,7 +423,7 @@ def test_a_waiting_answer_carries_alike_across_a_reread_and_a_regeneration(
                 _written_as(library, owner.decision_id, writes),
             )
 
-    expected = (
+    expected: tuple[object, ...] = (
         ["carried"],
         True,
         (True, 1, None),
@@ -486,10 +486,10 @@ def test_a_stopped_write_is_decided_alike_across_a_reread_and_a_regeneration(
                 record,
                 events,
                 (field["classification_cause"], field["needs_attention"]),
-                _written_as(library, owner and owner.decision_id, writes),
+                _written_as(library, owner.decision_id if owner else None, writes),
             )
 
-    expected = (
+    expected: tuple[object, ...] = (
         (["asked_again"], (1, None), [], ("asked_again", True), [])
         if decided == "owner"
         else ([], None, [], ("automatic_decided", False), ["automatic"])
