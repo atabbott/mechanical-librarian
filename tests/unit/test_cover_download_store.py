@@ -231,8 +231,7 @@ def test_each_read_check_turns_a_disagreeing_row_into_a_deleted_miss(
         # An Open Library row whose host is not one of the route's family.
         f"UPDATE cover_downloads SET final_host='evil.example' "
         f"WHERE address_digest='{_address(_OPEN_LIBRARY, _ARCHIVE)}'",
-        # One with no host at all, which the schema's CHECK lets through
-        # (NULL IN (...) is NULL): only the read check refuses it.
+        # One with no host at all.
         f"UPDATE cover_downloads SET final_host=NULL "
         f"WHERE address_digest='{_address(_OPEN_LIBRARY + '&n=2', _ARCHIVE)}'",
         # Other bytes under a picture another address names too.
@@ -380,6 +379,7 @@ def test_the_schema_refuses_values_keep_never_writes(tmp_path: Path) -> None:
         (digest, "none", 1, "image/gif", None, digest),
         (digest, "none", 1, "image/jpeg", "archive.org", digest),
         (digest, "open_library_archive", 1, "image/jpeg", "evil.example", digest),
+        (digest, "open_library_archive", 1, "image/jpeg", None, digest),
         (digest, "follow", 1, "image/jpeg", None, digest),
         ("D" * 64, "none", 1, "image/jpeg", None, digest),
         (digest, "none", 253_402_300_800_000_000, "image/jpeg", None, digest),

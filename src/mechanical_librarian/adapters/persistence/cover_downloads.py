@@ -61,7 +61,7 @@ _DOWNLOADS_SQL = (
     "redirects TEXT NOT NULL CHECK(redirects IN ('none','open_library_archive')), "
     "fetched_at_us INTEGER NOT NULL CHECK(fetched_at_us BETWEEN 0 AND 253402300799999999), "
     "media_type TEXT NOT NULL CHECK(media_type IN ('image/jpeg','image/png','image/webp')), "
-    "final_host TEXT CHECK((redirects='none' AND final_host IS NULL) OR (redirects='open_library_archive' AND final_host IN ('covers.openlibrary.org','archive.org','us.archive.org'))), "
+    "final_host TEXT CHECK((redirects='none' AND final_host IS NULL) OR (redirects='open_library_archive' AND final_host IS NOT NULL AND final_host IN ('covers.openlibrary.org','archive.org','us.archive.org'))), "
     "content_digest TEXT NOT NULL CHECK(length(content_digest)=64 AND content_digest NOT GLOB '*[^0-9a-f]*'), "
     "PRIMARY KEY(address_digest)) STRICT, WITHOUT ROWID"
 )
