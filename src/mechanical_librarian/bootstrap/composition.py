@@ -63,6 +63,10 @@ from mechanical_librarian.adapters.persistence.catalogue import (
     open_catalogue,
 )
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
+from mechanical_librarian.adapters.persistence.cover_downloads import (
+    SQLiteCoverDownloadStore,
+    open_cover_download_store,
+)
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     activity_projector_event,
 )
@@ -930,6 +934,7 @@ def run_metadata_report_loaded(
     review_claim_next: bool = False,
     timing: StageTimer | None = None,
     provider_responses: SQLiteProviderResponseStore | None = None,
+    cover_downloads: SQLiteCoverDownloadStore | None = None,
 ) -> str:
     """Compose one report solely from an already validated configuration snapshot."""
     connection, library, mount, provider_configs = configuration.select(
@@ -1057,6 +1062,10 @@ def run_metadata_report_loaded(
             artifacts,
             tuple(provider_configs),
             database_path.parent / "private" / "retained-covers",
+            # A re-search fetches the book's covers again, as it asks its
+            # sources live (#2151).
+            downloads=cover_downloads,
+            refresh=review_action is not None and review_action.research,
         ),
         publication_authority_guard=artifacts.require_current,
         publication_receipt=(
@@ -1604,6 +1613,14 @@ def create_review_pipeline(
         )
         if reviewer_answers is not None:
             stopping.callback(reviewer_answers.close)
+        # Downloaded covers, beside them; the same rule (#2151).
+        cover_downloads = (
+            None
+            if private_root is None
+            else open_cover_download_store(private_root / "cover-downloads.sqlite")
+        )
+        if cover_downloads is not None:
+            stopping.callback(cover_downloads.close)
 
         recover_artifacts_once, repository_factory, observation_repository_factory = (
             _pipeline_repositories(
@@ -1668,6 +1685,7 @@ def create_review_pipeline(
                 timing=timing,
                 credentials=credentials,
                 provider_responses=provider_responses,
+                cover_downloads=cover_downloads,
             )
 
         def drain_outbox(repository: ReviewPipelineRepository) -> None:
@@ -2267,6 +2285,7 @@ def _compose_owner_search(
     provider_recovery: SQLiteProviderRecoveryStore,
     retry: Literal["available", "managed_by_file"],
     limits: OwnerSearchLimits | None = None,
+    downloads: SQLiteCoverDownloadStore | None = None,
 ) -> OwnerSearchService:
     """Owner search on the pipeline's own pacers and adapters (#1477 L7)."""
     # `limits` is the process's, so a settings change keeps the hourly counts.
@@ -2283,7 +2302,7 @@ def _compose_owner_search(
         throttling=_provider_throttling_reader(
             provider_recovery, configuration, credentials, retry
         ),
-        fetch_preview=fetch_owner_preview,
+        fetch_preview=partial(fetch_owner_preview, downloads=downloads),
         clock=time.time,
         monotonic=time.monotonic,
         limits=limits,
@@ -2365,6 +2384,12 @@ def compose_store_runtime_generation(
         provider_recovery = SQLiteProviderRecoveryStore.open(
             private_root / "provider-recovery.sqlite"
         )
+        # Find this book's previews keep their downloads too (#2151).
+        cover_downloads = open_cover_download_store(
+            private_root / "cover-downloads.sqlite"
+        )
+        if cover_downloads is not None:
+            releases.callback(cover_downloads.close)
         preparation = create_review_pipeline(
             configuration,
             database_path,
@@ -2526,6 +2551,7 @@ def compose_store_runtime_generation(
                     provider_recovery,
                     "available",
                     None if activation is None else activation.owner_search_limits,
+                    cover_downloads,
                 ),
                 mount_paths={m.name: m.service_path for m in configuration.mounts},
             )
@@ -2540,6 +2566,8 @@ def compose_store_runtime_generation(
                 review_application.stop()
             finally:
                 session_store.close()
+                if cover_downloads is not None:
+                    cover_downloads.close()
 
         def admit_generation() -> None:
             review_application.admit()
@@ -2936,6 +2964,10 @@ def run_review_server(
             provider_recovery = SQLiteProviderRecoveryStore.open(
                 private_root / "provider-recovery.sqlite"
             )
+            # Find this book's previews keep their downloads too (#2151).
+            cover_downloads = open_cover_download_store(
+                private_root / "cover-downloads.sqlite"
+            )
             reviewer_access = _compose_reviewer_access(repository, review)
             first_boot = _store_first_preparation(
                 authority,
@@ -3077,6 +3109,7 @@ def run_review_server(
                         pacers,
                         provider_recovery,
                         "managed_by_file",
+                        downloads=cover_downloads,
                     ),
                     mount_paths={m.name: m.service_path for m in configuration.mounts},
                     align_book_matching=partial(
@@ -3095,6 +3128,8 @@ def run_review_server(
                     review_application.stop()
                 finally:
                     session_store.close()
+                    if cover_downloads is not None:
+                        cover_downloads.close()
 
             runtime = RuntimeGeneration(
                 app,

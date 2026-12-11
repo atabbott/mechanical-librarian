@@ -1125,6 +1125,61 @@ def test_each_path_binds_its_adapter_to_the_response_store(adapter, research):
     assert type(built[2]) is not RetainingProvider
 
 
+@pytest.mark.parametrize("research", (False, True), ids=("prepare", "research"))
+def test_the_cover_observer_reuses_downloads_unless_the_book_is_searched(research):
+    """The observer gets the kept downloads and refreshes on a re-search, the
+    same flag provider reuse takes; a retry builds no cover observer (#2151)."""
+    from mechanical_librarian.adapters.persistence.cover_downloads import (
+        SQLiteCoverDownloadStore,
+    )
+
+    config = _report_config((_provider_for("hardcover"),))
+    store = cast(SQLiteCoverDownloadStore, object())
+    service = unittest.mock.Mock()
+    service.run.return_value = "report"
+    with (
+        patch.object(composition, "CoverArtifactStore"),
+        patch.object(composition, "AudiobookshelfItemReader"),
+        patch.object(composition, "GenerateMetadataReport", return_value=service),
+        patch.object(composition, "CoverEvidenceObserver") as observer,
+    ):
+        for arguments in (
+            {
+                "cover_downloads": store,
+                "review_action": SimpleNamespace(
+                    research=research, research_slot=False, refreshed=False
+                ),
+            },
+            {},
+        ):
+            composition.run_metadata_report_loaded(
+                config,
+                Path("/reports"),
+                Path("/artifacts"),
+                "primary",
+                "books",
+                "item",
+                0,
+                **arguments,
+            )
+        activation, _, _ = composition._provider_recovery_wiring(
+            config,
+            Path("/artifacts"),
+            None,
+            composition._provider_pacers(()),
+            unittest.mock.Mock(),
+            unittest.mock.Mock(),
+            {},
+        )
+        built = observer.call_count
+        activation._observers(*config.select("primary", "books")[:3])
+    assert [
+        (call.kwargs["downloads"], call.kwargs["refresh"])
+        for call in observer.call_args_list
+    ] == [(store, research), (None, False)]
+    assert observer.call_count == built == 2
+
+
 _PACER_CLASSES = {
     "google_books": "GoogleBooksPacer",
     "open_library": "OpenLibraryPacer",
