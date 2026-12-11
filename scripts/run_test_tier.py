@@ -178,6 +178,7 @@ COHORTS = {
     "shipped-sqlite": TestCohort(
         discoveries=(
             ("tests/unit", "test_activity_reprojection.py"),
+            ("tests/unit", "test_cover_download_store.py"),
             ("tests/unit", "test_cover_taste_judge_persistence.py"),
             ("tests/unit", "test_cover_taste_persistence.py"),
             ("tests/unit", "test_cover_taste_suggestions.py"),
