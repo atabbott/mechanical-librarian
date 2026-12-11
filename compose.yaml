@@ -39,7 +39,8 @@ services:
     # 680MiB. Reviewers run as HTTPS requests from the serving process and add
     # no process of their own. The connection that serves requests may also
     # hold a 64MiB SQLite page cache, and a sort on it as much again before it
-    # spills to /tmp; a Settings change briefly holds two such connections.
+    # spills to /tmp; after a Settings change each generation still draining
+    # requests holds its own.
     # That measurement predates them. The 2GiB limit predates all of it and
     # stays until it is measured again; it leaves wide room above these bounds.
     # `memswap_limit` matches `mem_limit` so the cap is a real ceiling rather

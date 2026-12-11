@@ -1103,10 +1103,10 @@ brackets are GitHub issues.
   decision, now reuse a stored report, case, proposal set or outcome set they
   have already validated instead of validating it again at each step, so
   both take less time (#2115).
-- Library, Attention, Library's progress, Settings and Policy now keep the
-  parts of the database they read in memory between requests, up to 64 MiB,
-  instead of reading them from disk on every request. This helps while
-  nothing is being prepared (#2116).
+- Library, Attention, Library's progress, Settings and Policy can now reuse
+  up to 64 MiB of the database held in memory between requests, where 2 MiB
+  sent most of each read back to the filesystem. This helps while nothing is
+  being prepared (#2116).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

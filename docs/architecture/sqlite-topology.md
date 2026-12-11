@@ -72,13 +72,16 @@ The root connection and its dependent writers run with:
 - `busy_timeout=5000` (milliseconds)
 
 The connection that serves owner requests also holds a 64 MiB page cache
-(`cache_size`), so a browse read that revisits the pages of the last one does
-not return to the filesystem for them. SQLite discards a connection's cache
-when another connection commits, so the cache helps between writes, not
-during preparation. SQLite sizes a sort's memory from the same setting, so a
-sort on this connection may hold as much again before it spills to `/tmp`. A
-Settings change briefly keeps two such connections, the old generation's and
-the new one's. Every other connection keeps SQLite's 2 MiB default.
+(`cache_size`), so a browse read can reuse the application database's pages
+that an earlier read left in it. A page the cache has evicted is read from the
+filesystem again, and the catalogue, attached for one read and then detached,
+keeps nothing between reads. SQLite discards a connection's cache when
+another connection commits, so the cache helps between writes, not during
+preparation. SQLite sizes a sort's memory from the same setting, so a sort on
+this connection may hold as much again before it spills to `/tmp`. Each
+generation has its own such connection: after a Settings change an older
+generation keeps its cache until its requests drain and it closes. Every
+other connection keeps SQLite's 2 MiB default.
 
 The Activity reader and the shadow preview use their own settings, described
 below.
