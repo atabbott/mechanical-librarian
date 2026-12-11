@@ -235,6 +235,18 @@ class LedgerRebuildRequired(PersistedStateRefusal):
         )
 
 
+class LedgerFromNewerBuild(PersistedStateRefusal):
+    """The ledger is a later format than this build's: a newer build
+    upgraded the database, so going back means that build or its restore
+    point, never a clean rebuild (#2152)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This database was upgraded by a newer build. Start that build "
+            "again, or put back the restore point. Upgrades has the steps."
+        )
+
+
 class DerivedRegenerationRequired(PersistedStateRefusal):
     """The ledger is this build's; what preparation made is another build's."""
 
@@ -6008,6 +6020,7 @@ __all__ = [
     "ArtifactAuthorityError",
     "InspectionResult",
     "ItemInspectionError",
+    "LedgerFromNewerBuild",
     "LedgerMigrationRequired",
     "LedgerRebuildRequired",
     "MetadataDiscoveryLane",

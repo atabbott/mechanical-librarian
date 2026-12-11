@@ -38,7 +38,8 @@ tables stay separate is recorded in
   Recovery from a refusal is `regenerate-derived` when only the application
   database's derived state, or only its plain indexes on derived tables, are
   from another build, or when its ledger is an earlier format this build
-  migrates, and otherwise a clean rebuild; both are
+  migrates; going back to the newer build or its restore point when a newer
+  build upgraded the ledger; and otherwise a clean rebuild. All three are
   in [Upgrades](../operations/upgrades.md).
 - **Owner-only files.** The application, session, provider-response and
   catalogue databases are created `0600` and must be owned by the runtime
@@ -628,8 +629,10 @@ cannot see update-only changes or rolled-back work.
 - Startup reads `ledger_meta` first. Derived state from another build refuses
   and names the offline `regenerate-derived` command, and an earlier ledger
   format this build's migrations reach also names it, and so does a database
-  whose only difference is its plain indexes on derived tables; a missing
-  record or any other ledger format refuses as needing a clean rebuild; any
+  whose only difference is its plain indexes on derived tables; a later
+  ledger format refuses and says a newer build upgraded the database; a
+  missing record or any other ledger format refuses as needing a clean
+  rebuild; any
   other extra or altered object refuses as before. Startup never drops,
   creates, regenerates or migrates.
 - `regenerate-derived` opens the file through the server's binding, so it

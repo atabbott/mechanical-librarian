@@ -100,6 +100,7 @@ from mechanical_librarian.application.cover_consideration import (
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
+    LedgerFromNewerBuild,
     LedgerMigrationRequired,
     LedgerRebuildRequired,
     MetadataReportError,
@@ -3500,9 +3501,10 @@ def _validate_ledger_meta(connection: sqlite3.Connection) -> None:
     """Refuse another build's database before anything else is compared.
 
     The precedence is frozen (ADR-0108 "Startup"): no ledger record, or
-    another ledger format, needs a clean rebuild, except an earlier one this
-    build's migrations reach, which needs a regeneration before any object
-    is compared; an altered ledger object refuses as today; another build's
+    another ledger format, needs a clean rebuild; a later format, which a
+    newer build upgraded, names going back (#2152); an earlier one this
+    build's migrations reach needs a regeneration; all three before any
+    object is compared; an altered ledger object refuses as today; another build's
     derived partition, or browse facts folded under another Unicode version
     or rule list, needs a regeneration; the full comparison that follows
     refuses a planted or altered derived object as today.
@@ -3519,6 +3521,8 @@ def _validate_ledger_meta(connection: sqlite3.Connection) -> None:
     format_version, version, digest = rows[0]
     if type(format_version) is not int:
         raise LedgerRebuildRequired
+    if format_version > LEDGER_FORMAT_VERSION:
+        raise LedgerFromNewerBuild
     if format_version != LEDGER_FORMAT_VERSION:
         if steps_from(format_version, LEDGER_FORMAT_VERSION) is not None:
             raise LedgerMigrationRequired

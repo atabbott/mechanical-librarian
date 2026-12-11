@@ -18,8 +18,10 @@ from mechanical_librarian.adapters.persistence.metadata_reports import open_repo
 from mechanical_librarian.adapters.private_recovery import PrivateCoverRecoveryStore
 from mechanical_librarian.application.metadata_report import (
     DerivedRegenerationRequired,
+    LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
+    PersistedStateRefusal,
     provider_observation,
 )
 from mechanical_librarian.application.operations import (
@@ -154,16 +156,25 @@ def _patched_volume(root: Path) -> Any:
 
 
 @pytest.mark.parametrize(
-    "change",
+    ("change", "refusal"),
     [
-        f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}",
+        (
+            f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}",
+            DerivedRegenerationRequired,
+        ),
         # Only a plain index on a derived table differs (#2149).
-        "DROP INDEX review_cases_report",
+        ("DROP INDEX review_cases_report", DerivedRegenerationRequired),
+        # A newer build upgraded the ledger (#2152).
+        (
+            "UPDATE ledger_meta SET "
+            f"ledger_format_version={schema.LEDGER_FORMAT_VERSION + 1}",
+            LedgerFromNewerBuild,
+        ),
     ],
-    ids=["derived", "plain_index"],
+    ids=["derived", "plain_index", "newer_ledger"],
 )
 def test_container_store_mode_prints_one_refusal_line_and_exits_1(
-    tmp_path: Path, change: str
+    tmp_path: Path, change: str, refusal: type[PersistedStateRefusal]
 ) -> None:
     """Startup's guidance is the whole output, not a traceback (ADR-0108)."""
     root = tmp_path / "data"
@@ -181,13 +192,18 @@ def test_container_store_mode_prints_one_refusal_line_and_exits_1(
         container.main([])
     serve.assert_not_called()
     # `SystemExit` with a message prints it as one line on stderr and exits 1.
-    assert raised.value.code == str(DerivedRegenerationRequired())
+    assert raised.value.code == str(refusal())
     assert "\n" not in str(raised.value.code)
     assert database.read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [LedgerRebuildRequired, LedgerFromNewerBuild],
+    ids=["clean_rebuild", "newer_ledger"],
+)
 def test_container_file_mode_prints_one_refusal_line_and_exits_1(
-    tmp_path: Path,
+    tmp_path: Path, refusal: type[PersistedStateRefusal]
 ) -> None:
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
@@ -195,13 +211,11 @@ def test_container_file_mode_prints_one_refusal_line_and_exits_1(
     with (
         _patched_volume(root),
         patch.object(container.signal, "signal"),
-        patch.object(
-            container, "run_review_server", side_effect=LedgerRebuildRequired()
-        ),
+        patch.object(container, "run_review_server", side_effect=refusal()),
         pytest.raises(SystemExit) as raised,
     ):
         container.main([])
-    assert raised.value.code == str(LedgerRebuildRequired())
+    assert raised.value.code == str(refusal())
 
 
 def test_container_lets_any_other_failure_propagate(tmp_path: Path) -> None:

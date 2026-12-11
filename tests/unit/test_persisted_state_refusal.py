@@ -2,7 +2,8 @@
 
 Startup reads `ledger_meta` first. An absent file is created; an exact one
 opens; another build's derived partition, or an earlier ledger format this
-build's migrations reach, asks for `regenerate-derived`; any other ledger
+build's migrations reach, asks for `regenerate-derived`; a later ledger
+format says a newer build upgraded the database (#2152); any other ledger
 format, or no ledger record, asks for a clean rebuild; a difference only in
 plain indexes on derived tables asks for `regenerate-derived` too (#2149);
 and any other extra or altered object in either partition refuses as it did
@@ -25,13 +26,19 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
+    LedgerFromNewerBuild,
     LedgerMigrationRequired,
     LedgerRebuildRequired,
     MetadataReportError,
     PersistedStateRefusal,
 )
 from tests.support.ledger_chain import chain, identity
-from tests.support.ledger_partition import _derived_setup, opens, rewrite
+from tests.support.ledger_partition import (
+    _derived_setup,
+    _without_triggers,
+    opens,
+    rewrite,
+)
 
 _TODAY = "database is unavailable or incompatible"
 # This build's ledger format: a fresh store is written at it.
@@ -44,6 +51,10 @@ _REGENERATION = (
 _REBUILD = (
     "This database is from a build this one cannot read, so it needs a clean "
     "rebuild. Upgrades has the steps."
+)
+_NEWER = (
+    "This database was upgraded by a newer build. Start that build again, or "
+    "put back the restore point. Upgrades has the steps."
 )
 _REGENERATION_ROW = (
     "INSERT INTO derived_regenerations(regeneration_id,derived_epoch_before,"
@@ -123,21 +134,65 @@ def test_another_builds_derived_partition_asks_for_a_regeneration(
     [
         "DROP TABLE ledger_meta",
         "DELETE FROM ledger_meta",
-        f"UPDATE ledger_meta SET ledger_format_version={_FORMAT + 1}",
-        # Another format comes first even when the derived partition is
-        # another build's too.
-        f"UPDATE ledger_meta SET ledger_format_version={_FORMAT + 1},"
-        f"derived_version={schema.DERIVED_VERSION + 1}",
     ],
-    ids=["no_table", "no_row", "next_format", "next_format_and_derived"],
+    ids=["no_table", "no_row"],
 )
-def test_no_ledger_record_or_another_format_needs_a_clean_rebuild(
-    store: Path, change: str
-) -> None:
+def test_no_ledger_record_needs_a_clean_rebuild(store: Path, change: str) -> None:
     rewrite(store, change)
     refusal = _refusal(store)
     assert type(refusal) is LedgerRebuildRequired
     assert str(refusal) == _REBUILD
+
+
+@pytest.mark.parametrize(
+    "value",
+    # Integer affinity stores '3' and 3.0 as the integer 3, so these are
+    # values that stay what they are.
+    ["'next'", f"{_FORMAT}.5", "x'03'"],
+    ids=["text", "real", "blob"],
+)
+def test_a_format_that_is_not_an_integer_needs_a_clean_rebuild(
+    store: Path, value: str
+) -> None:
+    """Only an integer format can be a later one; a later value stored as
+    anything else is not (#2152)."""
+
+    def change(connection: sqlite3.Connection) -> None:
+        connection.execute("PRAGMA ignore_check_constraints=ON")
+        connection.execute(f"UPDATE ledger_meta SET ledger_format_version={value}")
+
+    _without_triggers(store, change)
+    refusal = _refusal(store)
+    assert type(refusal) is LedgerRebuildRequired
+    assert str(refusal) == _REBUILD
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        f"UPDATE ledger_meta SET ledger_format_version={_FORMAT + 1}",
+        f"UPDATE ledger_meta SET ledger_format_version={_FORMAT + 7}",
+        # A later format comes first even when the derived partition is
+        # another build's too.
+        f"UPDATE ledger_meta SET ledger_format_version={_FORMAT + 1},"
+        f"derived_version={schema.DERIVED_VERSION + 1}",
+        # ... and before any ledger object is compared.
+        f"UPDATE ledger_meta SET ledger_format_version={_FORMAT + 1}; "
+        "ALTER TABLE owner_links ADD COLUMN planted TEXT",
+    ],
+    ids=["next_format", "far_format", "and_derived", "and_altered_ledger_object"],
+)
+def test_a_later_format_says_a_newer_build_upgraded_it(
+    store: Path, change: str
+) -> None:
+    """A newer build upgraded this database: the owner goes back to it or
+    puts back its restore point, never a clean rebuild (#2152)."""
+    _without_triggers(store, lambda connection: connection.executescript(change))
+    refusal = _refusal(store)
+    assert type(refusal) is LedgerFromNewerBuild
+    assert isinstance(refusal, PersistedStateRefusal)
+    assert not isinstance(refusal, LedgerRebuildRequired)
+    assert str(refusal) == _NEWER
 
 
 @pytest.mark.parametrize(
@@ -213,10 +268,11 @@ def test_only_plain_index_differences_ask_for_regenerate_derived(
         ("DROP INDEX review_cases_report", DerivedIndexUpdateRequired),
         (
             f"UPDATE ledger_meta SET ledger_format_version={_FORMAT + 1}",
-            LedgerRebuildRequired,
+            LedgerFromNewerBuild,
         ),
+        ("DELETE FROM ledger_meta", LedgerRebuildRequired),
     ],
-    ids=["derived", "plain_index", "ledger"],
+    ids=["derived", "plain_index", "newer_ledger", "no_ledger_record"],
 )
 def test_the_shadow_preview_open_raises_the_same_family(
     store: Path, change: str, family: type[PersistedStateRefusal]
@@ -266,12 +322,11 @@ def test_an_earlier_ledger_the_chain_reaches_asks_for_a_regeneration(
     [
         ((2,), 3, 1),
         ((1,), 3, 1),
-        ((1,), 2, 3),
         ((), 2, 1),
     ],
-    ids=["first_step_missing", "last_step_missing", "newer", "no_chain"],
+    ids=["first_step_missing", "last_step_missing", "no_chain"],
 )
-def test_a_ledger_the_chain_does_not_reach_needs_a_clean_rebuild(
+def test_an_earlier_ledger_the_chain_does_not_reach_needs_a_clean_rebuild(
     store: Path,
     monkeypatch: pytest.MonkeyPatch,
     sources: tuple[int, ...],
@@ -283,6 +338,17 @@ def test_a_ledger_the_chain_does_not_reach_needs_a_clean_rebuild(
     refusal = _refusal(store)
     assert type(refusal) is LedgerRebuildRequired
     assert str(refusal) == _REBUILD
+
+
+def test_a_later_ledger_is_newer_whatever_the_chain_holds(
+    store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step from the stored format never makes a later ledger reachable."""
+    assert rewrite(store, "UPDATE ledger_meta SET ledger_format_version=3")
+    chain(monkeypatch, identity(1), identity(3), current=2)
+    refusal = _refusal(store)
+    assert type(refusal) is LedgerFromNewerBuild
+    assert str(refusal) == _NEWER
 
 
 def test_the_build_partition_is_the_fresh_schema_split_by_ownership() -> None:
