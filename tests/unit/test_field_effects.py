@@ -58,7 +58,6 @@ from mechanical_librarian.application.field_effects import (
     GuardedFieldApplication,
 )
 from mechanical_librarian.application.operations import StageTimer, aggregate_incidents
-from mechanical_librarian.application.regenerate_derived import Reason
 from mechanical_librarian.application.write_plan import inline_row, plan_reason
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
@@ -144,6 +143,7 @@ from tests.support.field_effects import (
 )
 from tests.support.ledger_partition import (
     copied_store,
+    opens,
     reopen_without_derived_rows,
     run_regeneration,
 )
@@ -6048,13 +6048,15 @@ def test_audiobook_pair_happy_pair_scheduler_reopen_and_activity(audiobook_pair)
     )
 
 
-def test_audiobook_pair_live_plan_keeps_its_decisions_through_a_regeneration(
+def test_audiobook_pair_live_plan_closes_with_its_companion_in_a_regeneration(
     audiobook_pair, tmp_path
 ):
-    """A pair still to write stops `regenerate-derived` without its flag
-    (waiting, listed before the report), so no regeneration takes the
-    decisions it was planned from; once verified, the pair stands without
-    them (ADR-0108)."""
+    """A pair still to write no longer stops `regenerate-derived` (#2162):
+    the run closes the title plan with its subtitle companion as
+    `authority_superseded` from ledger rows only, without the decisions it
+    was planned from, and the store opens. The store the copy came from
+    still writes the pair, and once verified the pair stands without them
+    (ADR-0108)."""
     lane = ContinuousGuardedApplication(
         audiobook_pair.repo,
         {("primary", "audio"): audiobook_pair.service},
@@ -6068,9 +6070,17 @@ def test_audiobook_pair_live_plan_keeps_its_decisions_through_a_regeneration(
     (plan_id,) = audiobook_pair.repo._connection.execute(
         "SELECT plan_id FROM field_effects"
     ).fetchone()
-    outcome = run_regeneration(copied_store(audiobook_pair.repo, tmp_path / "planned"))
-    assert outcome.kind == "report"
-    assert [item.reason for item in outcome.items] == [Reason.WAITING]
+    copy = copied_store(audiobook_pair.repo, tmp_path / "planned")
+    outcome = run_regeneration(copy)
+    assert outcome.kind == "regenerated"
+    connection = sqlite3.connect(copy)
+    try:
+        assert connection.execute(
+            "SELECT state,json_extract(document,'$.failure') FROM field_effects"
+        ).fetchall() == [("superseded", "authority_superseded")]
+    finally:
+        connection.close()
+    assert opens(copy)
     assert audiobook_pair.service.apply(plan_id).state == "verified"
     decoded = reopen_without_derived_rows(audiobook_pair.repo, tmp_path / "verified")
     assert decoded["field_effects"] == 1

@@ -291,44 +291,212 @@ def test_a_changed_question_or_target_asks_the_field_again(
         assert_record_recomputes(library.root._connection)
 
 
-# --- Retired --------------------------------------------------------------------
+# --- A waiting write across a re-read and a regeneration (#2162) ---------------------
+
+_ACROSS = ("reread", "regeneration", "regeneration_with_flag")
 
 
-def test_a_retired_answer_is_asked_again_after_the_upgrade(tmp_path: Path) -> None:
-    """`--retire-pending` retires the answer whose write was still waiting:
-    the plan closes, the record keeps the answer without carry eligibility,
-    and the case the upgrade makes asks the field again (step 1): nothing
-    is carried, and neither the answer nor Automatic plans or writes."""
-    with prepared(tmp_path, automatic=True, library_model="publication") as library:
-        owner = accept(library.case(), "authors", "owner-answers-authors", 11)
-        library.root.record_human_decision(owner)
-        library.root.grant_field_effect_consents(
-            "primary", ("ebooks",), ("authors",), 12
-        )
-        scheduler, _, _ = applier(library, tmp_path)
-        library.now[0] = 13
+def _across(
+    library: Library, across: str, applied: tuple[Any, Any, str], at: int
+) -> None:
+    """Read the work again on a new case: through a later scan, after which
+    the schedule runs, the writer finds the old plan, if it is still
+    waiting, no longer current (`stale`, `authority`), and the question
+    check is retried, as the schedule does once scan progress is composed
+    (the test applier composes none); or through an upgrade, with or
+    without `--retire-pending`."""
+    if across == "reread":
+        scheduler, service, plan_id = applied
+        _reread(library, at)
         scheduler.schedule()
-        (operation,) = planned(library).values()
-        plan_id = operation.plan.plan_id
+        if library.root.get_field_effect(plan_id).state == "planned":
+            service.apply(plan_id)
+        library.root.retry_question_checks(None, at + 2)
+    else:
+        regenerate(library, at, retire_pending=across == "regeneration_with_flag")
+
+
+def _written_as(library: Library, owner: str | None, writes: list[str]) -> list[str]:
+    """Each write named by what it is: the carried row, the owner's original
+    answer, or Automatic's decision on the current case."""
+    connection = library.root._connection
+    carried = {
+        row
+        for (row,) in connection.execute(
+            "SELECT carried_decision_id FROM carry_outcomes "
+            "WHERE carried_decision_id IS NOT NULL"
+        )
+    }
+    named: list[str] = []
+    for written in writes:
+        if written in carried:
+            named.append("carried")
+        elif written == owner:
+            named.append("original")
+        elif connection.execute(
+            "SELECT 1 FROM automatic_decisions WHERE decision_id=? "
+            "AND review_case_id=?",
+            (written, library.case_id()),
+        ).fetchone():
+            named.append("automatic")
+        else:
+            named.append(written)
+    return named
+
+
+def _waiting_plan(
+    library: Library, tmp_path: Path, owner: HumanDecision | None
+) -> tuple[str, Any, Any]:
+    """Consent at 12 and a schedule at 13 plan the field's decision: the
+    owner's answer, or Automatic's when there is none."""
+    library.root.grant_field_effect_consents("primary", ("ebooks",), ("authors",), 12)
+    scheduler, service, _ = applier(library, tmp_path)
+    library.now[0] = 13
+    scheduler.schedule()
+    (operation,) = planned(library).values()
+    if owner is not None:
         assert operation.plan.authority.decision_id == owner.decision_id
+    return operation.plan.plan_id, scheduler, service
 
-        lines = regenerate(library, 20, retire_pending=True)
 
-        assert "  " + cli.RETIRED.format(n=1) in lines, lines
-        assert lines[-1] == cli.REGENERATED_AS_LISTED, lines
-        state = library.root.get_field_effect(plan_id)
-        assert (state.state, state.failure) == ("superseded", "authority_superseded")
-        assert library.root._connection.execute(
-            "SELECT kind,answer_id FROM owner_field_events ORDER BY rowid"
-        ).fetchall() == [("retired", owner.decision_id)]
-        assert _outcomes(library) == [(owner.decision_id, "asked_again", None)]
-        assert _record(library) == (owner.decision_id, 0, None)
-        assert _fields(library)["authors"]["needs_attention"] is True
-        _automatic_waits(library)
-        writes: list[str] = []
-        _schedule_with_consent(library, tmp_path, 30, writes)
-        assert writes == []
-        assert_record_recomputes(library.root._connection)
+def _after_the_run(library: Library, tmp_path: Path, writes: list[str]) -> None:
+    """Give consent again and let two schedules plan and write what is
+    pending. The consent given before the read is still current after either
+    kind of read, so every arm writes under the same consent."""
+    _schedule_with_consent(library, tmp_path, 30, writes)
+    _schedule_with_consent(library, tmp_path, 33, writes)
+
+
+def test_a_waiting_answer_carries_alike_across_a_reread_and_a_regeneration(
+    tmp_path: Path,
+) -> None:
+    """An owner answer whose write was planned and never sent is carried at
+    the next read that asks the same question, whether that read is a later
+    scan or follows an upgrade with or without `--retire-pending` (#2162):
+    the old plan closes, the record names the carried row and stays
+    carry-eligible with no event, and once consent is given the one write is
+    the carried row's, never the original's, while Automatic's decision on
+    the new case does not plan (negative control: main stops without the
+    flag, and with it retires the answer, which is asked again)."""
+
+    def arm(across: str) -> tuple[object, ...]:
+        root = tmp_path / across
+        root.mkdir(mode=0o700)
+        with prepared(root, automatic=True, library_model="publication") as library:
+            owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+            library.root.record_human_decision(owner)
+            plan_id, scheduler, service = _waiting_plan(library, root, owner)
+            first = library.case_id()
+
+            _across(library, across, (scheduler, service, plan_id), 20)
+
+            assert library.case_id() != first
+            old = library.root.get_field_effect(plan_id)
+            assert (old.state, old.failure) == (
+                ("stale", "authority")
+                if across == "reread"
+                else ("superseded", "authority_superseded")
+            )
+            outcomes = _outcomes(library)
+            carried = outcomes[-1][2] if outcomes else None
+            answer, eligible, resume_id = _record(library)
+            events = [
+                kind
+                for (kind,) in library.root._connection.execute(
+                    "SELECT kind FROM owner_field_events ORDER BY rowid"
+                )
+            ]
+            field = _fields(library)["authors"]
+            _automatic_waits(library)
+            writes: list[str] = []
+            _after_the_run(library, root, writes)
+            assert owner.decision_id not in writes
+            if across != "reread":
+                assert all(decided_after_the_run(library, w) for w in writes)
+            assert_record_recomputes(library.root._connection)
+            return (
+                [outcome for _, outcome, _ in outcomes],
+                carried is not None,
+                (answer == carried, eligible, resume_id),
+                events,
+                (field["classification_cause"], field["needs_attention"]),
+                _written_as(library, owner.decision_id, writes),
+            )
+
+    expected = (
+        ["carried"],
+        True,
+        (True, 1, None),
+        [],
+        ("human_decided", False),
+        ["carried"],
+    )
+    assert {across: arm(across) for across in _ACROSS} == dict.fromkeys(
+        _ACROSS, expected
+    )
+
+
+@pytest.mark.parametrize("decided", ("owner", "automatic"), ids=("owner", "automatic"))
+def test_a_stopped_write_is_decided_alike_across_a_reread_and_a_regeneration(
+    tmp_path: Path, decided: str
+) -> None:
+    """A write stopped for the owner (the library's value changed before it
+    was sent) holds only its own decision, so the next read decides the
+    field again whether it is a later scan or follows an upgrade with or
+    without `--retire-pending` (#2162): the owner's answer is asked again,
+    still carry-eligible and with no event, and nothing is written; where
+    Automatic chose it, Automatic's decision on the new case is written once.
+    The stopped plan stays as it was (negative control: main stops without
+    the flag)."""
+
+    def arm(across: str) -> tuple[object, ...]:
+        root = tmp_path / across
+        root.mkdir(mode=0o700)
+        with prepared(root, automatic=True, library_model="publication") as library:
+            owner: HumanDecision | None = None
+            if decided == "owner":
+                owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+                library.root.record_human_decision(owner)
+            plan_id, scheduler, service = _waiting_plan(library, root, owner)
+            stopped = service.apply(plan_id)
+            assert (stopped.state, stopped.failure) == ("stale", "target_changed")
+            first = library.case_id()
+
+            _across(library, across, (scheduler, service, plan_id), 20)
+
+            assert library.case_id() != first
+            old = library.root.get_field_effect(plan_id)
+            assert (old.state, old.failure) == ("stale", "target_changed")
+            outcomes = [outcome for _, outcome, _ in _outcomes(library)]
+            record = _record(library)[1:] if owner is not None else None
+            events = [
+                kind
+                for (kind,) in library.root._connection.execute(
+                    "SELECT kind FROM owner_field_events ORDER BY rowid"
+                )
+            ]
+            field = _fields(library)["authors"]
+            if owner is not None:
+                _automatic_waits(library)
+            writes: list[str] = []
+            _after_the_run(library, root, writes)
+            assert_record_recomputes(library.root._connection)
+            return (
+                outcomes,
+                record,
+                events,
+                (field["classification_cause"], field["needs_attention"]),
+                _written_as(library, owner and owner.decision_id, writes),
+            )
+
+    expected = (
+        (["asked_again"], (1, None), [], ("asked_again", True), [])
+        if decided == "owner"
+        else ([], None, [], ("automatic_decided", False), ["automatic"])
+    )
+    assert {across: arm(across) for across in _ACROSS} == dict.fromkeys(
+        _ACROSS, expected
+    )
 
 
 # --- Step 0: a failed Resume, then a re-read --------------------------------------

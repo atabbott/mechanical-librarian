@@ -18,6 +18,15 @@ and it updates them in place, keeping prepared work.
 Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
 
+## 0.40.0 — Upgrades without a command (in progress)
+
+- `regenerate-derived` no longer stops for a write waiting to be sent or a
+  write stopped for your decision. It closes the waiting write and keeps your
+  answer, which the next read writes once if it asks the same question, as an
+  ordinary read does; a write stopped for your decision is asked again. An
+  open Resume automatic handling or a policy change still checking works still
+  needs `--retire-pending` (#2162).
+
 ## 0.39.0 — Owner trust (in progress)
 
 - **Clean rebuild required.** The application database keeps the owner's

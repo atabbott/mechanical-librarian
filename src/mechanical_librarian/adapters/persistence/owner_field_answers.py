@@ -524,28 +524,6 @@ def close_resume_over_answer(
     return True
 
 
-def retire_record_answer(
-    connection: sqlite3.Connection, key: ItemKey, answer_id: str, at: int
-) -> None:
-    """``answer_id``'s plan was retired: write `retired` naming it, inside the
-    caller's transaction. Where it is the field's answer it stays, no longer
-    carried, so it is asked again and Automatic stays off (ADR-0108)."""
-    _append_event(
-        connection,
-        key,
-        "retired",
-        request_id=None,
-        scan_id=None,
-        answer_id=answer_id,
-        at=at,
-    )
-    connection.execute(
-        f"UPDATE owner_field_answers SET carry_eligible=0 WHERE {_KEY_SQL} "
-        "AND answer_id=?",
-        (*key, answer_id),
-    )
-
-
 def answer_written_sql(answer: str) -> str:
     """Whether owner answer `answer` (an SQL expression naming a decision id)
     is written: a verified plan or a no-change row of it or of its carry
@@ -941,7 +919,6 @@ __all__ = [
     "record_differences",
     "request_resume",
     "resume_state",
-    "retire_record_answer",
     "stored_answers",
     "validate_owner_field_answers",
     "withdraw_answer",

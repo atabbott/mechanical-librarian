@@ -64,7 +64,6 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
     _UNCLOSED,
     answer_written_sql,
     close_resume_over_answer,
-    retire_record_answer,
 )
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
     BACKUP_DIRECTORY,
@@ -117,15 +116,15 @@ _BACKUP_COPY = re.compile(r"epoch-(0|[1-9][0-9]*)\.sqlite3")
 # scratch copy of the ledger is deleted before the retained copy is made, so
 # its own file size fits inside the same reserve, which is checked before it.
 _RESERVE_FILE_SIZES = 4
-# `--retire-pending`'s retirements (ADR-0108 step 4); zero without the flag.
-_RETIREMENT_KEYS = (
-    "answers_retired",
-    "plans_released",
-    "plans_retired",
-    "policy_transitions_settled",
-    "resume_requests_closed",
-)
+# Every run's closures of writes never sent (ADR-0108 step 4).
+_CLOSURE_KEYS = ("plans_released", "plans_retired")
+# `--retire-pending`'s closures; zero without the flag.
+_FLAG_KEYS = ("policy_transitions_settled", "resume_requests_closed")
 _COUNT_KEYS = (
+    # Answers an earlier build's `--retire-pending` retired. Since #2162 no
+    # run retires one, so it is always 0; the key stays, as every audit row
+    # holds the same keys.
+    "answers_retired",
     "answers_unwritten",
     "answers_written",
     "authored_unwritten",
@@ -135,7 +134,8 @@ _COUNT_KEYS = (
     "derived_objects_dropped",
     "derived_objects_recreated",
     "stopped_for_owner",
-    *_RETIREMENT_KEYS,
+    *_CLOSURE_KEYS,
+    *_FLAG_KEYS,
 )
 
 
@@ -624,7 +624,7 @@ def _indexes_only(connection: sqlite3.Connection) -> bool:
 
 # --- The gate, the report and the cover pointer plan (ledger rows only) ----
 
-# A plan `--retire-pending` retires: waiting to be sent and never sent.
+# A plan every run closes: waiting to be sent and never sent.
 _RETIRABLE_PLAN = (
     "(plan.state IN ('planned','claimed') OR (plan.state='retryable' AND NOT EXISTS "
     "(SELECT 1 FROM field_effect_events applying WHERE applying.plan_id=plan.plan_id "
@@ -636,13 +636,13 @@ _RETIRABLE_SQL = (
     + _RETIRABLE_PLAN
     + " ORDER BY plan.rowid"
 )
-_IN_FLIGHT_SQL = (
-    "SELECT plan.connection_name,plan.library_name,plan.work_id,plan.destination,"
-    "plan.state,EXISTS (SELECT 1 FROM field_effect_events applying "
-    "WHERE applying.plan_id=plan.plan_id AND applying.kind='applying') "
-    "FROM field_effects plan WHERE plan.state IN "
-    "('planned','claimed','applying','reconciling','retryable') "
-    "OR (plan.state='stale' AND json_extract(plan.document,'$.failure')='connection') "
+# A plan that may have reached Audiobookshelf: only the previous build can
+# settle it, so it blocks every run.
+_SENT_SQL = (
+    "SELECT plan.connection_name,plan.library_name,plan.work_id,plan.destination "
+    "FROM field_effects plan WHERE plan.state IN ('applying','reconciling') "
+    "OR (plan.state='retryable' AND EXISTS (SELECT 1 FROM field_effect_events "
+    "applying WHERE applying.plan_id=plan.plan_id AND applying.kind='applying')) "
     "ORDER BY plan.rowid"
 )
 # An open Resume request is one with no completion or supersession whose
@@ -662,16 +662,12 @@ _POLICY_PROCESSING_SQL = (
     "ON transition.generation=active.generation "
     "WHERE transition.state='processing')"
 )
-# The record's answers with something to write, by whether each is written
-# and whether `--retire-pending` would retire its waiting plan.
+# The record's answers with something to write, by whether each is written.
 _RECORD_SQL = (
     "SELECT answer.connection_name,answer.library_name,answer.item_id,"
     "answer.destination,answer.source,"
     + answer_written_sql("answer.answer_id")
-    + ",EXISTS (SELECT 1 FROM field_effects plan "
-    "WHERE plan.decision_id=answer.answer_id AND "
-    + _RETIRABLE_PLAN
-    + ") FROM owner_field_answers answer WHERE answer.destination<>'cover' "
+    + " FROM owner_field_answers answer WHERE answer.destination<>'cover' "
     "AND answer.outcome IN ('accept','owner_entered','authored') "
     "ORDER BY answer.connection_name,answer.library_name,answer.item_id,"
     "answer.destination"
@@ -843,24 +839,20 @@ class SQLiteRegenerationSession:
     def _inspect(self, configured: Libraries | None) -> Inspection:
         connection = self._connection
         causes = self._causes(configured)
-        blocking: list[BlockingItem] = []
+        blocking = [
+            BlockingItem(
+                Reason.MAY_HAVE_RECEIVED,
+                causes(name, library, destination),
+                name,
+                library,
+                item,
+                destination,
+            )
+            for name, library, item, destination in connection.execute(
+                _SENT_SQL
+            ).fetchall()
+        ]
         retirable: list[BlockingItem] = []
-        for name, library, item, destination, state, applied in connection.execute(
-            _IN_FLIGHT_SQL
-        ).fetchall():
-            sent = state in {"applying", "reconciling"} or (
-                state == "retryable" and applied
-            )
-            (blocking if sent else retirable).append(
-                BlockingItem(
-                    Reason.MAY_HAVE_RECEIVED if sent else Reason.WAITING,
-                    causes(name, library, destination),
-                    name,
-                    library,
-                    item,
-                    destination,
-                )
-            )
         for name, library, item, destination in connection.execute(
             _OPEN_RESUME_SQL
         ).fetchall():
@@ -891,7 +883,6 @@ class SQLiteRegenerationSession:
     def _reports(self) -> tuple[LibraryReport, ...]:
         connection = self._connection
         unwritten: dict[tuple[str, str], list[WorkField]] = {}
-        retired: dict[tuple[str, str], list[WorkField]] = {}
         written: dict[tuple[str, str], int] = {}
         authored: dict[tuple[str, str], list[WorkField]] = {}
         covers: dict[tuple[str, str], list[CoverPointer]] = {}
@@ -903,7 +894,6 @@ class SQLiteRegenerationSession:
             destination,
             source,
             done,
-            waiting,
         ) in connection.execute(_RECORD_SQL).fetchall():
             entry = WorkField(item, destination)
             if done:
@@ -912,8 +902,6 @@ class SQLiteRegenerationSession:
                 authored.setdefault((name, library), []).append(entry)
             else:
                 unwritten.setdefault((name, library), []).append(entry)
-                if waiting:
-                    retired.setdefault((name, library), []).append(entry)
         for name, library, item, replacement in _pointer_plan(connection):
             covers.setdefault((name, library), []).append(
                 CoverPointer(item, replacement is not None)
@@ -928,7 +916,6 @@ class SQLiteRegenerationSession:
                 name,
                 library,
                 unwritten=tuple(unwritten.get((name, library), ())),
-                retired=tuple(retired.get((name, library), ())),
                 written=written.get((name, library), 0),
                 authored=tuple(authored.get((name, library), ())),
                 covers=tuple(covers.get((name, library), ())),
@@ -1121,9 +1108,11 @@ class SQLiteRegenerationSession:
            is in, so nothing a migration rewrites is dropped before it runs;
         2. ledger writes from ledger rows only. Each pending migration runs
            first (`migrate_ledger`, from the ledger's format to this
-           build's, as admission's dry run ran it); then, with the flag, its
-           retirements (`_retire_pending`); then every current authority is
-           revoked through the existing revocation, which makes authority a
+           build's, as admission's dry run ran it); then every run's closure
+           of the plans never sent (`_close_unsent`) and, with the flag, of
+           open Resume requests and a processing policy change
+           (`_close_flagged`); then every current authority is revoked
+           through the existing revocation, which makes authority a
            migration invalidated history; then the cover pointer plan; then
            `ledger_meta` takes the next epoch and this build's derived
            version and digest;
@@ -1148,8 +1137,10 @@ class SQLiteRegenerationSession:
         migrate_ledger(connection, before[0], LEDGER_FORMAT_VERSION)
         at = self._clock()
         effects = _field_effects(connection, self._binding)
+        counts.update(_close_unsent(connection, effects, at))
         if retire_pending:
-            counts.update(_retire_pending(connection, effects, at))
+            counts.update(_close_flagged(connection, at))
+        _require_closed(connection)
         counts["authorities_revoked"] = _revoke_authorities(connection, effects, at)
         for name, library, item, replacement in _pointer_plan(connection):
             if replacement is None:
@@ -1364,19 +1355,17 @@ def _field_effects(
     return effects
 
 
-def _retire_pending(
+def _close_unsent(
     connection: sqlite3.Connection, effects: SQLiteFieldEffectRepository, at: int
 ) -> dict[str, int]:
-    """`--retire-pending`'s retirements, from ledger rows only (ADR-0108 step
-    4): a claimed plan goes back to `retryable` (`not_sent`), then every plan
+    """Every run's closures, from ledger rows only (ADR-0108 step 4): a
+    claimed plan goes back to `retryable` (`not_sent`), then every plan
     waiting to be sent closes `superseded` (`authority_superseded`) through
-    the existing revocation; each record whose answer such a plan would have
-    written gets `retired` and is no longer carried; each open, unfailed
-    Resume closes `resume_superseded` over its answer, as the question check's
-    step 0 does (contract T5); and the active generation's processing policy
-    change settles from its header, every unfinished work counted failed."""
-    counts = dict.fromkeys(_RETIREMENT_KEYS, 0)
-    retired: set[tuple[str, str, str, str, str]] = set()
+    the existing revocation, a subtitle companion with its title plan, as a
+    re-read that moves the work to a new case closes them (#1658). The
+    answer such a plan would have written stays the record's, still
+    carried, with no event (#2162)."""
+    counts = dict.fromkeys(_CLOSURE_KEYS, 0)
     plans = [
         FieldEffectOperation.from_json(document)
         for (document,) in connection.execute(_RETIRABLE_SQL).fetchall()
@@ -1393,19 +1382,16 @@ def _retire_pending(
             operation.plan.authority.decision_id, at, required=False
         )
         counts["plans_retired"] += 1
-        # Only an automatic plan carries a subtitle companion (contract T1),
-        # so the plan's own decision is the only answer it would have written.
-        plan = operation.plan
-        key = (plan.connection, plan.library, plan.work_id, plan.destination)
-        answer = plan.authority.decision_id
-        if (*key, answer) not in retired and connection.execute(
-            "SELECT 1 FROM owner_field_answers WHERE connection_name=? "
-            "AND library_name=? AND item_id=? AND destination=? AND answer_id=?",
-            (*key, answer),
-        ).fetchone():
-            retire_record_answer(connection, key, answer, at)
-            retired.add((*key, answer))
-            counts["answers_retired"] += 1
+    return counts
+
+
+def _close_flagged(connection: sqlite3.Connection, at: int) -> dict[str, int]:
+    """`--retire-pending`'s closures, from ledger rows only (ADR-0108 step
+    4): each open, unfailed Resume closes `resume_superseded` over its
+    answer, as the question check's step 0 does (contract T5), and the
+    active generation's processing policy change settles from its header,
+    every unfinished work counted failed."""
+    counts = dict.fromkeys(_FLAG_KEYS, 0)
     for key in connection.execute(_OPEN_RESUME_SQL).fetchall():
         if not close_resume_over_answer(connection, key, at):
             raise MetadataReportError(_INCOMPATIBLE)
@@ -1416,22 +1402,29 @@ def _retire_pending(
         "AND generation=(SELECT generation FROM metadata_policy_state WHERE singleton=1)",
         (at,),
     ).rowcount
+    return counts
+
+
+def _require_closed(connection: sqlite3.Connection) -> None:
+    """Nothing the closures close is left. Without the flag the decision
+    rule already ran the run only with no open Resume request or processing
+    policy change, so a remaining one fails the run."""
     if (
         connection.execute(_RETIRABLE_SQL).fetchone() is not None
         or connection.execute(_OPEN_RESUME_SQL).fetchone() is not None
         or connection.execute(_POLICY_PROCESSING_SQL).fetchone() != (0,)
     ):
         raise MetadataReportError(_INCOMPATIBLE)
-    return counts
 
 
 def _revoke_authorities(
     connection: sqlite3.Connection, effects: SQLiteFieldEffectRepository, at: int
 ) -> int:
     """Revoke every current authority through the existing revocation, which
-    writes the column and the document together. The gate and the flag's
-    retirements leave no plan waiting on one, so no derived reader is
-    reached; one that is fails."""
+    writes the column and the document together. The gate and every run's
+    closures leave no plan waiting on one, so no derived reader is reached;
+    one that is fails. A plan stopped for the owner keeps its state and
+    event history: only its authority is revoked."""
     current = connection.execute(
         "SELECT decision_id FROM field_effect_authorities WHERE current=1 ORDER BY rowid"
     ).fetchall()

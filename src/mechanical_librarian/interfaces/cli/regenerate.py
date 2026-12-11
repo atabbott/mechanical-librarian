@@ -73,7 +73,7 @@ NO_SPACE_HELD = "Deleting /data/regeneration-backup frees the earlier restore po
 NOTHING_TO_DO = "Nothing to regenerate: this database already matches this build."
 
 # The gate. H1 names what must finish first, even with the flag; H2 names,
-# without the flag, what `--retire-pending` would retire, before the report.
+# without the flag, what `--retire-pending` would close, before the report.
 MUST_FINISH = "Nothing was changed. These need to finish on the previous build first:"
 STILL_WAITING = (
     "Nothing was changed. These are still waiting. Let them finish on the "
@@ -82,7 +82,6 @@ STILL_WAITING = (
 )
 REASONS = {
     Reason.MAY_HAVE_RECEIVED: "Audiobookshelf may have received this write.",
-    Reason.WAITING: "A write is waiting to be sent.",
     Reason.RESUME: "Resume automatic handling is waiting for its scan.",
     Reason.POLICY: "A policy change is still checking works.",
 }
@@ -104,14 +103,6 @@ READ_ACTIVITY = "Start the previous build and read Activity."
 UNWRITTEN = (
     "Answers not yet written: {n}. Each is kept if a new reading asks the same "
     "question, and asked again otherwise."
-)
-RETIRES = (
-    "Answers whose waiting write --retire-pending retires: {n}. Each is asked "
-    "again, and Automatic stays off the field."
-)
-RETIRED = (
-    "Answers whose waiting write was retired: {n}. Each is asked again, and "
-    "Automatic stays off the field."
 )
 WRITTEN = "Answers already written: {n}."
 AUTHORED = (
@@ -213,17 +204,11 @@ def _gate_lines(items: tuple[BlockingItem, ...]) -> list[str]:
     return lines
 
 
-def _report_lines(report: LibraryReport, retired_line: str | None) -> list[str]:
-    """One library's lists, each left out at 0. Given `retired_line`, list
-    1's answers whose waiting write the flag retires are listed apart."""
-    retired = report.retired if retired_line is not None else ()
-    kept = [entry for entry in report.unwritten if entry not in retired]
+def _report_lines(report: LibraryReport) -> list[str]:
+    """One library's lists, each left out at 0."""
     lines = [f"{report.connection}/{report.library}"]
-    if kept:
-        lines.append("  " + UNWRITTEN.format(n=len(kept)))
-    if retired_line is not None and retired:
-        lines.append("  " + retired_line.format(n=len(retired)))
-        lines.extend(_work(e) for e in retired)
+    if report.unwritten:
+        lines.append("  " + UNWRITTEN.format(n=len(report.unwritten)))
     if report.written:
         lines.append("  " + WRITTEN.format(n=report.written))
     if report.authored:
@@ -244,9 +229,8 @@ def _report_lines(report: LibraryReport, retired_line: str | None) -> list[str]:
 
 def _reports(outcome: Outcome, *, done: bool) -> list[str]:
     """The report, before the run (`done` false) or after it."""
-    retired_line = RETIRED if outcome.retire_pending else (None if done else RETIRES)
     reports = [report for report in outcome.reports if not report.empty]
-    lines = [line for report in reports for line in _report_lines(report, retired_line)]
+    lines = [line for report in reports for line in _report_lines(report)]
     if reports:
         lines.append(UPPER_LIMITS)
     if outcome.backup_held:

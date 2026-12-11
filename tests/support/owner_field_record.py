@@ -20,8 +20,11 @@ from typing import Any
 import pytest
 
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
+    _KEY_SQL,
+    _append_event,
     record_differences,
 )
+from mechanical_librarian.domain.owner_field_answer import ItemKey
 
 _SQLITE_HEADER = b"SQLite format 3\x00"
 
@@ -238,3 +241,29 @@ def record_recomputes(tmp_path: Path) -> Iterator[None]:
     """
     yield
     assert_records_recompute(tmp_path)
+
+
+def retire_record_answer(
+    connection: sqlite3.Connection, key: ItemKey, answer_id: str, at: int
+) -> None:
+    """``answer_id``'s plan was retired: write `retired` naming it, inside the
+    caller's transaction. Where it is the field's answer it stays, no longer
+    carried, so it is asked again and Automatic stays off (ADR-0108).
+
+    This writes what an earlier build's `regenerate-derived --retire-pending`
+    wrote; since #2162 no build writes it, and a ledger that holds it must
+    still be read."""
+    _append_event(
+        connection,
+        key,
+        "retired",
+        request_id=None,
+        scan_id=None,
+        answer_id=answer_id,
+        at=at,
+    )
+    connection.execute(
+        f"UPDATE owner_field_answers SET carry_eligible=0 WHERE {_KEY_SQL} "
+        "AND answer_id=?",
+        (*key, answer_id),
+    )
