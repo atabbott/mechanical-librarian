@@ -519,14 +519,10 @@ def test_the_size_sum_and_the_oldest_first_removal_read_only_indexes(
     store = _store(tmp_path)
     for query, index in (
         (
-            "SELECT coalesce(sum(content_bytes),0) FROM cover_download_contents",
+            cover_downloads._TOTAL_BYTES,
             "COVERING INDEX cover_download_contents_by_size",
         ),
-        (
-            "SELECT address_digest,content_digest FROM cover_downloads "
-            "ORDER BY fetched_at_us LIMIT 64",
-            "INDEX cover_downloads_by_age",
-        ),
+        (cover_downloads._OLDEST, "INDEX cover_downloads_by_age"),
         (cover_downloads._DELETE_ORPHAN, "COVERING INDEX cover_downloads_by_content"),
     ):
         plan = " ".join(

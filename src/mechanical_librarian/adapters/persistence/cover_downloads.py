@@ -78,6 +78,12 @@ _EXPECTED_OBJECTS = (
     ("table", "cover_downloads", _DOWNLOADS_SQL),
 )
 _REFUSED = "cover download database is unavailable or incompatible"
+# The ceiling's two reads; the index-plan test runs these same strings.
+_TOTAL_BYTES = "SELECT coalesce(sum(content_bytes),0) FROM cover_download_contents"
+_OLDEST = (
+    "SELECT address_digest,content_digest FROM cover_downloads "
+    "ORDER BY fetched_at_us LIMIT 64"
+)
 # Content no address names any more; run with each digest a change released.
 _DELETE_ORPHAN = (
     "DELETE FROM cover_download_contents WHERE content_digest=? AND NOT EXISTS "
@@ -225,15 +231,10 @@ class SQLiteCoverDownloadStore:
                 # Whichever of the two pictures the address no longer names.
                 for released in {digest, *(() if held is None else held)}:
                     self._connection.execute(_DELETE_ORPHAN, (released, released))
-                (total,) = self._connection.execute(
-                    "SELECT coalesce(sum(content_bytes),0) FROM cover_download_contents"
-                ).fetchone()
+                (total,) = self._connection.execute(_TOTAL_BYTES).fetchone()
                 excess = total - MAX_STORE_BYTES
                 while excess > 0:
-                    oldest = self._connection.execute(
-                        "SELECT address_digest,content_digest FROM cover_downloads "
-                        "ORDER BY fetched_at_us LIMIT 64"
-                    ).fetchall()
+                    oldest = self._connection.execute(_OLDEST).fetchall()
                     if not oldest:
                         break
                     for held_key, held_digest in oldest:

@@ -389,6 +389,12 @@ def test_a_pipeline_opens_the_response_store_and_closes_it_on_stop() -> None:
             covers.append(store)
             return store
 
+        stages: list[dict[str, Any]] = []
+
+        def recording_stages(**kwargs: Any) -> ReviewPipelineStages:
+            stages.append(kwargs)
+            return ReviewPipelineStages(**kwargs)
+
         with (
             patch.object(
                 composition, "open_provider_response_store", side_effect=recording
@@ -400,6 +406,9 @@ def test_a_pipeline_opens_the_response_store_and_closes_it_on_stop() -> None:
             ),
             patch.object(
                 composition, "open_cover_download_store", side_effect=recording_covers
+            ),
+            patch.object(
+                composition, "ReviewPipelineStages", side_effect=recording_stages
             ),
         ):
             supervisor = composition.create_review_pipeline(
@@ -422,6 +431,25 @@ def test_a_pipeline_opens_the_response_store_and_closes_it_on_stop() -> None:
         assert (private / "cover-downloads.sqlite").is_file()
         for value in (store, kept, downloads):
             value._connection.execute("SELECT 1")
+        # Preparation reads covers through the store it opened, not just
+        # beside it: a report run is handed this generation's store (#2151).
+        (stage,) = stages
+        reports: list[dict[str, object]] = []
+
+        def report_run(*_: object, **kwargs: object) -> str:
+            reports.append(kwargs)
+            return "report"
+
+        action = SimpleNamespace(
+            connection="primary", library="ebooks", item_id="item-1", file_identity=None
+        )
+        with patch.object(
+            composition, "run_metadata_report_loaded", side_effect=report_run
+        ):
+            assert stage["generate_report"](action, False, object()) == "report"
+        (report,) = reports
+        assert report["cover_downloads"] is downloads
+        assert report["provider_responses"] is store
         supervisor.stop()
         for value in (store, kept, downloads):
             with pytest.raises(sqlite3.ProgrammingError):
@@ -633,28 +661,43 @@ def test_a_store_generation_closes_both_cover_download_stores() -> None:
         covers.append(store)
         return store
 
+    searches: list[dict[str, Any]] = []
+    real_search = composition.OwnerSearchService
+
+    def recording_search(**kwargs: Any) -> object:
+        searches.append(kwargs)
+        return real_search(**kwargs)
+
     with (
         tempfile.TemporaryDirectory() as temporary,
         quiet_store_runtime(Path(temporary), 1) as runtime,
         patch.object(
             composition, "open_cover_download_store", side_effect=recording_covers
         ),
+        patch.object(composition, "OwnerSearchService", side_effect=recording_search),
     ):
         runtime.start()
         assert len(covers) == 2
         for store in covers:
             store._connection.execute("SELECT 1")
+        # Find this book's previews read through one of this generation's
+        # stores, not just beside it.
+        assert searches
+        for search in searches:
+            downloads = search["fetch_preview"].keywords["downloads"]
+            assert any(downloads is store for store in covers)
         runtime.stop()
         for store in covers:
             with pytest.raises(sqlite3.ProgrammingError):
                 store._connection.execute("SELECT 1")
 
 
-def test_a_refused_cover_download_file_leaves_every_cover_live(
+def test_a_refused_cover_download_file_is_left_alone_and_preparation_composes(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A file that is not the store is refused unchanged with one line, and
-    preparation composes without it, so every cover is downloaded (#2151)."""
+    preparation composes without it (#2151). That a missing store downloads
+    every cover is proven by the reuse tests' run without the store."""
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         database = root / "reports.sqlite"
