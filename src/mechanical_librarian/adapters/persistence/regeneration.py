@@ -62,6 +62,8 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 )
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     _UNCLOSED,
+    ANSWER_OWNERS_SQL,
+    EARLIER_ANSWER_OWNERS_SQL,
     answer_written_sql,
     close_resume_over_answer,
 )
@@ -668,10 +670,12 @@ _POLICY_PROCESSING_SQL = (
     "ON transition.generation=active.generation "
     "WHERE transition.state='processing')"
 )
-# The record's answers with something to write, by whether each is written.
-# An unwritten answer is kept only while it can be carried: not one the
-# flag's Resume closure makes ineligible, nor one whose write stopped for the
-# owner, which the next read asks again (#2162). Those are in no count.
+# The record's answers with something to write, by whether each is written
+# and whether it has its question halves. An unwritten answer is kept only
+# while it can be carried: not one the flag's Resume closure makes
+# ineligible, nor one whose write stopped for the owner, which the next read
+# asks again (#2162). Those are in no count. An authored description without
+# halves was chosen before ledger format 3, and is asked again (#2153).
 _KEPT_SQL = (
     "answer.carry_eligible=1 AND answer.open_resume_id IS NULL AND NOT EXISTS "
     "(SELECT 1 FROM field_effects plan WHERE plan.decision_id=answer.answer_id "
@@ -679,17 +683,23 @@ _KEPT_SQL = (
     + ",".join(f"'{failure}'" for failure in _OWNER_ACTION_FAILURES)
     + "))"
 )
-_RECORD_SQL = (
-    "SELECT answer.connection_name,answer.library_name,answer.item_id,"
-    "answer.destination,answer.source,"
-    + answer_written_sql("answer.answer_id")
-    + ","
-    + _KEPT_SQL
-    + " FROM owner_field_answers answer WHERE answer.destination<>'cover' "
-    "AND answer.outcome IN ('accept','owner_entered','authored') "
-    "ORDER BY answer.connection_name,answer.library_name,answer.item_id,"
-    "answer.destination"
-)
+
+
+def _record_sql(owners: str) -> str:
+    return (
+        "SELECT answer.connection_name,answer.library_name,answer.item_id,"
+        "answer.destination,answer.source,"
+        + answer_written_sql("answer.answer_id", owners)
+        + ","
+        + _KEPT_SQL
+        + ",answer.offer_digest IS NOT NULL"
+        " FROM owner_field_answers answer WHERE answer.destination<>'cover' "
+        "AND answer.outcome IN ('accept','owner_entered','authored') "
+        "ORDER BY answer.connection_name,answer.library_name,answer.item_id,"
+        "answer.destination"
+    )
+
+
 # Plans stopped for the owner that still count in Activity: their authority
 # is current. The regeneration revokes it, so they leave the count.
 _STOPPED_SQL = (
@@ -701,24 +711,38 @@ _STOPPED_SQL = (
     + ") ORDER BY plan.connection_name,plan.library_name,plan.work_id,"
     "plan.destination"
 )
+
+
 # Each owner pointer that names a choice neither written nor a keep or a
 # rejection, with the work's latest written owner choice to name instead.
-_POINTER_PLAN_SQL = (
-    "SELECT pointer.connection_name,pointer.library_name,pointer.item_id,"
-    "(SELECT latest.selection_id FROM owner_cover_selections latest "
-    "JOIN human_decisions chosen ON chosen.decision_id=latest.decision_id "
-    "WHERE latest.connection_name=pointer.connection_name "
-    "AND latest.library_name=pointer.library_name "
-    "AND latest.item_id=pointer.item_id AND "
-    + answer_written_sql("latest.decision_id")
-    + " ORDER BY chosen.ordinal DESC LIMIT 1) "
-    "FROM owner_cover_pointers pointer JOIN owner_cover_selections selection "
-    "ON selection.selection_id=pointer.selection_id "
-    "JOIN human_decisions decision ON decision.decision_id=selection.decision_id "
-    "WHERE decision.outcome NOT IN ('keep_current','reject') AND NOT "
-    + answer_written_sql("selection.decision_id")
-    + " ORDER BY pointer.connection_name,pointer.library_name,pointer.item_id"
-)
+def _pointer_plan_sql(owners: str) -> str:
+    return (
+        "SELECT pointer.connection_name,pointer.library_name,pointer.item_id,"
+        "(SELECT latest.selection_id FROM owner_cover_selections latest "
+        "JOIN human_decisions chosen ON chosen.decision_id=latest.decision_id "
+        "WHERE latest.connection_name=pointer.connection_name "
+        "AND latest.library_name=pointer.library_name "
+        "AND latest.item_id=pointer.item_id AND "
+        + answer_written_sql("latest.decision_id", owners)
+        + " ORDER BY chosen.ordinal DESC LIMIT 1) "
+        "FROM owner_cover_pointers pointer JOIN owner_cover_selections selection "
+        "ON selection.selection_id=pointer.selection_id "
+        "JOIN human_decisions decision ON decision.decision_id=selection.decision_id "
+        "WHERE decision.outcome NOT IN ('keep_current','reject') AND NOT "
+        + answer_written_sql("selection.decision_id", owners)
+        + " ORDER BY pointer.connection_name,pointer.library_name,pointer.item_id"
+    )
+
+
+def _ledger_owners(connection: sqlite3.Connection) -> str:
+    """The owner answers' carry chains as the stored ledger holds them.
+    Admission reads the ledger at its own format, before the chain migrates
+    it: one before format 3 has no question table, so none of its authored
+    descriptions is carried (#2153)."""
+    (version,) = connection.execute(
+        "SELECT ledger_format_version FROM ledger_meta WHERE singleton=1"
+    ).fetchone()
+    return ANSWER_OWNERS_SQL if version >= 3 else EARLIER_ANSWER_OWNERS_SQL
 
 
 def _pointer_plan(
@@ -727,7 +751,7 @@ def _pointer_plan(
     """The pointers the regeneration repoints (to the selection named) or
     deletes (None); every other pointer is kept. Report list 4 and the
     transaction both read this."""
-    return connection.execute(_POINTER_PLAN_SQL).fetchall()
+    return connection.execute(_pointer_plan_sql(_ledger_owners(connection))).fetchall()
 
 
 class SQLiteRegenerationSession:
@@ -903,6 +927,7 @@ class SQLiteRegenerationSession:
         unwritten: dict[tuple[str, str], list[WorkField]] = {}
         written: dict[tuple[str, str], int] = {}
         authored: dict[tuple[str, str], list[WorkField]] = {}
+        authored_earlier: dict[tuple[str, str], list[WorkField]] = {}
         covers: dict[tuple[str, str], list[CoverPointer]] = {}
         stopped: dict[tuple[str, str], list[WorkField]] = {}
         for (
@@ -913,14 +938,19 @@ class SQLiteRegenerationSession:
             source,
             done,
             kept,
-        ) in connection.execute(_RECORD_SQL).fetchall():
+            halves,
+        ) in connection.execute(_record_sql(_ledger_owners(connection))).fetchall():
             entry = WorkField(item, destination)
             if done:
                 written[name, library] = written.get((name, library), 0) + 1
-            elif source == "authored_description":
-                authored.setdefault((name, library), []).append(entry)
-            elif kept:
+            elif not kept:
+                continue
+            elif source != "authored_description":
                 unwritten.setdefault((name, library), []).append(entry)
+            else:
+                (authored if halves else authored_earlier).setdefault(
+                    (name, library), []
+                ).append(entry)
         for name, library, item, replacement in _pointer_plan(connection):
             covers.setdefault((name, library), []).append(
                 CoverPointer(item, replacement is not None)
@@ -929,7 +959,9 @@ class SQLiteRegenerationSession:
             _STOPPED_SQL
         ).fetchall():
             stopped.setdefault((name, library), []).append(WorkField(item, destination))
-        keys = sorted({*unwritten, *written, *authored, *covers, *stopped})
+        keys = sorted(
+            {*unwritten, *written, *authored, *authored_earlier, *covers, *stopped}
+        )
         return tuple(
             LibraryReport(
                 name,
@@ -937,6 +969,7 @@ class SQLiteRegenerationSession:
                 unwritten=tuple(unwritten.get((name, library), ())),
                 written=written.get((name, library), 0),
                 authored=tuple(authored.get((name, library), ())),
+                authored_earlier=tuple(authored_earlier.get((name, library), ())),
                 covers=tuple(covers.get((name, library), ())),
                 stopped=tuple(stopped.get((name, library), ())),
             )
@@ -1185,7 +1218,9 @@ class SQLiteRegenerationSession:
         for report in inspection.reports:
             counts["answers_unwritten"] += len(report.unwritten)
             counts["answers_written"] += report.written
-            counts["authored_unwritten"] += len(report.authored)
+            counts["authored_unwritten"] += len(report.authored) + len(
+                report.authored_earlier
+            )
             counts["stopped_for_owner"] += len(report.stopped)
         (hwm,) = connection.execute(
             "SELECT ordinal FROM owner_answer_ordinal WHERE singleton=1"

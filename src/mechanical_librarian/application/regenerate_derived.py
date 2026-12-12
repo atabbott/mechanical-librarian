@@ -120,20 +120,26 @@ class CoverPointer:
 
 @dataclass(frozen=True, slots=True)
 class LibraryReport:
-    """Report lists 1 to 5 for one library, by item key and destination."""
+    """Report lists 1 to 5 for one library, by item key and destination.
+
+    List 3 is split: `authored` descriptions are kept if the same question
+    is asked again, and `authored_earlier` ones, chosen before ledger format
+    3, are asked again (#2153).
+    """
 
     connection: str
     library: str
     unwritten: tuple[WorkField, ...] = ()
     written: int = 0
     authored: tuple[WorkField, ...] = ()
+    authored_earlier: tuple[WorkField, ...] = ()
     covers: tuple[CoverPointer, ...] = ()
     stopped: tuple[WorkField, ...] = ()
 
     @property
     def stops_without_flag(self) -> bool:
-        """Lists 3 and 4 need the owner's confirmation (ADR-0108 step 4)."""
-        return bool(self.authored or self.covers)
+        """List 4 needs the owner's confirmation (ADR-0108 step 4)."""
+        return bool(self.covers)
 
     @property
     def empty(self) -> bool:
@@ -141,6 +147,7 @@ class LibraryReport:
             self.unwritten
             or self.written
             or self.authored
+            or self.authored_earlier
             or self.covers
             or self.stopped
         )

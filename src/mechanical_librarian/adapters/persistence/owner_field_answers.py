@@ -163,8 +163,8 @@ OWNER_FIELD_EVENT_TRIGGERS = {
     for operation in ("update", "delete")
 }
 # One row per field of a book: the owner's latest answer there. The question
-# halves are the answer's own (null for a cover, a pin, an authored
-# description), both or neither.
+# halves are the answer's own (null for a cover, a pin, and an authored
+# description chosen before ledger format 3), both or neither.
 OWNER_FIELD_ANSWERS_SQL = (
     "CREATE TABLE owner_field_answers ("
     "connection_name TEXT NOT NULL, library_name TEXT NOT NULL, item_id TEXT NOT NULL, "
@@ -234,8 +234,30 @@ _LEDGER_ANSWERS_SQL = (
     "authored.connection_name,authored.library_name,authored.item_id,'description',"
     "authored.review_case_id,authored.episode,'authored',NULL,'null',"
     "authored.display_title,json_extract(authored.document,'$.occurred_at'),'null',NULL,"
-    "NULL,NULL,NULL,authored.review_case_id,authored.episode "
-    "FROM owner_authored_descriptions authored WHERE {authored}"
+    "question.offer_digest,question.seen_target_digest,question.carried_from,"
+    "COALESCE(root.review_case_id,authored.review_case_id),"
+    "COALESCE(root.episode,authored.episode) "
+    "FROM owner_authored_descriptions authored "
+    "LEFT JOIN owner_authored_description_questions question "
+    "ON question.decision_id=authored.decision_id "
+    "LEFT JOIN owner_authored_descriptions root "
+    "ON root.decision_id=question.carried_from WHERE {authored}"
+)
+# Every owner answer that can be carried, with the root it was carried from:
+# owner decisions and owner authored descriptions (ADR-0108, step 4).
+# `EARLIER_ANSWER_OWNERS_SQL` is the same over a ledger before format 3,
+# which `regenerate-derived` admits before migrating it: it has no question
+# table, and none of its authored descriptions is carried (#2153).
+EARLIER_ANSWER_OWNERS_SQL = (
+    "(SELECT decision_id,carried_from FROM human_decisions UNION ALL "
+    "SELECT decision_id,NULL FROM owner_authored_descriptions)"
+)
+ANSWER_OWNERS_SQL = (
+    "(SELECT decision_id,carried_from FROM human_decisions UNION ALL "
+    "SELECT authored.decision_id,question.carried_from "
+    "FROM owner_authored_descriptions authored "
+    "LEFT JOIN owner_authored_description_questions question "
+    "ON question.decision_id=authored.decision_id)"
 )
 
 
@@ -524,20 +546,17 @@ def close_resume_over_answer(
     return True
 
 
-def answer_written_sql(answer: str) -> str:
+def answer_written_sql(answer: str, owners: str = ANSWER_OWNERS_SQL) -> str:
     """Whether owner answer `answer` (an SQL expression naming a decision id)
     is written: a verified plan or a no-change row of it or of its carry
     chain, its root and every row carried from that root. Ledger rows only,
     so it reads the same with or without derived rows (ADR-0108, step 3).
 
     A title plan writes its subtitle companion's answer too, and an authored
-    description, which has no `human_decisions` row and is never carried, is
-    written by its own plan or no-change row (regenerate-derived, #2040).
-    `answer` appears once, so one positional parameter can name it."""
-    owners = (
-        "(SELECT decision_id,carried_from FROM human_decisions UNION ALL "
-        "SELECT decision_id,NULL FROM owner_authored_descriptions)"
-    )
+    description, which has no `human_decisions` row, has its chain through
+    its question rows (regenerate-derived, #2040; #2153). `answer` appears
+    once, so one positional parameter can name it. `owners` reads the carry
+    chains of an earlier ledger format."""
     return (
         f"EXISTS (SELECT 1 FROM {owners} written_answer JOIN {owners} "
         "written_chain ON written_chain.decision_id=COALESCE("
@@ -897,6 +916,8 @@ def validate_owner_field_answers(connection: sqlite3.Connection) -> None:
 
 
 __all__ = [
+    "ANSWER_OWNERS_SQL",
+    "EARLIER_ANSWER_OWNERS_SQL",
     "OWNER_ANSWER_ORDINAL_SQL",
     "OWNER_FIELD_ANSWERS_SQL",
     "OWNER_FIELD_EVENTS_KEY_INDEX_SQL",

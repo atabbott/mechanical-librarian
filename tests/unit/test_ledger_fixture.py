@@ -59,6 +59,7 @@ EMPTY = frozenset(
 FIXTURE_SHA256 = {
     1: "1b939510faf6b9661a980d8f867a92df1121096c1390ac4d4775085a2ba6869f",
     2: "730dfab347cb9f5ff8be8bfa838ffb289a4eb4e786ca9e2c88040a4848d33881",
+    3: "6c1c3311a6a4d204add5ae14c68206692d0ea33bf419efb7a583a252b50dde64",
 }
 # Ledger rows a regeneration without the flag writes (its record and every
 # current authority revoked); every other ledger row stays.

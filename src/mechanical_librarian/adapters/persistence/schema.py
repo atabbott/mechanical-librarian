@@ -1870,6 +1870,10 @@ _DESCRIPTION_ADVICE_TABLES = {
     # the case and candidate ids as plain provenance, their work, and the
     # chosen candidate verbatim. Automatic's are derived.
     "owner_authored_descriptions": "CREATE TABLE owner_authored_descriptions (decision_id TEXT PRIMARY KEY NOT NULL CHECK(decision_id GLOB 'human_decision_[0-9a-f]*' AND length(decision_id)=79), review_case_id TEXT NOT NULL CHECK(review_case_id GLOB 'review_case_[0-9a-f]*' AND length(review_case_id)=76), candidate_id TEXT NOT NULL CHECK(candidate_id GLOB 'description_candidate_[0-9a-f]*' AND length(candidate_id)=86), idempotency_digest TEXT NOT NULL UNIQUE CHECK(length(idempotency_digest)=64), document TEXT NOT NULL CHECK(length(CAST(document AS BLOB)) BETWEEN 2 AND 16384), connection_name TEXT NOT NULL, library_name TEXT NOT NULL, item_id TEXT NOT NULL, candidate_document TEXT NOT NULL CHECK(length(CAST(candidate_document AS BLOB)) BETWEEN 2 AND 131072), ordinal INTEGER NOT NULL UNIQUE CHECK(typeof(ordinal)='integer' AND ordinal>0), episode INTEGER NOT NULL CHECK(typeof(episode)='integer' AND episode>=0 AND episode<ordinal), display_title TEXT CHECK(display_title IS NULL OR typeof(display_title)='text'), display_authors TEXT CHECK(display_authors IS NULL OR (typeof(display_authors)='text' AND json_valid(display_authors) AND json_type(display_authors)='array')))",
+    # The question an owner's chosen description was given against, and
+    # the root a carried row was carried from (ADR-0108, step 5); a choice
+    # recorded before ledger format 3 has none.
+    "owner_authored_description_questions": "CREATE TABLE owner_authored_description_questions (decision_id TEXT PRIMARY KEY NOT NULL REFERENCES owner_authored_descriptions(decision_id), offer_digest TEXT NOT NULL CHECK(length(offer_digest)=64 AND offer_digest NOT GLOB '*[^0-9a-f]*'), seen_target_digest TEXT NOT NULL CHECK(length(seen_target_digest)=64 AND seen_target_digest NOT GLOB '*[^0-9a-f]*'), carried_from TEXT REFERENCES owner_authored_descriptions(decision_id) CHECK(carried_from IS NULL OR carried_from<>decision_id))",
     "automatic_description_decisions": "CREATE TABLE automatic_description_decisions (decision_id TEXT PRIMARY KEY NOT NULL CHECK(decision_id GLOB 'automatic_decision_[0-9a-f]*' AND length(decision_id)=83), review_case_id TEXT NOT NULL REFERENCES review_cases(review_case_id), candidate_id TEXT NOT NULL REFERENCES description_advice_candidates(candidate_id), idempotency_digest TEXT NOT NULL UNIQUE CHECK(length(idempotency_digest)=64), document TEXT NOT NULL CHECK(length(CAST(document AS BLOB)) BETWEEN 2 AND 16384))",
     # The case's chosen advice, from either half; a trigger below requires
     # the decision in exactly one.
@@ -1888,6 +1892,7 @@ _DESCRIPTION_ADVICE_TRIGGERS = {
         for table in (
             "description_advice_candidates",
             "owner_authored_descriptions",
+            "owner_authored_description_questions",
             "automatic_description_decisions",
         )
         for operation in ("update", "delete")
@@ -2251,7 +2256,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # beside; `derived_regenerations` audits each `regenerate-derived` run; and
 # `regeneration_notice_dismissals` holds the owner's one dismissal of each
 # run's upgrade notice. All three are ledger.
-LEDGER_FORMAT_VERSION = 2
+LEDGER_FORMAT_VERSION = 3
 DERIVED_VERSION = 8
 
 
@@ -3198,6 +3203,7 @@ LEDGER_TABLES = frozenset(
         "metadata_policy_state",
         "metadata_policy_transitions",
         "owner_answer_ordinal",
+        "owner_authored_description_questions",
         "owner_authored_descriptions",
         "owner_cover_pointers",
         "owner_cover_selections",

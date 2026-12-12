@@ -14,6 +14,7 @@ from mechanical_librarian.domain.decision_question import (
     OfferShapeError,
     decision_question,
     offer_members,
+    target_part,
 )
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
@@ -561,6 +562,12 @@ def case_question(
     """The field's question on ``case`` in ``offer``, its current offer: what
     an answer recorded now is given against (ADR-0108)."""
     return decision_question(offer, _target_field(case, destination), destination)
+
+
+def case_target_part(case: ReviewCase, destination: str) -> str:
+    """The target half of the field's question on ``case``: its recorded
+    target field, as the owner saw it there (ADR-0108)."""
+    return target_part(destination, _target_field(case, destination))
 
 
 def target_value(case: ReviewCase, destination: str) -> object:

@@ -38,6 +38,7 @@ from mechanical_librarian.domain.automatic_decision import (
     AUTOMATIC_POSTURE,
     automatic_safety_row_permits,
 )
+from mechanical_librarian.domain.decision_question import DecisionQuestion
 from mechanical_librarian.domain.description_advice import (
     DESCRIPTION_INSTRUCTION,
     DESCRIPTION_OUTPUT_SCHEMA,
@@ -46,14 +47,19 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceCandidate,
     DescriptionAdviceInput,
     DescriptionAdviceSettings,
+    DescriptionPreferences,
     automatic_description_floor_met,
     description_advice_qualified,
     description_digest,
     description_document,
     description_qualification_manifest,
 )
-from mechanical_librarian.domain.human_decision import HumanDecisionError
+from mechanical_librarian.domain.human_decision import (
+    HumanDecisionError,
+    case_target_part,
+)
 from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.review_case import ReviewCase
 
 # Whether the case's description field offers the owner a choice: the same
 # fact, read from the current offer, that makes the field editable and offers
@@ -127,7 +133,15 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
 
     @local_operation
     def binding_is_current(self, binding: DescriptionAdviceBinding) -> bool:
-        from mechanical_librarian.domain.review_case import ReviewCase
+        return self._binding_current(binding, reviewer=True)
+
+    def _binding_current(
+        self, binding: DescriptionAdviceBinding, *, reviewer: bool
+    ) -> bool:
+        """The binding's case, target, policy generation and description
+        settings are current, and with ``reviewer`` its reviewer selection
+        and access revision too. A carried owner description names no
+        reviewer, so its authority leaves them out (ADR-0108, step 5)."""
         from mechanical_librarian.domain.reviewer_access import ReviewerAccessDocument
 
         row = self._connection.execute(
@@ -144,8 +158,13 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         access = ReviewerAccessDocument.model_validate_json(row[1])
         return (
             case.target_fingerprint == binding.target_fingerprint
-            and access.revision == binding.access_revision
-            and access.description_rewrite is not None
+            and (
+                not reviewer
+                or (
+                    access.revision == binding.access_revision
+                    and access.description_rewrite is not None
+                )
+            )
             and row[2] == binding.policy_generation
             and description_digest(self.current_settings().model_dump())
             == binding.preferences_digest
@@ -155,7 +174,6 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
     def _target_unchanged(self, binding: DescriptionAdviceBinding) -> bool:
         """A verified changing write retires its original description binding."""
         from mechanical_librarian.domain.field_effect import FieldEffectOperation
-        from mechanical_librarian.domain.review_case import ReviewCase
 
         row = self._connection.execute(
             "SELECT document FROM review_cases WHERE review_case_id=?",
@@ -190,10 +208,6 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         self, binding: DescriptionAdviceBinding, engine: str, model: str
     ) -> tuple[str, str, str, str] | None:
         """Reconstruct local request identity without an access gate or transport."""
-        from mechanical_librarian.application.contained_reviewer_contract import (
-            ContainedReviewRequest,
-        )
-        from mechanical_librarian.domain.metadata_report import MetadataReport
         from mechanical_librarian.domain.reviewer_access import ReviewerAccessDocument
 
         report_row = self._connection.execute(
@@ -236,20 +250,14 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             if identity is None or identity[0] != model:
                 return None
             preferences = settings.cleanup()
-            request = ContainedReviewRequest(
-                DESCRIPTION_INSTRUCTION,
-                description_document(
-                    DescriptionAdviceInput.from_report(
-                        MetadataReport.from_json(report_row[0]), preferences
-                    ).model_dump()
-                ),
-                DESCRIPTION_OUTPUT_SCHEMA,
+            request_digest = description_request_digest(
+                MetadataReport.from_json(report_row[0]), preferences
             )
         except (OSError, ValueError, RuntimeError):
             return None
         request_identity = description_digest(
             {
-                "request": request.digest,
+                "request": request_digest,
                 "access_revision": binding.access_revision,
                 "engine": engine,
                 "model": model,
@@ -257,7 +265,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             }
         )
         return (
-            request.digest,
+            request_digest,
             description_digest(preferences.model_dump()),
             identity[1],
             request_identity,
@@ -422,70 +430,116 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 if self._revoke is None:
                     raise ValueError("description revocation unavailable")
                 self._revoke(decision_id, now)
-            row_values = (
-                decision.decision_id,
-                case_id,
-                candidate_id,
-                idempotency_digest,
-                decision.to_json(),
-            )
             if origin == "human":
-                # The owner's choice is ledger: it keeps its work and the
-                # chosen candidate verbatim (ADR-0108).
-                work = self._connection.execute(
-                    "SELECT json_extract(document,'$.target.connection'),"
-                    "json_extract(document,'$.target.library'),"
-                    "json_extract(document,'$.target.item') "
-                    "FROM review_cases WHERE review_case_id=?",
+                case_row = self._connection.execute(
+                    "SELECT document FROM review_cases WHERE review_case_id=?",
                     (case_id,),
                 ).fetchone()
-                if work is None:
+                if case_row is None:
                     raise ValueError("description advice is stale")
-                # It is an owner answer: its ordinal is the counter's and
-                # its episode, title and authors are its case's now
-                # (ADR-0108).
-                self._connection.execute(
-                    "INSERT INTO owner_authored_descriptions(decision_id,review_case_id,"
-                    "candidate_id,idempotency_digest,document,connection_name,"
-                    "library_name,item_id,candidate_document,ordinal,episode,"
-                    "display_title,display_authors) VALUES(?,?,?,?,?,?,?,?,?,?,?,"
-                    + _CASE_TITLE_SQL
-                    + ","
-                    + _CASE_AUTHORS_SQL
-                    + ")",
-                    (
-                        *row_values,
-                        *work,
-                        candidate_document,
-                        next_ordinal(self._connection),
-                        case_episode(self._connection, case_id),
-                        case_id,
-                        case_id,
+                # Its question is the advice request it was chosen from and
+                # the description its case read (ADR-0108, step 5).
+                self._record_owner_description(
+                    decision,
+                    candidate_document,
+                    case_episode(self._connection, case_id),
+                    DecisionQuestion(
+                        candidate.request_digest,
+                        case_target_part(
+                            ReviewCase.from_json(case_row[0]), "description"
+                        ),
                     ),
+                    None,
                 )
             else:
                 self._connection.execute(
                     "INSERT INTO automatic_description_decisions(decision_id,"
                     "review_case_id,candidate_id,idempotency_digest,document) "
                     "VALUES(?,?,?,?,?)",
-                    row_values,
+                    (
+                        decision.decision_id,
+                        case_id,
+                        candidate_id,
+                        idempotency_digest,
+                        decision.to_json(),
+                    ),
                 )
-            self._connection.execute(
-                "INSERT INTO current_description_decisions VALUES(?,?) ON CONFLICT(review_case_id) DO UPDATE SET decision_id=excluded.decision_id",
-                (case_id, decision.decision_id),
-            )
-            if origin == "human":
-                # The owner's choice is the field's answer in the record
-                # (ADR-0108).
-                record_answer(
-                    self._connection, "authored_description", decision.decision_id
-                )
-
+                self._choose(decision)
             transaction.commit()
             return decision
         except BaseException:
             transaction.rollback()
             raise
+
+    def _choose(self, decision: AuthoredDescriptionDecision) -> None:
+        """Make ``decision`` its case's chosen advice."""
+        self._connection.execute(
+            "INSERT INTO current_description_decisions VALUES(?,?) ON CONFLICT(review_case_id) DO UPDATE SET decision_id=excluded.decision_id",
+            (decision.review_case_id, decision.decision_id),
+        )
+
+    def _record_owner_description(
+        self,
+        decision: AuthoredDescriptionDecision,
+        candidate_document: str,
+        episode: int,
+        question: DecisionQuestion,
+        carried_from: str | None,
+    ) -> None:
+        """Record the owner's chosen description, chosen or carried, as its
+        case's chosen advice and the field's answer, inside the caller's
+        transaction (ADR-0108).
+
+        The owner's choice is ledger: it keeps its work and the chosen
+        candidate verbatim, and its question with the root it was carried
+        from. It is an owner answer: its ordinal is the counter's and its
+        title and authors are its case's now.
+        """
+        case_id = decision.review_case_id
+        work = self._connection.execute(
+            "SELECT json_extract(document,'$.target.connection'),"
+            "json_extract(document,'$.target.library'),"
+            "json_extract(document,'$.target.item') "
+            "FROM review_cases WHERE review_case_id=?",
+            (case_id,),
+        ).fetchone()
+        if work is None:
+            raise ValueError("description advice is stale")
+        self._connection.execute(
+            "INSERT INTO owner_authored_descriptions(decision_id,review_case_id,"
+            "candidate_id,idempotency_digest,document,connection_name,"
+            "library_name,item_id,candidate_document,ordinal,episode,"
+            "display_title,display_authors) VALUES(?,?,?,?,?,?,?,?,?,?,?,"
+            + _CASE_TITLE_SQL
+            + ","
+            + _CASE_AUTHORS_SQL
+            + ")",
+            (
+                decision.decision_id,
+                case_id,
+                decision.candidate_id,
+                decision.idempotency_digest,
+                decision.to_json(),
+                *work,
+                candidate_document,
+                next_ordinal(self._connection),
+                episode,
+                case_id,
+                case_id,
+            ),
+        )
+        self._connection.execute(
+            "INSERT INTO owner_authored_description_questions(decision_id,"
+            "offer_digest,seen_target_digest,carried_from) VALUES(?,?,?,?)",
+            (
+                decision.decision_id,
+                question.offer_part,
+                question.target_part,
+                carried_from,
+            ),
+        )
+        self._choose(decision)
+        record_answer(self._connection, "authored_description", decision.decision_id)
 
     def _automatic_admission_refused(
         self, candidate: DescriptionAdviceCandidate, case_id: str, choosable: bool
@@ -534,7 +588,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         needs no recording check.
         """
         from mechanical_librarian.domain.human_decision import preserved_description
-        from mechanical_librarian.domain.review_case import ReviewCase, current_offer
+        from mechanical_librarian.domain.review_case import current_offer
 
         if self._connection.execute(_DESCRIPTION_CHOICE_SQL, (case_id,)).fetchone():
             return True
@@ -546,6 +600,191 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             for proposal in current_offer(ReviewCase.from_json(row[0]), None)
         )
 
+    def carry_question(self, case: ReviewCase) -> tuple[DecisionQuestion | None, bool]:
+        """The description's question on ``case`` that an owner's chosen
+        description is given against, and whether the field offers the owner
+        a choice with advice (ADR-0108, step 5).
+
+        The offer half is the advice request the case's report asks under
+        the current cleanup choices, naming no reviewer; the target half is
+        the description the case read. No question where the report offers
+        nothing to advise. Ledger and case rows only: no reviewer is asked.
+        """
+        choosable = self._description_choosable(case.review_case_id)
+        row = self._connection.execute(
+            "SELECT document FROM metadata_reports WHERE report_id=?",
+            (case.report_id,),
+        ).fetchone()
+        if row is None:
+            return None, choosable
+        try:
+            offer = description_request_digest(
+                MetadataReport.from_json(row[0]), self.current_settings().cleanup()
+            )
+        except (ValueError, RuntimeError):
+            return None, choosable
+        return DecisionQuestion(offer, case_target_part(case, "description")), choosable
+
+    def record_carried_description(
+        self,
+        case: ReviewCase,
+        answer_id: str,
+        expected: DecisionQuestion,
+        episode: int,
+        occurred_at: int,
+    ) -> str:
+        """Carry the record's authored description ``answer_id`` to ``case``,
+        a later case or episode of its book asking the same question, inside
+        the caller's savepoint (ADR-0108, step 4). Returns the carried row's id.
+
+        The carried row keeps its root's chosen candidate verbatim and binds
+        the new case, the current policy generation and description settings;
+        the root's access revision is recorded and never compared. It closes
+        the record answer's authority and Automatic's description decisions
+        on the case, as an owner's choice does, and the record takes it,
+        restoring its root. A question that is no longer ``expected``, or a
+        competing write under way, refuses `stale` (a retry checks again);
+        a kept text that no longer reads refuses `invalid`.
+        """
+        from mechanical_librarian.adapters.persistence.decisions import (
+            _REPLACEMENT_BLOCKING_EFFECT_SQL,
+        )
+        from mechanical_librarian.domain.proposal_set import ProposalSet
+
+        row = self._connection.execute(
+            "SELECT root.decision_id,root.document,root.candidate_document "
+            "FROM owner_authored_descriptions answer "
+            "LEFT JOIN owner_authored_description_questions question "
+            "ON question.decision_id=answer.decision_id "
+            "JOIN owner_authored_descriptions root ON root.decision_id="
+            "COALESCE(question.carried_from,answer.decision_id) "
+            "WHERE answer.decision_id=?",
+            (answer_id,),
+        ).fetchone()
+        proposal_row = self._connection.execute(
+            "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
+            (case.proposal_set_id,),
+        ).fetchone()
+        generation = self._connection.execute(
+            "SELECT generation FROM metadata_policy_state WHERE singleton=1"
+        ).fetchone()
+        if row is None or proposal_row is None or generation is None:
+            raise HumanDecisionError("stale")
+        root_id, root_document, candidate_document = row
+        if self.carry_question(case)[0] != expected:
+            raise HumanDecisionError("stale")
+        case_id = case.review_case_id
+        competing = [
+            answer_id,
+            *(
+                decision_id
+                for (decision_id,) in self._connection.execute(
+                    "SELECT decision_id FROM automatic_decisions WHERE "
+                    "review_case_id=? AND destination='description' UNION ALL "
+                    "SELECT decision_id FROM automatic_description_decisions "
+                    "WHERE review_case_id=?",
+                    (case_id, case_id),
+                )
+            ),
+        ]
+        for decision_id in competing:
+            if self._connection.execute(
+                "SELECT 1 FROM field_effects WHERE decision_id=? AND "
+                + _REPLACEMENT_BLOCKING_EFFECT_SQL
+                + " LIMIT 1",
+                (decision_id, False),
+            ).fetchone():
+                raise HumanDecisionError("stale")
+        try:
+            candidate = DescriptionAdviceCandidate.from_json(candidate_document)
+        except ValueError as error:
+            raise HumanDecisionError("invalid") from error
+        if advised_description(candidate.output.description) is None:
+            # Text the reader refuses is never written (#1995, D3).
+            raise HumanDecisionError("invalid")
+        settings = self.current_settings()
+        decision = AuthoredDescriptionDecision.create(
+            candidate_id=candidate.candidate_id,
+            binding=DescriptionAdviceBinding(
+                review_case_id=case_id,
+                report_id=case.report_id,
+                proposal_set_id=case.proposal_set_id,
+                target_fingerprint=case.target_fingerprint,
+                policy_generation=generation[0],
+                access_revision=AuthoredDescriptionDecision.from_json(
+                    root_document
+                ).binding.access_revision,
+                preferences_digest=description_digest(settings.model_dump()),
+            ),
+            origin="human",
+            resolved_policy_id=ProposalSet.from_json(
+                proposal_row[0]
+            ).resolved_policy_id,
+            qualification_manifest_sha256=description_qualification_manifest(
+                settings.cleanup()
+            ),
+            idempotency_digest=hashlib.sha256(
+                f"carried-description-v1:{root_id}:{case_id}:{episode}".encode()
+            ).hexdigest(),
+            occurred_at=occurred_at,
+        )
+        if self._revoke is None:
+            raise ValueError("description revocation unavailable")
+        for decision_id in competing:
+            self._revoke(decision_id, occurred_at)
+        self._record_owner_description(
+            decision, candidate_document, episode, expected, root_id
+        )
+        return decision.decision_id
+
+    def _carried_authority(
+        self, decision: AuthoredDescriptionDecision
+    ) -> tuple[bool, DescriptionAdviceCandidate | None]:
+        """Whether ``decision`` is a carried owner description, and its kept
+        candidate while it may write, None otherwise (ADR-0108, step 5).
+
+        A carried row writes while it is stored as it is and is its case's
+        chosen advice, its binding is current but for the reviewer, the
+        advice request its report asks under the current cleanup choices is
+        still the one it was carried with, and its kept text still reads. It
+        names no reviewer, and its candidate is its own verbatim copy.
+        """
+        row = self._connection.execute(
+            "SELECT question.offer_digest,d.document,d.candidate_document,"
+            "EXISTS (SELECT 1 FROM current_description_decisions p "
+            "WHERE p.review_case_id=d.review_case_id AND p.decision_id=d.decision_id) "
+            "FROM owner_authored_description_questions question "
+            "JOIN owner_authored_descriptions d ON d.decision_id=question.decision_id "
+            "WHERE question.decision_id=? AND question.carried_from IS NOT NULL",
+            (decision.decision_id,),
+        ).fetchone()
+        if row is None:
+            return False, None
+        offer, document, candidate_document, chosen = row
+        report = self._connection.execute(
+            "SELECT document FROM metadata_reports WHERE report_id=?",
+            (decision.report_id,),
+        ).fetchone()
+        if (
+            document != decision.to_json()
+            or not chosen
+            or report is None
+            or not self._binding_current(decision.binding, reviewer=False)
+        ):
+            return True, None
+        try:
+            if offer != description_request_digest(
+                MetadataReport.from_json(report[0]),
+                self.current_settings().cleanup(),
+            ):
+                return True, None
+            candidate = DescriptionAdviceCandidate.from_json(candidate_document)
+        except (ValueError, RuntimeError):
+            return True, None
+        if advised_description(candidate.output.description) is None:
+            return True, None
+        return True, candidate
+
     @local_operation
     def authority_value(
         self, decision: AuthoredDescriptionDecision
@@ -553,15 +792,20 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         """The advised value a decision writes, and its formatted copy.
 
         The adviser's text is read as any description is: its visible text is
-        the value, and markup it keeps is written as the copy (#1995).
+        the value, and markup it keeps is written as the copy (#1995). A
+        carried owner description writes its kept text while its own
+        authority holds, whatever the reviewer now is (ADR-0108, step 5).
         """
         from mechanical_librarian.domain.field_effect import FieldEffectError
 
-        if type(
-            decision
-        ) is not AuthoredDescriptionDecision or not self.binding_is_current(
-            decision.binding
-        ):
+        if type(decision) is not AuthoredDescriptionDecision:
+            raise FieldEffectError("authority_binding")
+        carried, kept = self._carried_authority(decision)
+        if carried:
+            if kept is None:
+                raise FieldEffectError("authority_binding")
+            return _written_value(kept)
+        if not self.binding_is_current(decision.binding):
             raise FieldEffectError("authority_binding")
         row = self._connection.execute(
             _authored_description_sql(
@@ -603,10 +847,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 != description_qualification_manifest(self.current_settings().cleanup())
             ):
                 raise FieldEffectError("authority_binding")
-        advised = advised_description(candidate.output.description)
-        if advised is None:
-            raise FieldEffectError("authority_binding")
-        return {"kind": "text", "value": advised[0]}, advised[1]
+        return _written_value(candidate)
 
     @local_operation
     def begin_attempt(
@@ -948,13 +1189,16 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         if row is None:
             return None
         binding = DescriptionAdviceBinding.model_validate_json(row[6])
+        # The owner's half reads its own copy of the chosen candidate, so a
+        # carried choice shows once its candidate row is gone (ADR-0108).
         selected = self._connection.execute(
-            _authored_description_sql(
-                "SELECT d.document,c.document FROM current_description_decisions p "
-                "JOIN {table} d ON d.decision_id=p.decision_id "
-                "JOIN description_advice_candidates c ON c.candidate_id=d.candidate_id "
-                "WHERE p.review_case_id=?"
-            ),
+            "SELECT d.document,d.candidate_document FROM current_description_decisions p "
+            "JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id "
+            "WHERE p.review_case_id=? UNION ALL "
+            "SELECT d.document,c.document FROM current_description_decisions p "
+            "JOIN automatic_description_decisions d ON d.decision_id=p.decision_id "
+            "JOIN description_advice_candidates c ON c.candidate_id=d.candidate_id "
+            "WHERE p.review_case_id=?",
             (review_case_id, review_case_id),
         ).fetchone()
         selection = (
@@ -969,12 +1213,13 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         if selection is not None:
             assert selected is not None
             selected_candidate = DescriptionAdviceCandidate.from_json(selected[1])
+            carried, kept = self._carried_authority(selection)
             selected_advice = {
                 "candidate": selected_candidate.model_dump(),
                 "binding": selection.binding.model_dump(),
-                "current": self._candidate_is_current(
-                    selected_candidate, selection.binding
-                ),
+                "current": kept is not None
+                if carried
+                else self._candidate_is_current(selected_candidate, selection.binding),
                 **_advised_reading(selected_candidate),
             }
         advised = (
@@ -1016,12 +1261,46 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         }
 
 
+def description_request_digest(
+    report: MetadataReport, preferences: DescriptionPreferences
+) -> str:
+    """The digest of the advice request ``report`` asks under these cleanup
+    choices: its sources' descriptions, the instruction and the output
+    schema, with no reviewer named. It is the offer half of an owner's
+    chosen description's question (ADR-0108, step 5). Raises `ValueError`
+    where the report offers nothing to advise."""
+    from mechanical_librarian.application.contained_reviewer_contract import (
+        ContainedReviewRequest,
+    )
+
+    return ContainedReviewRequest(
+        DESCRIPTION_INSTRUCTION,
+        description_document(
+            DescriptionAdviceInput.from_report(report, preferences).model_dump()
+        ),
+        DESCRIPTION_OUTPUT_SCHEMA,
+    ).digest
+
+
 def advised_description(text: str) -> tuple[str, str | None] | None:
     """An adviser's text as it is written: its visible text and formatted
     copy, or `None` where the description reader refuses it (#1995, D3).
     """
     shown, _, formatted, _ = read_description(text)
     return (shown, formatted) if type(shown) is str else None
+
+
+def _written_value(
+    candidate: DescriptionAdviceCandidate,
+) -> tuple[dict[str, object], str | None]:
+    """The value a chosen advice writes and its formatted copy; a text the
+    reader refuses has no authority."""
+    from mechanical_librarian.domain.field_effect import FieldEffectError
+
+    advised = advised_description(candidate.output.description)
+    if advised is None:
+        raise FieldEffectError("authority_binding")
+    return {"kind": "text", "value": advised[0]}, advised[1]
 
 
 def _advised_reading(candidate: DescriptionAdviceCandidate) -> dict[str, str | None]:
@@ -1107,6 +1386,28 @@ def pending_description_libraries(
             "ON c.review_case_id=p.review_case_id ORDER BY 1,2"
         ).fetchall()
     )
+
+
+# A question row that is no owner description's, or a carried one whose
+# root is not an owner description of the same work and candidate, recorded
+# before it and carried from nothing itself (#2153).
+_BROKEN_QUESTION_SQL = (
+    "SELECT 1 FROM owner_authored_description_questions question "
+    "LEFT JOIN owner_authored_descriptions carried "
+    "ON carried.decision_id=question.decision_id "
+    "LEFT JOIN owner_authored_descriptions root "
+    "ON root.decision_id=question.carried_from "
+    "LEFT JOIN owner_authored_description_questions root_question "
+    "ON root_question.decision_id=question.carried_from "
+    "WHERE carried.decision_id IS NULL OR (question.carried_from IS NOT NULL "
+    "AND (root.decision_id IS NULL "
+    "OR root.connection_name<>carried.connection_name "
+    "OR root.library_name<>carried.library_name "
+    "OR root.item_id<>carried.item_id "
+    "OR root.candidate_id<>carried.candidate_id "
+    "OR root.ordinal>=carried.ordinal "
+    "OR root_question.carried_from IS NOT NULL)) LIMIT 1"
+)
 
 
 def validate_description_history(connection: sqlite3.Connection) -> None:
@@ -1287,3 +1588,5 @@ def validate_description_history(connection: sqlite3.Connection) -> None:
         is not None
     ):
         raise ValueError("invalid current description decision")
+    if connection.execute(_BROKEN_QUESTION_SQL).fetchone() is not None:
+        raise ValueError("invalid description decision")

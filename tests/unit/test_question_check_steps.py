@@ -147,14 +147,95 @@ def test_step_5_an_unwritten_corrective_keep_is_asked_again() -> None:
     assert _check(outcome="keep_current") == QuestionStep("carried")
 
 
-def test_step_5_an_authored_description_is_asked_again() -> None:
-    assert _check(
-        destination="description",
-        source="authored_description",
-        outcome="authored",
-        offer_digest=None,
-        seen_target_digest=None,
-    ) == QuestionStep("asked_again")
+def test_step_5_an_authored_description_without_its_question_is_asked_again() -> None:
+    """One chosen before ledger format 3 has no halves: asked again, after
+    steps 0 to 2, whatever the new case asks (#2153)."""
+    earlier = DecisionQuestion("e" * 64, "f" * 64)
+    for question, changes in (
+        (_AUTHORED_ASKED, {}),
+        (earlier, {}),
+        (None, {"actionable": False}),
+    ):
+        assert _authored(
+            question, offer_digest=None, seen_target_digest=None, **changes
+        ) == QuestionStep("asked_again")
+    assert _authored(
+        resume="open", offer_digest=None, seen_target_digest=None
+    ) == QuestionStep("resume_pending")
+    assert _authored(
+        plan="in_flight", offer_digest=None, seen_target_digest=None
+    ) == QuestionStep("deferred")
+
+
+# An owner's chosen description: its offer half is the advice request digest
+# and its target half the description it saw (#2153).
+_ADVICE = "d" * 64
+_DESCRIPTION_SEEN = target_part(
+    "description", {"state": "value", "value": "A qualified description."}
+)
+_AUTHORED_ASKED = DecisionQuestion(_ADVICE, _DESCRIPTION_SEEN)
+
+
+def _authored(
+    question: DecisionQuestion | None = _AUTHORED_ASKED,
+    *,
+    actionable: bool = True,
+    **changes: object,
+) -> QuestionStep:
+    return _check(
+        question,
+        actionable,
+        **{
+            "destination": "description",
+            "source": "authored_description",
+            "outcome": "authored",
+            "offer_digest": _ADVICE,
+            "seen_target_digest": _DESCRIPTION_SEEN,
+            **changes,
+        },
+    )
+
+
+def test_an_authored_description_asked_the_same_question_is_carried() -> None:
+    assert _authored() == QuestionStep("carried", written=False)
+
+
+@pytest.mark.parametrize(
+    "question, actionable, outcome",
+    [
+        (DecisionQuestion("e" * 64, _DESCRIPTION_SEEN), True, "question_changed"),
+        (None, True, "question_changed"),
+        (_AUTHORED_ASKED, False, "question_changed"),
+        (
+            DecisionQuestion(
+                _ADVICE,
+                target_part("description", {"state": "value", "value": "Edited."}),
+            ),
+            True,
+            "target_changed",
+        ),
+    ],
+    ids=["other_request", "no_request", "not_choosable", "description_changed"],
+)
+def test_an_authored_description_asked_otherwise_is_not_carried(
+    question: DecisionQuestion | None, actionable: bool, outcome: str
+) -> None:
+    """Other sources, cleanup choices or instructions give another request;
+    a report with nothing to advise, or recording admission refused, gives
+    none; a field with no choice is not actionable; and the description in
+    Audiobookshelf may have changed."""
+    assert _authored(question, actionable=actionable) == QuestionStep(outcome)  # type: ignore[arg-type]  # reason: a literal of the outcome vocabulary.
+
+
+def test_a_written_authored_description_expects_its_own_text() -> None:
+    written = DecisionQuestion(
+        _ADVICE, value_target_part("description", ("Chosen text.",))
+    )
+    assert _authored(written, written=("Chosen text.",)) == QuestionStep(
+        "carried", written=True
+    )
+    assert _authored(written) == QuestionStep("target_changed")
+    assert _authored(plan="stopped") == QuestionStep("asked_again")
 
 
 @pytest.mark.parametrize(

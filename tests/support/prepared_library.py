@@ -552,7 +552,8 @@ def _extract_held(
 
 def decided_after_the_run(library: Library, decision_id: str) -> bool:
     """Whether the decision was recorded or minted after the latest
-    `regenerate-derived` run: an owner decision above the run's ordinal
+    `regenerate-derived` run: an owner decision or chosen description above
+    the run's ordinal
     high-water mark, or an automatic one, which is derived and so minted
     after it (design 14.5 case 6)."""
     connection = library.root._connection
@@ -561,7 +562,9 @@ def decided_after_the_run(library: Library, decision_id: str) -> bool:
         "ORDER BY derived_epoch_after DESC LIMIT 1"
     ).fetchone()
     human = connection.execute(
-        "SELECT ordinal FROM human_decisions WHERE decision_id=?", (decision_id,)
+        "SELECT ordinal FROM human_decisions WHERE decision_id=? UNION ALL "
+        "SELECT ordinal FROM owner_authored_descriptions WHERE decision_id=?",
+        (decision_id, decision_id),
     ).fetchone()
     if human is not None:
         return int(human[0]) > int(hwm)

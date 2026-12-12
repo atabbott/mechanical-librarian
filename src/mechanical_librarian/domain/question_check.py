@@ -108,8 +108,9 @@ def check_question(
     # 2. A write of the answer is still under way.
     if answer.plan == "in_flight":
         return QuestionStep("deferred")
-    # 5. An authored description has no offer part to compare.
-    if answer.source == "authored_description":
+    # 5. An authored description chosen before its question was kept has
+    # no question to compare (ledger format 3, #2153).
+    if answer.source == "authored_description" and answer.offer_digest is None:
         return QuestionStep("asked_again")
     # 3. Same question: the offer part, then the expected target.
     if (

@@ -14,6 +14,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from argon2 import PasswordHasher
@@ -25,6 +27,7 @@ from mechanical_librarian.application.review_web import (
     REVIEW_CASE_HISTORY_SCHEMA,
 )
 from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
+from tests.integration import test_authored_description_carry as carry
 from tests.integration.test_owner_field_record import _regenerated
 from tests.integration.test_screens_across_regeneration import _AFTER as _SCREENS_AFTER
 from tests.integration.test_screens_across_regeneration import (
@@ -36,7 +39,9 @@ from tests.integration.test_screens_across_regeneration import (
     _client as _screens_client,
 )
 from tests.integration.test_screens_across_regeneration import _store as _screens_store
+from tests.support.description_advice import qualify_description_advice
 from tests.support.owner_values import OwnerStore, rewritten
+from tests.support.prepared_library import prepared, regenerate
 from tests.support.review_web_doubles import idle_preparation
 from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
@@ -283,3 +288,29 @@ def test_an_idle_notice_with_answers_not_yet_checked_sends_their_count(
             }
     finally:
         store.close()
+
+
+def test_a_carried_description_after_a_real_regeneration_reads_kept_over_the_wire(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An owner's chosen description not yet written, carried at its work's
+    first new case after the real `regenerate-derived`, reads over HTTP as
+    one answer not yet checked and then as one kept (#2153)."""
+    qualify_description_advice(monkeypatch)
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        carry._store(library)
+        carry._choose(library, carry._book())
+        regenerate(library, 900, read_again=False)
+        carry._store(library)
+        store = cast(OwnerStore, SimpleNamespace(repository=library.root))
+        with _owner_client(store, tmp_path) as (client, _csrf):
+            before = _notice(client)
+            assert before is not None
+            assert (before["kept"], before["not_yet_checked"]) == (0, 1)
+            carry._read(library, carry._book(), 902)
+            assert _notice(client) == {
+                **before,
+                "kept": 1,
+                "asked_again": 0,
+                "not_yet_checked": 0,
+            }
