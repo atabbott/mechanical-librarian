@@ -26,6 +26,7 @@ from mechanical_librarian.application.cover_observation import (
     INSTRUCTION,
     OUTPUT_SCHEMA_VERSION,
     TAXONOMY_REFERENCE,
+    cover_observation_answer_key,
     observe_cover_packet,
 )
 from mechanical_librarian.application.cover_observation import (
@@ -60,6 +61,7 @@ from mechanical_librarian.application.cover_policy import (
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessApplicationError,
 )
+from mechanical_librarian.application.reviewer_answers import ReviewerAnswerStore
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterPublicFailure,
     ReviewerDispatch,
@@ -1206,10 +1208,12 @@ class CoverConsiderationService:
         ) = None,
         require_retained: Callable[[str], None] | None = None,
         work_identity_level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
+        answers: ReviewerAnswerStore | None = None,
     ) -> None:
         if type(work_identity_level) is not WorkIdentityLevel:
             raise ValueError("work identity level is invalid")
         self._store = store
+        self._answers = answers
         self._level = work_identity_level
         self._require_artifact = require_artifact
         self._read_preview = read_preview
@@ -1680,6 +1684,18 @@ class CoverConsiderationService:
                 image_payloads,
                 dispatch,
                 observed=settle,
+                # Kept answers are found only under a dispatch binding's
+                # engine and model (ADR-0112).
+                kept=(
+                    None
+                    if self._answers is None or engine is None or model is None
+                    else (
+                        self._answers,
+                        cover_observation_answer_key(
+                            image_payloads, engine, model, profile
+                        ),
+                    )
+                ),
             ).document
             return _ReviewerEvidence(
                 replay_digest,

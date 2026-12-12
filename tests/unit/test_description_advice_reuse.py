@@ -1,0 +1,226 @@
+"""A description rewrite the reviewer already answered is not asked again.
+
+Each case reads the same synthetic report in a fresh database, as a
+regeneration or clean rebuild leaves it, beside one kept-answer store
+(#2150, ADR-0112).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.reviewer_answers import (
+    SQLiteReviewerAnswerStore,
+)
+from mechanical_librarian.application.contained_reviewer_contract import (
+    ContainedReviewRequest,
+    canonical_json,
+)
+from mechanical_librarian.application.description_advice import (
+    DescriptionAdviceService,
+)
+from mechanical_librarian.application.reviewer_contracts import openrouter_profile
+from mechanical_librarian.domain.description_advice import (
+    DescriptionAdviceBinding,
+    DescriptionAdviceCandidate,
+    DescriptionAdviceSettings,
+    description_digest,
+)
+from tests.support.automatic_decisions import _automatic_decisions
+from tests.support.automatic_no_change import _automatic_no_change_inputs
+from tests.support.description_advice import (
+    DESCRIPTION_MODEL,
+    _current_case,
+    select_openrouter_description,
+)
+
+
+class _Reviewer:
+    """Answers each description request with `text`, counting requests."""
+
+    def __init__(self, text: str = "A rewritten synthetic description.") -> None:
+        self.text = text
+        self.requests: list[ContainedReviewRequest] = []
+
+    def __call__(self, profile, instruction, inputs, schema, images) -> str:
+        request = ContainedReviewRequest(
+            instruction.decode(), inputs.decode(), schema.decode()
+        )
+        self.requests.append(request)
+        return canonical_json(
+            {
+                "request_sha256": request.digest,
+                "result": {"description": self.text, "disposition": "ready"},
+            }
+        )
+
+
+def _prepare(
+    root: Path,
+    answers: SQLiteReviewerAnswerStore,
+    reviewer: _Reviewer,
+    *,
+    retry: bool = False,
+    reuse_only: bool = False,
+) -> DescriptionAdviceCandidate | None:
+    root.mkdir(mode=0o700)
+    repository = open_repository(root / "reports.sqlite")
+    report, category, option, _ = _automatic_no_change_inputs("description_preserved")
+    existing = _automatic_decisions(
+        SimpleNamespace(repository=repository), report, category, option, qualified=True
+    )
+    deterministic = next(
+        (decision for decision in existing if decision.destination == "description"),
+        None,
+    ) or _current_case(repository)
+    access = select_openrouter_description(repository, reviewer)
+    settings = DescriptionAdviceSettings(automatic_application=True)
+    store = repository.description_advice_store()
+    store.bind_settings(settings)
+    store.bind_identity(
+        lambda engine, _model: (
+            (
+                DESCRIPTION_MODEL,
+                hashlib.sha256(openrouter_profile(DESCRIPTION_MODEL)).hexdigest(),
+            )
+            if engine == "openrouter"
+            else None
+        )
+    )
+    identity = access.current_description_rewrite_identity()
+    assert identity is not None
+    binding = DescriptionAdviceBinding(
+        review_case_id=deterministic.review_case_id,
+        report_id=report.report_id,
+        proposal_set_id=deterministic.proposal_set_id,
+        target_fingerprint=report.target.fingerprint,
+        policy_generation=repository._connection.execute(
+            "SELECT generation FROM metadata_policy_state"
+        ).fetchone()[0],
+        access_revision=identity[0],
+        preferences_digest=description_digest(settings.model_dump()),
+    )
+    try:
+        return DescriptionAdviceService(
+            store, access, store.current_settings, lambda: 10, answers=answers
+        ).prepare(
+            report,
+            binding,
+            lambda: store.binding_is_current(binding),
+            retry=retry,
+            reuse_only=reuse_only,
+        )
+    finally:
+        repository.close()
+
+
+def _kept(answers: SQLiteReviewerAnswerStore) -> list[tuple[str, str, str]]:
+    return [
+        (task, key, answers.get(task, key) or "")
+        for task, key in answers._connection.execute(
+            "SELECT task,key FROM reviewer_answers ORDER BY task,key"
+        )
+    ]
+
+
+def _events(captured: str) -> list[dict[str, object]]:
+    return [json.loads(line) for line in captured.splitlines() if line]
+
+
+@pytest.fixture
+def answers(tmp_path: Path):
+    store = SQLiteReviewerAnswerStore.open(tmp_path / "reviewer-answers.sqlite")
+    try:
+        yield store
+    finally:
+        store.close()
+
+
+def _same_answer(
+    left: DescriptionAdviceCandidate, right: DescriptionAdviceCandidate
+) -> None:
+    for name in (
+        "request_digest",
+        "instruction_digest",
+        "schema_digest",
+        "preferences_digest",
+        "profile_digest",
+        "engine",
+        "model",
+        "output",
+    ):
+        assert getattr(left, name) == getattr(right, name), name
+
+
+def test_a_kept_answer_is_used_without_a_request(
+    tmp_path: Path, answers: SQLiteReviewerAnswerStore
+) -> None:
+    asked = _Reviewer()
+    live = _prepare(tmp_path / "first", answers, asked)
+    assert live is not None and len(asked.requests) == 1
+    kept = _kept(answers)
+    assert [task for task, _key, _text in kept] == ["description_rewrite"]
+
+    silent = _Reviewer()
+    reused = _prepare(tmp_path / "again", answers, silent)
+    assert reused is not None and silent.requests == []
+    _same_answer(reused, live)
+    assert reused.attempt_id != live.attempt_id
+    assert _kept(answers) == kept
+
+
+def test_a_kept_answer_that_fails_admission_is_deleted_and_asked_again(
+    tmp_path: Path,
+    answers: SQLiteReviewerAnswerStore,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _prepare(tmp_path / "first", answers, _Reviewer()) is not None
+    ((task, key, _text),) = _kept(answers)
+    planted = canonical_json(
+        {"request_sha256": "0" * 64, "result": {"description": "Planted words."}}
+    )
+    answers.put(task, key, planted)  # type: ignore[arg-type]  # reason: the row's task is description_rewrite
+    capsys.readouterr()
+
+    asked = _Reviewer("A second synthetic rewrite.")
+    candidate = _prepare(tmp_path / "again", answers, asked)
+    assert candidate is not None and len(asked.requests) == 1
+    assert candidate.output.description == "A second synthetic rewrite."
+    captured = capsys.readouterr().err
+    assert "Planted" not in captured
+    assert _events(captured) == [
+        {
+            "event": "reviewer_answer_store",
+            "level": "warning",
+            "reviewer_task": "description_rewrite",
+            "store_fault": "answer_refused",
+        }
+    ]
+    assert "A second synthetic rewrite." in answers.get(task, key)  # type: ignore[arg-type,operator]  # reason: the live answer was kept under the same key
+
+
+def test_a_retry_asks_and_replaces_the_kept_answer(
+    tmp_path: Path, answers: SQLiteReviewerAnswerStore
+) -> None:
+    assert _prepare(tmp_path / "first", answers, _Reviewer()) is not None
+    ((task, key, _text),) = _kept(answers)
+    asked = _Reviewer("A retried synthetic rewrite.")
+    candidate = _prepare(tmp_path / "again", answers, asked, retry=True)
+    assert candidate is not None and len(asked.requests) == 1
+    assert "A retried synthetic rewrite." in answers.get(task, key)  # type: ignore[arg-type,operator]  # reason: the retry's answer replaced the kept one
+
+
+def test_a_book_matching_check_is_unchanged(
+    tmp_path: Path, answers: SQLiteReviewerAnswerStore
+) -> None:
+    """With `reuse_only` no attempt starts, so a kept answer is not read."""
+    assert _prepare(tmp_path / "first", answers, _Reviewer()) is not None
+    silent = _Reviewer()
+    assert _prepare(tmp_path / "again", answers, silent, reuse_only=True) is None
+    assert silent.requests == []

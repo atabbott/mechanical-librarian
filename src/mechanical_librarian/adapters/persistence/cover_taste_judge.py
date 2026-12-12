@@ -856,6 +856,47 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
             transaction.rollback()
             raise
 
+    @local_operation
+    def reuse(
+        self, consideration_id: str, version: int, now: int, model: str, document: str
+    ) -> bool:
+        """Store a kept answer's admitted verdict as the pair's succeeded
+        cadence judgement, never counted (ADR-0112). False, storing nothing,
+        when a Try again waits for the pair or it was already attempted under
+        `version`: the live path then decides."""
+        transaction = self._transaction("taste_judge_reuse")
+        try:
+            transaction.begin()
+            if self._connection.execute(
+                "SELECT 1 FROM cover_taste_judgements "
+                "WHERE consideration_id=? AND version=? LIMIT 1",
+                (consideration_id, version),
+            ).fetchone():
+                transaction.commit()
+                return False
+            judgement_id = "taste_judgement_" + uuid.uuid4().hex
+            self._connection.execute(
+                "INSERT INTO cover_taste_judgements "
+                "VALUES(?,?,?,'cadence',NULL,'succeeded',NULL,?,?,?,?)",
+                (judgement_id, consideration_id, version, model, _day(now), now, now),
+            )
+            self._connection.execute(
+                "INSERT INTO cover_taste_verdicts VALUES(?,?,?,?,?,?)",
+                (
+                    "taste_verdict_" + uuid.uuid4().hex,
+                    judgement_id,
+                    consideration_id,
+                    version,
+                    document,
+                    now,
+                ),
+            )
+            transaction.commit()
+            return True
+        except BaseException:
+            transaction.rollback()
+            raise
+
     def taste_switching(self) -> bool:
         """Whether Switching is Automatic in this generation (K3)."""
         return self._taste_switching()

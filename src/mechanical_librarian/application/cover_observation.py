@@ -13,6 +13,8 @@ from .contained_reviewer_contract import (
     canonical_json,
 )
 from .cover_packet_semantics import bind_cover_packet
+from .failure_diagnostics import emit_reviewer_answer_fault
+from .reviewer_answers import ReviewerAnswerStore, reviewer_answer_key
 
 SCHEMA_VERSION = "cover-observation-report-v3"
 LEGACY_SCHEMA_VERSION = "cover-observation-report-v1"
@@ -473,6 +475,56 @@ class CoverObservationReport:
         return hashlib.sha256(self.document.encode("utf-8")).hexdigest()
 
 
+def cover_observation_answer_key(
+    image_payloads: tuple[tuple[str, str, bytes], ...],
+    engine: str,
+    model: str,
+    profile: bytes,
+    contract: ObservationContract = CURRENT_CONTRACT,
+) -> str:
+    """The kept-answer key of one observation (ADR-0112): the pictures sent,
+    by transport digest, the observer's vocabulary and the reviewer.
+
+    Nothing bound to the report is in it: the instruction asks for each
+    picture once, visually, so the packet's references, order, provenance and
+    sizes do not change the answer.
+    """
+    return reviewer_answer_key(
+        "cover_observation",
+        {
+            "instruction_sha256": contract.instruction_sha256,
+            "output_schema_version": contract.output_schema_version,
+            "pictures": sorted(
+                digest for _reference, digest, _payload in image_payloads
+            ),
+            "report_schema_version": contract.report_schema_version,
+            "taxonomy_reference": contract.taxonomy_reference,
+        },
+        engine,
+        model,
+        profile,
+    )
+
+
+def _renamed(result: object, names: dict[str, str]) -> dict[str, object]:
+    """`result` with each observation's `candidate_reference` renamed through
+    `names`; raises ValueError for any it does not name."""
+    if type(result) is not dict or type(result.get("observations")) is not list:
+        raise ValueError("cover observation output is invalid")
+    observations = []
+    for value in result["observations"]:
+        if (
+            type(value) is not dict
+            or type(value.get("candidate_reference")) is not str
+            or value["candidate_reference"] not in names
+        ):
+            raise ValueError("cover observation candidate binding is invalid")
+        observations.append(
+            {**value, "candidate_reference": names[value["candidate_reference"]]}
+        )
+    return {**result, "observations": observations}
+
+
 def observe_cover_packet(
     profile_payload: bytes,
     packet_payload: bytes,
@@ -481,6 +533,7 @@ def observe_cover_packet(
     *,
     observed: Callable[[], None] = lambda: None,
     contract: ObservationContract = CURRENT_CONTRACT,
+    kept: tuple[ReviewerAnswerStore, str] | None = None,
 ) -> CoverObservationReport:
     """Observe every admitted preview and bind one closed result to each candidate.
 
@@ -492,6 +545,11 @@ def observe_cover_packet(
 
     ``contract`` is the current vocabulary everywhere in the product; only the
     owner-run smoke passes ``REVISED_CONTRACT`` before activation (#1417).
+
+    ``kept`` is the reviewer-answer store and this observation's key
+    (ADR-0112). A kept answer is put back into this request's references and
+    admitted exactly as a reply; then ``reviewer`` is never called. A refused
+    one is deleted and the reviewer is asked. A reply admitted live is kept.
     """
     if type(profile_payload) is not bytes or type(packet_payload) is not bytes:
         raise ValueError("cover observation input is invalid")
@@ -513,22 +571,58 @@ def observe_cover_packet(
         schema_document,
         image_payloads,
     )
-    result_document = reviewer(
-        profile_payload,
-        contract.instruction.encode("utf-8"),
-        packet_payload,
-        schema_document.encode("utf-8"),
-        image_payloads,
-    )
-    envelope = _load_object(result_document, limit=MAX_RESULT_BYTES)
-    result = _validate_envelope(
-        envelope,
-        profile_payload,
-        request.digest,
-        packet_document,
-        image_payloads,
-    )
-    observations = _validate_observations(result, references, contract)
+
+    def admitted(document: str) -> tuple[dict[str, object], list[dict[str, str]]]:
+        envelope = _load_object(document, limit=MAX_RESULT_BYTES)
+        result = _validate_envelope(
+            envelope,
+            profile_payload,
+            request.digest,
+            packet_document,
+            image_payloads,
+        )
+        return envelope, _validate_observations(result, references, contract)
+
+    digests = {value["reference"]: value["transport_sha256"] for value in candidates}
+    reused = None
+    if kept is not None:
+        store, key = kept
+        document = store.get("cover_observation", key)
+        if document is not None:
+            try:
+                reused = admitted(
+                    cover_envelope(
+                        profile_payload,
+                        request.digest,
+                        packet_payload,
+                        image_payloads,
+                        _renamed(
+                            _load_object(document, limit=MAX_RESULT_BYTES),
+                            {digest: name for name, digest in digests.items()},
+                        ),
+                    )
+                )
+            except ValueError:
+                store.discard("cover_observation", key, document)
+                emit_reviewer_answer_fault("cover_observation", "answer_refused")
+    if reused is None:
+        envelope, observations = admitted(
+            reviewer(
+                profile_payload,
+                contract.instruction.encode("utf-8"),
+                packet_payload,
+                schema_document.encode("utf-8"),
+                image_payloads,
+            )
+        )
+        if kept is not None:
+            kept[0].put(
+                "cover_observation",
+                kept[1],
+                canonical_json(_renamed(envelope["result"], digests)),
+            )
+    else:
+        envelope, observations = reused
     observed()
     by_reference = {value["reference"]: value for value in candidates}
     rows = []
@@ -561,6 +655,49 @@ def observe_cover_packet(
         "taxonomy_reference": contract.taxonomy_reference,
     }
     return CoverObservationReport(canonical_json(report))
+
+
+def cover_envelope(
+    profile: bytes,
+    request_digest: str,
+    packet: bytes,
+    images: tuple[tuple[str, str, bytes], ...],
+    result: dict[str, object],
+) -> str:
+    """Bind one parsed cover reply to the profile, request, packet and
+    images it answered; the caller's admission validates it."""
+    image_binding = canonical_json(
+        [
+            {"reference": reference, "sha256": digest}
+            for reference, digest, _payload in images
+        ]
+    )
+    execution_identity = canonical_json(
+        {
+            "profile_sha256": hashlib.sha256(profile).hexdigest(),
+            "request_sha256": request_digest,
+        }
+    )
+    return canonical_json(
+        {
+            "attempt_evidence": [{"dispatched": True}],
+            "execution_sha256": hashlib.sha256(
+                execution_identity.encode("utf-8")
+            ).hexdigest(),
+            "image_binding_sha256": hashlib.sha256(
+                image_binding.encode("utf-8")
+            ).hexdigest(),
+            "image_count": len(images),
+            "input_sha256": hashlib.sha256(packet).hexdigest(),
+            "request_sha256": request_digest,
+            "result": result,
+            "result_sha256": hashlib.sha256(
+                canonical_json(result).encode("utf-8")
+            ).hexdigest(),
+            "schema_version": "cover-contained-reviewer-result-v1",
+            "status": "completed",
+        }
+    )
 
 
 def _output_schema(
@@ -760,5 +897,6 @@ __all__ = [
     "TAXONOMY_DOCUMENT",
     "TAXONOMY_NAMES",
     "TAXONOMY_REFERENCE",
+    "cover_envelope",
     "observe_cover_packet",
 ]

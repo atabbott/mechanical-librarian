@@ -126,8 +126,10 @@ CEILING = {
     # file mode, created one and passed it to the root and its Activity
     # readers: straight-line wiring. 3316 since #2116 marked the store
     # generation's repository and file mode's root as the request connection:
-    # one keyword argument line each.
-    "composition.py": 3316,
+    # one keyword argument line each. 3334 since #2150 opens the
+    # reviewer-answer store beside the provider-answer store and passes it to
+    # the three reviewer tasks: straight-line wiring.
+    "composition.py": 3334,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -184,8 +186,9 @@ RESIDUAL: dict[str, int | None] = {
     # each catalogue open: one constructor and one keyword argument; 251
     # since #2033 closes both private stores when composition fails: one
     # ExitStack around the body, no new decision, and the lines its indent
-    # re-wrapped (owner's instruction, 2026-11-24).
-    _C + "create_review_pipeline": 251,
+    # re-wrapped (owner's instruction, 2026-11-24). 262 since #2150 opens and
+    # closes the reviewer-answer store and passes it to three stages: wiring.
+    _C + "create_review_pipeline": 262,
     # Wires recovery to the built pipeline; catches an adapter error type.
     # 96 since #1064 passes the response store to the retry constructor.
     _C + "_provider_recovery_wiring": 96,
@@ -225,8 +228,9 @@ RESIDUAL: dict[str, int | None] = {
     _C + "run_review_server": 381,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
-    # #1363 passed the Current covers settings as two keyword arguments.
-    _C + "_compose_cover_considerations": 78,
+    # #1363 passed the Current covers settings as two keyword arguments. 79
+    # since #2150 passes the reviewer-answer store to the service.
+    _C + "_compose_cover_considerations": 79,
     # Fail-closed session store for run_cover_review, its only user; the
     # optional move to application was not taken (A-U4). 43 since #1385's
     # end_review_sessions_except refusal; 48 since #1385's sign-out refusal,

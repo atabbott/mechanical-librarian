@@ -26,12 +26,16 @@ from mechanical_librarian.adapters.persistence.cover_taste_judge import (
     _DUE_SQL,
     _PREVIEW_WALK_SQL,
     SQLiteCoverTasteJudgeRepository,
+    request_taste_judge_retries,
     taste_preview_walk,
     validate_cover_taste_verdicts,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     MetadataReportError,
     open_repository,
+)
+from mechanical_librarian.adapters.persistence.reviewer_answers import (
+    SQLiteReviewerAnswerStore,
 )
 from mechanical_librarian.adapters.persistence.schema import _COVER_TASTE_TRIGGERS
 from mechanical_librarian.application.contained_reviewer_contract import (
@@ -51,6 +55,7 @@ from mechanical_librarian.application.cover_taste_judge import (
 from mechanical_librarian.application.cover_taste_judge_contract import (
     AdmittedTasteJudgeRequest,
     TasteJudgeReply,
+    taste_judge_answer_key,
 )
 from mechanical_librarian.application.cover_taste_switching import (
     PREVIEW_CHECKED,
@@ -1242,3 +1247,174 @@ def test_a_waiting_retry_on_a_field_no_longer_due_lets_the_preview_finish(
         assert taste.preview("unprotected")["state"] == "done"
     finally:
         library.repository.close()
+
+
+def _kept_service(
+    library: _Library, client: _Client, answers: SQLiteReviewerAnswerStore
+) -> CoverTasteJudgeService:
+    store = library.repository.cover_taste_judge_store()
+    return CoverTasteJudgeService(
+        lambda: store,
+        _Access(client),  # type: ignore[arg-type]  # reason: the two methods the service reads
+        library.artifacts.read_preview_digest,
+        daily_limit=50,
+        clock=_Clock(),
+        answers=answers,
+    )
+
+
+def _events(captured: str) -> list[dict[str, object]]:
+    return [json.loads(line) for line in captured.splitlines() if line]
+
+
+def _root(tmp_path: Path, name: str) -> Path:
+    root = tmp_path / name
+    root.mkdir(mode=0o700)
+    return root
+
+
+def test_a_kept_answer_is_stored_as_a_judgement_without_a_request_or_a_count(
+    tmp_path: Path, versions_unchecked: None
+) -> None:
+    """A library read again (here a second database over the same pictures)
+    takes the kept verdict: no request, no count, one succeeded judgement whose
+    verdict the reopen check accepts (#2150, ADR-0112)."""
+    answers = SQLiteReviewerAnswerStore.open(tmp_path / "reviewer-answers.sqlite")
+    first = _library(_root(tmp_path, "first"), _works("keep"))
+    _version(first.repository)
+    asked = _Client(first)
+    assert _kept_service(first, asked, answers).wake(NOW)
+    assert len(asked.items) == 1 and _count(first) == [(1, None)]
+    kept = answers._connection.execute(
+        "SELECT task,key FROM reviewer_answers"
+    ).fetchall()
+    assert [task for task, _key in kept] == ["cover_taste_judge"]
+    first.repository.close()
+
+    again = _library(_root(tmp_path, "again"), _works("keep"))
+    _version(again.repository)
+    silent = _Client(again)
+    assert _kept_service(again, silent, answers).wake(NOW)
+    assert silent.items == []
+    assert _count(again) == []
+    assert _rows(again) == [("keep", 1, "succeeded", None)]
+    connection = again.repository._connection
+    (document,) = connection.execute(
+        "SELECT document FROM cover_taste_verdicts"
+    ).fetchone()
+    assert json.loads(document)["decision"] == "keep_current"
+    assert (
+        connection.execute("SELECT model FROM cover_taste_judgements").fetchone()[0]
+        == "example/vision"
+    )
+    connection.commit()
+    validate_cover_taste_verdicts(connection)
+    # The field is answered: nothing is due again.
+    assert not _kept_service(again, silent, answers).wake(NOW + 1)
+    assert silent.items == []
+    assert (
+        answers._connection.execute("SELECT task,key FROM reviewer_answers").fetchall()
+        == kept
+    )
+    again.repository.close()
+    answers.close()
+
+
+def test_a_verdict_of_unknown_charge_is_used_but_not_kept(
+    tmp_path: Path, versions_unchecked: None
+) -> None:
+    """A reply without usage is admitted as today but never kept, so the next
+    read asks again (#2150, ADR-0112 decision 5)."""
+    answers = SQLiteReviewerAnswerStore.open(tmp_path / "reviewer-answers.sqlite")
+    library = _library(_root(tmp_path, "first"), _works("keep"))
+    _version(library.repository)
+    client = _Client(
+        library,
+        lambda _item, request: TasteJudgeReply(_verdict(request).text, False),
+    )
+    assert _kept_service(library, client, answers).wake(NOW)
+    assert len(client.items) == 1
+    assert [row[2] for row in _rows(library)] == ["succeeded"]
+    assert answers._connection.execute(
+        "SELECT count(*) FROM reviewer_answers"
+    ).fetchone() == (0,)
+    library.repository.close()
+    answers.close()
+
+
+def test_reuse_refuses_a_pair_already_attempted_or_waiting_for_try_again(
+    library,
+) -> None:
+    version = _version(library.repository)
+    client = _Client(library, lambda _item, _request: TasteJudgeReply("{}", True))
+    service, _access = _service(library, client, _Clock())
+    assert service.wake(NOW)
+    store = library.repository.cover_taste_judge_store()
+    connection = library.repository._connection
+    ((consideration_id, state),) = connection.execute(
+        "SELECT consideration_id,state FROM cover_taste_judgements"
+    ).fetchall()
+    assert state == "failed"
+    document = canonical_json({"schema_version": "cover-taste-verdict-v1"})
+    assert not store.reuse(consideration_id, version, NOW, "example/vision", document)
+    connection.execute("BEGIN IMMEDIATE")
+    assert request_taste_judge_retries(
+        connection, library.repository._current_cover_authority, version, NOW
+    )
+    connection.execute("COMMIT")
+    assert not store.reuse(consideration_id, version, NOW, "example/vision", document)
+    assert connection.execute(
+        "SELECT count(*) FROM cover_taste_verdicts"
+    ).fetchone() == (0,)
+    assert _count(library) == [(1, None)]
+
+
+@pytest.mark.parametrize(
+    "kept",
+    (
+        {"candidate": "f" * 64, "confidence": 60, "decision": "choose", "rules": [1]},
+        # Not a closed decision at all: refused, not raised.
+        {"candidate": None, "confidence": 80, "decision": [], "rules": [1]},
+    ),
+    ids=("absent_picture", "unhashable_decision"),
+)
+def test_a_kept_verdict_naming_a_picture_not_sent_is_refused_and_judged_again(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kept: dict[str, object]
+) -> None:
+    answers = SQLiteReviewerAnswerStore.open(tmp_path / "reviewer-answers.sqlite")
+    library = _library(_root(tmp_path, "library"), _works("keep"))
+    _version(library.repository)
+    planted: list[str] = []
+
+    def plant(_item: str, request: AdmittedTasteJudgeRequest) -> TasteJudgeReply:
+        key = taste_judge_answer_key(
+            request, "openrouter", "example/vision", b"profile"
+        )
+        planted.append(key)
+        return _verdict(request)
+
+    # Learn this field's key from one request, then forget that judgement.
+    probe = _library(_root(tmp_path, "probe"), _works("keep"))
+    _version(probe.repository)
+    assert _kept_service(probe, _Client(probe, plant), answers).wake(NOW)
+    probe.repository.close()
+    answers.put("cover_taste_judge", planted[0], canonical_json(kept))
+    capsys.readouterr()
+
+    client = _Client(library)
+    assert _kept_service(library, client, answers).wake(NOW)
+    assert client.items == ["keep"]
+    assert _rows(library) == [("keep", 1, "succeeded", None)]
+    assert _count(library) == [(1, None)]
+    assert _events(capsys.readouterr().err) == [
+        {
+            "event": "reviewer_answer_store",
+            "level": "warning",
+            "reviewer_task": "cover_taste_judge",
+            "store_fault": "answer_refused",
+        }
+    ]
+    replaced = answers.get("cover_taste_judge", planted[0])
+    assert replaced is not None and json.loads(replaced)["decision"] == "keep_current"
+    library.repository.close()
+    answers.close()
