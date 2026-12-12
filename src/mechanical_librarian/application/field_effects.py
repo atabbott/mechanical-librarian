@@ -671,9 +671,15 @@ class GuardedFieldApplication:
             # ``claimed -> applying`` precedes the target request, so a plan
             # found here sent nothing. Returning it to ``retryable`` hands it
             # to the ordinary scheduler, which applies it only through every
-            # guard and a fresh atomic claim (#1382).
+            # guard and a fresh atomic claim (#1382). A retry claimed after
+            # an earlier request keeps that request's unknown outcome, so its
+            # next read can still record it as written (#1402, #2162).
             return self._repository.transition_field_effect(
-                plan_id, "claimed", "retryable", self._clock(), "not_sent"
+                plan_id,
+                "claimed",
+                "retryable",
+                self._clock(),
+                "target_failure" if self._sent_before(plan_id) else "not_sent",
             )
         if operation.state == "applying":
             operation = self._repository.schedule_field_effect_reconciliation(
@@ -994,6 +1000,13 @@ class GuardedFieldApplication:
             self._recover_cleanup(result)
         return result
 
+    def _sent_before(self, plan_id: str) -> bool:
+        """Whether the plan's history holds a request that may have been sent."""
+        return any(
+            json.loads(event)["kind"] == "applying"
+            for event in self._repository.field_effect_event_documents(plan_id)
+        )
+
     def _may_have_landed(self, operation: FieldEffectOperation) -> bool:
         """Whether a retry's earlier request may have reached the target.
 
@@ -1003,12 +1016,7 @@ class GuardedFieldApplication:
         return (operation.state, operation.failure) == (
             "retryable",
             "target_failure",
-        ) and any(
-            json.loads(event)["kind"] == "applying"
-            for event in self._repository.field_effect_event_documents(
-                operation.plan.plan_id
-            )
-        )
+        ) and self._sent_before(operation.plan.plan_id)
 
     def _stale_unless_landed(
         self, operation: FieldEffectOperation, failure: str

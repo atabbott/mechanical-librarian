@@ -18,7 +18,6 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
     close_resume_over_answer,
     record_differences,
-    retire_record_answer,
     stored_answers,
 )
 from mechanical_librarian.adapters.persistence.question_check import (
@@ -26,6 +25,7 @@ from mechanical_librarian.adapters.persistence.question_check import (
     validate_carry_outcomes,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from tests.support.owner_field_record import retire_record_answer
 from tests.unit.test_owner_field_answers import (
     _CASE,
     _KEY,

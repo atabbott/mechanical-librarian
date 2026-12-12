@@ -136,11 +136,11 @@ def test_the_flag_confirms_the_report_the_owner_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The ledger fixture's store as the server leaves it, with a waiting
-    title write and unwritten cover choices. Without the flag the run lists
-    what is waiting and prints the whole report, including what the flag
-    retires, and changes nothing, however often it is run; with the flag the
-    same report prints as done, and the result keeps the answers only as
-    listed. A later run says the restore point it replaced."""
+    title write and unwritten cover choices. Without the flag the cover
+    choices stop the run: it prints the whole report, lists no waiting write,
+    as every run closes those, and changes nothing, however often it is run;
+    with the flag the same report prints as done, and the result keeps the
+    answers only as listed. A later run says the restore point it replaced."""
     captured: dict[str, Path] = {}
 
     def before_the_run(database: Path, **_arguments: object) -> None:
@@ -156,34 +156,21 @@ def test_the_flag_confirms_the_report_the_owner_read(
     _another_build(path)
     volume = (path.read_bytes(), sorted(os.listdir(path.parent)))
     status, stopped, outcome = _run(path)
-    assert (status, outcome.kind) == (1, "report")
+    assert (status, outcome.kind, outcome.items) == (1, "report", ())
     assert (path.read_bytes(), sorted(os.listdir(path.parent))) == volume
     assert _run(path)[1] == stopped
-    heading = stopped.index("primary/ebooks")
-    waiting, report = stopped[1:heading], stopped[heading:-1]
-    assert (stopped[0], stopped[-1]) == (cli.STILL_WAITING, cli.GO_AHEAD)
-    # One sentence for every waiting write, its action last, then each work.
-    assert waiting[0] == f"{cli.REASONS[Reason.WAITING]} {cli.READ_ACTIVITY}"
-    assert waiting[1:] == [
-        f"  primary/ebooks, work {item.item_id}, "
-        + ("Cover" if item.destination == "cover" else "Title")
-        for item in outcome.items
-    ]
-    assert len(outcome.items) == 25
-    retires = "  " + cli.RETIRES.format(n=1)
-    assert report[report.index(retires) + 1] == "    work item-1, Title"
+    report = stopped[:-1]
+    assert (report[0], stopped[-1]) == ("primary/ebooks", cli.GO_AHEAD)
+    assert cli.STILL_WAITING not in stopped
+    assert not {
+        line for line in stopped if line.startswith(tuple(cli.REASONS.values()))
+    }
     assert "  " + cli.COVERS.format(n=24) in report
     assert report[-1] == cli.UPPER_LIMITS
 
     status, done, _ = _run(path, retire_pending=True)
     assert status == 0
-    assert done == [
-        *(
-            "  " + cli.RETIRED.format(n=1) if line == retires else line
-            for line in report
-        ),
-        cli.REGENERATED_AS_LISTED,
-    ]
+    assert done == [*report, cli.REGENERATED_AS_LISTED]
     assert opens(path)
 
     _another_build(path)
@@ -226,8 +213,11 @@ def test_an_open_resume_refuses_until_the_flag_closes_it_over_its_answer(
         assert lines[-1] == cli.GO_AHEAD
         assert path.read_bytes() == before
         assert not (tmp_path / "regeneration-backup").exists()
+        # The answer under the Resume is asked again, not kept, so no report
+        # counts it (#2162 review).
+        assert cli.UNWRITTEN.format(n=1) not in "\n".join(lines)
         status, lines, _ = _run(path, retire_pending=True)
-        assert (status, lines[-1]) == (0, cli.REGENERATED_AS_LISTED), lines
+        assert (status, lines) == (0, [cli.REGENERATED]), lines
         assert opens(path)
         assert _rows(
             path,
@@ -577,17 +567,21 @@ def test_the_run_keeps_every_ledger_row_it_does_not_name(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(
-    "epoch", ("increments", "never_increments"), ids=("increments", "never_increments")
+    ("epoch", "waiting"),
+    (("increments", False), ("never_increments", False), ("increments", True)),
+    ids=("increments", "never_increments", "waiting"),
 )
 def test_the_recurring_case_writes_only_what_was_decided_after_the_run(
-    tmp_path: Path, epoch: str
+    tmp_path: Path, epoch: str, waiting: bool
 ) -> None:
     """Design 14.5 cases 1, 6 and 7. The work reads the same report before
     and after the run. The owner's answer was not written: no consent at
-    the run. After it, the case the upgrade makes differs, the old decision
-    is never pending or planned, the question check carries it, and once
+    the run, or (`waiting`) consent and a plan never sent, which the run
+    closes (#2162). After it, the case the upgrade makes differs, the old
+    decision is never pending, the question check carries it, and once
     consent is given the one write the fake library receives is the carried
-    row's, recorded after the run.
+    row's, recorded after the run; the original's only plan is the one the
+    run closed.
 
     Case 7, the negative control: with an epoch that never increments (a
     test-side rewrite of `ledger_meta` reaching every real reader, contract
@@ -598,6 +592,14 @@ def test_the_recurring_case_writes_only_what_was_decided_after_the_run(
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         owner = accept(library.case(), "authors", "owner-answers-authors", 11)
         library.root.record_human_decision(owner)
+        if waiting:
+            library.root.grant_field_effect_consents(
+                "primary", ("ebooks",), ("authors",), 12
+            )
+            scheduler, _, _ = applier(library, tmp_path)
+            library.now[0] = 13
+            scheduler.schedule()
+            assert list(planned(library)) == [owner.decision_id]
         first, report = library.case_id(), library.case().report_id
 
         regenerate(library, 20, epoch_never_increments=frozen)
@@ -622,7 +624,14 @@ def test_the_recurring_case_writes_only_what_was_decided_after_the_run(
             _write_all(library, scheduler, service, target, 31)
             assert writes == pending
             assert all(decided_after_the_run(library, written) for written in writes)
-            assert owner.decision_id not in planned(library)
+            if waiting:
+                assert library.root._connection.execute(
+                    "SELECT state,json_extract(document,'$.failure') "
+                    "FROM field_effects WHERE decision_id=?",
+                    (owner.decision_id,),
+                ).fetchall() == [("superseded", "authority_superseded")]
+            else:
+                assert owner.decision_id not in planned(library)
 
         if frozen:
             assert library.case_id() == first
@@ -689,14 +698,14 @@ def _policy_processing(tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize(
-    "make",
+    ("make", "expected"),
     [
-        _plan_in("planned"),
-        _plan_in("claimed"),
-        _plan_in("applying"),
-        _plan_in("retryable"),
-        _open_resume,
-        _policy_processing,
+        (_plan_in("planned"), "regenerated"),
+        (_plan_in("claimed"), "regenerated"),
+        (_plan_in("applying"), "gate"),
+        (_plan_in("retryable"), "regenerated"),
+        (_open_resume, "report"),
+        (_policy_processing, "report"),
     ],
     ids=[
         "plan_planned",
@@ -708,13 +717,14 @@ def _policy_processing(tmp_path: Path) -> Path:
     ],
 )
 def test_an_index_update_keeps_the_ledger_and_everything_waiting(
-    tmp_path: Path, make: Callable[[Path], Path]
+    tmp_path: Path, make: Callable[[Path], Path], expected: str
 ) -> None:
     """With only a plain index changed, the run updates it in place with no
     gate: every ledger table's rows, `ledger_meta` and the regeneration count
     are as they were, so a plan in any state, an open Resume and a running
-    policy check are still waiting, and a later regeneration still stops for
-    them (#2149)."""
+    policy check are still waiting (#2149). A later regeneration still stops
+    for a write that may have reached Audiobookshelf, an open Resume and a
+    running policy check, and closes a write never sent (#2162)."""
     path = make(tmp_path)
     rewrite(path, "DROP INDEX review_cases_report")
     before = _ledger_digests(path)
@@ -731,4 +741,4 @@ def test_an_index_update_keeps_the_ledger_and_everything_waiting(
     assert _rows(path, "SELECT count(*) FROM derived_regenerations") == regenerations
     assert opens(path)
     _another_build(path)
-    assert _run(path)[2].kind in {"gate", "report"}
+    assert _run(path)[2].kind == expected

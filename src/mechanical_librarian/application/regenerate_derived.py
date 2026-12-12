@@ -10,12 +10,12 @@ it retires nothing; a full volume or temporary area rolls that back and the
 run goes on as a regeneration, with the backup it already took (#2149). A
 write that may have reached Audiobookshelf stops the run even with
 `--retire-pending`.
-Without the flag, anything the flag would retire and lists 3, 4 and 5 stop
-the run after the report is printed, so the flag only ever confirms a report
-the owner has read (ADR-0108 step 4). Admission's scratch
-copy of the ledger is the run's first write, so the store checks the same
-reserve before it, and a write that meets a full volume later is the same
-refusal. It returns what happened; the caller prints it and turns it into the
+Without the flag, an open Resume request or policy check, and lists 3 and 4,
+stop the run after the report is printed, so the flag only ever confirms a
+report the owner has read (ADR-0108 step 4); every run closes writes never
+sent. Admission's scratch copy of the ledger is the run's first write, so the
+store checks the same reserve before it, and a write that meets a full volume
+later is the same refusal. It returns what happened; the caller prints it and turns it into the
 exit status.
 """
 
@@ -77,7 +77,6 @@ class Reason(StrEnum):
     """What a blocking item is waiting for."""
 
     MAY_HAVE_RECEIVED = "may_have_received"
-    WAITING = "waiting"
     RESUME = "resume"
     POLICY = "policy"
 
@@ -121,16 +120,11 @@ class CoverPointer:
 
 @dataclass(frozen=True, slots=True)
 class LibraryReport:
-    """Report lists 1 to 5 for one library, by item key and destination.
-
-    `retired` is the part of list 1 whose waiting write `--retire-pending`
-    retires: those answers are asked again and Automatic stays off.
-    """
+    """Report lists 1 to 5 for one library, by item key and destination."""
 
     connection: str
     library: str
     unwritten: tuple[WorkField, ...] = ()
-    retired: tuple[WorkField, ...] = ()
     written: int = 0
     authored: tuple[WorkField, ...] = ()
     covers: tuple[CoverPointer, ...] = ()
@@ -138,12 +132,18 @@ class LibraryReport:
 
     @property
     def stops_without_flag(self) -> bool:
-        """Lists 3, 4 and 5 need the owner's confirmation (ADR-0108 step 4)."""
-        return bool(self.authored or self.covers or self.stopped)
+        """Lists 3 and 4 need the owner's confirmation (ADR-0108 step 4)."""
+        return bool(self.authored or self.covers)
 
     @property
     def empty(self) -> bool:
-        return not (self.unwritten or self.written or self.stops_without_flag)
+        return not (
+            self.unwritten
+            or self.written
+            or self.authored
+            or self.covers
+            or self.stopped
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,7 +151,8 @@ class Inspection:
     """What admission found, from ledger rows only.
 
     `blocking` refuses even with the flag; `retirable` refuses without it and
-    is what the flag would retire.
+    is what the flag would close: open Resume requests and a processing
+    policy transition.
     """
 
     blocking: tuple[BlockingItem, ...]
@@ -208,7 +209,7 @@ class Outcome:
     `startup` carries a startup refusal's own guidance as `message`; a
     `failed` run carries no text, as nothing internal is shown. `gate` names
     what must finish first; `report` stops for the owner to read the report,
-    with `items` the waiting things the flag would retire.
+    with `items` the waiting things the flag would close.
     """
 
     kind: Literal[
@@ -229,7 +230,6 @@ class Outcome:
     backup_held: bool = False
     items: tuple[BlockingItem, ...] = ()
     reports: tuple[LibraryReport, ...] = field(default=())
-    retire_pending: bool = False
 
 
 def configured_libraries(
@@ -326,7 +326,6 @@ def _run(
         "regenerated",
         reports=inspection.reports,
         backup_held=inspection.backup_held,
-        retire_pending=retire_pending,
     )
 
 

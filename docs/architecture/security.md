@@ -738,9 +738,9 @@ None of these has target-write, media-write or startup authority.
   canonical database. On a stopped volume under the binding's lock,
   contacting nothing, it keeps a verified backup, then in one transaction
   replaces only derived state or its plain indexes, apart from migrating an
-  earlier ledger, revoking authority, repointing cover pointers and, with
-  `--retire-pending`, closing unsent writes. Its report names items by item
-  id and library, never a title, path, value or credential.
+  earlier ledger, revoking authority, repointing cover pointers, closing
+  unsent writes and, with `--retire-pending`, Resume requests and policy
+  checks. Its report names no title, path, value or credential.
 - [Reviewer cost measurement](../development/reviewer-cost-measurement.md)
   is read-only by default; paid runs need explicit confirmation and a
   monitored budget, which an in-flight request may overshoot.
