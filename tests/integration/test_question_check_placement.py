@@ -532,6 +532,55 @@ def test_a_carried_row_plans_only_once_its_case_is_published(
         assert_record_recomputes(root._connection)
 
 
+def test_a_carried_description_plans_only_once_its_case_is_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same for an owner's chosen description (#2153): carried on a case
+    that is not yet its book's published one (here, its package taken back
+    inside a savepoint, as a projection that has only staged it leaves it),
+    it is neither pending nor counted; once the case is published, it is
+    pending and the root is not."""
+    from tests.integration import test_authored_description_carry as carry
+    from tests.support.description_advice import qualify_description_advice
+
+    qualify_description_advice(monkeypatch)
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        root = library.root
+        carry._store(library)
+        _, chosen = carry._choose(library, carry._book())
+        case_id = carry._read(
+            library, carry._book(publisher="Publisher read again"), 900
+        )
+        outcome, carried = carry._outcome(library, chosen, case_id)
+        assert outcome == "carried" and carried is not None
+
+        def pending() -> tuple[bool, bool]:
+            documents = {
+                json.loads(document)["decision_id"]
+                for document in root.pending_field_effect_decision_documents(32)
+            }
+            return (
+                carried in documents,
+                carried in root.prepared_field_effect_decisions((carried,)),
+            )
+
+        connection = root._connection
+        connection.execute("SAVEPOINT staged")
+        assert (
+            connection.execute(
+                "DELETE FROM current_review_packages WHERE review_case_id=?",
+                (case_id,),
+            ).rowcount
+            == 1
+        )
+        assert pending() == (False, False)
+        connection.execute("ROLLBACK TO staged")
+        connection.execute("RELEASE staged")
+        assert pending() == (True, True)
+        assert chosen not in library.pending()
+        assert_record_recomputes(connection)
+
+
 def test_an_answer_on_the_tidied_case_is_carried_at_the_next_case(
     tmp_path: Path,
 ) -> None:

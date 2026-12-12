@@ -24,6 +24,9 @@ import pytest
 from mechanical_librarian.adapters.persistence import (
     description_advice as description_advice_store,
 )
+from mechanical_librarian.adapters.persistence.description_advice import (
+    validate_description_history,
+)
 from mechanical_librarian.adapters.persistence.question_check import (
     record_carry_outcome,
     validate_carry_outcomes,
@@ -44,6 +47,7 @@ from mechanical_librarian.domain.description_advice import (
     description_digest,
 )
 from mechanical_librarian.domain.field_effect import FieldEffectError
+from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     MetadataReport,
@@ -268,6 +272,23 @@ def _outcome(library: Library, answer: str, case_id: str) -> tuple[str, str | No
     return str(row[0]), row[1]
 
 
+def _activity(library: Library) -> list[tuple[object, ...]]:
+    """The work's description rows in Activity, oldest first."""
+    page = library.root.field_effect_activity_page(
+        search=None, event_type="all", occurred_after=0, page=1, page_size=100
+    )
+    return sorted(
+        (
+            str(row.get("origin")),
+            str(row.get("event_type")),
+            str(row.get("state")),
+            str(row.get("change_id")),
+        )
+        for row in page["events"]
+        if row.get("work_id") == _ITEM and row.get("destination") == "description"
+    )
+
+
 def _description_plans(library: Library) -> dict[str, Any]:
     return {
         decision: operation
@@ -356,6 +377,13 @@ def test_an_unwritten_description_is_kept_and_written_once(
         )
         assert _written(library, tmp_path, 922) == [(carried, _CHOSEN)]
         assert set(_description_plans(library)) == {carried}
+        # Activity: the owner's recorded choice and the write, and no row of
+        # the carried copy.
+        owner = [row for row in _activity(library) if row[0] == "human"]
+        assert [row[2] for row in owner].count("recorded") == 1
+        assert ("human", "review", "recorded", chosen) in owner
+        assert [row[2] for row in owner].count("verified") == 1
+        assert all(row[3] != carried for row in owner)
         # Written: nothing is planned again.
         assert _written(library, tmp_path, 923) == []
         assert_record_recomputes(library.root._connection)
@@ -510,11 +538,13 @@ def test_a_description_chosen_before_format_3_is_asked_again_once(
         assert_record_recomputes(library.root._connection)
 
 
-def test_a_written_description_carries_and_writes_nothing(
+def test_a_written_description_carries_settled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """S12: a chosen description already written is carried while the work
-    still holds it, and its carried row plans no write: no change."""
+    still holds it, and its carried row is settled, as a carried human
+    answer of a written chain is: it plans nothing, records no change, adds
+    no Activity row, and is no change waiting, so Pin is accepted."""
     qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
@@ -523,16 +553,42 @@ def test_a_written_description_carries_and_writes_nothing(
             "primary", ("ebooks",), ("description",), 750
         )
         assert _written(library, tmp_path, 751) == [(chosen, _CHOSEN)]
-        case_id = _read(
-            library, _book(current=_CHOSEN, publisher="Publisher read again"), 900
-        )
-        outcome, carried = _outcome(library, chosen, case_id)
-        assert outcome == "carried" and carried is not None
-        assert _written(library, tmp_path, 922) == []
+        activity = _activity(library)
+        answer = chosen
+        for at in (900, 1000):
+            case_id = _read(
+                library, _book(current=_CHOSEN, publisher=f"Publisher {at}"), at
+            )
+            outcome, carried = _outcome(library, answer, case_id)
+            assert outcome == "carried" and carried is not None
+            answer = carried
+            assert _written(library, tmp_path, at + 22) == []
         assert library.root._connection.execute(
-            "SELECT count(*) FROM field_effect_no_changes WHERE decision_id=?",
-            (carried,),
-        ).fetchone() == (1,)
+            "SELECT count(*) FROM field_effect_no_changes"
+        ).fetchone() == (0,)
+        assert _activity(library) == activity
+        snapshot = library.root.read_current_review_case(case_id, 5)
+        assert "description" not in snapshot.change_waiting_destinations
+        case = ReviewCase.create_from_data(
+            json.loads(library.root.get_review_case(case_id))["case"]
+        )
+        proposal = next(
+            value for value in case.proposals if value["destination"] == "description"
+        )
+        library.root.record_human_decision(
+            HumanDecision.create(
+                case,
+                proposal_id=str(proposal["proposal_id"]),
+                target_fingerprint=case.target_fingerprint,
+                destination="description",
+                actor="owner",
+                outcome="pin",
+                selected_value=None,
+                idempotency_key="owner-pins-the-description",
+                occurred_at=1002,
+            )
+        )
+        assert library.root.read_current_review_case(case_id, 5).pins
         assert_record_recomputes(library.root._connection)
 
 
@@ -699,3 +755,70 @@ def test_a_carried_descriptions_authority_after_the_carry(
             _refuse_every_description(monkeypatch)
         with pytest.raises(FieldEffectError, match="authority_binding"):
             store.authority_value(decision)
+
+
+# Each breaks the rule a carried description's question row keeps (#2153).
+_BROKEN_HISTORY = {
+    "root_carried_from_child": (
+        "DROP TRIGGER owner_authored_description_questions_no_update",
+        "UPDATE owner_authored_description_questions SET carried_from=:carried "
+        "WHERE decision_id=:root",
+    ),
+    "root_on_another_item": (
+        "DROP TRIGGER owner_authored_descriptions_no_update",
+        "UPDATE owner_authored_descriptions SET item_id='item-71' "
+        "WHERE decision_id=:root",
+    ),
+    "root_ordinal_after_child": (
+        "DROP TRIGGER owner_authored_descriptions_no_update",
+        "UPDATE owner_authored_descriptions SET ordinal=ordinal+100000 "
+        "WHERE decision_id=:root",
+    ),
+    "owner_row_gone": (
+        "DROP TRIGGER owner_authored_descriptions_no_delete",
+        "DELETE FROM owner_authored_descriptions WHERE decision_id=:carried",
+    ),
+    "other_offer_than_root": (
+        "DROP TRIGGER owner_authored_description_questions_no_update",
+        "UPDATE owner_authored_description_questions SET offer_digest=:other "
+        "WHERE decision_id=:carried",
+    ),
+}
+
+
+@pytest.mark.parametrize("broken", list(_BROKEN_HISTORY), ids=list(_BROKEN_HISTORY))
+def test_the_open_validator_refuses_a_broken_description_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    """The real carry's question rows validate; a carried row whose root is
+    carried from it, names another item, comes after it or answers another
+    advice request, or a question row whose owner row is gone, refuses the
+    store."""
+    qualify_description_advice(monkeypatch)
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        _store(library)
+        _, chosen = _choose(library, _book())
+        case_id = _again(library, "reread", 900)
+        outcome, carried = _outcome(library, chosen, case_id)
+        assert outcome == "carried"
+        connection = library.root._connection
+        validate_description_history(connection)
+        (keys,) = connection.execute("PRAGMA foreign_keys").fetchone()
+        if broken == "owner_row_gone":
+            connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("SAVEPOINT broken")
+        try:
+            for statement in _BROKEN_HISTORY[broken]:
+                connection.execute(
+                    statement, {"root": chosen, "carried": carried, "other": "e" * 64}
+                )
+            assert connection.execute(
+                description_advice_store._BROKEN_QUESTION_SQL
+            ).fetchone() == (1,)
+            with pytest.raises(ValueError, match="invalid"):
+                validate_description_history(connection)
+        finally:
+            connection.execute("ROLLBACK TO broken")
+            connection.execute("RELEASE broken")
+            connection.execute(f"PRAGMA foreign_keys={int(keys)}")
+        validate_description_history(connection)

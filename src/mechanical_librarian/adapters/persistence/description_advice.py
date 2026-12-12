@@ -1390,7 +1390,8 @@ def pending_description_libraries(
 
 # A question row that is no owner description's, or a carried one whose
 # root is not an owner description of the same work and candidate, recorded
-# before it and carried from nothing itself (#2153).
+# before it, carried from nothing itself and answering the same advice
+# request (#2153).
 _BROKEN_QUESTION_SQL = (
     "SELECT 1 FROM owner_authored_description_questions question "
     "LEFT JOIN owner_authored_descriptions carried "
@@ -1406,7 +1407,8 @@ _BROKEN_QUESTION_SQL = (
     "OR root.item_id<>carried.item_id "
     "OR root.candidate_id<>carried.candidate_id "
     "OR root.ordinal>=carried.ordinal "
-    "OR root_question.carried_from IS NOT NULL)) LIMIT 1"
+    "OR root_question.carried_from IS NOT NULL "
+    "OR root_question.offer_digest IS NOT question.offer_digest)) LIMIT 1"
 )
 
 

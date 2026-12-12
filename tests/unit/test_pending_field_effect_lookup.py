@@ -30,6 +30,7 @@ from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _CARRIED_DESCRIPTION_PUBLISHED_SQL,
     _CARRIED_PUBLISHED_SQL,
     _COVER_UNANSWERED_SQL,
+    _DESCRIPTION_NOT_SETTLED_SQL,
     _DESCRIPTION_UNANSWERED_SQL,
     _FIELD_EFFECT_HOLDS_DECISION_SQL,
     _RECORD_NAMES_AUTHORED_SQL,
@@ -1672,11 +1673,17 @@ def _before_2040(statement: str) -> str:
 
 
 def _before_2153(statement: str) -> str:
-    """Remove the carried description's published-case test (#2153): an
-    owner's chosen description carried to a later case waits for that
-    case's package, as a carried owner decision does."""
-    assert statement.count(_CARRIED_DESCRIPTION_PUBLISHED_SQL) <= 1
-    return statement.replace(_CARRIED_DESCRIPTION_PUBLISHED_SQL, "")
+    """Remove #2153's owner-description tests: a carried description waits
+    for its case's package, as a carried owner decision does, which only
+    the plan's statements test (the counts statement joins the packages
+    already); and one carried on a written chain is settled, in every
+    statement."""
+    documents = "SELECT human.decision_id,human.occurred_at,human.document" in statement
+    assert statement.count(_CARRIED_DESCRIPTION_PUBLISHED_SQL) == documents
+    assert statement.count(_DESCRIPTION_NOT_SETTLED_SQL) == 1
+    return statement.replace(_CARRIED_DESCRIPTION_PUBLISHED_SQL, "").replace(
+        _DESCRIPTION_NOT_SETTLED_SQL, ""
+    )
 
 
 def _before_1568(statement: str) -> str:

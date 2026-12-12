@@ -574,6 +574,30 @@ def answer_written_sql(answer: str, owners: str = ANSWER_OWNERS_SQL) -> str:
     )
 
 
+def settled_description_sql(decision: str) -> str:
+    """Whether owner description `decision` (an SQL expression naming its id)
+    is a carried row of a written chain: like a carried human answer of a
+    written chain, it settles the field and plans nothing, so it is not a
+    change waiting either (ADR-0108, step 4; #2153).
+
+    Its chain is its root and every row carried from that root; it is
+    written by a verified plan or a no-change row of any of them. A
+    description plan has no subtitle companion, so this is
+    `answer_written_sql` without that arm."""
+    return (
+        "EXISTS (SELECT 1 FROM owner_authored_description_questions "
+        "settled_question JOIN owner_authored_description_questions "
+        "settled_chain ON settled_chain.decision_id=settled_question.carried_from "
+        "OR settled_chain.carried_from=settled_question.carried_from "
+        f"WHERE settled_question.decision_id={decision} "
+        "AND (EXISTS (SELECT 1 FROM field_effects settled_plan WHERE "
+        "settled_plan.decision_id=settled_chain.decision_id "
+        "AND settled_plan.state='verified') OR EXISTS (SELECT 1 FROM "
+        "field_effect_no_changes settled_nothing "
+        "WHERE settled_nothing.decision_id=settled_chain.decision_id)))"
+    )
+
+
 def matching_changed(
     connection: sqlite3.Connection, decision_id: str, superseded: str
 ) -> None:
@@ -940,6 +964,7 @@ __all__ = [
     "record_differences",
     "request_resume",
     "resume_state",
+    "settled_description_sql",
     "stored_answers",
     "validate_owner_field_answers",
     "withdraw_answer",

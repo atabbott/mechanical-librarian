@@ -87,6 +87,7 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
     BUNDLE_ANSWERED_SQL,
     case_record_sql,
     owner_row_counts_sql,
+    settled_description_sql,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _AUTOMATIC_SAFETY_ROW_SQL,
@@ -531,6 +532,11 @@ _CARRIED_DESCRIPTION_PUBLISHED_SQL = (
     + _PUBLISHED_JOIN_SQL
     + " WHERE package.review_case_id=d.review_case_id)) AND "
 )
+# A carried owner description of a written chain settles its field and
+# plans nothing, as a carried human answer of one does (#2153).
+_DESCRIPTION_NOT_SETTLED_SQL = (
+    "NOT " + settled_description_sql("d.decision_id") + " AND "
+)
 # The planning query's record clauses (ADR-0108, "The owner's arm after
 # Resume" and "Readers"): an owner's row, human or authored description,
 # plans only while the record names it; an automatic decision, description
@@ -614,7 +620,7 @@ _PENDING_PREPARED_SQL = (
     + _AUTOMATIC_POSTURE_SQL
     + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','human' FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id"
     " WHERE "
-    + _CARRIED_DESCRIPTION_PUBLISHED_SQL
+    + _DESCRIPTION_NOT_SETTLED_SQL
     + _RECORD_NAMES_AUTHORED_SQL
     + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','automatic' FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id"
     " WHERE "
@@ -3171,6 +3177,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
                 " WHERE "
                 + described
+                + _CARRIED_DESCRIPTION_PUBLISHED_SQL
+                + _DESCRIPTION_NOT_SETTLED_SQL
                 + _RECORD_NAMES_AUTHORED_SQL
                 + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
                 " WHERE "
