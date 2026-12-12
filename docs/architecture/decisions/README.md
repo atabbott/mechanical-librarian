@@ -122,4 +122,4 @@ status line that says who accepted it and when.
 | [0109](0109-direct-lab-reviewer-access.md) | accepted | Replace Codex with direct Anthropic and OpenAI access |
 | [0110](0110-qualify-model-families-on-a-private-pack.md) | accepted | Qualify reviewer model families on a frozen private case pack |
 | [0111](0111-look-a-matched-record-up-before-letting-it-go.md) | accepted | Look a matched record up before a search lets it go |
-| [0112](0112-keep-the-reviewers-answers.md) | proposed | Keep the reviewer's answers and reuse them, checked like live ones |
+| [0112](0112-keep-the-reviewers-answers.md) | accepted | Keep the reviewer's answers and reuse them, checked like live ones |

@@ -1,6 +1,6 @@
 # ADR-0112: Keep the reviewer's answers and reuse them, checked like live ones
 
-- Status: proposed
+- Status: accepted (2026-12-12, the owner's own answer)
 - Date: 2026-12-11
 - Owners: project maintainers
 - Issues: #2150
