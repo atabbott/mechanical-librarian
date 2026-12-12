@@ -122,16 +122,19 @@ with nothing in it is left out:
   request or whose write stopped for your decision is asked again, so it is
   not counted);
 - answers already written, as a count;
-- descriptions you wrote that are not yet in Audiobookshelf, each asked
-  again, with Automatic staying off the description;
+- descriptions you chose that are not yet in Audiobookshelf, each kept if
+  the next read asks the same question and asked again otherwise;
+- descriptions you chose before this version that are not yet in
+  Audiobookshelf, each asked again, with Automatic staying off the
+  description;
 - cover choices not yet written, and whether the work keeps your last written
   cover or has no cover choice left;
 - writes stopped for your decision, which Activity no longer counts as
   needing you.
 
 Counts can include answers from earlier reads, so they are upper limits. When
-anything is listed above the report, or descriptions or cover choices are
-listed, the command stops after the report and changes nothing. Read the
+anything is listed above the report, or cover choices are listed, the
+command stops after the report and changes nothing. Read the
 report, then run it again with `--retire-pending` to go ahead:
 
 ```text
@@ -215,8 +218,10 @@ Unused cover files are then removed as usual.
 Preparation reads every configured library from the start, reusing stored
 provider answers, and a preparation pause you set stays. The first read of
 each work keeps your answer on a field when it asks the same question, and
-asks again when the choices or the value in Audiobookshelf changed. Activity
-keeps your rows, every write and every "no change required" row, but loses
+asks again when the choices or the value in Audiobookshelf changed. For a
+description you chose from the adviser, the choices are the descriptions its
+sources offer and your cleanup choices. One chosen before this version is
+asked again. Activity keeps your rows, every write and every "no change required" row, but loses
 Automatic's other rows from before the regeneration. Provider recovery jobs
 from before it fail closed.
 

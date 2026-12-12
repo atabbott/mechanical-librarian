@@ -141,7 +141,8 @@ Rules for every ledger row:
   owner cover pointer (split from `cover_selection_authorities` and
   `current_cover_selection_authorities`) and owner authored descriptions
   (split from `description_decisions`, with the chosen candidate document
-  copied verbatim);
+  copied verbatim) with the question each answers,
+  `owner_authored_description_questions`;
 - owner cover taste: `cover_taste_profile_versions`, `cover_taste_builds`;
 - retained originals: `retained_cover_bindings`, `retained_cover_listings`,
   `retained_cover_removals`;
@@ -367,6 +368,7 @@ only the series offer changed. A provider-consensus title election that runs
 only while the target holds the book's own EPUB title is an expected non-carry
 too: after the owner's own write the offer gains the EPUB's decorated title,
 so that answer is asked again once, and the answer given then carries.
+An owner's chosen description has halves of its own (step 5).
 
 **Steps**, for each text field and the description with a record row:
 
@@ -404,16 +406,33 @@ so that answer is asked again once, and the answer given then carries.
    It names its root original (`carried_from`) as `previous_answer_id`, keeps
    carry eligibility, and an agreeing automatic authority on the new case is
    closed as a replacement closes it today. Outcome `carried`.
+   An owner's chosen description is carried as a new
+   `owner_authored_descriptions` row that keeps its root's candidate
+   document verbatim and binds the new case, the current policy generation
+   and the current description settings; its question row names the root
+   (`carried_from`). It becomes the case's chosen advice, closes the record
+   answer's authority and Automatic's description decisions on the case,
+   and the record takes it. It writes the kept text while it is the case's
+   chosen advice, its binding is current but for the reviewer, the advice
+   request its report asks under the current cleanup choices is still its
+   offer part, and the kept text still reads; a kept text the reader
+   refuses at the carry gives `invalid`.
 5. Otherwise (a different question, a field absent or not actionable, an
-   unwritten corrective `keep_current`, an authored description, or a
-   constructor refusal): no carry, the record stays, and the outcome is
-   `question_changed`, `target_changed`, `asked_again` or `invalid`. The field
-   is asked again. An authored description is not carried (the approved
-   design keeps its own rule): its text is a candidate that description
-   advice produced for a request bound to its case, and `decision_question`
-   defines no offer part for advice candidates, so the check cannot tell that
-   a later case asks the same question. The record still keeps Automatic from writing the
-   description until the owner chooses again or uses Resume.
+   unwritten corrective `keep_current`, or a constructor refusal): no carry,
+   the record stays, and the outcome is `question_changed`,
+   `target_changed`, `asked_again` or `invalid`. The field is asked again.
+   For an owner's chosen description the offer part is the digest of the
+   advice request the case's report asks under the current cleanup choices
+   (the source descriptions, the instruction and the output schema), naming
+   no engine, model, key or access revision, so a change of reviewer alone
+   never asks it again; a report with nothing to advise, or an audiobook
+   whose recording is not admitted, asks no question. The target part is
+   the case's description, as for any description answer. The field is
+   actionable where it offers the owner a choice with advice. A chosen
+   description recorded without halves, before ledger format 3, is asked
+   again once (`asked_again`); the owner's next choice records them. The
+   record still keeps Automatic from writing the description until the
+   owner chooses again or uses Resume.
 
 A pinned field compares the library's value with `pin_fingerprint` instead of
 the question, and is not carried. A carried row's idempotency digest is derived from its root
@@ -423,7 +442,9 @@ carried, because the record never holds one.
 
 **Authority.** A carried answer is an owner decision formed by the server,
 not by an owner request. It needs its own constructor, keeps its original's
-`cause`, has its own audit event kind, and grants exactly what its original
+`cause`, has its own audit event kind (an authored description's carried
+row names its root in `owner_authored_description_questions` instead), and
+grants exactly what its original
 granted, on a later case or episode of the same book asking the same
 question, within a release as after a regeneration. That is the one exception
 to "an owner decision is a request with session, CSRF, Origin, target
@@ -599,7 +620,9 @@ a provider, and is composed with no network client.
    kept if the same question is asked again and otherwise asked again (not an
    answer under an open Resume request or one whose plan list 5 names, which
    is asked again); (2)
-   written answers, counted; (3) authored descriptions not yet written; (4)
+   written answers, counted; (3) authored descriptions not yet written:
+   kept if the same question is asked again and otherwise asked again; one
+   recorded before ledger format 3 is asked again; (4)
    owner cover choices not written, and what each work's owner pointer will
    name afterwards; (5) plans stopped for the owner, which leave Activity's
    owner-action count and no longer stop a run: an owner's answer among them
@@ -607,9 +630,9 @@ a provider, and is composed with no network client.
    read. Counts are upper bounds. It also says when
    an earlier retained copy will be replaced.
 4. **Decision rule.** With no flag it proceeds only when nothing blocks, no
-   Resume request or policy transition is open, and lists 3 and 4 are empty
-   (lists 3 and 4 stop it only until decisions 10 and 7 of the
-   upgrade-on-start amendment land); otherwise it prints the report, writes
+   Resume request or policy transition is open, and list 4 is empty (list 4
+   stops it only until decision 7 of the upgrade-on-start amendment lands);
+   otherwise it prints the report, writes
    nothing and exits non-zero. Every run moves `claimed` plans with no
    `applying` event to `retryable` (`not_sent`), and closes them, `planned`
    plans, and `retryable` and connection-stale plans with no `applying` event
@@ -1202,10 +1225,10 @@ decisions 4 and 11, the index update on start and the waiting page (#2163);
 decision 6's Settings control (#2164); and decisions 1, 3, 5 and 9, the run
 on start (#2155), last of the four. Until #2155 lands, a start that needs a
 regeneration or a ledger migration, an index update that would go on as
-one included, shows the waiting page and names the command. Decisions 7 and
-10 each land with their own change (#2154, #2153), before or after; until
-then an unwritten cover choice is still repointed, an authored description
-is still asked again, and the notice lists both. Decision 8 is permitted
+one included, shows the waiting page and names the command. Decision 7
+lands with its own change (#2154), before or after; decision 10 lands with
+#2153. Until decision 7 lands an unwritten cover choice is still repointed,
+and the notice lists it. Decision 8 is permitted
 now and built with the first change that needs it.
 
 ### Consequences
@@ -1216,9 +1239,9 @@ an ordinary re-read treat a waiting answer the same way; an index-only
 upgrade takes seconds and asks nothing of the owner.
 
 Negative: the container entry point can write the canonical database; an
-open Resume and a running policy check, and until decisions 7 and 10 land
-a cover choice and an authored description, are set aside before the
-owner sees it; an upgrade can lapse consent and repeat
+open Resume and a running policy check, and until decision 7 lands a
+cover choice, and an authored description recorded before #2153, are set
+aside before the owner sees it; an upgrade can lapse consent and repeat
 reviewer work unattended; every upgrade but an index-only one still reads
 every library again, which on a 960-work throwaway copy took 79% of the
 first preparation's time; a plain index put on a derived table by hand is
