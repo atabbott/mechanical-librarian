@@ -270,15 +270,20 @@ decisions or anything the new build depends on. A volume last run by a build
 before 0.37.0 has neither file, and one before 0.40.0 has no reviewer file.
 
 1. Before you move the old contents away, copy whichever of the two files
-   exist out of the stopped volume.
+   exist out of the stopped volume to a directory outside it. Copy each
+   file's `-journal` file with it when there is one: it holds a write the
+   file needs to undo.
 2. In the emptied or new volume, create `private/` with mode `0700` and put
    the files back inside it with mode `0600`, all owned by the container user
-   (UID 65532). Put nothing else in `private/`. From the volume's directory on
-   the host, with your copies beside you:
+   (UID 65532). Put nothing else in `private/`, and nothing beside it in the
+   volume. From the volume's directory on the host, with your copies in
+   `~/kept-answers`, create the directory and then install each file you
+   copied, journals included, one command per file:
 
    ```text
    sudo install -d -m 0700 -o 65532 -g 65532 private
-   sudo install -m 0600 -o 65532 -g 65532 provider-responses.sqlite reviewer-answers.sqlite private/
+   sudo install -m 0600 -o 65532 -g 65532 ~/kept-answers/provider-responses.sqlite private/
+   sudo install -m 0600 -o 65532 -g 65532 ~/kept-answers/reviewer-answers.sqlite private/
    ```
 
 3. Continue with the steps for your mode.

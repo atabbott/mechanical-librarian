@@ -1369,8 +1369,17 @@ def test_reuse_refuses_a_pair_already_attempted_or_waiting_for_try_again(
     assert _count(library) == [(1, None)]
 
 
+@pytest.mark.parametrize(
+    "kept",
+    (
+        {"candidate": "f" * 64, "confidence": 60, "decision": "choose", "rules": [1]},
+        # Not a closed decision at all: refused, not raised.
+        {"candidate": None, "confidence": 80, "decision": [], "rules": [1]},
+    ),
+    ids=("absent_picture", "unhashable_decision"),
+)
 def test_a_kept_verdict_naming_a_picture_not_sent_is_refused_and_judged_again(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kept: dict[str, object]
 ) -> None:
     answers = SQLiteReviewerAnswerStore.open(tmp_path / "reviewer-answers.sqlite")
     library = _library(_root(tmp_path, "library"), _works("keep"))
@@ -1389,10 +1398,7 @@ def test_a_kept_verdict_naming_a_picture_not_sent_is_refused_and_judged_again(
     _version(probe.repository)
     assert _kept_service(probe, _Client(probe, plant), answers).wake(NOW)
     probe.repository.close()
-    absent = canonical_json(
-        {"candidate": "f" * 64, "confidence": 60, "decision": "choose", "rules": [1]}
-    )
-    answers.put("cover_taste_judge", planted[0], absent)
+    answers.put("cover_taste_judge", planted[0], canonical_json(kept))
     capsys.readouterr()
 
     client = _Client(library)

@@ -182,6 +182,7 @@ def test_each_admission_check_refuses_in_its_order() -> None:
         (_verdict(rules=[1, 2, 3, 1]), "not the verdict schema"),
         (_verdict(rules=[1, 1]), "not the verdict schema"),
         (_verdict(decision="replace"), "not the verdict schema"),
+        (_verdict(decision=[]), "not the verdict schema"),
         (_verdict(decision="choose"), "choose names no alternative"),
         (
             _verdict(decision="choose", candidate="taste_choice_" + "0" * 64),

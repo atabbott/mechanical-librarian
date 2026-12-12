@@ -384,7 +384,8 @@ def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Volume:
     # refuses at reopen; only the judge's answers are under test here. A
     # "build" seed is not an option: the table's CHECK ties a NULL build_id to
     # source 'edit', and a real build row needs seeded owner cover choices,
-    # which would change what this harness counts.
+    # which would change what this harness counts. Whether production admits
+    # the profile is out of scope here; the version tests own that check.
     monkeypatch.setattr(schema, "validate_cover_taste_versions", lambda _c: None)
     root = tmp_path / "data"
     root.mkdir(mode=0o700)

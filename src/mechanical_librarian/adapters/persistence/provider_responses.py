@@ -66,6 +66,24 @@ _EXPECTED_OBJECTS = (
     ("table", "provider_responses", _TABLE_SQL),
 )
 _REFUSED = "provider response database is unavailable or incompatible"
+# Text values a read brings out are bounded in bytes first, as in the
+# reviewer-answer store (reviewer_answers.py).
+_GET = (
+    "SELECT fetched_at_us,"
+    "CASE WHEN length(CAST(payload_digest AS BLOB))=64 THEN payload_digest END,"
+    "payload_bytes,CASE WHEN length(payload)<=? THEN payload END "
+    "FROM provider_responses WHERE adapter=? AND digest=?"
+)
+_DELETE_READ = (
+    "DELETE FROM provider_responses WHERE adapter=? AND digest=? "
+    "AND (payload_digest=? OR length(CAST(payload_digest AS BLOB))<>64)"
+)
+_TOTAL = "SELECT coalesce(sum(stored_bytes),0) FROM provider_responses"
+_OLDEST = (
+    "SELECT adapter,digest,stored_bytes FROM provider_responses "
+    "WHERE length(CAST(adapter AS BLOB))<=32 AND length(CAST(digest AS BLOB))=64 "
+    "ORDER BY fetched_at_us LIMIT 64"
+)
 
 
 def _fault(fault: str, adapter: str | None = None) -> None:
@@ -106,10 +124,7 @@ class SQLiteProviderResponseStore:
         try:
             with self._lock:
                 row = self._connection.execute(
-                    "SELECT fetched_at_us,payload_digest,payload_bytes,"
-                    "CASE WHEN length(payload)<=? THEN payload END "
-                    "FROM provider_responses WHERE adapter=? AND digest=?",
-                    (_MAX_STORED_BYTES, adapter, digest),
+                    _GET, (_MAX_STORED_BYTES, adapter, digest)
                 ).fetchone()
                 if row is None:
                     return None
@@ -125,9 +140,7 @@ class SQLiteProviderResponseStore:
                     return body, fetched_at_us
                 self._connection.execute("BEGIN IMMEDIATE")
                 self._connection.execute(
-                    "DELETE FROM provider_responses "
-                    "WHERE adapter=? AND digest=? AND payload_digest=?",
-                    (adapter, digest, payload_digest),
+                    _DELETE_READ, (adapter, digest, payload_digest)
                 )
                 self._connection.execute("COMMIT")
         except (sqlite3.Error, ValueError, TypeError):
@@ -175,15 +188,12 @@ class SQLiteProviderResponseStore:
                     "WHERE excluded.fetched_at_us>=provider_responses.fetched_at_us",
                     values,
                 )
-                (total,) = self._connection.execute(
-                    "SELECT coalesce(sum(stored_bytes),0) FROM provider_responses"
-                ).fetchone()
+                (total,) = self._connection.execute(_TOTAL).fetchone()
                 excess = total - MAX_STORE_BYTES
                 while excess > 0:
-                    oldest = self._connection.execute(
-                        "SELECT adapter,digest,stored_bytes FROM provider_responses "
-                        "ORDER BY fetched_at_us LIMIT 64"
-                    ).fetchall()
+                    oldest = self._connection.execute(_OLDEST).fetchall()
+                    if not oldest:
+                        break
                     for kind, key, size in oldest:
                         if excess <= 0:
                             break

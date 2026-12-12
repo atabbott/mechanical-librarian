@@ -198,6 +198,60 @@ def test_an_overlong_stored_value_is_refused_before_it_is_read(
     store.close()
 
 
+def test_a_digest_past_its_byte_bound_never_leaves_sqlite(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """length() stops at a NUL, so a CHECK cannot bound these; the reads do."""
+    path = tmp_path / "provider-responses.sqlite"
+    store = SQLiteProviderResponseStore.open(path)
+    store.commit("google_books", (("a" * 64, 1, b"body"), ("b" * 64, 1, b"body")))
+    store.close()
+    padded = "e" * 64 + "\0" + "x" * 4096
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA ignore_check_constraints=ON")
+    connection.execute(
+        "UPDATE provider_responses SET payload_digest=? WHERE digest=?",
+        (padded, "a" * 64),
+    )
+    connection.execute(
+        "UPDATE provider_responses SET digest=? WHERE digest=?", (padded, "b" * 64)
+    )
+    connection.commit()
+    connection.close()
+
+    fetched: list[object] = []
+    verified = provider_responses._verified
+
+    def spy(
+        payload_digest: object, payload_bytes: object, stored: object, limit: int
+    ) -> object:
+        fetched.append(payload_digest)
+        return verified(payload_digest, payload_bytes, stored, limit)
+
+    monkeypatch.setattr(provider_responses, "_verified", spy)
+    store = SQLiteProviderResponseStore.open(path)
+    capsys.readouterr()
+    assert store.get("google_books", "a" * 64) is None
+    assert fetched == [None]
+    assert [event["store_fault"] for event in _events(capsys.readouterr().err)] == [
+        "row_corrupt"
+    ]
+    # The read removed its row; the one with the padded digest is never chosen
+    # for removal, and removal ends rather than looping on it.
+    assert store._connection.execute(
+        "SELECT count(*) FROM provider_responses"
+    ).fetchone() == (1,)
+    assert store._connection.execute(provider_responses._OLDEST).fetchall() == []
+    monkeypatch.setattr(provider_responses, "MAX_STORE_BYTES", 1)
+    store.commit("google_books", (("c" * 64, 2, b"body"),))
+    assert store._connection.execute(
+        "SELECT count(*) FROM provider_responses"
+    ).fetchone() == (1,)
+    store.close()
+
+
 def test_the_schema_refuses_a_fetch_time_past_the_report_range(tmp_path: Path) -> None:
     path = tmp_path / "provider-responses.sqlite"
     store = SQLiteProviderResponseStore.open(path)
@@ -286,9 +340,8 @@ def test_the_size_sum_and_the_oldest_first_removal_read_only_the_index(
 ) -> None:
     store = _store(tmp_path)
     for query in (
-        "SELECT coalesce(sum(stored_bytes),0) FROM provider_responses",
-        "SELECT adapter,digest,stored_bytes FROM provider_responses "
-        "ORDER BY fetched_at_us LIMIT 64",
+        provider_responses._TOTAL,
+        provider_responses._OLDEST,
     ):
         plan = " ".join(
             row[-1] for row in store._connection.execute("EXPLAIN QUERY PLAN " + query)

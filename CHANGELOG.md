@@ -20,8 +20,8 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command (in progress)
 
-- After an upgrade or a `regenerate-derived` run, the reviewer is asked only
-  what it has not answered before. Its description rewrites, cover
+- After an upgrade or a `regenerate-derived` run, the reviewer is not asked
+  again for an answer it has kept. Its description rewrites, cover
   observations and taste suggestions are kept in
   `/data/private/reviewer-answers.sqlite`, checked again before each use, and
   a kept suggestion does not count toward the daily limit (#2150).

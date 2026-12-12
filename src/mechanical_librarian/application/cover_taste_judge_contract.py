@@ -325,7 +325,8 @@ def _verdict_shape(value: object) -> bool:
         return False
     rules = value["rules"]
     return (
-        value["decision"] in {"keep_current", "choose", "abstain"}
+        type(value["decision"]) is str
+        and value["decision"] in {"keep_current", "choose", "abstain"}
         and (value["candidate"] is None or type(value["candidate"]) is str)
         and type(value["confidence"]) is int
         and 0 <= value["confidence"] <= 100

@@ -66,6 +66,27 @@ _EXPECTED_OBJECTS = (
     ("table", "reviewer_answers", _TABLE_SQL),
 )
 _REFUSED = "reviewer answer database is unavailable or incompatible"
+# Every text value a read brings out is bounded in bytes first: a CHECK's
+# length() stops at a NUL, and a file written elsewhere is not bound by its
+# CHECKs. A row whose digest is out of bounds reads as damaged; one whose name
+# is out of bounds is never selected for removal, so its value never leaves
+# SQLite.
+_GET = (
+    "SELECT stored_at_us,"
+    "CASE WHEN length(CAST(payload_digest AS BLOB))=64 THEN payload_digest END,"
+    "payload_bytes,CASE WHEN length(payload)<=? THEN payload END "
+    "FROM reviewer_answers WHERE task=? AND key=?"
+)
+_DELETE_READ = (
+    "DELETE FROM reviewer_answers WHERE task=? AND key=? "
+    "AND (payload_digest=? OR length(CAST(payload_digest AS BLOB))<>64)"
+)
+_TOTAL = "SELECT coalesce(sum(stored_bytes),0) FROM reviewer_answers"
+_OLDEST = (
+    "SELECT task,key,stored_bytes FROM reviewer_answers "
+    "WHERE length(CAST(task AS BLOB))<=32 AND length(CAST(key AS BLOB))=64 "
+    "ORDER BY stored_at_us LIMIT 64"
+)
 
 
 class SQLiteReviewerAnswerStore:
@@ -93,10 +114,7 @@ class SQLiteReviewerAnswerStore:
         try:
             with self._lock:
                 row = self._connection.execute(
-                    "SELECT stored_at_us,payload_digest,payload_bytes,"
-                    "CASE WHEN length(payload)<=? THEN payload END "
-                    "FROM reviewer_answers WHERE task=? AND key=?",
-                    (_MAX_STORED_BYTES, task, key),
+                    _GET, (_MAX_STORED_BYTES, task, key)
                 ).fetchone()
                 if row is None:
                     return None
@@ -114,11 +132,7 @@ class SQLiteReviewerAnswerStore:
                     except UnicodeDecodeError:
                         pass
                 self._connection.execute("BEGIN IMMEDIATE")
-                self._connection.execute(
-                    "DELETE FROM reviewer_answers "
-                    "WHERE task=? AND key=? AND payload_digest=?",
-                    (task, key, payload_digest),
-                )
+                self._connection.execute(_DELETE_READ, (task, key, payload_digest))
                 self._connection.execute("COMMIT")
         except (sqlite3.Error, ValueError, TypeError):
             self._rollback()
@@ -162,15 +176,12 @@ class SQLiteReviewerAnswerStore:
                     "WHERE excluded.stored_at_us>=reviewer_answers.stored_at_us",
                     values,
                 )
-                (total,) = self._connection.execute(
-                    "SELECT coalesce(sum(stored_bytes),0) FROM reviewer_answers"
-                ).fetchone()
+                (total,) = self._connection.execute(_TOTAL).fetchone()
                 excess = total - MAX_STORE_BYTES
                 while excess > 0:
-                    oldest = self._connection.execute(
-                        "SELECT task,key,stored_bytes FROM reviewer_answers "
-                        "ORDER BY stored_at_us LIMIT 64"
-                    ).fetchall()
+                    oldest = self._connection.execute(_OLDEST).fetchall()
+                    if not oldest:
+                        break
                     for kind, held, size in oldest:
                         if excess <= 0:
                             break

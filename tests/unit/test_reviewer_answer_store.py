@@ -228,6 +228,61 @@ def test_an_overlong_stored_value_is_refused_before_it_is_read(
     store.close()
 
 
+def test_a_digest_or_name_past_its_byte_bound_never_leaves_sqlite(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """length() stops at a NUL, so a CHECK cannot bound these; the reads do."""
+    path = _path(tmp_path)
+    store = SQLiteReviewerAnswerStore.open(path)
+    store.put("description_rewrite", "a" * 64, "answer")
+    store.put("description_rewrite", "b" * 64, "answer")
+    store.close()
+    padded = "e" * 64 + "\0" + "x" * 4096
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA ignore_check_constraints=ON")
+    connection.execute(
+        "UPDATE reviewer_answers SET payload_digest=? WHERE key=?",
+        (padded, "a" * 64),
+    )
+    connection.execute(
+        "UPDATE reviewer_answers SET key=? WHERE key=?", (padded, "b" * 64)
+    )
+    connection.commit()
+    connection.close()
+
+    fetched: list[object] = []
+    verified = reviewer_answers._verified
+
+    def spy(
+        payload_digest: object, payload_bytes: object, stored: object, limit: int
+    ) -> object:
+        fetched.append(payload_digest)
+        return verified(payload_digest, payload_bytes, stored, limit)
+
+    monkeypatch.setattr(reviewer_answers, "_verified", spy)
+    store = SQLiteReviewerAnswerStore.open(path)
+    capsys.readouterr()
+    assert store.get("description_rewrite", "a" * 64) is None
+    assert fetched == [None]
+    assert [event["store_fault"] for event in _events(capsys.readouterr().err)] == [
+        "row_corrupt"
+    ]
+    # The read removed its row; the one with the padded name is never chosen
+    # for removal, and removal ends rather than looping on it.
+    assert store._connection.execute(
+        "SELECT count(*) FROM reviewer_answers"
+    ).fetchone() == (1,)
+    assert store._connection.execute(reviewer_answers._OLDEST).fetchall() == []
+    monkeypatch.setattr(reviewer_answers, "MAX_STORE_BYTES", 1)
+    store.put("description_rewrite", "c" * 64, "answer")
+    assert store._connection.execute(
+        "SELECT count(*) FROM reviewer_answers"
+    ).fetchone() == (1,)
+    store.close()
+
+
 def test_an_answer_over_the_row_bound_is_not_kept(tmp_path: Path) -> None:
     store = _store(tmp_path)
     store.put(
@@ -350,9 +405,8 @@ def test_the_size_sum_and_the_oldest_first_removal_read_only_the_index(
 ) -> None:
     store = _store(tmp_path)
     for query in (
-        "SELECT coalesce(sum(stored_bytes),0) FROM reviewer_answers",
-        "SELECT task,key,stored_bytes FROM reviewer_answers "
-        "ORDER BY stored_at_us LIMIT 64",
+        reviewer_answers._TOTAL,
+        reviewer_answers._OLDEST,
     ):
         plan = " ".join(
             row[-1] for row in store._connection.execute("EXPLAIN QUERY PLAN " + query)
