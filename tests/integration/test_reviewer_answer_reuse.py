@@ -369,6 +369,24 @@ class _Volume:
         self.counts.clear()
         return counts
 
+    def published(self) -> dict[str, int]:
+        """What preparation published from the reviewer's answers: description
+        candidates, comparisons holding an observation, and taste verdicts."""
+        with sqlite3.connect(self.database) as connection:
+            return {
+                "description_rewrite": connection.execute(
+                    "SELECT count(*) FROM description_advice_candidates"
+                ).fetchone()[0],
+                "cover_observation": connection.execute(
+                    "SELECT count(*) FROM cover_considerations "
+                    "WHERE json_extract(document,'$.observation_document') "
+                    "IS NOT NULL"
+                ).fetchone()[0],
+                "cover_taste_judge": connection.execute(
+                    "SELECT count(*) FROM cover_taste_verdicts"
+                ).fetchone()[0],
+            }
+
     def daily(self) -> list[tuple[object, ...]]:
         with sqlite3.connect(self.database) as connection:
             return connection.execute(
@@ -422,12 +440,17 @@ def test_a_regeneration_asks_the_reviewer_nothing_again(
         "cover_taste_judge": 2,
     }
     assert len(rows) == (6 if kept else 0)
+    assert volume.published() == first
 
     volume.regenerate()
     assert volume.kept_rows() == rows
+    # The regeneration dropped everything published from the answers, so the
+    # second read has to publish it again.
+    assert volume.published() == dict.fromkeys(TASKS, 0)
     with volume.composed(kept=kept):
         pass
     again = volume.taken()
+    assert volume.published() == first
     if kept:
         assert again == dict.fromkeys(TASKS, 0)
         # A kept taste answer is not a paid request: the day's count is the

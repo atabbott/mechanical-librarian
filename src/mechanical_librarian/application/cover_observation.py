@@ -603,7 +603,7 @@ def observe_cover_packet(
                     )
                 )
             except ValueError:
-                store.discard("cover_observation", key)
+                store.discard("cover_observation", key, document)
                 emit_reviewer_answer_fault("cover_observation", "answer_refused")
     if reused is None:
         envelope, observations = admitted(

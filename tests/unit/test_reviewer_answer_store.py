@@ -13,6 +13,7 @@ import multiprocessing
 import os
 import sqlite3
 import stat
+import threading
 import zlib
 from pathlib import Path
 
@@ -81,6 +82,25 @@ def test_a_store_that_is_not_exact_is_refused_unchanged(
     change(connection)  # type: ignore[operator]  # reason: each parameter is one of the three schema edits above
     connection.commit()
     connection.close()
+    before = path.read_bytes()
+    with pytest.raises(MetadataReportError):
+        SQLiteReviewerAnswerStore.open(path)
+    assert path.read_bytes() == before
+
+
+def test_an_exact_schema_in_another_text_encoding_is_refused_unchanged(
+    tmp_path: Path,
+) -> None:
+    """Every bound a read applies is in UTF-8 bytes, so a UTF-16 copy of the
+    exact schema is not this store."""
+    path = tmp_path / "reviewer-answers.sqlite"
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA encoding='UTF-16le'")
+    for _kind, _name, sql in reviewer_answers._EXPECTED_OBJECTS[::-1]:
+        connection.execute(sql)
+    connection.commit()
+    connection.close()
+    path.chmod(0o600)
     before = path.read_bytes()
     with pytest.raises(MetadataReportError):
         SQLiteReviewerAnswerStore.open(path)
@@ -269,8 +289,9 @@ def test_a_digest_or_name_past_its_byte_bound_never_leaves_sqlite(
     assert [event["store_fault"] for event in _events(capsys.readouterr().err)] == [
         "row_corrupt"
     ]
-    # The read removed its row; the one with the padded name is never chosen
-    # for removal, and removal ends rather than looping on it.
+    # The read removed its row; the one with the padded name is never
+    # brought out for removal. Once nothing else is left, removal deletes it
+    # in SQLite rather than keeping the store over its ceiling.
     assert store._connection.execute(
         "SELECT count(*) FROM reviewer_answers"
     ).fetchone() == (1,)
@@ -279,7 +300,7 @@ def test_a_digest_or_name_past_its_byte_bound_never_leaves_sqlite(
     store.put("description_rewrite", "c" * 64, "answer")
     assert store._connection.execute(
         "SELECT count(*) FROM reviewer_answers"
-    ).fetchone() == (1,)
+    ).fetchone() == (0,)
     store.close()
 
 
@@ -323,7 +344,7 @@ def test_a_store_that_cannot_be_used_degrades_with_one_event(
     # Another writer holds the lock past the busy timeout: the write is
     # skipped, and a read still answers.
     store.put("cover_taste_judge", "e" * 64, "other")
-    store.discard("cover_taste_judge", _KEY)
+    store.discard("cover_taste_judge", _KEY, "kept")
     blocker.execute("ROLLBACK")
     blocker.close()
     assert store.get("cover_taste_judge", _KEY) == "kept"
@@ -372,9 +393,48 @@ def test_a_discard_removes_one_answer(tmp_path: Path) -> None:
     store = _store(tmp_path)
     store.put("cover_observation", _KEY, "observed")
     store.put("description_rewrite", _KEY, "rewritten")
-    store.discard("cover_observation", _KEY)
+    store.discard("cover_observation", _KEY, "observed")
     assert store.get("cover_observation", _KEY) is None
     assert store.get("description_rewrite", _KEY) == "rewritten"
+    store.close()
+
+
+def test_a_discard_leaves_an_answer_that_replaced_the_refused_one(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+    store.put("cover_observation", _KEY, "refused")
+    # Another preparation keeps a clean answer before this one discards.
+    store.put("cover_observation", _KEY, "replacement")
+    store.discard("cover_observation", _KEY, "refused")
+    assert store.get("cover_observation", _KEY) == "replacement"
+    store.close()
+
+
+def test_a_failed_write_keeps_the_lock_until_it_is_rolled_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No other caller on the connection can read a write being undone."""
+    store = _store(tmp_path)
+    free: list[bool] = []
+    rollback = store._rollback
+
+    def checked() -> None:
+        probe = threading.Thread(
+            target=lambda: free.append(store._lock.acquire(blocking=False))
+        )
+        probe.start()
+        probe.join()
+        rollback()
+
+    def failing(_connection: sqlite3.Connection) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "_rollback", checked)
+    monkeypatch.setattr(reviewer_answers, "_prune", failing)
+    store.put("cover_observation", _KEY, "observed")
+    assert free == [False]
+    assert store.get("cover_observation", _KEY) is None
     store.close()
 
 

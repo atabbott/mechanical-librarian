@@ -84,6 +84,25 @@ def test_a_store_that_is_not_exact_is_refused_unchanged(
     assert path.read_bytes() == before
 
 
+def test_an_exact_schema_in_another_text_encoding_is_refused_unchanged(
+    tmp_path: Path,
+) -> None:
+    """Every bound a read applies is in UTF-8 bytes, so a UTF-16 copy of the
+    exact schema is not this store."""
+    path = tmp_path / "provider-responses.sqlite"
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA encoding='UTF-16le'")
+    for _kind, _name, sql in provider_responses._EXPECTED_OBJECTS[::-1]:
+        connection.execute(sql)
+    connection.commit()
+    connection.close()
+    path.chmod(0o600)
+    before = path.read_bytes()
+    with pytest.raises(MetadataReportError):
+        SQLiteProviderResponseStore.open(path)
+    assert path.read_bytes() == before
+
+
 def test_a_symlink_or_shared_file_is_refused_and_left_alone(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -238,8 +257,9 @@ def test_a_digest_past_its_byte_bound_never_leaves_sqlite(
     assert [event["store_fault"] for event in _events(capsys.readouterr().err)] == [
         "row_corrupt"
     ]
-    # The read removed its row; the one with the padded digest is never chosen
-    # for removal, and removal ends rather than looping on it.
+    # The read removed its row; the one with the padded name is never
+    # brought out for removal. Once nothing else is left, removal deletes it
+    # in SQLite rather than keeping the store over its ceiling.
     assert store._connection.execute(
         "SELECT count(*) FROM provider_responses"
     ).fetchone() == (1,)
@@ -248,7 +268,7 @@ def test_a_digest_past_its_byte_bound_never_leaves_sqlite(
     store.commit("google_books", (("c" * 64, 2, b"body"),))
     assert store._connection.execute(
         "SELECT count(*) FROM provider_responses"
-    ).fetchone() == (1,)
+    ).fetchone() == (0,)
     store.close()
 
 

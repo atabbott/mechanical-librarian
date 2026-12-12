@@ -82,11 +82,39 @@ _DELETE_READ = (
     "AND (payload_digest=? OR length(CAST(payload_digest AS BLOB))<>64)"
 )
 _TOTAL = "SELECT coalesce(sum(stored_bytes),0) FROM reviewer_answers"
+_DELETE_MALFORMED = (
+    "DELETE FROM reviewer_answers "
+    "WHERE length(CAST(task AS BLOB))>32 OR length(CAST(key AS BLOB))<>64"
+)
 _OLDEST = (
     "SELECT task,key,stored_bytes FROM reviewer_answers "
     "WHERE length(CAST(task AS BLOB))<=32 AND length(CAST(key AS BLOB))=64 "
     "ORDER BY stored_at_us LIMIT 64"
 )
+
+
+def _prune(connection: sqlite3.Connection) -> None:
+    """Remove the answers kept longest ago until the store is under its
+    ceiling, inside the caller's transaction. Rows whose names are out of
+    bounds are removed in SQLite once nothing else is left; a store still
+    over the ceiling then raises, so the write is rolled back."""
+    (total,) = connection.execute(_TOTAL).fetchone()
+    excess = total - MAX_STORE_BYTES
+    while excess > 0:
+        oldest = connection.execute(_OLDEST).fetchall()
+        if not oldest:
+            connection.execute(_DELETE_MALFORMED)
+            (total,) = connection.execute(_TOTAL).fetchone()
+            if total > MAX_STORE_BYTES:
+                raise sqlite3.DatabaseError("reviewer answer store over its ceiling")
+            return
+        for kind, held, size in oldest:
+            if excess <= 0:
+                break
+            connection.execute(
+                "DELETE FROM reviewer_answers WHERE task=? AND key=?", (kind, held)
+            )
+            excess -= size
 
 
 class SQLiteReviewerAnswerStore:
@@ -111,8 +139,10 @@ class SQLiteReviewerAnswerStore:
 
     def get(self, task: ReviewerAnswerTask, key: str) -> str | None:
         """Return one verified answer, or None for a miss. A hit writes nothing."""
-        try:
-            with self._lock:
+        # The lock is held through any rollback, so no other caller on this
+        # connection sees a write that is about to be undone.
+        with self._lock:
+            try:
                 row = self._connection.execute(
                     _GET, (_MAX_STORED_BYTES, task, key)
                 ).fetchone()
@@ -134,10 +164,10 @@ class SQLiteReviewerAnswerStore:
                 self._connection.execute("BEGIN IMMEDIATE")
                 self._connection.execute(_DELETE_READ, (task, key, payload_digest))
                 self._connection.execute("COMMIT")
-        except (sqlite3.Error, ValueError, TypeError):
-            self._rollback()
-            emit_reviewer_answer_fault(task, "read_failed")
-            return None
+            except (sqlite3.Error, ValueError, TypeError):
+                self._rollback()
+                emit_reviewer_answer_fault(task, "read_failed")
+                return None
         emit_reviewer_answer_fault(task, "row_corrupt")
         return None
 
@@ -147,23 +177,24 @@ class SQLiteReviewerAnswerStore:
         It replaces the one held unless that one was kept later, so a
         preparation that finishes late cannot undo a newer one. An answer over
         the row bound is not kept. The answers kept longest ago are then
-        removed until the store is under its ceiling.
+        removed until the store is under its ceiling; a write that cannot get
+        it there is not kept.
         """
-        try:
-            body = document.encode("utf-8")
-            if not 1 <= len(body) <= MAX_PAYLOAD_BYTES:
-                return
-            stored = zlib.compress(body)
-            values = (
-                task,
-                key,
-                time.time_ns() // 1000,
-                hashlib.sha256(body).hexdigest(),
-                len(body),
-                stored,
-                len(stored),
-            )
-            with self._lock:
+        with self._lock:
+            try:
+                body = document.encode("utf-8")
+                if not 1 <= len(body) <= MAX_PAYLOAD_BYTES:
+                    return
+                stored = zlib.compress(body)
+                values = (
+                    task,
+                    key,
+                    time.time_ns() // 1000,
+                    hashlib.sha256(body).hexdigest(),
+                    len(body),
+                    stored,
+                    len(stored),
+                )
                 self._connection.execute("BEGIN IMMEDIATE")
                 self._connection.execute(
                     "INSERT INTO reviewer_answers(task,key,stored_at_us,"
@@ -176,38 +207,27 @@ class SQLiteReviewerAnswerStore:
                     "WHERE excluded.stored_at_us>=reviewer_answers.stored_at_us",
                     values,
                 )
-                (total,) = self._connection.execute(_TOTAL).fetchone()
-                excess = total - MAX_STORE_BYTES
-                while excess > 0:
-                    oldest = self._connection.execute(_OLDEST).fetchall()
-                    if not oldest:
-                        break
-                    for kind, held, size in oldest:
-                        if excess <= 0:
-                            break
-                        self._connection.execute(
-                            "DELETE FROM reviewer_answers WHERE task=? AND key=?",
-                            (kind, held),
-                        )
-                        excess -= size
+                _prune(self._connection)
                 self._connection.execute("COMMIT")
-        except (sqlite3.Error, UnicodeError):
-            self._rollback()
-            emit_reviewer_answer_fault(task, "write_failed")
+            except (sqlite3.Error, UnicodeError):
+                self._rollback()
+                emit_reviewer_answer_fault(task, "write_failed")
 
-    def discard(self, task: ReviewerAnswerTask, key: str) -> None:
-        """Remove one kept answer its task refused."""
-        try:
-            with self._lock:
+    def discard(self, task: ReviewerAnswerTask, key: str, document: str) -> None:
+        """Remove the kept answer its task refused, `document`, unless another
+        answer has replaced it since it was read."""
+        with self._lock:
+            try:
                 self._connection.execute("BEGIN IMMEDIATE")
                 self._connection.execute(
-                    "DELETE FROM reviewer_answers WHERE task=? AND key=?",
-                    (task, key),
+                    "DELETE FROM reviewer_answers "
+                    "WHERE task=? AND key=? AND payload_digest=?",
+                    (task, key, hashlib.sha256(document.encode("utf-8")).hexdigest()),
                 )
                 self._connection.execute("COMMIT")
-        except sqlite3.Error:
-            self._rollback()
-            emit_reviewer_answer_fault(task, "write_failed")
+            except (sqlite3.Error, UnicodeError):
+                self._rollback()
+                emit_reviewer_answer_fault(task, "write_failed")
 
     def _rollback(self) -> None:
         try:

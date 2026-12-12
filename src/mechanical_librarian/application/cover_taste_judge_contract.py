@@ -479,8 +479,10 @@ def kept_taste_reply(request: AdmittedTasteJudgeRequest, verdict: TasteVerdict) 
 def taste_reply_from_kept(request: AdmittedTasteJudgeRequest, document: str) -> str:
     """A kept reply put back into this request's terms, for
     `admit_taste_verdict`: its chosen digest becomes the one reference whose
-    picture has it. A digest that names no picture, or more than one, is
-    refused as `invalid_output`; admission refuses the current one."""
+    picture has it. A choice is put back only among the alternatives, so a
+    current cover that shares an alternative's preview does not make it
+    ambiguous. A digest that names no picture, or more than one, is refused
+    as `invalid_output`."""
     try:
         value = json.loads(
             document,
@@ -494,6 +496,7 @@ def taste_reply_from_kept(request: AdmittedTasteJudgeRequest, document: str) -> 
                 reference
                 for reference, png in request.images
                 if hashlib.sha256(png).hexdigest() == value["candidate"]
+                and (value.get("decision") != "choose" or reference != request.current)
             ]
             if len(matches) != 1:
                 raise ValueError

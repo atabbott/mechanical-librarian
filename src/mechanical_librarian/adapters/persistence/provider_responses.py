@@ -79,6 +79,10 @@ _DELETE_READ = (
     "AND (payload_digest=? OR length(CAST(payload_digest AS BLOB))<>64)"
 )
 _TOTAL = "SELECT coalesce(sum(stored_bytes),0) FROM provider_responses"
+_DELETE_MALFORMED = (
+    "DELETE FROM provider_responses "
+    "WHERE length(CAST(adapter AS BLOB))>32 OR length(CAST(digest AS BLOB))<>64"
+)
 _OLDEST = (
     "SELECT adapter,digest,stored_bytes FROM provider_responses "
     "WHERE length(CAST(adapter AS BLOB))<=32 AND length(CAST(digest AS BLOB))=64 "
@@ -97,6 +101,31 @@ def _fault(fault: str, adapter: str | None = None) -> None:
             },
         )
     )
+
+
+def _prune(connection: sqlite3.Connection) -> None:
+    """Remove the answers fetched longest ago until the store is under its
+    ceiling, inside the caller's transaction. Rows whose names are out of
+    bounds are removed in SQLite once nothing else is left; a store still
+    over the ceiling then raises, so the write is rolled back."""
+    (total,) = connection.execute(_TOTAL).fetchone()
+    excess = total - MAX_STORE_BYTES
+    while excess > 0:
+        oldest = connection.execute(_OLDEST).fetchall()
+        if not oldest:
+            connection.execute(_DELETE_MALFORMED)
+            (total,) = connection.execute(_TOTAL).fetchone()
+            if total > MAX_STORE_BYTES:
+                raise sqlite3.DatabaseError("provider response store over its ceiling")
+            return
+        for kind, key, size in oldest:
+            if excess <= 0:
+                break
+            connection.execute(
+                "DELETE FROM provider_responses WHERE adapter=? AND digest=?",
+                (kind, key),
+            )
+            excess -= size
 
 
 class SQLiteProviderResponseStore:
@@ -121,8 +150,8 @@ class SQLiteProviderResponseStore:
 
     def get(self, adapter: str, digest: str) -> tuple[bytes, int] | None:
         """Return one verified body and its fetch time, or None for a miss."""
-        try:
-            with self._lock:
+        with self._lock:
+            try:
                 row = self._connection.execute(
                     _GET, (_MAX_STORED_BYTES, adapter, digest)
                 ).fetchone()
@@ -143,10 +172,10 @@ class SQLiteProviderResponseStore:
                     _DELETE_READ, (adapter, digest, payload_digest)
                 )
                 self._connection.execute("COMMIT")
-        except (sqlite3.Error, ValueError, TypeError):
-            self._rollback()
-            _fault("read_failed", adapter)
-            return None
+            except (sqlite3.Error, ValueError, TypeError):
+                self._rollback()
+                _fault("read_failed", adapter)
+                return None
         _fault("row_corrupt", adapter)
         return None
 
@@ -174,8 +203,8 @@ class SQLiteProviderResponseStore:
                     len(stored),
                 )
             )
-        try:
-            with self._lock:
+        with self._lock:
+            try:
                 self._connection.execute("BEGIN IMMEDIATE")
                 self._connection.executemany(
                     "INSERT INTO provider_responses(adapter,digest,fetched_at_us,"
@@ -188,38 +217,25 @@ class SQLiteProviderResponseStore:
                     "WHERE excluded.fetched_at_us>=provider_responses.fetched_at_us",
                     values,
                 )
-                (total,) = self._connection.execute(_TOTAL).fetchone()
-                excess = total - MAX_STORE_BYTES
-                while excess > 0:
-                    oldest = self._connection.execute(_OLDEST).fetchall()
-                    if not oldest:
-                        break
-                    for kind, key, size in oldest:
-                        if excess <= 0:
-                            break
-                        self._connection.execute(
-                            "DELETE FROM provider_responses WHERE adapter=? AND digest=?",
-                            (kind, key),
-                        )
-                        excess -= size
+                _prune(self._connection)
                 self._connection.execute("COMMIT")
-        except sqlite3.Error:
-            self._rollback()
-            _fault("write_failed", adapter)
+            except sqlite3.Error:
+                self._rollback()
+                _fault("write_failed", adapter)
 
     def discard(self, adapter: str, digest: str) -> None:
         """Remove one held answer its adapter no longer reads."""
-        try:
-            with self._lock:
+        with self._lock:
+            try:
                 self._connection.execute("BEGIN IMMEDIATE")
                 self._connection.execute(
                     "DELETE FROM provider_responses WHERE adapter=? AND digest=?",
                     (adapter, digest),
                 )
                 self._connection.execute("COMMIT")
-        except sqlite3.Error:
-            self._rollback()
-            _fault("write_failed", adapter)
+            except sqlite3.Error:
+                self._rollback()
+                _fault("write_failed", adapter)
 
     def _rollback(self) -> None:
         try:

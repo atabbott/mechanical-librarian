@@ -680,7 +680,7 @@ def _open_private_cache(
     The provider-answer and reviewer-answer stores (ADR-0101, ADR-0112) share
     these rules: an absent file is created owner-only from `statements`, an
     existing one must be the owner's regular `0600` delete-journal file whose
-    `sqlite_master` is exactly `expected` (sorted by type and name), and
+    UTF-8 `sqlite_master` is exactly `expected` (sorted by type and name), and
     anything else raises `MetadataReportError(refused)` unchanged. A file this
     call created is removed again when it fails. No integrity check runs: each
     row proves its own when it is read.
@@ -717,6 +717,9 @@ def _open_private_cache(
             allow_rollback_journal=exists,
         )
         if connection.execute("PRAGMA journal_mode").fetchone() != ("delete",):
+            raise MetadataReportError(refused)
+        # Every bound a read applies is in UTF-8 bytes.
+        if connection.execute("PRAGMA encoding").fetchone() != ("UTF-8",):
             raise MetadataReportError(refused)
         connection.execute("PRAGMA synchronous=FULL")
         connection.execute("PRAGMA busy_timeout=1000")

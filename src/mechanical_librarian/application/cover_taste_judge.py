@@ -420,7 +420,7 @@ class CoverTasteJudgeService:
                         request, taste_reply_from_kept(request, kept)
                     )
                 except TasteJudgeOutputError:
-                    self._answers.discard("cover_taste_judge", key)
+                    self._answers.discard("cover_taste_judge", key, kept)
                     emit_reviewer_answer_fault("cover_taste_judge", "answer_refused")
                 else:
                     if repository.reuse(

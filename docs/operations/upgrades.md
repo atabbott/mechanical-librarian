@@ -282,8 +282,9 @@ before 0.37.0 has neither file, and one before 0.40.0 has no reviewer file.
    file needs to undo.
 2. In the emptied or new volume, create `private/` with mode `0700` and put
    the files back inside it with mode `0600`, all owned by the container user
-   (UID 65532). Put nothing else in `private/`, and nothing beside it in the
-   volume. From the volume's directory on the host, with your copies in
+   (UID 65532). Put nothing else in `private/`. In store mode, put nothing
+   beside it in the volume either; file mode keeps `config.json` there. From
+   the volume's directory on the host, with your copies in
    `~/kept-answers`, create the directory and then install each file you
    copied, journals included, one command per file:
 
@@ -314,8 +315,8 @@ Some refusals affect one store only. Fix only that store.
 | Incomplete first-run setup state | Start setup again on an empty `/data` volume. |
 | Configuration document | Replace it with the current version (`config-v14` or `review-bootstrap-v2`). No conversion is provided. |
 | Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Stop the container, move the file aside, restart. A fresh store is created; the next refresh rebuilds the catalogue. Pending provider recovery jobs, retry backoff and their history are lost. |
-| Provider-response database (`/data/private/provider-responses.sqlite`) | It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside and restart. A fresh store is created and providers are asked again. |
-| Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside and restart. A fresh store is created and the reviewer is asked again. |
+| Provider-response database (`/data/private/provider-responses.sqlite`) | It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside with its `-journal` file if there is one, and restart. A fresh store is created and providers are asked again. |
+| Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with its `-journal` file if there is one, and restart. A fresh store is created and the reviewer is asked again. |
 
 ## Changes that need owner action without a rebuild
 

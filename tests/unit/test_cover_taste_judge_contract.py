@@ -316,12 +316,37 @@ def test_a_kept_choice_of_an_absent_ambiguous_or_current_picture_is_refused() ->
             ambiguous,
             _verdict(decision="choose", candidate=images[1].transport_sha256),
         )
-    current = taste_reply_from_kept(
-        request,
-        _verdict(decision="choose", candidate=pictures[str(request.current)]),
+    # A choice is put back only among the alternatives: the current cover's
+    # picture alone names none of them.
+    with pytest.raises(TasteJudgeOutputError, match="no single picture"):
+        taste_reply_from_kept(
+            request,
+            _verdict(decision="choose", candidate=pictures[str(request.current)]),
+        )
+    # The current cover sharing an alternative's preview (its larger copy)
+    # does not make a choice of that alternative ambiguous.
+    copy = replace(
+        images[1], transport_sha256=images[0].transport_sha256, png=images[0].png
     )
-    with pytest.raises(TasteJudgeOutputError, match="choose names no alternative"):
-        admit_taste_verdict(request, current)
+    shared = admit_taste_judge_request(
+        "ebook", 1, judge_profile(), (images[0], copy, images[2]), nonce=b"m" * 32
+    )
+    larger = next(
+        opaque for opaque, real in shared.references if real == "cover_candidate_01"
+    )
+    chosen = admit_taste_verdict(
+        shared, _verdict(decision="choose", candidate=larger, rules=[1])
+    )
+    again = admit_taste_judge_request(
+        "ebook", 1, judge_profile(), (images[0], copy, images[2]), nonce=b"o" * 32
+    )
+    assert (
+        admit_taste_verdict(
+            again, taste_reply_from_kept(again, kept_taste_reply(shared, chosen))
+        )
+        == chosen
+    )
+    assert chosen.candidate == "cover_candidate_01"
     for unreadable in ("", "[]", "{}", '{"candidate":1,"candidate":2}'):
         with pytest.raises(TasteJudgeOutputError):
             taste_reply_from_kept(request, unreadable)

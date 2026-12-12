@@ -274,7 +274,7 @@ class DescriptionAdviceService:
             try:
                 candidate = admitted_candidate(kept)
             except (ValueError, ContainedReviewerError):
-                self._answers.discard("description_rewrite", key)
+                self._answers.discard("description_rewrite", key, kept)
                 emit_reviewer_answer_fault("description_rewrite", "answer_refused")
         failure: Literal["unavailable", "invalid_output"] | None = (
             None if candidate is not None else "unavailable"
