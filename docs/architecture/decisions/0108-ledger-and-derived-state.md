@@ -622,7 +622,8 @@ a provider, and is composed with no network client.
    is asked again); (2)
    written answers, counted; (3) authored descriptions not yet written:
    kept if the same question is asked again and otherwise asked again; one
-   recorded before ledger format 3 is asked again; (4)
+   recorded before ledger format 3 is asked again (as in list 1, not one
+   under an open Resume request or one whose plan list 5 names); (4)
    owner cover choices not written, and what each work's owner pointer will
    name afterwards; (5) plans stopped for the owner, which leave Activity's
    owner-action count and no longer stop a run: an owner's answer among them

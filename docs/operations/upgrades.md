@@ -126,7 +126,8 @@ with nothing in it is left out:
   the next read asks the same question and asked again otherwise;
 - descriptions you chose before this version that are not yet in
   Audiobookshelf, each asked again, with Automatic staying off the
-  description;
+  description (a description under an open Resume request or whose write
+  stopped for your decision is in neither line, as above);
 - cover choices not yet written, and whether the work keeps your last written
   cover or has no cover choice left;
 - writes stopped for your decision, which Activity no longer counts as
@@ -221,9 +222,9 @@ each work keeps your answer on a field when it asks the same question, and
 asks again when the choices or the value in Audiobookshelf changed. For a
 description you chose from the adviser, the choices are the descriptions its
 sources offer and your cleanup choices. One chosen before this version is
-asked again. Activity keeps your rows, every write and every "no change required" row, but loses
-Automatic's other rows from before the regeneration. Provider recovery jobs
-from before it fail closed.
+asked again. Activity keeps your rows, every write and every "no change
+required" row, but loses Automatic's other rows from before the
+regeneration. Provider recovery jobs from before it fail closed.
 
 ## Clean rebuild
 
