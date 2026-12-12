@@ -23,9 +23,11 @@ brackets are GitHub issues.
 - `regenerate-derived` no longer stops for a write waiting to be sent or a
   write stopped for your decision. It closes the waiting write and keeps your
   answer, which the next read writes once if it asks the same question, as an
-  ordinary read does; the field of a write stopped for your decision is asked again. An
-  open Resume automatic handling or a policy change still checking works still
-  needs `--retire-pending` (#2162).
+  ordinary read does; the field of a write stopped for your decision is asked
+  again. An open Resume automatic handling or a policy change still checking
+  works still needs `--retire-pending`. A retry interrupted when the server
+  stopped no longer forgets that its earlier request may have reached
+  Audiobookshelf, so a value already there is recorded as written (#2162).
 
 ## 0.39.0 — Owner trust (in progress)
 

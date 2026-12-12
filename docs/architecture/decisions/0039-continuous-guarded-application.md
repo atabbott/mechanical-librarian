@@ -104,7 +104,9 @@ discharged cleanup with the terminal state it belonged to.
 Pause and library consent revocation stop new claims. They do not interrupt a
 claimed service request. Startup recovers only claimed, applying, verifying, or
 reconciling work and its persisted actions and cleanup obligations; a claimed
-plan it finds sent nothing and returns to `retryable` as `not_sent`. Backup
+plan it finds sent nothing and returns to `retryable` as `not_sent`, or as
+`target_failure` when an earlier attempt's request may have landed, so the
+retry's read can still record it as written (#2162). Backup
 readiness means the exact-current SQLite store passes its consistency check and
 is outside a transaction so the documented stopped-volume backup can be made;
 it is not a claim that an external backup copy exists.

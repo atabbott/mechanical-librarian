@@ -4200,6 +4200,31 @@ def test_claim_releases_its_scope_when_a_stored_decision_fails_to_decode(
     assert effects.service.status(operation.plan.plan_id).state == "planned"
 
 
+def test_a_retry_claimed_again_still_recognises_its_earlier_write(
+    effects: _EffectEnvironment,
+) -> None:
+    """A write whose answer was lost, claimed again for its retry when the
+    server stopped, keeps the earlier request's unknown outcome instead of
+    `not_sent`, so its retry reads the target and records a value already
+    there as written, not as changed by someone else (#2162 review)."""
+    operation = _plan(effects, suffix="7")
+    plan_id = operation.plan.plan_id
+
+    def lost_answer(_plan: object) -> None:
+        raise RuntimeError("synthetic lost answer")
+
+    effects.target.after_apply = lost_answer
+    retried = effects.service.apply(plan_id)
+    assert (retried.state, retried.failure) == ("retryable", "target_failure")
+    effects.target.after_apply = None
+    effects.repository.claim_field_effect(
+        plan_id, "retryable", "e" * 64, effects.clock()
+    )
+    recovered = effects.service.apply(plan_id)
+    assert (recovered.state, recovered.failure) == ("retryable", "target_failure")
+    assert effects.service.apply(plan_id).state == "verified"
+
+
 def test_accepted_readback_mismatch_schedules_durable_targeted_read(
     effects: _EffectEnvironment,
 ) -> None:
