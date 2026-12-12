@@ -711,6 +711,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("metadata_report_value_flags",),
             ("metadata_reports",),
             ("owner_answer_ordinal",),
+            ("owner_authored_description_questions",),
             ("owner_authored_descriptions",),
             ("owner_cover_pointers",),
             ("owner_cover_selections",),

@@ -27,6 +27,7 @@ from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _ACTIVE_GENERATION_DESCRIPTION_SQL,
     _AUTOMATIC_POSTURE_SQL,
     _AUTOMATIC_UNANSWERED_SQL,
+    _CARRIED_DESCRIPTION_PUBLISHED_SQL,
     _CARRIED_PUBLISHED_SQL,
     _COVER_UNANSWERED_SQL,
     _DESCRIPTION_UNANSWERED_SQL,
@@ -1670,6 +1671,14 @@ def _before_2040(statement: str) -> str:
     )
 
 
+def _before_2153(statement: str) -> str:
+    """Remove the carried description's published-case test (#2153): an
+    owner's chosen description carried to a later case waits for that
+    case's package, as a carried owner decision does."""
+    assert statement.count(_CARRIED_DESCRIPTION_PUBLISHED_SQL) <= 1
+    return statement.replace(_CARRIED_DESCRIPTION_PUBLISHED_SQL, "")
+
+
 def _before_1568(statement: str) -> str:
     """Remove the Automatic-posture test #1568 added to each automatic arm."""
     held = "hold.active=1) AND " + _AUTOMATIC_POSTURE_SQL + "))"
@@ -1755,7 +1764,9 @@ def test_lineage_membership_restores_the_1204_text(
                         _before_1573(
                             _before_1205(
                                 name,
-                                _before_2038(_before_2038b(_before_2040(statement))),
+                                _before_2038(
+                                    _before_2038b(_before_2040(_before_2153(statement)))
+                                ),
                             )
                         )
                     )
