@@ -15,9 +15,6 @@ from typing import Any, cast
 
 import pytest
 
-from mechanical_librarian.adapters.persistence.owner_field_answers import (
-    retire_record_answer,
-)
 from mechanical_librarian.adapters.persistence.review_sql import (
     record_asked_again_sql,
 )
@@ -39,6 +36,7 @@ from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.owner_field_record import (
     assert_record_recomputes,
     request_resume,
+    retire_record_answer,
 )
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.unit.test_owner_answer_holds import _store

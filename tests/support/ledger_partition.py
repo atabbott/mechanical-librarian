@@ -73,14 +73,15 @@ _COPIES = {
 }
 
 
-# Ledger rows a run without `--retire-pending` writes: its own record and the
-# revocation of every current authority. Every other ledger row stays.
+# Ledger rows a run without `--retire-pending` writes over a store with no
+# write waiting to be sent: its own record and the revocation of every current
+# authority. Every other ledger row stays.
 _WRITTEN_BY_THE_RUN = frozenset(
     {"ledger_meta", "derived_regenerations", "field_effect_authorities"}
 )
-# And with the flag: the plans it retires or releases and their events and
-# cleanups, the answers they would have written, Resume closures, a settled
-# policy change and the cover pointer plan (ADR-0108 step 4).
+# And with the flag: the plans it closes or releases and their events and
+# cleanups, Resume closures over their answers, a settled policy change and
+# the cover pointer plan (ADR-0108 step 4).
 _WRITTEN_WITH_THE_FLAG = _WRITTEN_BY_THE_RUN | {
     "field_effects",
     "field_effect_events",
@@ -193,10 +194,10 @@ def run_regeneration(
 def regenerate(
     path: Path, *, retire_pending: bool = False, at: int = 1_700_000_000
 ) -> Outcome:
-    """`run_regeneration`, which must regenerate. A store holding a write
-    waiting to be sent, an unwritten authored description or cover choice, or
-    a write stopped for the owner regenerates only with ``retire_pending``,
-    as the command stops without the flag (ADR-0108 step 4)."""
+    """`run_regeneration`, which must regenerate. A store holding an open
+    Resume request, a policy check still running, or an unwritten authored
+    description or cover choice regenerates only with ``retire_pending``, as
+    the command stops without the flag for them (ADR-0108 step 4)."""
     outcome = run_regeneration(path, retire_pending=retire_pending, at=at)
     assert outcome.kind == "regenerated", outcome
     return outcome

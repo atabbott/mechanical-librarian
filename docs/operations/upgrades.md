@@ -95,13 +95,13 @@ added or removed by hand is put right the same way.
 The command first lists work the previous build has to finish, grouped by
 reason, then each work by library, work item id and field. A write that may
 have reached Audiobookshelf always stops it, with or without the flag. A
-write waiting to be sent, a Resume automatic handling waiting for its scan,
-and a policy change still checking works are listed above the report; the
-run goes ahead only with `--retire-pending`, which retires them. Where it can
-tell offline, the reason says why the work cannot finish now: writes paused,
-a suspension, preparation paused, or a library no longer in the
-configuration. Each reason ends with what to do; a library no longer
-configured has to be added back in Settings on the previous build first.
+Resume automatic handling waiting for its scan and a policy change still
+checking works are listed above the report; the run goes ahead only with
+`--retire-pending`, which closes them. Where it can tell offline, the reason
+says why the work cannot finish now: writes paused, a suspension,
+preparation paused, or a library no longer in the configuration. Each reason
+ends with what to do; a library no longer configured has to be added back in
+Settings on the previous build first.
 
 To let the work finish on the previous build:
 
@@ -118,8 +118,9 @@ only by item id and field, never by title, author, path or value. A list
 with nothing in it is left out:
 
 - answers not yet written, as a count, each kept if the next read asks the
-  same question and asked again otherwise;
-- answers whose waiting write `--retire-pending` retires;
+  same question and asked again otherwise (an answer under an open Resume
+  request or whose write stopped for your decision is asked again, so it is
+  not counted);
 - answers already written, as a count;
 - descriptions you wrote that are not yet in Audiobookshelf, each asked
   again, with Automatic staying off the description;
@@ -129,19 +130,25 @@ with nothing in it is left out:
   needing you.
 
 Counts can include answers from earlier reads, so they are upper limits. When
-anything is listed above the report, or any of the last three lists is not
-empty, the command stops after the report and changes nothing. Read the
+anything is listed above the report, or descriptions or cover choices are
+listed, the command stops after the report and changes nothing. Read the
 report, then run it again with `--retire-pending` to go ahead:
 
 ```text
 docker compose run --rm mechanical-librarian regenerate-derived --retire-pending
 ```
 
-With the flag the command closes the waiting writes, open Resume requests
-and policy checks it listed, and prints the report again as done. An answer
-whose waiting write it closes is asked again, and Automatic stays off that
-field. A policy change it closes reads as finished with failures and cannot
-be retried.
+With the flag the command closes the open Resume requests and policy checks
+it listed, and prints the report again as done. The answer under a Resume it
+closes is asked again. A policy change it closes reads as finished with
+failures and cannot be retried.
+
+Every run closes a write that was never sent, and keeps your answer: the next
+read writes it once if it asks the same question, and asks again otherwise. A
+field whose write stopped for your decision is asked again on the next read,
+or decided again by Automatic where Automatic chose it. A write that was sent
+once and is waiting to be tried again may have reached Audiobookshelf, so it
+stops the run like any other.
 
 ### The restore point
 

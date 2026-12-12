@@ -295,7 +295,28 @@ def test_the_generator_writes_a_ledger_of_the_frozen_shape(tmp_path: Path) -> No
     fixture holds: a writer change that adds, drops or relabels a ledger row
     shows here. Ledger ids derive from derived content, so the rows
     themselves are not compared: a derived-only change (a policy version)
-    moves them and leaves the fixture as it is."""
+    moves them and leaves the fixture as it is.
+
+    Builds since #2162 retire no answer, so the generator writes none of the
+    fixture's `retired` events; an earlier build's ledger keeps them, and the
+    frozen fixture is unchanged."""
     root = tmp_path / "store"
     root.mkdir(mode=0o700)
-    assert ledger_projection(generate(root)) == ledger_projection(FIXTURE)
+    generated = generate(root)
+    frozen = ledger_projection(FIXTURE)
+    frozen_rows = frozen["rows"]
+    assert isinstance(frozen_rows, dict)
+    frozen_rows["owner_field_events"] -= _retired(FIXTURE)
+    assert _retired(generated) == 0
+    assert ledger_projection(generated) == frozen
+
+
+def _retired(path: Path) -> int:
+    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        (count,) = connection.execute(
+            "SELECT count(*) FROM owner_field_events WHERE kind='retired'"
+        ).fetchone()
+    finally:
+        connection.close()
+    return int(count)

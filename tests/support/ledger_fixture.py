@@ -17,8 +17,9 @@ the shipped build can write:
 - a write waiting to be sent.
 
 It then runs the real `regenerate-derived --retire-pending` over the store,
-which retires the waiting write and the unwritten cover choices' pointers and
-leaves the ledger at epoch 1 beside an empty derived partition.
+which closes the waiting write, keeping its answer, retires the unwritten
+cover choices' pointers and leaves the ledger at epoch 1 beside an empty
+derived partition.
 
 `tests/fixtures/ledger/v<LEDGER_FORMAT_VERSION>.sqlite3` is that store, frozen.
 A ledger change after the cutover is a migration from this file (C6), so the
@@ -618,7 +619,7 @@ def generate(root: Path) -> Path:
             request_id="ledger-fixture-link-request",
             request_sha256=hashlib.sha256(b"ledger-fixture-link").hexdigest(),
         )
-        # A write waiting to be sent, which the run retires.
+        # A write waiting to be sent, which the run closes, keeping its answer.
         _decide(library, "title", "accept", "ledger-fixture-title-accept", 900)
         library.root.grant_field_effect_consents(
             "primary", ("ebooks",), ("title",), 901
