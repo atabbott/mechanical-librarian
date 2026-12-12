@@ -47,7 +47,7 @@ def fetch_owner_preview(
         try:
             return decode_cover(kept.content, deadline=deadline).preview
         except CoverDecodeRejected:
-            downloads.discard(cover.url, redirects, refused=True)
+            downloads.discard(cover.url, redirects, refused=kept.content)
     # Open Library's route takes a `CoverDeadline` and refuses a bare float.
     remote = fetch_remote_cover(
         cover.url,

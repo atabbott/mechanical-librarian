@@ -492,7 +492,9 @@ class CoverEvidenceObserver:
         try:
             decoded = decode_cover(kept.content, deadline=deadline.aggregate_deadline)
         except CoverDecodeRejected:
-            self._downloads.discard(descriptor.url, descriptor.redirects, refused=True)
+            self._downloads.discard(
+                descriptor.url, descriptor.redirects, refused=kept.content
+            )
             return None
         self._artifacts.stage(decoded.artifact, kept.content, decoded.preview)
         return CoverSource(

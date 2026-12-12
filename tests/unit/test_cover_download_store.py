@@ -14,6 +14,7 @@ import multiprocessing
 import os
 import sqlite3
 import stat
+import threading
 from pathlib import Path
 
 import pytest
@@ -301,7 +302,7 @@ class _MalformedRow:
 
     def execute(self, sql: str, parameters: tuple[object, ...] = ()) -> object:
         cursor = self._connection.execute(sql, parameters)
-        if not sql.startswith("SELECT d.redirects"):
+        if sql != cover_downloads._GET:
             return cursor
         row = cursor.fetchone()
 
@@ -461,7 +462,7 @@ def test_two_addresses_share_one_picture_until_neither_names_it(
     store.discard(_URL, _NONE)
     assert capsys.readouterr().err == ""
     assert store.get(f"{_URL}?size=large", _NONE) is not None
-    store.discard(f"{_URL}?size=large", _NONE, refused=True)
+    store.discard(f"{_URL}?size=large", _NONE, refused=b"same picture")
     assert _events(capsys.readouterr().err) == [
         {
             "event": "cover_download_store",
@@ -471,6 +472,126 @@ def test_two_addresses_share_one_picture_until_neither_names_it(
     ]
     assert _count(store, "cover_download_contents") == 0
     store.close()
+
+
+def test_a_refused_discard_leaves_a_download_that_replaced_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _store(tmp_path)
+    _keep(store, _URL, b"refused picture", at=1)
+    # Another preparation keeps a clean download before this one discards.
+    _keep(store, _URL, b"clean picture", at=2)
+    capsys.readouterr()
+    store.discard(_URL, _NONE, refused=b"refused picture")
+    assert store.get(_URL, _NONE) == KeptCover(b"clean picture", "image/jpeg", None)
+    assert [event["store_fault"] for event in _events(capsys.readouterr().err)] == [
+        "copy_refused"
+    ]
+    # A search of the book removes whatever is held.
+    store.discard(_URL, _NONE)
+    assert store.get(_URL, _NONE) is None
+    store.close()
+
+
+def test_a_failed_write_keeps_the_lock_until_it_is_rolled_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No other caller on the connection can read a write being undone."""
+    store = _store(tmp_path)
+    free: list[bool] = []
+    rollback = store._rollback
+
+    def checked() -> None:
+        probe = threading.Thread(
+            target=lambda: free.append(store._lock.acquire(blocking=False))
+        )
+        probe.start()
+        probe.join()
+        rollback()
+
+    def failing() -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "_rollback", checked)
+    monkeypatch.setattr(store, "_prune", failing)
+    _keep(store, _URL, b"picture")
+    assert free == [False]
+    assert store.get(_URL, _NONE) is None
+    assert _count(store, "cover_download_contents") == 0
+    store.close()
+
+
+def test_a_digest_past_its_byte_bound_never_leaves_sqlite(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """length() stops at a NUL, so a CHECK cannot bound these; the reads do."""
+    path = _path(tmp_path)
+    store = SQLiteCoverDownloadStore.open(path)
+    _keep(store, f"{_URL}?a", b"picture a")
+    _keep(store, f"{_URL}?b", b"picture b")
+    store.close()
+    padded = "e" * 64 + "\0" + "x" * 4096
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA ignore_check_constraints=ON")
+    connection.execute(
+        "UPDATE cover_downloads SET content_digest=? WHERE address_digest=?",
+        (padded, cover_download_key(f"{_URL}?a", _NONE)),
+    )
+    connection.execute(
+        "UPDATE cover_downloads SET address_digest=? WHERE address_digest=?",
+        (padded, cover_download_key(f"{_URL}?b", _NONE)),
+    )
+    connection.commit()
+    connection.close()
+
+    read: list[object] = []
+    checked = cover_downloads._checked
+
+    def spy(*values: object) -> object:
+        read.append(values[5])
+        return checked(*values)  # type: ignore[arg-type]  # reason: forwards the store's own arguments
+
+    monkeypatch.setattr(cover_downloads, "_checked", spy)
+    store = SQLiteCoverDownloadStore.open(path)
+    capsys.readouterr()
+    assert store.get(f"{_URL}?a", _NONE) is None
+    assert read == [None]
+    assert [event["store_fault"] for event in _events(capsys.readouterr().err)] == [
+        "row_corrupt"
+    ]
+    # The read removed its row; the one with the padded name is never
+    # brought out for removal. Once nothing else is left, removal deletes it
+    # and the pictures no row names in SQLite, rather than keeping the store
+    # over its ceiling.
+    assert _count(store, "cover_downloads") == 1
+    assert store._connection.execute(cover_downloads._OLDEST).fetchall() == []
+    monkeypatch.setattr(cover_downloads, "MAX_STORE_BYTES", 1)
+    _keep(store, f"{_URL}?c", b"picture c")
+    assert _count(store, "cover_downloads") == 0
+    assert _count(store, "cover_download_contents") == 0
+    store.close()
+
+
+def test_an_exact_schema_in_another_text_encoding_is_refused_unchanged(
+    tmp_path: Path,
+) -> None:
+    """Every bound a read applies is in UTF-8 bytes, so a UTF-16 copy of the
+    exact schema is not this store."""
+    path = _path(tmp_path)
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA encoding='UTF-16le'")
+    for _kind, _name, sql in cover_downloads._EXPECTED_OBJECTS[::-1]:
+        if sql is not None:
+            connection.execute(sql)
+    connection.commit()
+    connection.close()
+    path.chmod(0o600)
+    before = path.read_bytes()
+    with pytest.raises(MetadataReportError):
+        SQLiteCoverDownloadStore.open(path)
+    assert path.read_bytes() == before
 
 
 def test_the_ceiling_removes_the_downloads_fetched_longest_ago(

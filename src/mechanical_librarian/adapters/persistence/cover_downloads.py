@@ -80,9 +80,36 @@ _EXPECTED_OBJECTS = (
 _REFUSED = "cover download database is unavailable or incompatible"
 # The ceiling's two reads; the index-plan test runs these same strings.
 _TOTAL_BYTES = "SELECT coalesce(sum(content_bytes),0) FROM cover_download_contents"
+# length() stops at a NUL, so the schema's CHECKs cannot bound a digest
+# written past them; every read bounds the UTF-8 bytes it brings out.
 _OLDEST = (
     "SELECT address_digest,content_digest FROM cover_downloads "
+    "WHERE length(CAST(address_digest AS BLOB))=64 "
+    "AND length(CAST(content_digest AS BLOB))=64 "
     "ORDER BY fetched_at_us LIMIT 64"
+)
+# Once no row with names in bounds is left, the rest go in SQLite.
+_DELETE_MALFORMED = (
+    "DELETE FROM cover_downloads WHERE length(CAST(address_digest AS BLOB))<>64 "
+    "OR length(CAST(content_digest AS BLOB))<>64"
+)
+_DELETE_UNNAMED = (
+    "DELETE FROM cover_download_contents WHERE NOT EXISTS (SELECT 1 FROM "
+    "cover_downloads d WHERE d.content_digest=cover_download_contents.content_digest)"
+)
+_HELD = (
+    "SELECT CASE WHEN length(CAST(content_digest AS BLOB))=64 THEN content_digest "
+    "END FROM cover_downloads WHERE address_digest=?"
+)
+_GET = (
+    "SELECT CASE WHEN length(CAST(d.redirects AS BLOB))<=32 THEN d.redirects END,"
+    "d.fetched_at_us,"
+    "CASE WHEN length(CAST(d.media_type AS BLOB))<=32 THEN d.media_type END,"
+    "CASE WHEN length(CAST(d.final_host AS BLOB))<=32 THEN d.final_host END,"
+    "CASE WHEN length(CAST(d.content_digest AS BLOB))=64 THEN d.content_digest END,"
+    "c.content_bytes,CASE WHEN length(c.content)<=? THEN c.content END "
+    "FROM cover_downloads d LEFT JOIN cover_download_contents c "
+    "ON c.content_digest=d.content_digest WHERE d.address_digest=?"
 )
 # Content no address names any more; run with each digest a change released.
 _DELETE_ORPHAN = (
@@ -144,17 +171,10 @@ class SQLiteCoverDownloadStore:
 
     def get(self, address: str, redirects: CoverRedirects) -> KeptCover | None:
         """Return one checked download, or None for a miss. A hit writes nothing."""
-        try:
-            key = cover_download_key(address, redirects)
-            with self._lock:
-                row = self._connection.execute(
-                    "SELECT d.redirects,d.fetched_at_us,d.media_type,d.final_host,"
-                    "d.content_digest,c.content_bytes,"
-                    "CASE WHEN length(c.content)<=? THEN c.content END "
-                    "FROM cover_downloads d LEFT JOIN cover_download_contents c "
-                    "ON c.content_digest=d.content_digest WHERE d.address_digest=?",
-                    (MAX_BYTES, key),
-                ).fetchone()
+        with self._lock:
+            try:
+                key = cover_download_key(address, redirects)
+                row = self._connection.execute(_GET, (MAX_BYTES, key)).fetchone()
                 if row is None:
                     return None
                 route, fetched_at_us, media_type, host, digest, size, content = row
@@ -173,10 +193,10 @@ class SQLiteCoverDownloadStore:
                 self._connection.execute("BEGIN IMMEDIATE")
                 self._release(key, digest)
                 self._connection.execute("COMMIT")
-        except (sqlite3.Error, ValueError, TypeError):
-            self._rollback()
-            emit_cover_download_fault("read_failed")
-            return None
+            except (sqlite3.Error, ValueError, TypeError):
+                self._rollback()
+                emit_cover_download_fault("read_failed")
+                return None
         emit_cover_download_fault("row_corrupt")
         return None
 
@@ -196,10 +216,10 @@ class SQLiteCoverDownloadStore:
         downloads fetched longest ago are then removed until the store is
         under its ceiling; a picture another address still names stays.
         """
-        try:
-            key = cover_download_key(address, redirects)
-            digest = hashlib.sha256(content).hexdigest()
-            with self._lock:
+        with self._lock:
+            try:
+                key = cover_download_key(address, redirects)
+                digest = hashlib.sha256(content).hexdigest()
                 self._connection.execute("BEGIN IMMEDIATE")
                 self._connection.execute(
                     "INSERT INTO cover_download_contents(content_digest,content_bytes,"
@@ -207,10 +227,7 @@ class SQLiteCoverDownloadStore:
                     "content_bytes=excluded.content_bytes,content=excluded.content",
                     (digest, len(content), content),
                 )
-                held = self._connection.execute(
-                    "SELECT content_digest FROM cover_downloads WHERE address_digest=?",
-                    (key,),
-                ).fetchone()
+                held = self._connection.execute(_HELD, (key,)).fetchone()
                 self._connection.execute(
                     "INSERT INTO cover_downloads(address_digest,redirects,fetched_at_us,"
                     "media_type,final_host,content_digest) VALUES(?,?,?,?,?,?) "
@@ -231,43 +248,60 @@ class SQLiteCoverDownloadStore:
                 # Whichever of the two pictures the address no longer names.
                 for released in {digest, *(() if held is None else held)}:
                     self._connection.execute(_DELETE_ORPHAN, (released, released))
-                (total,) = self._connection.execute(_TOTAL_BYTES).fetchone()
-                excess = total - MAX_STORE_BYTES
-                while excess > 0:
-                    oldest = self._connection.execute(_OLDEST).fetchall()
-                    if not oldest:
-                        break
-                    for held_key, held_digest in oldest:
-                        if excess <= 0:
-                            break
-                        excess -= self._release(held_key, held_digest)
+                self._prune()
                 self._connection.execute("COMMIT")
-        except (sqlite3.Error, ValueError, TypeError, AttributeError):
-            self._rollback()
-            emit_cover_download_fault("write_failed")
+            except (sqlite3.Error, ValueError, TypeError, AttributeError):
+                self._rollback()
+                emit_cover_download_fault("write_failed")
 
     def discard(
-        self, address: str, redirects: CoverRedirects, *, refused: bool = False
+        self,
+        address: str,
+        redirects: CoverRedirects,
+        *,
+        refused: bytes | None = None,
     ) -> None:
-        """Remove one kept download: one its book's search replaces, or, when
-        `refused`, one the decoder refused."""
-        try:
-            key = cover_download_key(address, redirects)
-            with self._lock:
+        """Remove one kept download: the one its book's search replaces, or,
+        given the `refused` content the decoder refused, that download only,
+        so one kept since under the same address stays."""
+        with self._lock:
+            try:
+                key = cover_download_key(address, redirects)
                 self._connection.execute("BEGIN IMMEDIATE")
-                held = self._connection.execute(
-                    "SELECT content_digest FROM cover_downloads WHERE address_digest=?",
-                    (key,),
-                ).fetchone()
-                if held is not None:
+                held = self._connection.execute(_HELD, (key,)).fetchone()
+                if held is not None and (
+                    refused is None or held[0] == hashlib.sha256(refused).hexdigest()
+                ):
                     self._release(key, held[0])
                 self._connection.execute("COMMIT")
-        except (sqlite3.Error, ValueError, TypeError):
-            self._rollback()
-            emit_cover_download_fault("write_failed")
-            return
-        if refused:
+            except (sqlite3.Error, ValueError, TypeError):
+                self._rollback()
+                emit_cover_download_fault("write_failed")
+                return
+        if refused is not None:
             emit_cover_download_fault("copy_refused")
+
+    def _prune(self) -> None:
+        """Remove the downloads fetched longest ago until the store is under
+        its ceiling, inside the caller's transaction; a picture another
+        address still names stays. Rows whose names are out of bounds are
+        removed in SQLite once nothing else is left; a store still over the
+        ceiling then raises, so the write is rolled back."""
+        (total,) = self._connection.execute(_TOTAL_BYTES).fetchone()
+        excess = total - MAX_STORE_BYTES
+        while excess > 0:
+            oldest = self._connection.execute(_OLDEST).fetchall()
+            if not oldest:
+                self._connection.execute(_DELETE_MALFORMED)
+                self._connection.execute(_DELETE_UNNAMED)
+                (total,) = self._connection.execute(_TOTAL_BYTES).fetchone()
+                if total > MAX_STORE_BYTES:
+                    raise sqlite3.DatabaseError("cover download store over its ceiling")
+                return
+            for held_key, held_digest in oldest:
+                if excess <= 0:
+                    break
+                excess -= self._release(held_key, held_digest)
 
     def _release(self, key: str, digest: object) -> int:
         """Delete one address row, and its picture if nothing else names it;
