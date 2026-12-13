@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Mapping
-from typing import cast
+from typing import Final, cast
 
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     case_level_unreconciled,
@@ -97,6 +97,26 @@ _OWED_SQL = (
     "FROM derived_regenerations regeneration "
     "ORDER BY regeneration.regeneration_id DESC LIMIT 1) "
     "AND NOT " + answer_written_sql("record.answer_id") + " "
+    "AND NOT EXISTS (SELECT 1 FROM carry_outcomes outcome "
+    "WHERE outcome.answer_id=record.answer_id AND outcome.review_case_id=:case "
+    "AND outcome.episode=:episode)"
+)
+# Whether the case may owe the check a cover answer: `_OWED_SQL`'s terms
+# that are keyed reads (the case's lineage, the work's record cover row by
+# its key, the latest run's high-water mark and the outcome by its key),
+# without the written test, whose carry chains read every human decision.
+# Every row `_OWED_SQL` returns satisfies it, so a case it finds nothing for
+# owes nothing (#2154).
+_MAY_OWE_SQL = (
+    "SELECT 1 FROM current_review_case_lineages lineage "
+    "JOIN owner_field_answers record ON record.connection_name=lineage.connection_name "
+    "AND record.library_name=lineage.library_name "
+    "AND record.item_id=lineage.item_id AND record.destination='cover' "
+    "WHERE lineage.review_case_id=:case AND record.outcome='accept' "
+    "AND NOT (record.review_case_id=:case AND record.episode=:episode) "
+    "AND record.ordinal<=(SELECT latest.decision_ordinal_hwm "
+    "FROM derived_regenerations latest WHERE latest.regeneration_id="
+    "(SELECT max(regeneration_id) FROM derived_regenerations)) "
     "AND NOT EXISTS (SELECT 1 FROM carry_outcomes outcome "
     "WHERE outcome.answer_id=record.answer_id AND outcome.review_case_id=:case "
     "AND outcome.episode=:episode)"
@@ -185,15 +205,7 @@ def check_cover_answer(
             checked_at=at,
         )
         connection.execute("RELEASE cover_question_check")
-    except (
-        _Transient,
-        sqlite3.Error,
-        MetadataReportError,
-        ReviewCaseValueError,
-        ValueError,
-        TypeError,
-        KeyError,
-    ):
+    except CHECK_REFUSALS:
         connection.execute("ROLLBACK TO cover_question_check")
         connection.execute("RELEASE cover_question_check")
 
@@ -251,4 +263,39 @@ class _Transient(Exception):
     case may not meet again."""
 
 
-__all__ = ["CoverCarrier", "check_cover_answer"]
+# What the check treats as a refusal: a carry a later check may meet, a
+# store refusal, or evidence that does not read. Each writes nothing, so the
+# answer stays owed; anything else is a defect and propagates.
+CHECK_REFUSALS: Final = (
+    _Transient,
+    sqlite3.Error,
+    MetadataReportError,
+    ReviewCaseValueError,
+    ValueError,
+    TypeError,
+    KeyError,
+)
+
+
+def cover_answer_owed(connection: sqlite3.Connection, review_case_id: str) -> bool:
+    """Whether case `review_case_id` may owe the check a cover answer, by
+    keyed reads alone (`_MAY_OWE_SQL`): where it owes none, the check reads
+    no comparison."""
+    return (
+        connection.execute(
+            _MAY_OWE_SQL,
+            {
+                "case": review_case_id,
+                "episode": case_episode(connection, review_case_id),
+            },
+        ).fetchone()
+        is not None
+    )
+
+
+__all__ = [
+    "CHECK_REFUSALS",
+    "CoverCarrier",
+    "check_cover_answer",
+    "cover_answer_owed",
+]

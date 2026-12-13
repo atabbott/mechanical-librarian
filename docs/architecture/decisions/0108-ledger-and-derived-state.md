@@ -367,7 +367,8 @@ case is staged there, not yet published, so a carried row is recorded under
 the staged-currentness guard the automatic mint uses, in place of the
 current-case checks of an owner's request; mint and carry commit together.
 A refused or never-run check is retried at startup, dormant start and scan
-start, and when a deferring plan reaches a terminal state. Each answer, case
+start, and when a deferring plan reaches a terminal state; a cover's only
+when its case's comparison is recorded or its package published again. Each answer, case
 and episode gets one `carry_outcomes` row; a requeued projection of the same
 case does not repeat it. `resume_pending` and `deferred` are provisional and
 replaced by the retry's outcome; every other outcome is final.

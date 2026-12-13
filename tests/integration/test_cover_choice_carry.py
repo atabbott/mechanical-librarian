@@ -37,11 +37,18 @@ from mechanical_librarian.adapters.field_effect_fakes import (
 )
 from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
+from mechanical_librarian.adapters.persistence.cover_considerations import (
+    SQLiteCoverConsiderationRepository,
+)
+from mechanical_librarian.adapters.persistence.cover_question_check import (
+    cover_answer_owed,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
 from mechanical_librarian.application.field_effects import GuardedFieldApplication
+from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_covers import cover_page
 from mechanical_librarian.application.review_web import (
     BrowseReviewLibrary,
@@ -591,17 +598,23 @@ def test_automatic_can_take_no_cover_the_owner_is_asked_again_about(
 # --- Through the production pipeline (CodeRabbit R0, finding 1) ---------------
 
 
-def test_the_first_pipeline_comparison_after_the_run_carries_the_choice(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The work is read again by the review pipeline as production composes
-    it: the composed supervisor's projection stage prepares the cover
-    comparison, which runs the cover check, before the projection publishes
-    the new case's package. The one read after the run carries the choice.
+@dataclasses.dataclass
+class _Piped:
+    repository: SQLiteMetadataReportRepository
+    root: HumanDecision
+    chosen: dict[str, Any]
+    earlier_case: str
 
-    Negative control (2e2fec9): the check at the comparison's recording is
-    the only one, the carried row's recorder refuses it `stale` for want of
-    the published package, and no outcome is written."""
+
+@contextmanager
+def _read_through_the_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[_Piped]:
+    """Choose a cover and leave it unwritten, run `regenerate-derived`, then
+    read the work again with the same picture offered, through the review
+    pipeline with the composed supervisor's projection-stage hooks and the
+    repository's own stage completion (the other stages are the harness's,
+    `_run_qualified_cover_pipeline`)."""
     monkeypatch.setattr(
         cover_qualification_policy,
         "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
@@ -643,28 +656,57 @@ def test_the_first_pipeline_comparison_after_the_run_carries_the_choice(
             else:
                 pytest.fail("cover pipeline did not reach a terminal state")
         dispatch.assert_not_called()
-        (case,) = repository._connection.execute(
-            "SELECT review_case_id FROM current_review_case_lineages"
-        ).fetchone()
-        assert case != earlier_case
-        assert repository._connection.execute(
-            "SELECT review_case_id FROM current_review_packages"
-        ).fetchone() == (case,)
+        yield _Piped(repository, decision, chosen, earlier_case)
+    finally:
+        supervisor.stop()
+        repository.close()
+
+
+def _published_case(piped: _Piped) -> str:
+    """The work's current case, published, its preparation complete."""
+    connection = piped.repository._connection
+    (case,) = connection.execute(
+        "SELECT review_case_id FROM current_review_case_lineages"
+    ).fetchone()
+    assert case != piped.earlier_case
+    assert connection.execute(
+        "SELECT review_case_id FROM current_review_packages"
+    ).fetchone() == (case,)
+    assert connection.execute(
+        "SELECT stage,state FROM review_preparation_work WHERE item_id='item-1'"
+    ).fetchone() == ("complete", "complete")
+    return str(case)
+
+
+def test_the_first_pipeline_comparison_after_the_run_carries_the_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The work is read again through the review pipeline: the composed
+    supervisor's projection stage prepares the cover comparison, which runs
+    the cover check, before the projection publishes the new case's package.
+    The one read after the run carries the choice.
+
+    Negative control (2e2fec9): the check at the comparison's recording is
+    the only one, the carried row's recorder refuses it `stale` for want of
+    the published package, and no outcome is written."""
+    with _read_through_the_pipeline(tmp_path, monkeypatch) as piped:
+        repository = piped.repository
+        case = _published_case(piped)
         ((answer, carried_case, destination, carried_outcome, carried),) = _outcomes(
             repository
         )
         assert (answer, carried_case, destination, carried_outcome) == (
-            decision.decision_id,
+            piped.root.decision_id,
             case,
             "cover",
             "carried",
         )
         (selection,) = _selections(repository)
         assert (selection["kind"], selection["decision_id"]) == ("owner", carried)
-        assert selection["candidate_artifact_id"] == chosen["artifact_id"]
+        assert selection["candidate_artifact_id"] == piped.chosen["artifact_id"]
         assert (
             HumanDecision.from_json(selection["decision_document"]).carried_from
-            == decision.decision_id
+            == piped.root.decision_id
         )
         # As through the direct harness: the owner's carried choice alone is
         # pending, Automatic holds no cover and Attention does not ask.
@@ -674,9 +716,68 @@ def test_the_first_pipeline_comparison_after_the_run_carries_the_choice(
             item["destination"] == "cover" for item in _attention(repository)
         )
         assert_record_recomputes(repository._connection)
-    finally:
-        supervisor.stop()
-        repository.close()
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [MetadataReportError("cover consideration is unavailable"), ValueError()],
+    ids=["evidence_unreadable", "check_refused"],
+)
+def test_a_publish_time_check_that_fails_still_publishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: Exception
+) -> None:
+    """The publish-time check's comparison cannot be read (or the check
+    refuses): it writes nothing, the projection still publishes the case's
+    package and completes, and the answer stays owed, so its outcome is
+    still to come.
+
+    Negative control (a233b26): the expansion ran outside any savepoint,
+    the error failed the projection, and no package was published."""
+
+    def unreadable(_self: object, _case: str) -> object:
+        raise refusal
+
+    monkeypatch.setattr(
+        SQLiteCoverConsiderationRepository, "_published_consideration", unreadable
+    )
+    with _read_through_the_pipeline(tmp_path, monkeypatch) as piped:
+        case = _published_case(piped)
+        assert _outcomes(piped.repository) == []
+        assert cover_answer_owed(piped.repository._connection, case)
+        assert_record_recomputes(piped.repository._connection)
+
+
+def test_a_projection_owing_no_cover_reads_no_comparison(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no cover answer owed, the publish-time check reads only keyed
+    rows (`cover_answer_owed`) and never the comparison or report."""
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _cover_prepared(tmp_path, duplicate_size=(1200, 1800)) as prepared:
+        repository = prepared.repository
+        connection = repository._connection
+        assert repository.current_cover_consideration_document(prepared.review_case_id)
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+        try:
+            repository._cover_considerations.check_published_cover_answer(
+                prepared.review_case_id, 20
+            )
+        finally:
+            connection.set_trace_callback(None)
+        assert statements
+        assert not [
+            sql
+            for sql in statements
+            if "cover_considerations" in sql
+            or "metadata_reports" in sql
+            or "human_decisions" in sql
+        ], statements
+        assert not cover_answer_owed(connection, prepared.review_case_id)
 
 
 def test_a_cover_check_that_cannot_read_its_evidence_writes_nothing_and_retries(

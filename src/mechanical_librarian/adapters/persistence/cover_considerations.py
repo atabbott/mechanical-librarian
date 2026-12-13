@@ -236,7 +236,36 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         transaction that publishes the case's package (#2154). The check
         first runs where the comparison is recorded, before projection; a
         new case's carried cover needs its published package, so that first
-        check writes nothing and this one records it."""
+        check writes nothing and this one records it.
+
+        A case that owes no cover answer reads no comparison
+        (`cover_answer_owed`). The rest runs under one savepoint: a refusal,
+        the comparison's evidence included, writes nothing and publication
+        commits, so the answer stays owed for the case's next comparison or
+        publication. Anything else is a defect and propagates, as at the
+        comparison's recording."""
+        from mechanical_librarian.adapters.persistence.cover_question_check import (
+            CHECK_REFUSALS,
+            check_cover_answer,
+            cover_answer_owed,
+        )
+
+        if not cover_answer_owed(self._connection, review_case_id):
+            return
+        self._connection.execute("SAVEPOINT cover_published_check")
+        try:
+            value = self._published_consideration(review_case_id)
+            if value is not None:
+                check_cover_answer(
+                    self._connection, value, self._carry_cover, occurred_at
+                )
+        except CHECK_REFUSALS:
+            self._connection.execute("ROLLBACK TO cover_published_check")
+        finally:
+            self._connection.execute("RELEASE cover_published_check")
+
+    def _published_consideration(self, review_case_id: str) -> Mapping[str, Any] | None:
+        """The case's current comparison, expanded, unless it went stale."""
         row = self._connection.execute(
             "SELECT consideration.document,report.document,report.document_digest,"
             "consideration.document_digest,consideration.report_id "
@@ -252,10 +281,8 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             (review_case_id,),
         ).fetchone()
         if row is None:
-            return
-        self._check_cover_answer(
-            json.loads(expand_cover_consideration(*row)), occurred_at
-        )
+            return None
+        return cast("Mapping[str, Any]", json.loads(expand_cover_consideration(*row)))
 
     @staticmethod
     def _unavailable_owner_cover(_document: str, _artifact_id: str | None) -> None:
