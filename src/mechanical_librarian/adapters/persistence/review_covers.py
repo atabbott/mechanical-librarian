@@ -657,9 +657,9 @@ def read_switch_previews(
 # case asks again (#2154, Q2 B): the record's cover answer for the case's
 # book, while the case is its book's current one, the cover check asked it
 # again there and nothing settles it meanwhile (`record_asked_again_sql`'s
-# terms), not written, and the preview its own selection names. Nothing the
-# request sends names a digest, so no other artifact is reachable.
-_EARLIER_CHOICE_PREVIEW_SQL = (
+# terms), and the preview its own selection names. Nothing the request sends
+# names a digest, so no other artifact is reachable.
+_EARLIER_CHOICE_ASKED_SQL = (
     "SELECT json_extract(selection.document,'$.preview_sha256') "
     "FROM current_review_case_lineages asked_case "
     "JOIN owner_field_answers asked "
@@ -672,17 +672,25 @@ _EARLIER_CHOICE_PREVIEW_SQL = (
     + asked_again_sql("asked", ":case", "'cover'")
     + " AND "
     + asked_again_unsettled_sql("asked", ":case", "'cover'")
-    + " AND NOT "
-    + answer_written_sql("asked.answer_id")
+)
+# The route serves the bytes only while the answer is not written either.
+# The case page reads `_EARLIER_CHOICE_ASKED_SQL` alone, the same gate as its
+# asked-again sentence (`record_asked_again_sql`), so opening a work reads
+# only indexed rows; the written check's carry chains are read per request.
+_EARLIER_CHOICE_PREVIEW_SQL = (
+    _EARLIER_CHOICE_ASKED_SQL + " AND NOT " + answer_written_sql("asked.answer_id")
 )
 
 
 def read_earlier_choice_preview(
-    connection: sqlite3.Connection, review_case_id: str
+    connection: sqlite3.Connection, review_case_id: str, *, served: bool = True
 ) -> str | None:
     """The preview digest of the earlier cover choice case `review_case_id`
-    asks again, or None where it asks none or the choice kept no preview."""
+    asks again, or None where it asks none or the choice kept no preview.
+    `served` adds the route's own check that the answer is not written; the
+    case page leaves it out to match its asked-again sentence."""
     row = connection.execute(
-        _EARLIER_CHOICE_PREVIEW_SQL, {"case": review_case_id}
+        _EARLIER_CHOICE_PREVIEW_SQL if served else _EARLIER_CHOICE_ASKED_SQL,
+        {"case": review_case_id},
     ).fetchone()
     return None if row is None or type(row[0]) is not str else row[0]

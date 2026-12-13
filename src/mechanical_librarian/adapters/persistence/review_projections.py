@@ -418,7 +418,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 decision_effect_states=self._decision_effect_states(review_case_id),
                 **self._record_states(review_case_id),
                 earlier_cover_picture=read_earlier_choice_preview(
-                    self._connection, review_case_id
+                    self._connection, review_case_id, served=False
                 )
                 is not None,
                 pins=self._pins(review_case_id),
