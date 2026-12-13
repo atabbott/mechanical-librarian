@@ -5909,6 +5909,47 @@ describe('Library route', () => {
     }
   })
 
+  // A picture that fails to load is left out, so the line shows its sentence
+  // with no broken image (#2154).
+  it('leaves out an earlier cover choice picture that fails to load', async () => {
+    const { consideration, coverField } = coverChecks()
+    renderRoute('/library?lens=all&preview=case-1&field=cover', {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        fields: [
+          {
+            ...coverField,
+            classification: 'needs_attention' as const,
+            classificationCause: 'asked_again' as const,
+            needsAttention: true,
+            editable: true,
+            decisionActions: ['keep_current', 'accept'] as const,
+            coverConsideration: { ...consideration, providerFetching: false, ready: true },
+            askedAgain: {
+              reason: 'question_changed' as const,
+              earlier: {
+                outcome: 'accept' as const,
+                value: { kind: 'cover', value: `cover_${'2'.repeat(64)}` },
+                occurred_at: 11,
+              },
+              picture_url: '/api/v1/covers/earlier-choice?case=case-1',
+            },
+          },
+        ],
+      })),
+    })
+    const question = await screen.findByRole('heading', {
+      name: 'Which cover should this work use?',
+    })
+    const line = question.closest('header')?.querySelector('p') as HTMLElement
+    const picture = within(line).getByRole('img')
+    fireEvent.error(picture)
+    expect(within(line).queryByRole('img')).toBeNull()
+    expect(line.querySelector('img')).toBeNull()
+    expect(line).toHaveTextContent(/^The cover choices changed since you chose one on .+\.$/u)
+  })
+
   it.each(['epub', 'm4b'] as const)('retains %s cover checks', async (mediaKind) => {
     const user = userEvent.setup()
     const { consideration, coverField } = coverChecks()

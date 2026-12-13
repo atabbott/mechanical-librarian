@@ -165,6 +165,7 @@ from mechanical_librarian.domain.value_flags import value_flags
 # v17: a field says whether the record's open Resume for it failed, whether
 # or not it offers Resume (ADR-0108), and why the record's earlier answer is
 # asked again, with classification cause `asked_again` (#2039).
+# v18: a cover asked again names its earlier choice's picture URL (#2154).
 ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v18"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
     "review-case-detail-v18"

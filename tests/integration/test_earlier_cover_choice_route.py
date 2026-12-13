@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from tests.integration import test_cover_choice_carry as covers
+from tests.support.owner_field_record import request_resume
 from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
@@ -126,7 +127,7 @@ def test_the_asked_cover_serves_the_earlier_choice_by_case_alone(
             "default-src 'none'"
         )
         assert response.headers["x-content-type-options"] == "nosniff"
-        assert "immutable" not in response.headers.get("cache-control", "")
+        assert response.headers["cache-control"] == "no-store, private"
         assert (
             hashlib.sha256(response.content).hexdigest()
             == upgraded.root_selection["preview_sha256"]
@@ -249,3 +250,56 @@ def test_a_cover_not_asked_again_serves_nothing(
             _assert_not_found(_picture(client, case))
     finally:
         reopened.close()
+
+
+def test_an_open_resume_asks_nothing_and_serves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resume, asked through the product's own request over the record's
+    answer, hands the cover to Automatic: while it is open and has not
+    failed, nothing is asked again, so the field names no picture and the
+    route serves nothing for the case."""
+    with (
+        covers._upgraded(
+            tmp_path, monkeypatch, retire_pending=False, gone=True
+        ) as upgraded,
+        _client(upgraded, tmp_path) as client,
+    ):
+        case = upgraded.later.review_case_id
+        assert _picture(client, case).status_code == 200
+        assert request_resume(upgraded.later.repository, case, "cover", 40)
+        assert _asked_cover(client, case)["asked_again"] is None
+        _assert_not_found(_picture(client, case))
+
+
+def test_swapped_preview_bytes_are_refused_unread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bytes stored under the selection's digest that do not hash to it (a
+    test-side overwrite) are refused as unavailable: the route re-verifies
+    the digest, and nothing of the stored file reaches the body."""
+    with (
+        covers._upgraded(
+            tmp_path, monkeypatch, retire_pending=False, gone=True
+        ) as upgraded,
+        _client(upgraded, tmp_path) as client,
+    ):
+        case = upgraded.later.review_case_id
+        assert _picture(client, case).status_code == 200
+        stored = tmp_path / "artifacts" / upgraded.root_selection["preview_sha256"]
+        assert stored.is_file()
+        payload = (
+            b'<svg xmlns="http://www.w3.org/2000/svg"><script>synthetic</script></svg>'
+        )
+        stored.write_bytes(payload)
+
+        response = _picture(client, case)
+        assert response.status_code == 503, response.text
+        assert response.json() == {
+            "error": {"code": "unavailable"},
+            "schema_version": "review-error-v1",
+        }
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.headers["cache-control"] == "no-store, private"
+        assert b"script" not in response.content
+        assert b"synthetic" not in response.content

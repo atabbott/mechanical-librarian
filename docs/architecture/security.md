@@ -71,8 +71,8 @@ visitor who reaches the port first cannot take the workspace
 - Each unclaimed start mints a `secrets.token_urlsafe(32)` token, revokes any
   earlier one and stores only its domain-separated SHA-256 digest. The token
   goes, without following links, to the owner-only
-  `/data/private/setup-claim-token` and once to standard output. It never
-  reaches a response, log, exception or evidence.
+  `/data/private/setup-claim-token` and once to standard output, bypassing
+  logging; never to a response, log, exception or evidence.
 - A claim needs the exact Origin, the token and a nonce in a host-only cookie
   and a header (at most 100 nonces for 600 seconds, 10 per client, in
   memory).
@@ -226,7 +226,7 @@ the owner-entered text rule, its ISBN has a valid checksum and its ASIN
 matches the ASIN grammar. One runs at a time per session and 30 per source per
 sliding hour. A source with a current recovery deferral is refused, and one
 whose shared pacer cannot admit it within 10 seconds is refused as busy. The
-search then sends one request in the source's existing shape
+search sends one request in the source's existing shape
 ([provider egress](provider-egress.md#owner-search)), on a worker thread.
 
 Search state is held only in process memory, keyed by a digest of the session
@@ -360,8 +360,8 @@ an XML or container parser.
   only, at most 8 per item and 1 MiB each, track-bound documents first.
   Audiobookshelf's own `metadata.json` and `metadata.abs` are digested and
   never handed to a child. A folder-level document beside another item's audio
-  or ebook file, or an item whose file list is unknown, is never handed
-  to a child either. No archive member is opened.
+  or ebook file, or beside an item whose file list is unknown, is never
+  handed to a child. No archive member is opened.
 - The OPF reader is two linear scanners: each tag closes within 4 KiB, names
   within 64 characters, at most 64 matches, and no DTD or entity beyond the
   five XML escapes is resolved. A JSON document is parsed whole within 1 MiB;
