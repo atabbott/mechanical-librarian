@@ -134,11 +134,13 @@ CEILING = {
     # the three reviewer tasks: straight-line wiring. 3364 since #2151 opens
     # the cover-download store beside them and in each web generation for
     # Find this book, passes it to the observer and the preview, and closes
-    # it: straight-line wiring. 3396 since #2163 moved the server's listener
+    # it: straight-line wiring. 3398 since #2163 moved the server's listener
     # loading into _review_listener, shared with serve_upgrade_waiting, which
     # serves the upgrade waiting page on the same listener: one import, one
-    # helper and one server, no decision added.
-    "composition.py": 3396,
+    # helper and one server, no decision added. The helper returns the
+    # loaded bootstrap itself, so the server picks store mode by whether one
+    # was loaded, as before, rather than by its type.
+    "composition.py": 3398,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -242,9 +244,9 @@ RESIDUAL: dict[str, int | None] = {
     # constructor and two keywords. 381 since #2116 marked file mode's root
     # as the request connection: one keyword. 388 since #2151 opens file
     # mode's cover-download store for its owner search, passes it, and closes
-    # it with the generation. 369 since #2163 moved its listener loading
+    # it with the generation. 368 since #2163 moved its listener loading
     # into _review_listener.
-    _C + "run_review_server": 369,
+    _C + "run_review_server": 368,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79

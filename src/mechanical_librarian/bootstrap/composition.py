@@ -2809,12 +2809,14 @@ def _review_listener(
     config_path: Path,
 ) -> tuple[
     ApplicationConfiguration | None,
+    ReviewBootstrap | None,
     ReviewWebConfiguration | ReviewBootstrap,
     AbstractContextManager[ReviewTLSIdentity | None],
 ]:
-    """The listener's settings and TLS identity, shared by the server and the
-    upgrade waiting page: the configuration file's review section, or the
-    store-mode bootstrap when there is no file."""
+    """The configuration file, or else the store-mode bootstrap, with the
+    listener's settings and TLS identity, shared by the server and the
+    upgrade waiting page."""
+    bootstrap = None
     try:
         configuration = load_configuration_file(config_path)
         if configuration.review is None:
@@ -2822,14 +2824,15 @@ def _review_listener(
         listener: ReviewWebConfiguration | ReviewBootstrap = configuration.review
     except FileNotFoundError:
         configuration = None
-        listener = load_review_bootstrap(Path("/run/secrets/review-bootstrap.json"))
+        bootstrap = load_review_bootstrap(Path("/run/secrets/review-bootstrap.json"))
+        listener = bootstrap
     certificate, key = listener.tls_certificate_file, listener.tls_private_key_file
     identity = (
         open_review_tls_identity(certificate, key)
         if certificate is not None and key is not None
         else nullcontext(None)
     )
-    return configuration, listener, identity
+    return configuration, bootstrap, listener, identity
 
 
 def serve_upgrade_waiting(
@@ -2837,7 +2840,7 @@ def serve_upgrade_waiting(
 ) -> None:
     """Serve the upgrade waiting page on the server's listener, TLS identity
     and limits; it composes no store, client or worker."""
-    _, listener, identity = _review_listener(config_path)
+    _, _, listener, identity = _review_listener(config_path)
     with identity as tls:
         application = create_upgrade_waiting_app(
             reason,
@@ -2865,10 +2868,9 @@ def run_review_server(
     *,
     first_boot_mode: FirstBootMode | None = None,
 ) -> None:
-    configuration, listener, identity = _review_listener(config_path)
+    configuration, bootstrap, _, identity = _review_listener(config_path)
     with identity as tls:
-        if isinstance(listener, ReviewBootstrap):
-            bootstrap = listener
+        if bootstrap is not None:
             operation_admission = OperationAdmission()
             activity_documents = (
                 None
