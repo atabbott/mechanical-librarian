@@ -37,6 +37,7 @@ from mechanical_librarian.application.contained_reviewer_contract import (
 )
 from mechanical_librarian.application.description_advice import DescriptionAdviceService
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
 from mechanical_librarian.application.reviewer_contracts import openrouter_profile
 from mechanical_librarian.domain.description_advice import (
@@ -544,7 +545,8 @@ def test_a_written_description_carries_settled(
     """S12: a chosen description already written is carried while the work
     still holds it, and its carried row is settled, as a carried human
     answer of a written chain is: it plans nothing, records no change, adds
-    no Activity row, and is no change waiting, so Pin is accepted."""
+    no Activity row, and is no change waiting, so Pin is accepted. Its case
+    page shows the chain's write as applied."""
     qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
@@ -556,9 +558,8 @@ def test_a_written_description_carries_settled(
         activity = _activity(library)
         answer = chosen
         for at in (900, 1000):
-            case_id = _read(
-                library, _book(current=_CHOSEN, publisher=f"Publisher {at}"), at
-            )
+            report = _book(current=_CHOSEN, publisher=f"Publisher {at}")
+            case_id = _read(library, report, at)
             outcome, carried = _outcome(library, answer, case_id)
             assert outcome == "carried" and carried is not None
             answer = carried
@@ -567,6 +568,16 @@ def test_a_written_description_carries_settled(
             "SELECT count(*) FROM field_effect_no_changes"
         ).fetchone() == (0,)
         assert _activity(library) == activity
+        # Advice on the carried case leaves its choice standing, and the case
+        # page reads the chain's write, so the field shows it applied.
+        _advise(library, case_id, report, _advising(_CHOSEN), 1001)
+        field = next(
+            field
+            for field in InspectCurrentReviewCase(library.root).run(case_id)["fields"]
+            if field["destination"] == "description"
+        )
+        assert field["description_advice"]["selection"]["decision_id"] == answer
+        assert field["description_advice"]["application_outcome"] == "verified"
         snapshot = library.root.read_current_review_case(case_id, 5)
         assert "description" not in snapshot.change_waiting_destinations
         case = ReviewCase.create_from_data(

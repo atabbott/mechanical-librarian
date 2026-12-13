@@ -1233,10 +1233,13 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         )
         application_outcome = None
         if selection is not None:
+            # A carried choice reads its chain's write: its root and every row
+            # carried from it, as `settled_description_sql` does (ADR-0108).
             applied = self._connection.execute(
-                "SELECT 'verified' FROM field_effects WHERE decision_id=? AND state='verified' "
-                "UNION ALL SELECT 'no_change_required' FROM field_effect_no_changes WHERE decision_id=? LIMIT 1",
-                (selection.decision_id, selection.decision_id),
+                f"WITH chain(decision_id) AS ({_DESCRIPTION_CHAIN_SQL}) "
+                "SELECT 'verified' FROM field_effects WHERE decision_id IN chain AND state='verified' "
+                "UNION ALL SELECT 'no_change_required' FROM field_effect_no_changes WHERE decision_id IN chain LIMIT 1",
+                {"decision": selection.decision_id},
             ).fetchone()
             if applied is not None:
                 application_outcome = applied[0]
@@ -1305,6 +1308,18 @@ def _written_value(
     if advised is None:
         raise FieldEffectError("authority_binding")
     return {"kind": "text", "value": advised[0]}, advised[1]
+
+
+# An owner description's chain: itself, its root and every row carried from
+# that root (ADR-0108; #2153).
+_DESCRIPTION_CHAIN_SQL = (
+    "SELECT :decision UNION SELECT question.carried_from FROM "
+    "owner_authored_description_questions question WHERE "
+    "question.decision_id=:decision AND question.carried_from IS NOT NULL "
+    "UNION SELECT member.decision_id FROM owner_authored_description_questions "
+    "question JOIN owner_authored_description_questions member ON "
+    "member.carried_from=question.carried_from WHERE question.decision_id=:decision"
+)
 
 
 def chosen_description_value(candidate_document: str) -> object | None:

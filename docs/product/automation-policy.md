@@ -94,7 +94,7 @@ it has something to decide, and the field then reads as decided. Otherwise a
 pin taken back reads as if you had not pinned it, or, for a field set to
 Automatic, in Preview as held. Choosing another value ends the pin. A field has no pin while a change that is not your own standing answer waits to be written, after
 Resume automatic handling until you choose again, on a description while your
-choice of the adviser's text stands, where the library's value could not be
+choice of the adviser's text stands, until a later scan finds it written, where the library's value could not be
 read, and on covers
 ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
 Amendments 2 and 6).
