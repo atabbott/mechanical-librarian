@@ -116,6 +116,16 @@ _CHAIN_SQL = (
     "OR chain.carried_from=COALESCE(answer.carried_from,answer.decision_id) "
     "WHERE answer.decision_id=?"
 )
+# The target an owner description's no-change row found holding its text,
+# where no verified plan of the chain wrote it (#2153).
+_UNCHANGED_TARGET_SQL = (
+    "SELECT question.seen_target_digest FROM field_effect_no_changes no_change "
+    "JOIN owner_authored_description_questions question "
+    "ON question.decision_id=no_change.decision_id WHERE no_change.decision_id IN ("
+    + _CHAIN_SQL
+    + ") AND NOT EXISTS (SELECT 1 FROM field_effects WHERE state='verified' "
+    "AND decision_id IN (" + _CHAIN_SQL + ")) LIMIT 1"
+)
 # A verified title plan that wrote the chain's subtitle as its companion.
 _COMPANION_SQL = (
     "SELECT document FROM field_effects WHERE state='verified' AND "
@@ -316,6 +326,9 @@ def _check_answer(
     connection.execute("SAVEPOINT question_check")
     try:
         plan, written = _chain_plan(connection, answer_id, destination)
+        unchanged = connection.execute(
+            _UNCHANGED_TARGET_SQL, (answer_id, answer_id)
+        ).fetchone()
         answer = CheckedAnswer(
             destination=destination,
             source=cast("Literal['human', 'authored_description']", row[1]),
@@ -328,6 +341,7 @@ def _check_answer(
             corrective=bool(row[8]),
             offer_digest=cast("str | None", row[6]),
             seen_target_digest=cast("str | None", row[7]),
+            unchanged_target=None if unchanged is None else unchanged[0],
         )
         carry, authored = recorders
         question, actionable = _question(connection, case, offer, answer, authored)

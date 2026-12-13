@@ -389,9 +389,11 @@ An owner's chosen description has halves of its own (step 5).
 3. **Same question?** The new case's offer part must equal `offer_digest`, and
    its target part must equal the expected target: the answer's own value if
    it was written (a verified plan or a no-change row for it or its carry
-   chain), otherwise `seen_target_digest`. A plan stopped for the owner
-   (`third_value`, `target_changed`, `readback`, `restore_unavailable`) never
-   matches.
+   chain), otherwise `seen_target_digest`. An owner's chosen description
+   written only by a no-change row also matches the target that row found
+   holding it, since descriptions compare without spacing or case. A plan
+   stopped for the owner (`third_value`, `target_changed`, `readback`,
+   `restore_unavailable`) never matches.
 4. **Same question: carry.** The server records `HumanDecision.carried` through
    the ordinary recording steps. An unwritten `accept` or `owner_entered` is
    carried with its original's application, so it plans under the consent

@@ -798,6 +798,11 @@ _BROKEN_HISTORY = {
         "UPDATE owner_authored_description_questions SET offer_digest=:other "
         "WHERE decision_id=:carried",
     ),
+    "seen_not_its_cases_target": (
+        "DROP TRIGGER owner_authored_description_questions_no_update",
+        "UPDATE owner_authored_description_questions SET seen_target_digest=:other "
+        "WHERE decision_id=:carried",
+    ),
 }
 
 
@@ -808,8 +813,8 @@ def test_the_open_validator_refuses_a_broken_description_question(
     """The real carry's question rows validate; a carried row whose root is
     carried from it, names another item, comes after it or answers another
     advice request, a question row whose offer part is not its kept
-    candidate's request, or one whose owner row is gone, refuses the
-    store."""
+    candidate's request or whose target part is not what its case read, or
+    one whose owner row is gone, refuses the store."""
     qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
@@ -828,9 +833,10 @@ def test_the_open_validator_refuses_a_broken_description_question(
                 connection.execute(
                     statement, {"root": chosen, "carried": carried, "other": "e" * 64}
                 )
+            # The target part is checked against its case in Python.
             assert connection.execute(
                 description_advice_store._BROKEN_QUESTION_SQL
-            ).fetchone() == (1,)
+            ).fetchone() == (None if broken == "seen_not_its_cases_target" else (1,))
             with pytest.raises(ValueError, match="invalid"):
                 validate_description_history(connection)
         finally:
@@ -840,16 +846,27 @@ def test_the_open_validator_refuses_a_broken_description_question(
         validate_description_history(connection)
 
 
+_SPACED = _CHOSEN.replace(" ", "  ")
+_READ_BACK = {
+    "the_chosen_text": (_CHOSEN, "carried"),
+    "the_text_as_it_was": (_SPACED, "carried"),
+    "another_text": ("An unrelated description of another book.", "target_changed"),
+}
+
+
+@pytest.mark.parametrize("read_back", list(_READ_BACK), ids=list(_READ_BACK))
 def test_a_description_the_library_already_held_expects_its_own_text(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_back: str
 ) -> None:
     """The owner chooses a text Audiobookshelf already holds but for its
     spacing, which the description comparison ignores: the choice records
     no change. Its chain is then written, so the next read expects the
-    chosen text itself (ADR-0108, step 3), and carries it where the library
-    holds exactly that text."""
+    chosen text itself (ADR-0108, step 3), or the text the no-change found
+    held, and carries it where the library holds either; any other edit
+    changes the target."""
     qualify_description_advice(monkeypatch)
-    spaced = _CHOSEN.replace(" ", "  ")
+    spaced = _SPACED
+    current, expected = _READ_BACK[read_back]
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book(current=spaced))
@@ -862,9 +879,10 @@ def test_a_description_the_library_already_held_expects_its_own_text(
             (chosen,),
         ).fetchone() == (1,)
         case_id = _read(
-            library, _book(current=_CHOSEN, publisher="Publisher read again"), 900
+            library, _book(current=current, publisher="Publisher read again"), 900
         )
         outcome, carried = _outcome(library, chosen, case_id)
-        assert outcome == "carried" and carried is not None
+        assert outcome == expected
+        assert (carried is not None) == (expected == "carried")
         assert _written(library, tmp_path, 922) == []
         assert_record_recomputes(library.root._connection)

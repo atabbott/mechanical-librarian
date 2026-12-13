@@ -1605,10 +1605,23 @@ def validate_description_history(connection: sqlite3.Connection) -> None:
                 "SELECT document FROM description_advice_candidates WHERE candidate_id=?",
                 (candidate_id,),
             ).fetchone()
+            # Its question's target half is what its case read (#2153).
+            seen = connection.execute(
+                "SELECT question.seen_target_digest,review_case.document FROM "
+                "owner_authored_description_questions question JOIN review_cases "
+                "review_case ON review_case.review_case_id=? "
+                "WHERE question.decision_id=?",
+                (case_id, decision_id),
+            ).fetchone()
             if (
                 copied.candidate_id != candidate_id
                 or target not in {None, (work,)}
                 or named not in {None, (candidate_document,)}
+                or (
+                    seen is not None
+                    and seen[0]
+                    != case_target_part(ReviewCase.from_json(seen[1]), "description")
+                )
             ):
                 raise ValueError("invalid description decision")
 
