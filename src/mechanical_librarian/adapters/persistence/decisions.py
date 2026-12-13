@@ -115,6 +115,7 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecision,
     HumanDecisionError,
     case_question,
+    case_target_part,
     chosen_value_fingerprint,
     description_unrestorable,
     pinned_field_fingerprint,
@@ -137,7 +138,8 @@ def _question_halves(
 ) -> tuple[str | None, str | None]:
     """The question an owner answer is given against, for the question check
     at the book's next case or episode (ADR-0108): its offer part and target
-    part. A cover, a pin, an unpin and a withdrawal have none."""
+    part. A cover chosen directly, a pin, an unpin and a withdrawal have
+    none; a carried cover passes its own (`record_carried_cover`)."""
     question = (
         case_question(case, offer, decision.destination)
         if decision.outcome in CARRIED_OUTCOMES and decision.destination != "cover"
@@ -1038,10 +1040,13 @@ class SQLiteDecisionRepository(ConnectionScoped):
         decision: HumanDecision,
         case: ReviewCase,
         offer: tuple[dict[str, object], ...],
+        halves: tuple[str, str] | None = None,
     ) -> None:
         """Insert an owner decision with its ordinal, copies, question halves
         and audit event, inside the caller's transaction: the rows an owner's
-        request and a carried answer both write (ADR-0108)."""
+        request and a carried answer both write (ADR-0108). A carried cover
+        passes its own ``halves``: the picture's transport digest and the
+        case's cover target (#2154)."""
         copies = decision_copies(case, decision.destination)
         self._connection.execute(
             HUMAN_DECISION_INSERT_SQL,
@@ -1067,7 +1072,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
                 and decision.outcome == "accept"
                 else None,
                 decision.carried_from,
-                *_question_halves(decision, case, offer),
+                *(halves or _question_halves(decision, case, offer)),
             ),
         )
         self._record_human_decision_event(decision, copies[:3])
@@ -1132,6 +1137,61 @@ class SQLiteDecisionRepository(ConnectionScoped):
         decision = replace(decision, follows=follows)
         previous, authored, automatic = self._replacement_authorities(decision, case)
         self._insert_owner_decision(decision, case, offer)
+        self._close_replaced_authorities(
+            decision, previous, authored, automatic, pin=None
+        )
+        return decision.decision_id
+
+    def record_carried_cover(
+        self,
+        case: ReviewCase,
+        offer: tuple[dict[str, object], ...],
+        answer_id: str,
+        consideration_id: str,
+        offered: tuple[str, str],
+        confirmation: dict[str, object],
+        took_over: bool,
+        episode: int,
+        occurred_at: int,
+    ) -> str:
+        """Carry the record's unwritten cover choice ``answer_id`` to
+        ``case``, whose comparison ``consideration_id`` offers the same
+        picture as ``offered`` (its artifact id and transport digest),
+        inside the caller's transaction (ADR-0108 amendment, decision 7).
+        Returns the carried decision's id.
+
+        The carried row goes through the ordinary recording steps of an
+        owner's cover choice: its owner selection on the comparison copies
+        the root selection's ``took_over`` exactly, so Resume is offered as
+        before; the pointer moves to it; and the record takes it. Only this
+        row has question halves among cover decisions: the picture's
+        transport digest and the case's cover target. A refusal raises
+        `HumanDecisionError`.
+        """
+        row = self._connection.execute(
+            "SELECT document FROM human_decisions WHERE decision_id=?",
+            (answer_id,),
+        ).fetchone()
+        if row is None:
+            raise MetadataReportError("human decision persistence failed")
+        artifact_id, transport_sha256 = offered
+        decision = HumanDecision.carried_cover(
+            case,
+            HumanDecision.from_json(row[0]),
+            artifact_id=artifact_id,
+            offer=offer,
+            episode=episode,
+            occurred_at=occurred_at,
+        )
+        follows, _nothing_to_write = self._recorded_follows(decision)
+        decision = replace(decision, follows=follows)
+        previous, authored, automatic = self._replacement_authorities(decision, case)
+        self._insert_owner_decision(
+            decision, case, offer, (transport_sha256, case_target_part(case, "cover"))
+        )
+        self._record_cover_decision_outcome(
+            decision, consideration_id, confirmation, took_over_exact=took_over
+        )
         self._close_replaced_authorities(
             decision, previous, authored, automatic, pin=None
         )

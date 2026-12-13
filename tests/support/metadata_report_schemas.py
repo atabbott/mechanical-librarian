@@ -802,6 +802,9 @@ _RECORD_ANSWER_STEPS = (
     ),
 )
 _RECORD_ATTENTION_STEPS = (
+    # Nor did a cover the cover check asked again keep a pointer from
+    # settling it (#2154).
+    (" AND NOT " + review_sql._COVER_ASKED_AGAIN_SQL, ""),
     *_RECORD_ANSWER_STEPS,
     # Nor did a question check leave a field waiting, settled (#2040).
     (review_sql._CARRY_WAITING_CLEAR_SQL, ""),

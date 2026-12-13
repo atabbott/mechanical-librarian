@@ -177,6 +177,9 @@ _OFFER_READERS = {
     # The question check's offer part of the new case's question (ADR-0108,
     # step 3), read only once the case's level is reconciled.
     "adapters/persistence/question_check_runner.py": "question_check",
+    # The cover check's current offer, which the carried cover binds, read
+    # only once the case's level is reconciled (#2154).
+    "adapters/persistence/cover_question_check.py": "cover_question_check",
 }
 _OFFER_COMPOSERS = {
     "domain/review_case.py": "composition",

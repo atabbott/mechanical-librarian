@@ -167,8 +167,19 @@ const askedAgainVerbs = {
   keep_current: 'kept',
   reject: 'declined',
 } as const satisfies Record<AskedAgainView['earlier']['outcome'], string>
+// The owner-facing words for a cover asked again or kept after an upgrade
+// (#2154): a cover is never quoted by its artifact id.
+export const coverAskedAgainWords = {
+  value: 'a cover',
+  questionChanged: (day: string) => `The cover you chose on ${day} is no longer offered.`,
+  targetChanged: (day: string) =>
+    `Audiobookshelf’s cover changed since you chose a cover on ${day}.`,
+  keptFrom: (day: string) =>
+    `Kept from your choice on ${day}, because the same cover was offered again.`,
+} as const
 const askedAgainValue = (value: AskedAgainView['earlier']['value']) => {
   if (!value || isClear(value)) return 'nothing'
+  if (value.kind === 'cover') return coverAskedAgainWords.value
   const shown = displayValue(value.value)
   return `“${shown.length > 160 ? `${shown.slice(0, 157)}…` : shown}”`
 }
@@ -184,11 +195,16 @@ export const askedAgainSentence = (
   const answer = declined
     ? `${askedAgainVerbs.reject} the proposed change`
     : `${askedAgainVerbs[earlier.outcome]} ${askedAgainValue(earlier.value)}`
+  const cover = earlier.value?.kind === 'cover'
   switch (reason) {
     case 'question_changed':
-      return `The choices changed since you ${answer} on ${day}.`
+      return cover
+        ? coverAskedAgainWords.questionChanged(day)
+        : `The choices changed since you ${answer} on ${day}.`
     case 'target_changed':
-      return `Audiobookshelf shows a different value from when you ${answer} on ${day}.`
+      return cover
+        ? coverAskedAgainWords.targetChanged(day)
+        : `Audiobookshelf shows a different value from when you ${answer} on ${day}.`
     case 'withdrawn':
       return `You withdrew your later choice. Before it, you ${answer} on ${day}.`
     case 'resume_failed':
@@ -203,9 +219,19 @@ export const askedAgainSentence = (
       return `You ${answer} on ${day}. This field asks you again.`
   }
 }
-// A carried answer's line in History: the day of the choice it kept (#2039).
-export const keptFromSentence = (seconds: number, now: Date = new Date(), zone: DateZone = {}) =>
-  `Kept from your choice on ${formatDate(seconds, now, zone)}, because the same choices were offered.`
+// A carried answer's line in History: the day of the choice it kept (#2039),
+// a cover's by its picture (#2154).
+export const keptFromSentence = (
+  seconds: number,
+  destination: string,
+  now: Date = new Date(),
+  zone: DateZone = {},
+) => {
+  const day = formatDate(seconds, now, zone)
+  return destination === 'cover'
+    ? coverAskedAgainWords.keptFrom(day)
+    : `Kept from your choice on ${day}, because the same choices were offered.`
+}
 export const questionReason = (field: ReviewField, mediaKind: string) => {
   // The record's earlier answer asked again says why, ahead of all else.
   const askedAgain = askedAgainSentence(field.askedAgain)

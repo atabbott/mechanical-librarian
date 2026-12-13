@@ -11,12 +11,11 @@ import dataclasses
 import hashlib
 import io
 import json
-import os
 import shutil
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -130,19 +129,30 @@ def _rows(path: Path, sql: str) -> list[tuple[Any, ...]]:
 # --- The report the flag confirms (ADR-0108 step 4) ----------------------------
 
 
+def _pointer_rows(path: Path) -> list[tuple[object, ...]]:
+    connection = sqlite3.connect(path)
+    try:
+        return connection.execute(
+            "SELECT * FROM owner_cover_pointers ORDER BY 1,2,3"
+        ).fetchall()
+    finally:
+        connection.close()
+
+
 class _BeforeTheRun(Exception):
     """Stops the ledger fixture's generator where it would regenerate."""
 
 
-def test_the_flag_confirms_the_report_the_owner_read(
+def test_the_report_lists_unwritten_cover_choices_and_the_run_goes_ahead(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The ledger fixture's store as the server leaves it, with a waiting
-    title write and unwritten cover choices. Without the flag the cover
-    choices stop the run: it prints the whole report, lists no waiting write,
-    as every run closes those, and changes nothing, however often it is run;
-    with the flag the same report prints as done, and the result keeps the
-    answers only as listed. A later run says the restore point it replaced."""
+    title write and unwritten cover choices. Since #2154 the cover choices no
+    longer stop the run: without the flag it prints the whole report, lists
+    no waiting write, as every run closes those, lists each unwritten cover
+    choice as kept if offered again (C1), and goes ahead; the result keeps
+    the answers only as listed. A later run says the restore point it
+    replaced."""
     captured: dict[str, Path] = {}
 
     def before_the_run(database: Path, **_arguments: object) -> None:
@@ -156,24 +166,23 @@ def test_the_flag_confirms_the_report_the_owner_read(
         ledger_fixture.generate(root)
     path = captured["database"]
     _another_build(path)
-    volume = (path.read_bytes(), sorted(os.listdir(path.parent)))
-    status, stopped, outcome = _run(path)
-    assert (status, outcome.kind, outcome.items) == (1, "report", ())
-    assert (path.read_bytes(), sorted(os.listdir(path.parent))) == volume
-    assert _run(path)[1] == stopped
-    report = stopped[:-1]
-    assert (report[0], stopped[-1]) == ("primary/ebooks", cli.GO_AHEAD)
-    assert cli.STILL_WAITING not in stopped
-    assert not {
-        line for line in stopped if line.startswith(tuple(cli.REASONS.values()))
-    }
-    assert "  " + cli.COVERS.format(n=24) in report
+    pointers = _pointer_rows(path)
+    status, done, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), done
+    report = done[:-1]
+    assert (report[0], done[-1]) == ("primary/ebooks", cli.REGENERATED_AS_LISTED)
+    assert cli.STILL_WAITING not in done
+    assert not {line for line in done if line.startswith(tuple(cli.REASONS.values()))}
+    start = report.index("  " + cli.COVERS.format(n=24))
+    works = report[start + 1 : start + 25]
+    assert len(works) == 24
+    assert all(
+        line.startswith("    work ") and line.endswith(", Cover") for line in works
+    )
+    assert "  " + cli.COVERS_ASKED.format(n=0) not in report
     assert report[-1] == cli.UPPER_LIMITS
-
-    status, done, _ = _run(path, retire_pending=True)
-    assert status == 0
-    assert done == [*report, cli.REGENERATED_AS_LISTED]
     assert opens(path)
+    assert _pointer_rows(path) == pointers
 
     _another_build(path)
     status, later, _ = _run(path)
@@ -399,14 +408,14 @@ def test_a_written_cover_keeps_its_preview_across_two_regenerations(
         artifacts.read_preview_digest(next(iter(files - kept)))
 
 
-def test_a_written_then_released_cover_keeps_its_bytes_and_the_unwritten_choice_waits(
+def test_a_written_then_released_cover_keeps_its_bytes_and_the_unwritten_choice_stays(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Design 14.5 case 3(b), through cover Resume: the owner writes cover A,
     Resume hands the cover back (the pointer goes), the work is read again as
-    a new case, and the owner chooses B there, which is not written. The command reports B's work as keeping its
-    written cover and needs the flag; with it, the pointer names A again.
-    After that regeneration and a second one, each with its restore point
+    a new case, and the owner chooses B there, which is not written. The
+    command lists B's work, a larger copy, as asked again (C4) and goes
+    ahead without the flag; the pointer stays at B (#2154). After that regeneration and a second one, each with its restore point
     discarded, A's original and preview still read, because the ledger
     references them (B's files are kept too: the record's answer names B);
     nothing is planned after either run."""
@@ -456,16 +465,15 @@ def test_a_written_then_released_cover_keeps_its_bytes_and_the_unwritten_choice_
         return {entry.name for entry in (tmp_path / "artifacts").iterdir()}
 
     _another_build(path)
-    before = path.read_bytes()
     status, lines, _ = _run(path)
-    assert status == 1
-    kept_at = lines.index("    " + cli.COVER_KEPT)
-    assert lines[kept_at + 1] == f"      work {target['item']}", lines
-    assert path.read_bytes() == before
-    status, lines, _ = _run(path, retire_pending=True)
     assert (status, lines[-1]) == (0, cli.REGENERATED_AS_LISTED), lines
+    # B is a larger copy of the current cover, so it is listed apart (C4).
+    listed = lines.index("  " + cli.COVERS_ASKED.format(n=1))
+    assert lines[listed + 1] == f"    work {target['item']}, Cover", lines
+    # The run keeps the owner's pointer at B; its question is checked at the
+    # work's next complete comparison (#2154).
     assert _rows(path, "SELECT selection_id FROM owner_cover_pointers") == [
-        (written["selection_id"],)
+        (chosen["selection_id"],)
     ]
     assert sweep() == files
     shutil.rmtree(tmp_path / "regeneration-backup")
@@ -482,7 +490,7 @@ def test_a_written_then_released_cover_keeps_its_bytes_and_the_unwritten_choice_
     assert artifacts.read_original_digest(original)
     _another_build(path)
     status, lines, _ = _run(path)
-    assert (status, lines[-1]) == (0, cli.REGENERATED), lines
+    assert (status, lines[-1]) == (0, cli.REGENERATED_AS_LISTED), lines
     shutil.rmtree(tmp_path / "regeneration-backup")
     assert sweep() == kept
     assert artifacts.read_preview_digest(preview)
@@ -575,8 +583,17 @@ def test_the_run_keeps_every_ledger_row_it_does_not_name(tmp_path: Path) -> None
         ("never_increments", False, "authors"),
         ("increments", True, "authors"),
         ("increments", False, "description"),
+        ("increments", False, "cover"),
+        ("never_increments", False, "cover"),
     ),
-    ids=("increments", "never_increments", "waiting", "description"),
+    ids=(
+        "increments",
+        "never_increments",
+        "waiting",
+        "description",
+        "cover",
+        "cover_never_increments",
+    ),
 )
 def test_the_recurring_case_writes_only_what_was_decided_after_the_run(
     tmp_path: Path,
@@ -601,9 +618,14 @@ def test_the_recurring_case_writes_only_what_was_decided_after_the_run(
     skipped in that mode, so the control cannot pass for the wrong reason.
 
     `description`: the owner's chosen description of one more work, not yet
-    written, is carried the same way (#2153)."""
+    written, is carried the same way (#2153). `cover`: so is the owner's
+    unwritten cover choice, its picture offered again (#2154), with the same
+    negative control."""
     if field == "description":
         _recurring_description(tmp_path, monkeypatch)
+        return
+    if field == "cover":
+        _recurring_cover(tmp_path, monkeypatch, frozen=epoch == "never_increments")
         return
     frozen = epoch == "never_increments"
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
@@ -683,6 +705,60 @@ def _recurring_description(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         assert decided_after_the_run(library, str(carried))
         assert chosen not in planned(library)
         assert_record_recomputes(library.root._connection)
+
+
+def _recurring_cover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, frozen: bool
+) -> None:
+    """The cover case of the test above: the run keeps the owner's pointer,
+    the old decision is never pending after it, the cover check carries it
+    on the work's next comparison, and once consent is given the one write
+    is the carried row's, recorded after the run. With `frozen` the same
+    case comes back, nothing is checked, and the proof fails on its pending
+    listing."""
+    from types import SimpleNamespace
+
+    from tests.integration import test_cover_choice_carry as covers
+
+    with covers._upgraded(
+        tmp_path, monkeypatch, retire_pending=False, epoch_never_increments=frozen
+    ) as upgraded:
+        repository = upgraded.later.repository
+        root = upgraded.root.decision_id
+        assert (upgraded.later.review_case_id == _root_case(upgraded)) is frozen
+
+        def proof() -> None:
+            pending = covers._pending(repository)
+            assert root not in pending, "the old decision is pending"
+            ((_, _, _, outcome, carried),) = covers._outcomes(repository)
+            assert outcome == "carried" and pending == [carried]
+            (selection,) = _selections(repository)
+            decision = HumanDecision.from_json(selection["decision_document"])
+            verified = covers._write(upgraded.later, decision)
+            assert verified.plan.authority.decision_id == carried
+            assert decided_after_the_run(
+                cast("Library", SimpleNamespace(root=repository)), carried
+            )
+            assert _plans_of(repository, root) == []
+
+        if frozen:
+            with pytest.raises(AssertionError, match="the old decision is pending"):
+                proof()
+        else:
+            proof()
+
+
+def _root_case(upgraded: Any) -> str:
+    return str(upgraded.root.review_case_id)
+
+
+def _plans_of(repository: Any, decision_id: str) -> list[tuple[Any, ...]]:
+    return cast(
+        "list[tuple[Any, ...]]",
+        repository._connection.execute(
+            "SELECT plan_id FROM field_effects WHERE decision_id=?", (decision_id,)
+        ).fetchall(),
+    )
 
 
 # --- The index update keeps everything (#2149) -----------------------------------

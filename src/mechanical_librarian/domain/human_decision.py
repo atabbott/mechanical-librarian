@@ -1214,6 +1214,66 @@ class HumanDecision:
         return value
 
     @classmethod
+    def carried_cover(
+        cls,
+        case: ReviewCase,
+        original: HumanDecision,
+        *,
+        artifact_id: str,
+        offer: tuple[dict[str, object], ...],
+        episode: int,
+        occurred_at: int,
+    ) -> Self:
+        """The cover check's copy of ``original``, an owner's unwritten cover
+        choice, on a later case of the same work whose comparison offers the
+        same picture as ``artifact_id`` (ADR-0108 amendment, decision 7).
+
+        It accepts that artifact, which may be another original of the same
+        picture than the root's (contract Q6), binds the case's cover
+        proposal and offer, keeps the original's application so it plans
+        under every guard, and names its root. Its idempotency digest names
+        the root, the case and the episode, as `carried`'s does.
+        """
+        if (
+            type(original) is not cls
+            or original.destination != "cover"
+            or original.outcome != "accept"
+            or original.cause is not None
+            or type(artifact_id) is not str
+            or not non_negative_integer(episode)
+            or not non_negative_integer(occurred_at)
+        ):
+            raise HumanDecisionError("invalid")
+        proposal = next(
+            (value for value in offer if value["destination"] == "cover"), None
+        )
+        if proposal is None:
+            raise HumanDecisionError("stale")
+        root = original.carried_from or original.decision_id
+        value = cls._formed(
+            case.review_case_id,
+            cast("str", proposal["proposal_id"]),
+            case.target_fingerprint,
+            "cover",
+            "accept",
+            {"kind": "cover", "value": artifact_id},
+            _sha256(f"carried-v1:{root}:{case.review_case_id}:{episode}"),
+            occurred_at,
+            offer_digest(offer, "cover"),
+            None,
+            application=original.application,
+            carried_from=root,
+        )
+        value = replace(value, episode=episode)
+        value._validate_for(
+            case.review_case_id,
+            case.target_fingerprint,
+            (offer,),
+            applications=admitted_applications(case.media_kind),
+        )
+        return value
+
+    @classmethod
     def matching_changed(
         cls,
         case: ReviewCase,

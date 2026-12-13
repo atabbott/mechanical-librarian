@@ -1722,11 +1722,15 @@ def _other_human(
             destination in snapshot.carry_waiting_destinations
             and not _automatic_settles(snapshot, destination)
         )
+        # The owner's cover pointer, unless the cover check asked the
+        # record's cover again here, which the pointer then does not settle
+        # (#2154).
         or (
             destination == "cover"
             and context.cover_is_current
             and snapshot.current_cover_selection is not None
             and snapshot.current_cover_selection[1] == "owner"
+            and destination not in snapshot.asked_again_destinations
         )
         or (
             type(authored_selection) is dict

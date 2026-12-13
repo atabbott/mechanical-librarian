@@ -334,6 +334,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     decision_id, changed_at, required=False
                 )
             ),
+            # The cover check carries an unwritten cover through the decision
+            # store, which is formed below (#2154).
+            carry_cover=lambda *carried: self._decisions.record_carried_cover(*carried),
         )
         self._reports = SQLiteReportRepository(
             connection,

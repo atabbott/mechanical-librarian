@@ -6,10 +6,16 @@ once: carried when the new case asks the same question, otherwise asked again
 or left for a retry. `check_question` is steps 0 to 5 over plain values the
 store reads from the ledger and the staged case; it writes nothing. Pinned and
 pin-only answers and covers are skipped with no outcome (contract T6).
+
+A cover chosen before the latest regeneration and not yet written is checked
+instead when the work's first complete comparison of a new case is recorded
+(`check_cover_question`, #2154): it stands only where that comparison offers
+the same picture, by its transport digest, and is asked again otherwise.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -17,6 +23,7 @@ from mechanical_librarian.domain.decision_question import (
     DecisionQuestion,
     value_target_part,
 )
+from mechanical_librarian.domain.human_decision import manual_cover_eligible
 
 # `resume_pending` and `deferred` are provisional, replaced by the retry's
 # outcome; every other outcome is final.
@@ -144,6 +151,74 @@ def check_question(
         return QuestionStep("asked_again")
     # 4. Carry.
     return QuestionStep("carried", written=answer.written is not None)
+
+
+@dataclass(frozen=True, slots=True)
+class CheckedCover:
+    """The record's cover answer as the cover check reads it.
+
+    ``resume``, ``carry_eligible`` and ``plan`` are as `CheckedAnswer` holds
+    them. ``transport_sha256`` is the chosen picture's digest, copied onto
+    its selection when the owner chose it, and None for a Put back or a
+    larger copy of the current cover. ``confirmed_unverified`` is whether the
+    owner confirmed an unverified match when choosing.
+    """
+
+    resume: Literal["none", "open", "failed"]
+    carry_eligible: bool
+    plan: Literal["none", "in_flight", "stopped"]
+    transport_sha256: str | None
+    confirmed_unverified: bool
+
+
+def offered_cover(
+    candidates: Sequence[Mapping[str, object]], transport_sha256: str
+) -> Mapping[str, object] | None:
+    """The comparison's candidate with the same picture: the first offered
+    cover with that transport digest, never a retained original."""
+    return next(
+        (
+            candidate
+            for candidate in candidates
+            if candidate.get("candidate_kind") == "candidate"
+            and candidate.get("transport_sha256") == transport_sha256
+        ),
+        None,
+    )
+
+
+def check_cover_question(
+    answer: CheckedCover, candidates: Sequence[Mapping[str, object]]
+) -> QuestionStep:
+    """The cover check for ``answer`` against the new case's first complete
+    comparison, whose ``candidates`` it reads (ADR-0108 amendment, decision
+    7). Only the same picture stands; anything else asks again, and nothing
+    here is provisional."""
+    # 0 to 2, as `check_question`: after a regeneration no Resume is open
+    # and no plan unsent, so the two branches with no row are kept for
+    # safety only.
+    if answer.resume == "open" or answer.plan == "in_flight":
+        return QuestionStep(None)
+    if answer.resume == "failed":
+        return QuestionStep("asked_again", close_resume=True)
+    if not answer.carry_eligible or answer.plan == "stopped":
+        return QuestionStep("asked_again")
+    # A Put back or a larger copy names no picture to offer again.
+    if answer.transport_sha256 is None:
+        return QuestionStep("asked_again")
+    match = offered_cover(candidates, answer.transport_sha256)
+    if match is None:
+        return QuestionStep("question_changed")
+    # Audiobookshelf already shows the picture: nothing to write, and the
+    # owner is asked rather than settled (contract Q4).
+    if match.get("incumbent") is True:
+        return QuestionStep("target_changed")
+    if not manual_cover_eligible(match) or (
+        match.get("match_state") == "match_not_confirmed"
+        and not answer.confirmed_unverified
+    ):
+        return QuestionStep("question_changed")
+    return QuestionStep("carried")
 
 
 def carry_refusal_outcome(code: str) -> CarryOutcome | None:

@@ -174,6 +174,43 @@ def _create_authored_description_questions(connection: sqlite3.Connection) -> No
         connection.execute(statement)
 
 
+# --- Format 3 -> 4: the question check records a cover's outcome (#2154) ----
+# `carry_outcomes` as format 3 stored it, which refused a cover row, and as
+# format 4 creates it, which admits one; its two triggers are unchanged but
+# listed, as dropping the table drops them. A CHECK cannot be altered, so the
+# table is dropped and created again, never renamed, and every row is kept in
+# stored order. No earlier build wrote a cover row, so nothing is backfilled.
+_V3_CARRY_OUTCOMES_SQL = "CREATE TABLE carry_outcomes (answer_id TEXT NOT NULL CHECK(answer_id GLOB 'human_decision_[0-9a-f]*' AND length(answer_id)=79), review_case_id TEXT NOT NULL CHECK(review_case_id GLOB 'review_case_[0-9a-f]*' AND length(review_case_id)=76), episode INTEGER NOT NULL CHECK(typeof(episode)='integer' AND episode>=0), connection_name TEXT NOT NULL, library_name TEXT NOT NULL, item_id TEXT NOT NULL, destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64 AND destination<>'cover'), outcome TEXT NOT NULL CHECK(outcome IN ('carried','resume_pending','deferred','asked_again','question_changed','target_changed','invalid')), carried_decision_id TEXT CHECK(carried_decision_id IS NULL OR (carried_decision_id GLOB 'human_decision_[0-9a-f]*' AND length(carried_decision_id)=79)), checked_at INTEGER NOT NULL CHECK(typeof(checked_at)='integer' AND checked_at>=0), derived_epoch INTEGER NOT NULL CHECK(typeof(derived_epoch)='integer' AND derived_epoch>=0), CHECK((outcome='carried')=(carried_decision_id IS NOT NULL)), PRIMARY KEY(answer_id,review_case_id,episode)) WITHOUT ROWID"
+V4_CARRY_OUTCOMES_SQL = "CREATE TABLE carry_outcomes (answer_id TEXT NOT NULL CHECK(answer_id GLOB 'human_decision_[0-9a-f]*' AND length(answer_id)=79), review_case_id TEXT NOT NULL CHECK(review_case_id GLOB 'review_case_[0-9a-f]*' AND length(review_case_id)=76), episode INTEGER NOT NULL CHECK(typeof(episode)='integer' AND episode>=0), connection_name TEXT NOT NULL, library_name TEXT NOT NULL, item_id TEXT NOT NULL, destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64), outcome TEXT NOT NULL CHECK(outcome IN ('carried','resume_pending','deferred','asked_again','question_changed','target_changed','invalid')), carried_decision_id TEXT CHECK(carried_decision_id IS NULL OR (carried_decision_id GLOB 'human_decision_[0-9a-f]*' AND length(carried_decision_id)=79)), checked_at INTEGER NOT NULL CHECK(typeof(checked_at)='integer' AND checked_at>=0), derived_epoch INTEGER NOT NULL CHECK(typeof(derived_epoch)='integer' AND derived_epoch>=0), CHECK((outcome='carried')=(carried_decision_id IS NOT NULL)), PRIMARY KEY(answer_id,review_case_id,episode)) WITHOUT ROWID"
+V4_CARRY_OUTCOME_TRIGGERS = {
+    "carry_outcomes_no_delete": "CREATE TRIGGER carry_outcomes_no_delete BEFORE DELETE ON carry_outcomes BEGIN SELECT RAISE(ABORT, 'carry outcomes are kept'); END",
+    "carry_outcomes_final": "CREATE TRIGGER carry_outcomes_final BEFORE UPDATE ON carry_outcomes WHEN OLD.outcome NOT IN ('deferred','resume_pending') BEGIN SELECT RAISE(ABORT, 'a final carry outcome is kept'); END",
+}
+_CARRY_OUTCOME_COLUMNS = (
+    "answer_id,review_case_id,episode,connection_name,library_name,item_id,"
+    "destination,outcome,carried_decision_id,checked_at,derived_epoch"
+)
+
+
+def _carry_outcomes_admit_covers(connection: sqlite3.Connection) -> None:
+    """Create `carry_outcomes` again from the frozen format-4 DDL, which
+    admits a cover row, with its triggers and every row in stored order.
+    Dropping the table fires no trigger."""
+    rows = connection.execute(
+        f"SELECT {_CARRY_OUTCOME_COLUMNS} FROM carry_outcomes ORDER BY "
+        "answer_id,review_case_id,episode"
+    ).fetchall()
+    connection.execute("DROP TABLE carry_outcomes")
+    connection.execute(V4_CARRY_OUTCOMES_SQL)
+    for statement in V4_CARRY_OUTCOME_TRIGGERS.values():
+        connection.execute(statement)
+    connection.executemany(
+        f"INSERT INTO carry_outcomes({_CARRY_OUTCOME_COLUMNS}) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        rows,
+    )
+
+
 # This build's chain, in order of `source`.
 LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
     LedgerMigration(
@@ -202,6 +239,23 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
                     ("trigger", name)
                     for name in V3_AUTHORED_DESCRIPTION_QUESTION_TRIGGERS
                 ),
+            }
+        ),
+    ),
+    LedgerMigration(
+        3,
+        _carry_outcomes_admit_covers,
+        replaced=(
+            ("table", "carry_outcomes", "carry_outcomes", _V3_CARRY_OUTCOMES_SQL),
+            *(
+                ("trigger", name, "carry_outcomes", sql)
+                for name, sql in V4_CARRY_OUTCOME_TRIGGERS.items()
+            ),
+        ),
+        created=frozenset(
+            {
+                ("table", "carry_outcomes"),
+                *(("trigger", name) for name in V4_CARRY_OUTCOME_TRIGGERS),
             }
         ),
     ),
@@ -313,6 +367,8 @@ __all__ = [
     "V2_REVIEWER_ACCESS_SQL",
     "V3_AUTHORED_DESCRIPTION_QUESTIONS_SQL",
     "V3_AUTHORED_DESCRIPTION_QUESTION_TRIGGERS",
+    "V4_CARRY_OUTCOMES_SQL",
+    "V4_CARRY_OUTCOME_TRIGGERS",
     "LedgerMigration",
     "LedgerObject",
     "ledger_objects_at",

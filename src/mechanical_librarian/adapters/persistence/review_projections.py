@@ -582,7 +582,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 states["resume_offer_destinations"].append(destination)
             if own:
                 states["own_answer_destinations"].append(destination)
-            if asked_again is not None and destination != "cover":
+            if asked_again is not None:
                 states["asked_again_destinations"].append(destination)
                 states["asked_again_answers"].append(
                     json.dumps(

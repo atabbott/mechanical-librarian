@@ -15,7 +15,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Mapping
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     compact_cover_consideration,
@@ -100,6 +100,11 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import ProposalSet
 from mechanical_librarian.domain.review_case import ReviewCase
+
+if TYPE_CHECKING:
+    from mechanical_librarian.adapters.persistence.cover_question_check import (
+        CoverCarrier,
+    )
 
 # An automatic selection whose write has not started: none claimed,
 # applying, reconciling or verified, and no retry whose request may have
@@ -203,14 +208,26 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         revoke_automatic: Callable[[str, int], object] | None = None,
         current_cover_authority: Callable[[], tuple[str | None, str | None]],
         taste_switching: Callable[[], bool] = lambda: False,
+        carry_cover: CoverCarrier,
     ) -> None:
         super().__init__(connection)
+        self._carry_cover = carry_cover
         self._current_cover_authority = current_cover_authority
         self._taste_switching = taste_switching
         self.require_owner_cover: Callable[[str, str | None], None] = (
             self._unavailable_owner_cover
         )
         self._revoke_automatic = revoke_automatic or (lambda _decision, _at: None)
+
+    def _check_cover_answer(self, value: Mapping[str, Any], occurred_at: int) -> None:
+        """The cover check for a comparison just recorded or admitted again
+        (#2154). Imported here: the check reads Book matching's level, whose
+        module imports the schema this module is part of."""
+        from mechanical_librarian.adapters.persistence.cover_question_check import (
+            check_cover_answer,
+        )
+
+        check_cover_answer(self._connection, value, self._carry_cover, occurred_at)
 
     @staticmethod
     def _unavailable_owner_cover(_document: str, _artifact_id: str | None) -> None:
@@ -357,8 +374,8 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
 
         Inside the completing transaction, after the record's answer went:
         the marks of the book's cases and its owner pointer are released,
-        whichever selection the pointer names (a regeneration may have
-        repointed it), and admission runs again for the work's current
+        whichever selection the pointer names (an earlier build's
+        regeneration may have repointed it), and admission runs again for the work's current
         comparison (ADR-0108). When the stage has nothing to switch, the
         cover stays as it is with no owner pointer, and a later comparison
         may switch it.
@@ -1047,6 +1064,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             if existing is not None:
                 if expand_cover_consideration(*existing) != document:
                     raise MetadataReportError("cover consideration disagrees")
+                self._check_cover_answer(value, occurred_at)
                 self._admit_automatic_cover(document, occurred_at)
                 transaction.commit()
                 return document
@@ -1102,6 +1120,10 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             self._retire_unwritten_automatic_cover(
                 review_case_id, value.get("policy_reference"), occurred_at
             )
+            # The record's unwritten cover from before the latest
+            # regeneration is checked against this comparison first, so
+            # Automatic's admission reads the pointer it leaves (#2154).
+            self._check_cover_answer(value, occurred_at)
             self._admit_automatic_cover(document, occurred_at)
             transaction.commit()
         except sqlite3.Error as error:
@@ -1139,6 +1161,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         *,
         validate_only: bool = False,
         took_over: bool = False,
+        took_over_exact: bool | None = None,
     ) -> None:
         if decision.destination != "cover":
             if consideration_id is not None or confirmation is not None:
@@ -1299,9 +1322,12 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
                 decision.occurred_at,
                 selection_document,
                 # A choice over the owner's own takes over what that one did,
-                # so the fact survives every later choice (S9).
+                # so the fact survives every later choice (S9); a carried
+                # choice copies its root's exactly (#2154).
                 int(
-                    took_over
+                    took_over_exact
+                    if took_over_exact is not None
+                    else took_over
                     or (
                         prior is not None
                         and self._connection.execute(

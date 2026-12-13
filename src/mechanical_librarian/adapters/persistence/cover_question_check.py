@@ -1,0 +1,253 @@
+"""The cover check run over the store (ADR-0108 amendment, decision 7; #2154).
+
+A cover the owner chose before the latest regeneration and has not had
+written is kept across it: the run keeps its pointer, and the work's first
+complete comparison on a new case checks it once. `check_cover_answer` runs
+inside the comparison's own transaction, before Automatic's admission, and
+writes the answer's `carry_outcomes` row: `carried` where the comparison
+offers the same picture, by its transport digest, and the carried decision,
+formed by the decision store's recorder, moves the pointer to its own owner
+selection; otherwise the cover is asked again on the case, with the pointer
+kept and settling nothing there. A later comparison of the same case is not
+checked again: its outcome row stops it.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable, Mapping
+from typing import cast
+
+from mechanical_librarian.adapters.persistence.level_reconciliation import (
+    case_level_unreconciled,
+    current_level_offer,
+)
+from mechanical_librarian.adapters.persistence.owner_field_answers import (
+    answer_written_sql,
+    case_episode,
+    close_resume_over_answer,
+    resume_state,
+)
+from mechanical_librarian.adapters.persistence.owner_links import owner_link_bound
+from mechanical_librarian.adapters.persistence.question_check import (
+    record_carry_outcome,
+)
+from mechanical_librarian.adapters.persistence.question_check_runner import (
+    _chain_plan,
+)
+from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.domain.human_decision import HumanDecisionError
+from mechanical_librarian.domain.owner_field_answer import ItemKey
+from mechanical_librarian.domain.question_check import (
+    CarryOutcome,
+    CheckedCover,
+    carry_refusal_outcome,
+    check_cover_question,
+    offered_cover,
+)
+from mechanical_librarian.domain.review_case import (
+    ReviewCase,
+    ReviewCaseValueError,
+    current_offer,
+)
+
+# The decision store's recorder of a carried cover, as
+# `SQLiteDecisionRepository.record_carried_cover` forms it inside the check's
+# savepoint: the case, its current offer, the record's answer, the
+# comparison, the offered picture (artifact id and transport digest), the
+# confirmation, whether the root selection took the cover over, the episode
+# and the time. Returns the carried decision's id.
+CoverCarrier = Callable[
+    [
+        ReviewCase,
+        tuple[dict[str, object], ...],
+        str,
+        str,
+        tuple[str, str],
+        dict[str, object],
+        bool,
+        int,
+        int,
+    ],
+    str,
+]
+
+# The work's record cover answer that the check still owes the case: an
+# accept not yet written, given on another case or episode before the latest
+# regeneration, with no outcome on the case and episode; with the case's
+# document, its chosen picture's digest, whether it took the cover over, and
+# whether its owner confirmed an unverified match. Bound by the comparison's
+# case and that case's episode.
+_OWED_SQL = (
+    "SELECT record.answer_id,record.connection_name,record.library_name,"
+    "record.item_id,record.carry_eligible,review.document,"
+    "selection.transport_sha256,selection.cover_took_over,"
+    "json_extract(selection.document,'$.confirmation.confirm_unverified_match') "
+    "IS 1 FROM current_review_case_lineages lineage "
+    "JOIN review_cases review ON review.review_case_id=lineage.review_case_id "
+    "JOIN owner_field_answers record ON record.connection_name=lineage.connection_name "
+    "AND record.library_name=lineage.library_name "
+    "AND record.item_id=lineage.item_id AND record.destination='cover' "
+    "JOIN owner_cover_selections selection "
+    "ON selection.selection_id=record.cover_selection_id "
+    "WHERE lineage.review_case_id=:case AND record.outcome='accept' "
+    "AND NOT (record.review_case_id=:case AND record.episode=:episode) "
+    "AND record.ordinal<=(SELECT regeneration.decision_ordinal_hwm "
+    "FROM derived_regenerations regeneration "
+    "ORDER BY regeneration.regeneration_id DESC LIMIT 1) "
+    "AND NOT " + answer_written_sql("record.answer_id") + " "
+    "AND NOT EXISTS (SELECT 1 FROM carry_outcomes outcome "
+    "WHERE outcome.answer_id=record.answer_id AND outcome.review_case_id=:case "
+    "AND outcome.episode=:episode)"
+)
+# The work's current cover selection, the owner's or Automatic's, as the
+# carried choice's confirmation expects it.
+_CURRENT_SELECTION_SQL = " UNION ALL ".join(
+    f"SELECT current.selection_id FROM {kind}_cover_pointers current "
+    "WHERE current.connection_name=? AND current.library_name=? AND current.item_id=?"
+    for kind in ("owner", "automatic")
+)
+
+
+def check_cover_answer(
+    connection: sqlite3.Connection,
+    consideration: Mapping[str, object],
+    carry: CoverCarrier,
+    at: int,
+) -> None:
+    """Check the record's cover answer against ``consideration``, a
+    comparison just recorded or admitted again, inside the caller's
+    transaction (ADR-0108 amendment, decision 7).
+
+    Only the case's current comparison made with no provider fetching is
+    complete enough to read, and only on its work's current case. The check
+    has its own savepoint: a store refusal, or a refusal of the carried row
+    a later comparison may not meet, writes no row, so that comparison
+    checks again; any other refusal is `invalid`.
+    """
+    case_id = consideration.get("review_case_id")
+    if consideration.get("provider_fetching") is not False or type(case_id) is not str:
+        return
+    if connection.execute(
+        "SELECT 1 FROM current_cover_considerations "
+        "WHERE review_case_id=? AND consideration_id=?",
+        (case_id, consideration.get("consideration_id")),
+    ).fetchone() is None or not owner_link_bound(connection, case_id):
+        return
+    episode = case_episode(connection, case_id)
+    row = connection.execute(
+        _OWED_SQL, {"case": case_id, "episode": episode}
+    ).fetchone()
+    if row is None or case_level_unreconciled(connection, case_id):
+        return
+    answer_id = str(row[0])
+    key: ItemKey = (str(row[1]), str(row[2]), str(row[3]), "cover")
+    connection.execute("SAVEPOINT cover_question_check")
+    try:
+        plan, _written = _chain_plan(connection, answer_id, "cover")
+        answer = CheckedCover(
+            resume=resume_state(connection, key),
+            carry_eligible=bool(row[4]),
+            plan=plan,
+            transport_sha256=cast("str | None", row[6]),
+            confirmed_unverified=bool(row[8]),
+        )
+        candidates = cast(
+            "list[Mapping[str, object]]", consideration.get("candidates") or []
+        )
+        step = check_cover_question(answer, candidates)
+        outcome: CarryOutcome | None = step.outcome
+        if outcome is None:
+            connection.execute("RELEASE cover_question_check")
+            return
+        if step.close_resume:
+            close_resume_over_answer(connection, key, at)
+        carried: str | None = None
+        if outcome == "carried":
+            outcome, carried = _carry(
+                connection,
+                ReviewCase.from_json(str(row[5])),
+                consideration,
+                (answer_id, key),
+                (answer, bool(row[7])),
+                carry,
+                (episode, at),
+            )
+        record_carry_outcome(
+            connection,
+            key,
+            answer_id=answer_id,
+            review_case_id=case_id,
+            episode=episode,
+            outcome=outcome,
+            carried_decision_id=carried,
+            checked_at=at,
+        )
+        connection.execute("RELEASE cover_question_check")
+    except (
+        _Transient,
+        sqlite3.Error,
+        MetadataReportError,
+        ReviewCaseValueError,
+        ValueError,
+        TypeError,
+        KeyError,
+    ):
+        connection.execute("ROLLBACK TO cover_question_check")
+        connection.execute("RELEASE cover_question_check")
+
+
+def _carry(
+    connection: sqlite3.Connection,
+    case: ReviewCase,
+    consideration: Mapping[str, object],
+    answer: tuple[str, ItemKey],
+    checked: tuple[CheckedCover, bool],
+    carry: CoverCarrier,
+    when: tuple[int, int],
+) -> tuple[CarryOutcome, str | None]:
+    """Form the carried cover in its own savepoint: `carried` and its id, or
+    `invalid` where the recorder refused it for good. A refusal a later
+    comparison may not meet raises `_Transient`."""
+    (answer_id, key), (cover, took_over), (episode, at) = answer, checked, when
+    assert cover.transport_sha256 is not None
+    match = offered_cover(
+        cast("list[Mapping[str, object]]", consideration["candidates"]),
+        cover.transport_sha256,
+    )
+    assert match is not None
+    current = connection.execute(_CURRENT_SELECTION_SQL, key[:3] * 2).fetchone()
+    offer = current_offer(case, current_level_offer(connection, case.review_case_id))
+    connection.execute("SAVEPOINT cover_carry")
+    try:
+        carried = carry(
+            case,
+            offer,
+            answer_id,
+            str(consideration["consideration_id"]),
+            (str(match["artifact_id"]), cover.transport_sha256),
+            {
+                "expected_selection_id": None if current is None else current[0],
+                "confirm_unverified_match": cover.confirmed_unverified,
+            },
+            took_over,
+            episode,
+            at,
+        )
+    except HumanDecisionError as error:
+        connection.execute("ROLLBACK TO cover_carry")
+        connection.execute("RELEASE cover_carry")
+        refused = carry_refusal_outcome(str(error))
+        if refused is None:
+            raise _Transient from error
+        return refused, None
+    connection.execute("RELEASE cover_carry")
+    return "carried", carried
+
+
+class _Transient(Exception):
+    """The carried cover was refused for a reason a later comparison of the
+    case may not meet again."""
+
+
+__all__ = ["CoverCarrier", "check_cover_answer"]
