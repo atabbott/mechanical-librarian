@@ -10,6 +10,7 @@ from mechanical_librarian.application.failure_diagnostics import (
     FailureComponent,
     FailureDiagnostic,
     FailureStage,
+    emit_cover_download_fault,
     emit_reviewer_answer_fault,
     provider_attempt_diagnostics,
     provider_result_diagnostics,
@@ -871,5 +872,34 @@ def test_a_reviewer_answer_fault_outside_its_vocabulary_names_nothing(
         "event": "reviewer_answer_store",
         "level": "warning",
         "reviewer_task": None,
+        "store_fault": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ("unavailable", "read_failed", "write_failed", "row_corrupt", "copy_refused"),
+    ids=("unavailable", "read_failed", "write_failed", "row_corrupt", "copy_refused"),
+)
+def test_a_cover_download_fault_names_only_its_fault(
+    fault: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    emit_cover_download_fault(fault)
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {
+        "event": "cover_download_store",
+        "level": "warning",
+        "store_fault": fault,
+    }
+
+
+def test_a_cover_download_fault_outside_its_vocabulary_names_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    emit_cover_download_fault("https://covers.example/" + "a" * 64)
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {
+        "event": "cover_download_store",
+        "level": "warning",
         "store_fault": None,
     }

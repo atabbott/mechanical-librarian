@@ -672,18 +672,19 @@ def _unlink_created(path: Path, expected: tuple[int, int]) -> None:
 def _open_private_cache(
     path: Path,
     statements: tuple[str, ...],
-    expected: tuple[tuple[str, str, str], ...],
+    expected: tuple[tuple[str, str, str | None], ...],
     refused: str,
 ) -> sqlite3.Connection:
     """Open or create one exact-schema private cache file, or refuse it.
 
-    The provider-answer and reviewer-answer stores (ADR-0101, ADR-0112) share
-    these rules: an absent file is created owner-only from `statements`, an
-    existing one must be the owner's regular `0600` delete-journal file whose
-    UTF-8 `sqlite_master` is exactly `expected` (sorted by type and name), and
-    anything else raises `MetadataReportError(refused)` unchanged. A file this
-    call created is removed again when it fails. No integrity check runs: each
-    row proves its own when it is read.
+    The provider-answer, reviewer-answer and cover-download stores (ADR-0101,
+    ADR-0112, ADR-0113) share these rules: an absent file is created
+    owner-only from `statements`, an existing one must be the owner's regular
+    `0600` delete-journal file whose UTF-8 `sqlite_master` is exactly
+    `expected` (sorted by type and name), and anything else raises
+    `MetadataReportError(refused)` unchanged. A file this call created is
+    removed again when it fails. No integrity check runs: each row proves its
+    own when it is read.
     """
     connection: sqlite3.Connection | None = None
     descriptor = -1

@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import patch
 
 import httpx
@@ -381,6 +381,20 @@ def test_a_pipeline_opens_the_response_store_and_closes_it_on_stop() -> None:
             answers.append(store)
             return store
 
+        covers: list[object] = []
+        real_covers = composition.open_cover_download_store
+
+        def recording_covers(path: Path) -> object:
+            store = real_covers(path)
+            covers.append(store)
+            return store
+
+        stages: list[dict[str, Any]] = []
+
+        def recording_stages(**kwargs: Any) -> ReviewPipelineStages:
+            stages.append(kwargs)
+            return ReviewPipelineStages(**kwargs)
+
         with (
             patch.object(
                 composition, "open_provider_response_store", side_effect=recording
@@ -389,6 +403,12 @@ def test_a_pipeline_opens_the_response_store_and_closes_it_on_stop() -> None:
                 composition,
                 "open_reviewer_answer_store",
                 side_effect=recording_answers,
+            ),
+            patch.object(
+                composition, "open_cover_download_store", side_effect=recording_covers
+            ),
+            patch.object(
+                composition, "ReviewPipelineStages", side_effect=recording_stages
             ),
         ):
             supervisor = composition.create_review_pipeline(
@@ -404,15 +424,36 @@ def test_a_pipeline_opens_the_response_store_and_closes_it_on_stop() -> None:
         # #2150: the reviewer's kept answers open beside them, created when
         # absent, and close with them.
         (kept,) = answers
+        # #2151: and so do the kept cover downloads.
+        (downloads,) = covers
         assert (private / "provider-responses.sqlite").is_file()
         assert (private / "reviewer-answers.sqlite").is_file()
-        store._connection.execute("SELECT 1")
-        kept._connection.execute("SELECT 1")
+        assert (private / "cover-downloads.sqlite").is_file()
+        for value in (store, kept, downloads):
+            value._connection.execute("SELECT 1")
+        # Preparation reads covers through the store it opened, not just
+        # beside it: a report run is handed this generation's store (#2151).
+        (stage,) = stages
+        reports: list[dict[str, object]] = []
+
+        def report_run(*_: object, **kwargs: object) -> str:
+            reports.append(kwargs)
+            return "report"
+
+        action = SimpleNamespace(
+            connection="primary", library="ebooks", item_id="item-1", file_identity=None
+        )
+        with patch.object(
+            composition, "run_metadata_report_loaded", side_effect=report_run
+        ):
+            assert stage["generate_report"](action, False, object()) == "report"
+        (report,) = reports
+        assert report["cover_downloads"] is downloads
+        assert report["provider_responses"] is store
         supervisor.stop()
-        with pytest.raises(sqlite3.ProgrammingError):
-            store._connection.execute("SELECT 1")
-        with pytest.raises(sqlite3.ProgrammingError):
-            kept._connection.execute("SELECT 1")
+        for value in (store, kept, downloads):
+            with pytest.raises(sqlite3.ProgrammingError):
+                value._connection.execute("SELECT 1")
         with pytest.raises(sqlite3.ProgrammingError):
             recovery._connection.execute("SELECT 1")
 
@@ -468,6 +509,14 @@ def test_a_pipeline_that_fails_to_compose_closes_both_private_stores(
             answers.append(store)
             return store
 
+        covers: list[object] = []
+        real_covers = composition.open_cover_download_store
+
+        def recording_covers(path: Path) -> object:
+            store = real_covers(path)
+            covers.append(store)
+            return store
+
         repositories = (
             patch.object(
                 composition,
@@ -491,6 +540,9 @@ def test_a_pipeline_that_fails_to_compose_closes_both_private_stores(
                 "open_reviewer_answer_store",
                 side_effect=recording_answers,
             ),
+            patch.object(
+                composition, "open_cover_download_store", side_effect=recording_covers
+            ),
             repositories,
             pytest.raises(Exception, match=expected),
         ):
@@ -503,8 +555,13 @@ def test_a_pipeline_that_fails_to_compose_closes_both_private_stores(
                 private_root=private,
                 provider_recovery=recovery,
             )
-        assert len(opened) == len(answers) == (0 if failure == "response_store" else 1)
-        for store in (recovery, *opened, *answers):
+        assert (
+            len(opened)
+            == len(answers)
+            == len(covers)
+            == (0 if failure == "response_store" else 1)
+        )
+        for store in (recovery, *opened, *answers, *covers):
             with pytest.raises(sqlite3.ProgrammingError):
                 store._connection.execute("SELECT 1")
 
@@ -548,10 +605,21 @@ def test_a_store_generation_that_fails_to_compose_releases_its_pipeline(
         built.append(supervisor)
         return supervisor
 
+    covers: list[Any] = []
+    real_covers = composition.open_cover_download_store
+
+    def recording_covers(path: Path) -> object:
+        store = real_covers(path)
+        covers.append(store)
+        return store
+
     with (
         tempfile.TemporaryDirectory() as temporary,
         quiet_store_runtime(Path(temporary), 1) as runtime,
         patch.object(SQLiteProviderRecoveryStore, "open", side_effect=recording_open),
+        patch.object(
+            composition, "open_cover_download_store", side_effect=recording_covers
+        ),
         patch.object(
             composition, "create_review_pipeline", side_effect=recording_pipeline
         ),
@@ -573,9 +641,101 @@ def test_a_store_generation_that_fails_to_compose_releases_its_pipeline(
     )
     for supervisor in built:
         assert supervisor._on_stop is None and supervisor._background_close is None
-    for store in opened:
+    # #2151: the generation's own cover-download store and its pipeline's.
+    assert len(covers) == (
+        0 if failure in {"_compose_reviewer_access", "_provider_pacers"} else 2
+    )
+    for store in (*opened, *covers):
         with pytest.raises(sqlite3.ProgrammingError):
             store._connection.execute("SELECT 1")
+
+
+def test_a_store_generation_closes_both_cover_download_stores() -> None:
+    """Find this book's store and the pipeline's are open while the
+    generation serves and closed with it (#2151)."""
+    covers: list[Any] = []
+    real_covers = composition.open_cover_download_store
+
+    def recording_covers(path: Path) -> object:
+        store = real_covers(path)
+        covers.append(store)
+        return store
+
+    searches: list[dict[str, Any]] = []
+    real_search = composition.OwnerSearchService
+
+    def recording_search(**kwargs: Any) -> object:
+        searches.append(kwargs)
+        return real_search(**kwargs)
+
+    with (
+        tempfile.TemporaryDirectory() as temporary,
+        quiet_store_runtime(Path(temporary), 1) as runtime,
+        patch.object(
+            composition, "open_cover_download_store", side_effect=recording_covers
+        ),
+        patch.object(composition, "OwnerSearchService", side_effect=recording_search),
+    ):
+        runtime.start()
+        assert len(covers) == 2
+        for store in covers:
+            store._connection.execute("SELECT 1")
+        # Find this book's previews read through one of this generation's
+        # stores, not just beside it.
+        assert searches
+        for search in searches:
+            downloads = search["fetch_preview"].keywords["downloads"]
+            assert any(downloads is store for store in covers)
+        runtime.stop()
+        for store in covers:
+            with pytest.raises(sqlite3.ProgrammingError):
+                store._connection.execute("SELECT 1")
+
+
+def test_a_refused_cover_download_file_is_left_alone_and_preparation_composes(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A file that is not the store is refused unchanged with one line, and
+    preparation composes without it (#2151). That a missing store downloads
+    every cover is proven by the reuse tests' run without the store."""
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        database = root / "reports.sqlite"
+        private = root / "private"
+        private.mkdir(mode=0o700)
+        refused = private / "cover-downloads.sqlite"
+        refused.write_bytes(b"not a database")
+        refused.chmod(0o600)
+        recovery = SQLiteProviderRecoveryStore.open(
+            private / "provider-recovery.sqlite"
+        )
+        open_repository(database).close()
+        configuration = _recovery_configuration()
+        composition.CoverArtifactStore(root / "artifacts", create=True)
+        capsys.readouterr()
+        supervisor = composition.create_review_pipeline(
+            configuration,
+            database,
+            root / "catalogue.sqlite",
+            root / "artifacts",
+            _reviewer_access(database, configuration),
+            private_root=private,
+            provider_recovery=recovery,
+        )
+        supervisor.stop()
+        assert refused.read_bytes() == b"not a database"
+        lines = [
+            json.loads(line)
+            for line in capsys.readouterr().err.splitlines()
+            if "cover_download_store" in line
+        ]
+        assert lines == [
+            {
+                "event": "cover_download_store",
+                "level": "warning",
+                "store_fault": "unavailable",
+            }
+        ]
 
 
 def test_generation_rollback_rejects_before_cutover_delivery() -> None:

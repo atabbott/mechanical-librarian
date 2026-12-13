@@ -163,8 +163,9 @@ canonical one is dropped and counted; an oversized answer is unreadable.
 A preview fetches a card's cover only from the URL its adapter already admits
 under the cover rules below, on the source's cover pacing, while the
 connection's cover switch is on. It is decoded and re-encoded in the cover
-child and held only in that memory, never in the artifact store. Google Books
-cards have no preview.
+child and held only in that memory, never in the artifact store; the download
+is kept in the cover-download store like a preparation's. Google Books cards
+have no preview.
 
 The `owner_search` and `owner_link` events carry only closed fields: the
 source, the search kind, the outcome and card counts, or the scope and
@@ -198,6 +199,14 @@ before a socket opens. Remote covers' own transport bounds bytes, attempts
 and deadline, pinned per hop; every answer must be public: IPv6 within
 `2000::/3`, or an IPv4-mapped or `64:ff9b::/96` answer judged by its IPv4.
 Embedded audiobook art is never acquired. Reports never keep the remote URL.
+
+Before a request, the cover-download store is asked for the address as
+requested and its redirect route
+([ADR-0113](decisions/0113-keep-downloaded-covers.md)). A kept cover is used
+without a request only after the checks a download gets: its final host
+family, media type, size, digest and the isolated decoder. One that fails is
+deleted and fetched. Only a download that decoded is kept. A book's search
+fetches its covers again.
 
 A Hardcover edition row becomes a listed-edition descriptor only after a
 pre-filter on what the row states, before any request is built. Its stated

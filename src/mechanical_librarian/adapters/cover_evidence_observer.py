@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
-from urllib.parse import urlsplit
 
 from mechanical_librarian.adapters.cover_artifacts import (
     CoverDecodeRejected,
@@ -19,6 +17,7 @@ from mechanical_librarian.adapters.providers.remote_cover import (
     RemoteCoverError,
     RemoteCoverTimeout,
     fetch_remote_cover,
+    final_host,
 )
 from mechanical_librarian.adapters.retained_covers import RetainedCoverStore
 from mechanical_librarian.application.configuration import (
@@ -38,8 +37,6 @@ from mechanical_librarian.domain.cover_evidence import (
     DECODER_REJECTED_STATES,
     CoverArtifact,
     CoverDesignation,
-    CoverEvidenceError,
-    CoverFinalHost,
     CoverProvenance,
     CoverSource,
     CoverSourceKind,
@@ -57,8 +54,10 @@ if TYPE_CHECKING:
     from mechanical_librarian.adapters.persistence.cover_artifacts import (
         CoverArtifactStore,
     )
+    from mechanical_librarian.adapters.persistence.cover_downloads import (
+        SQLiteCoverDownloadStore,
+    )
 
-_DATANODE = re.compile(r"ia[0-9]{1,6}\.us\.archive\.org")
 # Every metadata adapter states this one literal when the provider named an
 # edition but no work, so two descriptors carrying it name nothing in common.
 _UNRESOLVED_WORK_IDENTITY = "unresolved"
@@ -77,24 +76,6 @@ _DESIGNATION_PRIORITY = {
 }
 
 
-def _final_host(kind: CoverSourceKind, url: str) -> CoverFinalHost | None:
-    """The closed family of the host a retrieved Open Library cover came from.
-
-    The transport admitted ``url`` on Open Library's fixed route, so any other
-    host is an internal invariant failure. It raises, and no host persists.
-    """
-    if kind is not CoverSourceKind.OPEN_LIBRARY:
-        return None
-    host = urlsplit(url).hostname
-    if host == "covers.openlibrary.org":
-        return CoverFinalHost.COVERS_OPEN_LIBRARY
-    if host == "archive.org":
-        return CoverFinalHost.ARCHIVE
-    if host is not None and _DATANODE.fullmatch(host) is not None:
-        return CoverFinalHost.US_ARCHIVE
-    raise CoverEvidenceError("cover final host is invalid")
-
-
 class CoverEvidenceObserver:
     """Acquire the one declared ABS cover inside the slice's bounded envelope.
 
@@ -109,11 +90,18 @@ class CoverEvidenceObserver:
         artifacts: CoverArtifactStore,
         providers: tuple[ProviderConnectionConfiguration, ...] = (),
         retained_root: Path | None = None,
+        *,
+        downloads: SQLiteCoverDownloadStore | None = None,
+        refresh: bool = False,
     ) -> None:
         self._target = target
         self._artifacts = artifacts
         self._providers = {value.name: value for value in providers}
         self._retained_root = retained_root
+        # Earlier clean downloads, reused instead of a request; a search of
+        # the book (`refresh`) fetches its covers again (#2151, ADR-0113).
+        self._downloads = downloads
+        self._refresh = refresh
 
     def observe_current(
         self,
@@ -483,6 +471,42 @@ class CoverEvidenceObserver:
             ),
         )
 
+    def _kept(
+        self, descriptor: ProviderCoverDescriptor, deadline: CoverDeadline
+    ) -> CoverSource | None:
+        """The retrieved source from an earlier download, without a request.
+
+        A kept cover passes the store's checks and the same isolated decoder
+        as a download; one the decoder refuses is deleted and fetched. A
+        decode timeout is the live timeout and keeps the copy. A search of the
+        book removes the copy and fetches, and nothing is looked up; `_remote`
+        removes it again when that fetch keeps nothing.
+        """
+        if self._downloads is None or descriptor.url is None:
+            return None
+        if self._refresh:
+            self._downloads.discard(descriptor.url, descriptor.redirects)
+            return None
+        kept = self._downloads.get(descriptor.url, descriptor.redirects)
+        if kept is None:
+            return None
+        try:
+            decoded = decode_cover(kept.content, deadline=deadline.aggregate_deadline)
+        except CoverDecodeRejected:
+            self._downloads.discard(
+                descriptor.url, descriptor.redirects, refused=kept.content
+            )
+            return None
+        self._artifacts.stage(decoded.artifact, kept.content, decoded.preview)
+        return CoverSource(
+            descriptor.source_id,
+            descriptor.kind,
+            CoverSourceState.RETRIEVED,
+            decoded.artifact,
+            provenance=descriptor.provenance,
+            final_host=kept.final_host,
+        )
+
     def _remote(
         self, descriptor: ProviderCoverDescriptor, deadline: CoverDeadline
     ) -> CoverSource:
@@ -510,7 +534,13 @@ class CoverEvidenceObserver:
                 timeout_scope="not_started_due_to_aggregate_deadline",
                 provenance=descriptor.provenance,
             )
+        replaced = False
+        # A search removes only what was fetched before it started.
+        started_us = time.time_ns() // 1000
         try:
+            kept = self._kept(descriptor, deadline)
+            if kept is not None:
+                return kept
             if descriptor.wait is not None and not descriptor.wait(
                 deadline.aggregate_deadline
             ):
@@ -522,25 +552,37 @@ class CoverEvidenceObserver:
                     provenance=descriptor.provenance,
                 )
             attempt = deadline.next_attempt()
+            # Taken before the request, so a download that finishes late
+            # never counts as newer than one fetched after it.
+            fetched_at_us = time.time_ns() // 1000
             remote = fetch_remote_cover(
                 descriptor.url,
                 deadline=attempt,
                 redirects=descriptor.redirects,
                 user_agent=descriptor.user_agent,
             )
-            final_host = _final_host(kind, remote.url)
+            host = final_host(descriptor.redirects, remote.url)
             decoded = decode_cover(
                 remote.content,
                 deadline=deadline.aggregate_deadline,
             )
             self._artifacts.stage(decoded.artifact, remote.content, decoded.preview)
+            if self._downloads is not None:
+                replaced = self._downloads.keep(
+                    descriptor.url,
+                    descriptor.redirects,
+                    remote.content,
+                    remote.media_type,
+                    host,
+                    fetched_at_us,
+                )
             return CoverSource(
                 source_id,
                 kind,
                 CoverSourceState.RETRIEVED,
                 decoded.artifact,
                 provenance=descriptor.provenance,
-                final_host=final_host,
+                final_host=host,
             )
         except RemoteCoverTimeout:
             return CoverSource(
@@ -586,3 +628,10 @@ class CoverEvidenceObserver:
                 CoverSourceState.UNAVAILABLE,
                 provenance=descriptor.provenance,
             )
+        finally:
+            # A search whose fetch keeps nothing leaves no copy, even when the
+            # removal before the request could not commit.
+            if self._refresh and not replaced and self._downloads is not None:
+                self._downloads.discard(
+                    descriptor.url, descriptor.redirects, before_us=started_us
+                )

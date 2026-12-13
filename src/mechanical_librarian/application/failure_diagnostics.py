@@ -688,6 +688,24 @@ def emit_reviewer_answer_fault(task: str | None, fault: str) -> None:
     _emit_events(_REVIEWER_ANSWER_EVENT_FIELDS, lambda: (event,), {})
 
 
+# The cover-download store (#2151, ADR-0113) has its own allow-list: only what
+# kept it from serving or keeping a cover. Never an address, digest, host,
+# size, path or exception, and no source: an owner preview has none.
+_COVER_DOWNLOAD_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("cover_download_store"),
+    "level": one_of("warning"),
+    "store_fault": one_of(
+        "unavailable", "read_failed", "write_failed", "row_corrupt", "copy_refused"
+    ),
+}
+
+
+def emit_cover_download_fault(fault: str) -> None:
+    """One line for one cover-download store fault."""
+    event = {"event": "cover_download_store", "level": "warning", "store_fault": fault}
+    _emit_events(_COVER_DOWNLOAD_EVENT_FIELDS, lambda: (event,), {})
+
+
 def _emit_events(
     fields: Mapping[str, FieldCheck],
     build: Callable[..., Iterable[Mapping[str, object]]],

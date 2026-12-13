@@ -149,3 +149,10 @@ which this decision does not set out to do.
   command.
 - `tests/unit/test_first_boot.py`: setup starts and resumes with the file
   kept; anything else in `private/` fails closed.
+
+## Amendment: downloaded covers (#2151, ADR-0113)
+
+Downloaded covers are kept in a store of their own beside this one
+([ADR-0113](0113-keep-downloaded-covers.md)). Decision 11 admits that file
+too: first-run setup starts on a `private/` holding any of the three kept
+files, each with its rollback journal if one is beside it, and nothing else.

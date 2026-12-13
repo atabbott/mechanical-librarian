@@ -77,8 +77,9 @@ from. A record with no ISBN or ID cannot be linked, and says so.
 
 Results and covers are held in memory for this browser session for 15
 minutes, and a new search replaces them. Signing out or restarting
-Mechanical Librarian discards them. They are never stored and never become
-evidence.
+Mechanical Librarian discards them. Results are never stored, and neither
+becomes evidence. A cover's download is kept with the covers preparation
+downloads, so it is not fetched again.
 
 None of these closes the dialog and records nothing.
 
