@@ -65,9 +65,11 @@ _COMMA_WITH_COMMAND = """() => {
   const middle = (mark.top + mark.bottom) / 2;
   return comma.toString() === ',' && end.top < middle && middle < end.bottom;
 }"""
+# The mark keeps its 32 px and its initials stay inside it.
 _BRAND_CONTAINED = """() => {
   const mark = document.querySelector('.brand-mark');
-  return mark.scrollWidth <= mark.clientWidth && mark.scrollHeight <= mark.clientHeight;
+  return mark.scrollWidth <= mark.clientWidth && mark.scrollHeight <= mark.clientHeight
+    && mark.getBoundingClientRect().width === 32;
 }"""
 _GUIDE = (
     "https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/"
