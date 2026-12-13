@@ -124,7 +124,7 @@ button:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{o
 .topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem;padding:1rem clamp(1rem,3vw,2.6rem);border-bottom:1px solid var(--line);background:var(--surface)}
 .brand{display:flex;align-items:center;gap:.75rem}
 .brand span:last-child{display:grid}
-.brand-mark{display:grid;place-items:center;width:32px;height:38px;border-radius:2px 7px 7px 2px;background:var(--accent-strong);color:var(--surface);font:700 .75rem Georgia,serif}
+.brand-mark{display:grid;place-items:center;width:32px;height:38px;border-radius:2px 7px 7px 2px;background:var(--accent-strong);color:var(--surface);font:700 clamp(12px,.75rem,14px)/1 Georgia,serif}
 .theme-toggle{display:inline-flex;align-items:center;gap:.4rem;min-height:44px;border:1px solid var(--line-strong);border-radius:999px;background:transparent;color:var(--ink);padding:.55rem .9rem;font-weight:700}
 .login-page{display:grid;place-items:center;padding:3rem 1rem}
 .login-card{width:min(32rem,100%);padding:clamp(1.25rem,4vw,2rem);border:1px solid var(--line);border-radius:1rem;background:var(--surface)}

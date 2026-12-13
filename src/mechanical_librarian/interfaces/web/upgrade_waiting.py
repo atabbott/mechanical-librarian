@@ -22,6 +22,7 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from mechanical_librarian.application.metadata_report import (
+    REGENERATE_DERIVED_COMMAND,
     DerivedRegenerationRequired,
     LedgerFromNewerBuild,
 )
@@ -52,23 +53,53 @@ COPY: dict[str, str] = {
         "made. Move it out of /data, then restart the container."
     ),
     Waiting.IN_USE: (
-        "Another container is still using /data after 10 minutes. Stop it, then "
-        "restart this one."
+        "Another container is using /data. When it stops, restart this one."
     ),
     Waiting.NEWER_BUILD: str(LedgerFromNewerBuild()),
     Waiting.COMMAND: str(DerivedRegenerationRequired()),
     Waiting.STOPPED: (
-        "The database could not be checked or upgraded, so nothing was changed. "
-        "Restart the container to try again. If this page comes back, restore "
-        "your backup of /data."
+        "Mechanical Librarian could not check or upgrade the database, so "
+        "nothing was changed. Restart the container to try again. If this page "
+        "comes back, restore your backup of /data."
     ),
+    "guide": "Upgrades",
 }
+# The refusals end by naming the upgrades guide; on the page that name links
+# to it, as the sign-in page links its guide.
+_GUIDE = (
+    "https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/"
+    "upgrades.md#the-waiting-page"
+)
 
 _HEALTH = frozenset({"/health/live", "/health/ready"})
-# The sign-in stylesheet, plus one rule: a path such as
-# /data/regeneration-backup is wider than the card at 320 px and 200% text,
-# so the reason may break inside a word.
-WAITING_CSS = review_frontend.LOGIN_CSS + "main p{overflow-wrap:anywhere}\n"
+# The sign-in stylesheet, plus the reason's body text and its command. A
+# path such as /data/regeneration-backup is wider than the card at 320 px and
+# 200% text, so the reason may break inside a word; each word of the command
+# moves whole to the next line, with the punctuation after it, and breaks only
+# when it is wider than the card.
+WAITING_CSS = review_frontend.LOGIN_CSS + (
+    "main p{margin:0;line-height:1.55;overflow-wrap:anywhere}\n"
+    "main code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}\n"
+    "main .word{display:inline-block;max-width:100%}\n"
+)
+
+
+def _reason_markup(text: str) -> str:
+    """One reason as escaped text, with each word of the command set as code
+    and the guide's name linked; the words stay exactly the refusal's."""
+    before, command, after = text.partition(REGENERATE_DERIVED_COMMAND)
+    marked = html.escape(before)
+    if command:
+        tail = after[: len(after) - len(after.lstrip(",.;:"))]
+        words = [f"<code>{html.escape(word)}</code>" for word in command.split()]
+        words[-1] += html.escape(tail)
+        marked += " ".join(f'<span class="word">{word}</span>' for word in words)
+        marked += html.escape(after[len(tail) :])
+    guide = html.escape(COPY["guide"])
+    return marked.replace(
+        f"{guide} has the steps.",
+        f'<a href="{_GUIDE}" rel="noreferrer">{guide}</a> has the steps.',
+    )
 
 
 def waiting_html(reason: Waiting) -> str:
@@ -92,7 +123,7 @@ def waiting_html(reason: Waiting) -> str:
   <main class="login-page">
     <section class="login-card" aria-labelledby="waiting-title">
       <h1 id="waiting-title">{words["heading"]}</h1>
-      <p>{words[reason]}</p>
+      <p>{_reason_markup(COPY[reason])}</p>
     </section>
   </main>
 </body>

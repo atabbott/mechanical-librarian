@@ -60,7 +60,11 @@ _PAGE_IMPORTS: dict[str, frozenset[str] | None] = {
     ),
     "mechanical_librarian.application.regenerate_derived": frozenset({"Waiting"}),
     "mechanical_librarian.application.metadata_report": frozenset(
-        {"DerivedRegenerationRequired", "LedgerFromNewerBuild"}
+        {
+            "DerivedRegenerationRequired",
+            "LedgerFromNewerBuild",
+            "REGENERATE_DERIVED_COMMAND",
+        }
     ),
 }
 
@@ -97,13 +101,27 @@ def _called(node: ast.AST) -> set[str]:
     return names
 
 
-def test_the_waiting_server_composes_only_the_listener_and_the_page() -> None:
-    (server,) = (
+def _function(name: str) -> ast.FunctionDef:
+    (function,) = (
         node
         for node in _tree(COMPOSITION).body
-        if isinstance(node, ast.FunctionDef) and node.name == "serve_upgrade_waiting"
+        if isinstance(node, ast.FunctionDef) and node.name == name
     )
-    assert _called(server) <= {
+    return function
+
+
+def test_the_waiting_server_composes_only_the_listener_and_the_page() -> None:
+    """Both levels the waiting process runs: the server, and the listener
+    loading it shares with the review server."""
+    assert _called(_function("_review_listener")) <= {
+        "load_configuration_file",
+        "ReviewCaseError",
+        "load_review_bootstrap",
+        "Path",
+        "open_review_tls_identity",
+        "nullcontext",
+    }
+    assert _called(_function("serve_upgrade_waiting")) <= {
         "_review_listener",
         "_serve_runtime_dispatcher",
         "MutableRuntimeDispatcher",

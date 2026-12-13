@@ -45,6 +45,34 @@ from tests.support.ports import ReservedPort
 
 _NO_SIDEWAYS_SCROLL = "() => document.documentElement.scrollWidth <= window.innerWidth"
 _PAGE_COLOUR = "() => getComputedStyle(document.body).backgroundColor"
+# How many lines each word of the command takes, by its text's line boxes.
+_COMMAND_LINES = """() => Object.fromEntries([...document.querySelectorAll('main code')]
+  .map((word) => {
+    const range = document.createRange();
+    range.selectNodeContents(word);
+    return [word.textContent, new Set([...range.getClientRects()].map((r) => r.top)).size];
+  }))"""
+# Whether the comma after the command sits on the line its last word ends.
+_COMMA_WITH_COMMAND = """() => {
+  const last = [...document.querySelectorAll('main code')].at(-1);
+  const word = document.createRange();
+  word.selectNodeContents(last);
+  const comma = document.createRange();
+  comma.setStart(last.nextSibling, 0);
+  comma.setEnd(last.nextSibling, 1);
+  const end = [...word.getClientRects()].at(-1);
+  const mark = comma.getBoundingClientRect();
+  const middle = (mark.top + mark.bottom) / 2;
+  return comma.toString() === ',' && end.top < middle && middle < end.bottom;
+}"""
+_BRAND_CONTAINED = """() => {
+  const mark = document.querySelector('.brand-mark');
+  return mark.scrollWidth <= mark.clientWidth && mark.scrollHeight <= mark.clientHeight;
+}"""
+_GUIDE = (
+    "https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/"
+    "upgrades.md#the-waiting-page"
+)
 # The paper and night `--page` tokens of the sign-in stylesheet.
 _PAPER = "rgb(244, 242, 236)"
 _NIGHT = "rgb(15, 21, 18)"
@@ -186,10 +214,27 @@ def test_the_waiting_page_reads_at_every_width_theme_and_text_size(
                     expect(page.get_by_role("banner")).to_contain_text(COPY["brand"])
                     expect(page.get_by_role("main")).to_have_count(1)
                     assert page.evaluate(_PAGE_COLOUR) == colour
+                    guide = page.locator("main p a")
+                    if reason in {Waiting.NEWER_BUILD, Waiting.COMMAND}:
+                        expect(guide).to_have_text(COPY["guide"])
+                        expect(guide).to_have_attribute("href", _GUIDE)
+                        expect(guide).to_have_attribute("rel", "noreferrer")
+                    else:
+                        expect(guide).to_have_count(0)
                     for size in ("", "200%"):
                         set_root_text(page, size)
                         assert page.evaluate(_NO_SIDEWAYS_SCROLL), (width, size)
                         assert page.locator("main p").is_visible()
+                        assert page.evaluate(_BRAND_CONTAINED), (width, size)
+                        if reason is Waiting.COMMAND:
+                            assert page.evaluate(_COMMA_WITH_COMMAND), (width, size)
+                        lines = page.evaluate(_COMMAND_LINES)
+                        if reason is Waiting.COMMAND and not size:
+                            # At the default text size every word fits the
+                            # card, so none is split; at 200% a word wider
+                            # than the card may break.
+                            assert set(lines.values()) == {1}, (width, size, lines)
+                            assert {"--rm", "mechanical-librarian"} <= set(lines)
                 finally:
                     page.context.close()
         ready = browser.new_context(ignore_https_errors=True)

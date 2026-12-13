@@ -7,6 +7,7 @@ headers. It reads nothing from the request into what it answers.
 
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Mapping
 
@@ -14,6 +15,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from mechanical_librarian.application.metadata_report import (
+    REGENERATE_DERIVED_COMMAND,
     DerivedRegenerationRequired,
     LedgerFromNewerBuild,
 )
@@ -28,6 +30,10 @@ from mechanical_librarian.interfaces.web.upgrade_waiting import (
 
 _ORIGIN = "https://library.example"
 _REASONS = list(Waiting)
+_GUIDE = (
+    "https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/"
+    "upgrades.md#the-waiting-page"
+)
 
 
 def _client(
@@ -83,13 +89,32 @@ def test_each_reason_has_one_fixed_page(reason: Waiting) -> None:
     _secured(page.headers, hsts=True)
     assert page.text.count("<h1") == 1
     assert "<title>Not started · Mechanical Librarian</title>" in page.text
-    assert f"<p>{COPY[reason]}</p>" in page.text.replace("&#x27;", "'")
+    (paragraph,) = re.findall(r"<p>(.*?)</p>", page.text)
+    assert html.unescape(re.sub(r"<[^>]+>", "", paragraph)) == COPY[reason]
     assert "<b>" not in page.text
     assert "<form" not in page.text and "<button" not in page.text
 
 
+@pytest.mark.parametrize("reason", _REASONS, ids=[reason.value for reason in _REASONS])
+def test_the_command_is_code_and_the_guide_is_linked(reason: Waiting) -> None:
+    """Only the refusals that name the upgrades guide link it, and only the
+    command refusal sets the command as code, one word at a time."""
+    (paragraph,) = re.findall(r"<p>(.*?)</p>", waiting_html(reason))
+    links = re.findall(r"<a [^>]*>[^<]*</a>", paragraph)
+    named = reason in {Waiting.NEWER_BUILD, Waiting.COMMAND}
+    assert links == (
+        [f'<a href="{_GUIDE}" rel="noreferrer">Upgrades</a>'] if named else []
+    )
+    codes = re.findall(r"<code>(.*?)</code>", paragraph)
+    words = REGENERATE_DERIVED_COMMAND.split()
+    assert codes == (words if reason is Waiting.COMMAND else [])
+    if reason is Waiting.COMMAND:
+        # The comma after the command moves with its last word.
+        assert f'<span class="word"><code>{words[-1]}</code>,</span>' in paragraph
+
+
 def test_the_page_names_the_servers_own_refusals() -> None:
-    assert set(COPY) == {"title", "brand", "heading", *Waiting}
+    assert set(COPY) == {"title", "brand", "heading", "guide", *Waiting}
     assert COPY[Waiting.NEWER_BUILD] == str(LedgerFromNewerBuild())
     assert COPY[Waiting.COMMAND] == str(DerivedRegenerationRequired())
 
@@ -109,6 +134,7 @@ def test_the_stylesheet_and_theme_script_are_the_sign_in_pages() -> None:
     assert re.findall(r'(?:src|href)="([^"]+)"', page) == [
         "/assets/theme.js",
         "/assets/waiting.css",
+        _GUIDE,
     ]
 
 

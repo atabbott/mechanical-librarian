@@ -247,13 +247,19 @@ class LedgerFromNewerBuild(PersistedStateRefusal):
         )
 
 
+# The command the refusal names; the upgrade waiting page sets it as code.
+REGENERATE_DERIVED_COMMAND = (
+    "docker compose run --rm mechanical-librarian regenerate-derived"
+)
+
+
 class DerivedRegenerationRequired(PersistedStateRefusal):
     """The ledger is this build's; what preparation made is another build's."""
 
     def __init__(self) -> None:
         super().__init__(
             "This database was prepared by another build. Stop the container, "
-            "run docker compose run --rm mechanical-librarian regenerate-derived, "
+            f"run {REGENERATE_DERIVED_COMMAND}, "
             "then start it again. Upgrades has the steps."
         )
 
@@ -6000,6 +6006,7 @@ def require_report_current(
 
 
 __all__ = [
+    "REGENERATE_DERIVED_COMMAND",
     "refit_companion_books",
     "MAX_ASIN_DISCOVERY_LANES",
     "MAX_PROVIDER_DISCOVERY_QUERIES",
