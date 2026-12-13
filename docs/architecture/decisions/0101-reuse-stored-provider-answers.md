@@ -206,3 +206,10 @@ Decision 5 gains a third thing that asks live: every finished book's search
 at its 90-day slot (ADR-0102), which replaces what is held like ADR-0089's
 weekly search. A held answer is therefore at most about 97 days older than its
 book's last preparation, unless that search failed.
+
+## Amendment: the reviewer's answers (#2150, ADR-0112)
+
+The reviewer's answers are kept in a store of their own beside this one
+([ADR-0112](0112-keep-the-reviewers-answers.md)). Decision 10 admits that file
+too: first-run setup starts on a `private/` holding either or both, each with
+its rollback journal, and nothing else.

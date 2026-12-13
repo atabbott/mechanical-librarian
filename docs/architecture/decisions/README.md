@@ -111,14 +111,15 @@ status line that says who accepted it and when.
 | [0098](0098-revised-cover-observation-vocabulary.md) | proposed | Revise the cover observation vocabulary and keep observations advisory |
 | [0099](0099-qualify-automatic-description-advice.md) | accepted 2026-12-07 | Qualify automatic description advice on the owner's decisions before it writes without asking |
 | [0100](0100-confine-parser-helpers.md) | accepted 2026-12-07 | Confine parser helpers, and keep parsing where Landlock is missing |
-| [0101](0101-reuse-stored-provider-answers.md) | accepted 2026-12-07; amended by 0102 | Reuse stored provider answers, with live fallback |
+| [0101](0101-reuse-stored-provider-answers.md) | accepted 2026-12-07; amended by 0102 and 0112 | Reuse stored provider answers, with live fallback |
 | [0102](0102-search-every-finished-book-again.md) | accepted 2026-12-07 | Search every finished book again every 90 days |
 | [0103](0103-keep-the-library-visit-on-the-server.md) | accepted 2026-12-07 | Keep the owner's Library visit on the server and read New from it |
 | [0104](0104-owner-identity-links.md) | accepted 2026-12-07 | Link a work to the record that is its book, and read it through that link |
 | [0105](0105-going-back-after-a-write.md) | accepted 2026-12-07; amended by 0107 and 0108 | Go back after a write: clear a field, enter names, and keep a written work's case for 30 days |
 | [0106](0106-show-description-formatting.md) | accepted 2026-12-07; amended by 0107 | Show a description's formatting from a closed set of tags |
 | [0107](0107-write-description-formatting.md) | accepted 2026-12-07 | Write a description's formatting from a closed set of tags |
-| [0108](0108-ledger-and-derived-state.md) | accepted; plain-index amendment accepted 2026-12-09; upgrade-on-start amendment accepted 2026-12-11 | Keep owner state in a ledger, regenerate derived state offline, and keep one record of the owner's answer per field |
+| [0108](0108-ledger-and-derived-state.md) | accepted; plain-index amendment accepted 2026-12-09; upgrade-on-start amendment accepted 2026-12-11; amended by 0112 | Keep owner state in a ledger, regenerate derived state offline, and keep one record of the owner's answer per field |
 | [0109](0109-direct-lab-reviewer-access.md) | accepted | Replace Codex with direct Anthropic and OpenAI access |
 | [0110](0110-qualify-model-families-on-a-private-pack.md) | accepted | Qualify reviewer model families on a frozen private case pack |
 | [0111](0111-look-a-matched-record-up-before-letting-it-go.md) | accepted | Look a matched record up before a search lets it go |
+| [0112](0112-keep-the-reviewers-answers.md) | accepted | Keep the reviewer's answers and reuse them, checked like live ones |

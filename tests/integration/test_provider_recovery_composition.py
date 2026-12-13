@@ -373,8 +373,23 @@ def test_a_pipeline_opens_the_response_store_and_closes_it_on_stop() -> None:
             opened.append(store)
             return store
 
-        with patch.object(
-            composition, "open_provider_response_store", side_effect=recording
+        answers: list[object] = []
+        real_answers = composition.open_reviewer_answer_store
+
+        def recording_answers(path: Path) -> object:
+            store = real_answers(path)
+            answers.append(store)
+            return store
+
+        with (
+            patch.object(
+                composition, "open_provider_response_store", side_effect=recording
+            ),
+            patch.object(
+                composition,
+                "open_reviewer_answer_store",
+                side_effect=recording_answers,
+            ),
         ):
             supervisor = composition.create_review_pipeline(
                 configuration,
@@ -386,11 +401,18 @@ def test_a_pipeline_opens_the_response_store_and_closes_it_on_stop() -> None:
                 provider_recovery=recovery,
             )
         (store,) = opened
+        # #2150: the reviewer's kept answers open beside them, created when
+        # absent, and close with them.
+        (kept,) = answers
         assert (private / "provider-responses.sqlite").is_file()
+        assert (private / "reviewer-answers.sqlite").is_file()
         store._connection.execute("SELECT 1")
+        kept._connection.execute("SELECT 1")
         supervisor.stop()
         with pytest.raises(sqlite3.ProgrammingError):
             store._connection.execute("SELECT 1")
+        with pytest.raises(sqlite3.ProgrammingError):
+            kept._connection.execute("SELECT 1")
         with pytest.raises(sqlite3.ProgrammingError):
             recovery._connection.execute("SELECT 1")
 
@@ -438,6 +460,14 @@ def test_a_pipeline_that_fails_to_compose_closes_both_private_stores(
             opened.append(store)
             return store
 
+        answers: list[object] = []
+        real_answers = composition.open_reviewer_answer_store
+
+        def recording_answers(path: Path) -> object:
+            store = real_answers(path)
+            answers.append(store)
+            return store
+
         repositories = (
             patch.object(
                 composition,
@@ -456,6 +486,11 @@ def test_a_pipeline_that_fails_to_compose_closes_both_private_stores(
             patch.object(
                 composition, "open_provider_response_store", side_effect=recording
             ),
+            patch.object(
+                composition,
+                "open_reviewer_answer_store",
+                side_effect=recording_answers,
+            ),
             repositories,
             pytest.raises(Exception, match=expected),
         ):
@@ -468,8 +503,8 @@ def test_a_pipeline_that_fails_to_compose_closes_both_private_stores(
                 private_root=private,
                 provider_recovery=recovery,
             )
-        assert len(opened) == (0 if failure == "response_store" else 1)
-        for store in (recovery, *opened):
+        assert len(opened) == len(answers) == (0 if failure == "response_store" else 1)
+        for store in (recovery, *opened, *answers):
             with pytest.raises(sqlite3.ProgrammingError):
                 store._connection.execute("SELECT 1")
 

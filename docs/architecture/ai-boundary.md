@@ -19,6 +19,9 @@ model, or none. Reviewer access is separate authority,
 and changing it makes current advice stale while keeping its history
 ([ADR-0062](decisions/0062-owner-managed-reviewer-access.md)). Setup is in
 [deployment](../operations/deployment.md#optional-reviewers).
+A question the reviewer answered before is answered from its kept answer,
+which passes the same checks as a live reply
+([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
 
 **Cover observation.** A reviewer looks at report-bound cover previews and
 returns a fixed set of visual properties with explicit unknowns, never a
@@ -151,11 +154,11 @@ version behind a switch.
   `invalid_output`, never repaired; a reply without usage or a timeout after
   sending is `unknown_charge` and stops the day.
 - **Ceilings.** One judgement, or one recorded skip, per runner wake; each
-  judgement is counted durably before dispatch against
-  `cover_taste_judge_daily_requests`. A new version is judged after it has
-  stood 120 seconds; an engine failure pauses judging for 10 minutes. A
-  failed field waits for a new version or the owner's Try again, which
-  counts like any other judgement.
+  judgement sent is counted durably before dispatch against
+  `cover_taste_judge_daily_requests`; one answered from a kept answer is not.
+  A new version is judged after it has stood 120 seconds; an engine failure
+  pauses judging for 10 minutes. A failed field waits for a new version or
+  the owner's Try again, which counts like any other judgement.
 - **Storage and redaction.** Verdicts name the comparison's own reference and
   are append-only by trigger; opening the database refuses one that no
   succeeded judgement of that field and version wrote. Failures are closed

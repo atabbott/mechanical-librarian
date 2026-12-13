@@ -189,6 +189,7 @@ COHORTS = {
             ("tests/unit", "test_review_attention_facts.py"),
             ("tests/unit", "test_review_pipeline.py"),
             ("tests/unit", "test_review_read_indexes.py"),
+            ("tests/unit", "test_reviewer_answer_store.py"),
             ("tests/slow", "test_review_read_indexes.py"),
         )
     ),

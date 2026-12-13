@@ -24,6 +24,8 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
     TasteVerdict,
     admit_taste_judge_request,
     admit_taste_verdict,
+    kept_taste_reply,
+    taste_reply_from_kept,
     taste_verdict_document,
 )
 from mechanical_librarian.domain.cover_taste import (
@@ -180,6 +182,7 @@ def test_each_admission_check_refuses_in_its_order() -> None:
         (_verdict(rules=[1, 2, 3, 1]), "not the verdict schema"),
         (_verdict(rules=[1, 1]), "not the verdict schema"),
         (_verdict(decision="replace"), "not the verdict schema"),
+        (_verdict(decision=[]), "not the verdict schema"),
         (_verdict(decision="choose"), "choose names no alternative"),
         (
             _verdict(decision="choose", candidate="taste_choice_" + "0" * 64),
@@ -251,3 +254,99 @@ def test_an_admitted_verdict_names_the_real_reference_and_binds_its_request() ->
         "version": 1,
     }
     assert alternative not in json.dumps(document)
+
+
+def test_a_kept_verdict_is_put_back_on_the_same_picture_under_a_new_nonce() -> None:
+    """A kept choice names a picture by digest, so another request over the
+    same pictures, shuffled under another nonce, admits the same verdict
+    (#2150, ADR-0112)."""
+    first = judge_request(2, nonce=b"a" * 32)
+    real = dict(first.references)
+    alternative = next(opaque for opaque in real if opaque != first.current)
+    verdict = admit_taste_verdict(
+        first, _verdict(decision="choose", candidate=alternative, rules=[2])
+    )
+    kept = kept_taste_reply(first, verdict)
+    assert alternative not in kept and real[alternative] not in kept
+
+    second = judge_request(2, nonce=b"b" * 32)
+    assert second.packet_sha256 != first.packet_sha256
+    rebound = taste_reply_from_kept(second, kept)
+    assert admit_taste_verdict(second, rebound) == verdict
+    assert (
+        json.loads(
+            taste_verdict_document(
+                second,
+                admit_taste_verdict(second, rebound),
+                consideration_id="cover_consideration_1",
+                engine="openrouter",
+                model="example/vision",
+            )
+        )["candidate_reference"]
+        == real[alternative]
+    )
+    # A verdict that chooses nothing keeps no picture.
+    abstained = admit_taste_verdict(first, _verdict(decision="abstain"))
+    assert (
+        admit_taste_verdict(
+            second, taste_reply_from_kept(second, kept_taste_reply(first, abstained))
+        )
+        == abstained
+    )
+
+
+def test_a_kept_choice_of_an_absent_ambiguous_or_current_picture_is_refused() -> None:
+    request = judge_request(2)
+    pictures = {
+        opaque: hashlib.sha256(png).hexdigest() for opaque, png in request.images
+    }
+    absent = _verdict(decision="choose", candidate="f" * 64)
+    with pytest.raises(TasteJudgeOutputError, match="no single picture"):
+        taste_reply_from_kept(request, absent)
+    # Two pictures with the same bytes: the digest names neither alone.
+    images = judge_images(2)
+    twin = replace(
+        images[2], transport_sha256=images[1].transport_sha256, png=images[1].png
+    )
+    ambiguous = admit_taste_judge_request(
+        "ebook", 1, judge_profile(), (*images[:2], twin), nonce=b"n" * 32
+    )
+    with pytest.raises(TasteJudgeOutputError, match="no single picture"):
+        taste_reply_from_kept(
+            ambiguous,
+            _verdict(decision="choose", candidate=images[1].transport_sha256),
+        )
+    # A choice is put back only among the alternatives: the current cover's
+    # picture alone names none of them.
+    with pytest.raises(TasteJudgeOutputError, match="no single picture"):
+        taste_reply_from_kept(
+            request,
+            _verdict(decision="choose", candidate=pictures[str(request.current)]),
+        )
+    # The current cover sharing an alternative's preview (its larger copy)
+    # does not make a choice of that alternative ambiguous.
+    copy = replace(
+        images[1], transport_sha256=images[0].transport_sha256, png=images[0].png
+    )
+    shared = admit_taste_judge_request(
+        "ebook", 1, judge_profile(), (images[0], copy, images[2]), nonce=b"m" * 32
+    )
+    larger = next(
+        opaque for opaque, real in shared.references if real == "cover_candidate_01"
+    )
+    chosen = admit_taste_verdict(
+        shared, _verdict(decision="choose", candidate=larger, rules=[1])
+    )
+    again = admit_taste_judge_request(
+        "ebook", 1, judge_profile(), (images[0], copy, images[2]), nonce=b"o" * 32
+    )
+    assert (
+        admit_taste_verdict(
+            again, taste_reply_from_kept(again, kept_taste_reply(shared, chosen))
+        )
+        == chosen
+    )
+    assert chosen.candidate == "cover_candidate_01"
+    for unreadable in ("", "[]", "{}", '{"candidate":1,"candidate":2}'):
+        with pytest.raises(TasteJudgeOutputError):
+            taste_reply_from_kept(request, unreadable)

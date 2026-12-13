@@ -620,8 +620,12 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         *,
         retry: bool = False,
         reuse_only: bool = False,
-    ) -> tuple[str, DescriptionAdviceCandidate | None] | None:
+    ) -> tuple[str, DescriptionAdviceCandidate | None, bool] | None:
         """Persist before dispatch; an ambiguous predecessor never implies retry.
+
+        The third element says whether the new attempt is a retry, the
+        owner's pending one included, so its preparation asks the reviewer
+        rather than reuse a kept answer (ADR-0112).
 
         With `reuse_only` an earlier attempt or candidate is bound as usual,
         but no attempt is created, no retry is taken and a pending request is
@@ -681,7 +685,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 candidate = DescriptionAdviceCandidate.from_json(candidate_row[1])
                 self._bind(binding, candidate_row[0], candidate.candidate_id)
                 transaction.commit()
-                return candidate_row[0], candidate
+                return candidate_row[0], candidate, False
             if reuse_only:
                 transaction.commit()
                 return None
@@ -700,7 +704,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             )
             self._bind(binding, attempt_id, None)
             transaction.commit()
-            return attempt_id, None
+            return attempt_id, None, retry
         except BaseException:
             transaction.rollback()
             raise

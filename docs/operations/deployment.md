@@ -173,7 +173,7 @@ out for up to five minutes at a time. A reverse proxy listed in
 ## First-run setup
 
 An empty `/data` volume starts guided setup, as does one that holds only
-[provider answers kept across a clean rebuild](upgrades.md#keeping-provider-answers).
+[answers kept across a clean rebuild](upgrades.md#keeping-earlier-answers).
 Until setup finishes, the service serves only health checks and the setup
 pages.
 
@@ -242,7 +242,7 @@ to change them.
 ## Starting, stopping and restarting
 
 **Startup refuses rather than repairs.** The container starts only from an
-empty volume (kept provider answers aside), a resumable setup, or exact-current
+empty volume (kept answers aside), a resumable setup, or exact-current
 stores with complete settings. It stops without changing anything if it finds a
 schema mismatch, missing or incomplete settings, a volume owned by another
 user, an invalid configuration or bootstrap file, or a permission failure. It
