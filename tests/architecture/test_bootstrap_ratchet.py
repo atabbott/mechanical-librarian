@@ -128,8 +128,11 @@ CEILING = {
     # generation's repository and file mode's root as the request connection:
     # one keyword argument line each. 3334 since #2150 opens the
     # reviewer-answer store beside the provider-answer store and passes it to
-    # the three reviewer tasks: straight-line wiring.
-    "composition.py": 3334,
+    # the three reviewer tasks: straight-line wiring. 3364 since #2151 opens
+    # the cover-download store beside them and in each web generation for
+    # Find this book, passes it to the observer and the preview, and closes
+    # it: straight-line wiring.
+    "composition.py": 3364,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -169,7 +172,9 @@ RESIDUAL: dict[str, int | None] = {
     # builds the target reader, artifact store and provider adapters per call.
     # 187 since #1064 binds each provider factory to the response store.
     # 190 since #1353 passes the scheduled search's two marks and refresh flag.
-    _C + "run_metadata_report_loaded": 190,
+    # 195 since #2151 passes the observer the cover-download store and the
+    # same refresh flag.
+    _C + "run_metadata_report_loaded": 195,
     # Chooses an adapter class per provider configuration; needs the adapters.
     # 107 since #1064 passes each adapter its response reuse.
     _C + "_metadata_provider": 107,
@@ -188,7 +193,9 @@ RESIDUAL: dict[str, int | None] = {
     # ExitStack around the body, no new decision, and the lines its indent
     # re-wrapped (owner's instruction, 2026-11-24). 262 since #2150 opens and
     # closes the reviewer-answer store and passes it to three stages: wiring.
-    _C + "create_review_pipeline": 262,
+    # 271 since #2151 opens and closes the cover-download store the same way
+    # and passes it to the report composer: wiring.
+    _C + "create_review_pipeline": 271,
     # Wires recovery to the built pipeline; catches an adapter error type.
     # 96 since #1064 passes the response store to the retry constructor.
     _C + "_provider_recovery_wiring": 96,
@@ -211,8 +218,10 @@ RESIDUAL: dict[str, int | None] = {
     # gated its Activity projector on admission: one Event and two keywords.
     # 269 since #2115 handed the activation's document store to its
     # repository: one keyword, wrapped over three lines. 270 since #2116
-    # marked that repository as the request connection: one keyword.
-    _C + "compose_store_runtime_generation": 270,
+    # marked that repository as the request connection: one keyword. 279
+    # since #2151 opens the cover-download store for its owner search, passes
+    # it, and closes it with the generation.
+    _C + "compose_store_runtime_generation": 279,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file-authority branch still duplicates
@@ -224,8 +233,10 @@ RESIDUAL: dict[str, int | None] = {
     # and two keywords. 380 since #2115 created file mode's one document
     # store and passed it to the root and its Activity readers: one
     # constructor and two keywords. 381 since #2116 marked file mode's root
-    # as the request connection: one keyword.
-    _C + "run_review_server": 381,
+    # as the request connection: one keyword. 388 since #2151 opens file
+    # mode's cover-download store for its owner search, passes it, and closes
+    # it with the generation.
+    _C + "run_review_server": 388,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79

@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.cover_downloads import (
+    SQLiteCoverDownloadStore,
+)
 from mechanical_librarian.adapters.persistence.provider_responses import (
     SQLiteProviderResponseStore,
 )
@@ -13,6 +16,7 @@ from mechanical_librarian.adapters.persistence.reviewer_answers import (
     SQLiteReviewerAnswerStore,
 )
 from mechanical_librarian.application.metadata_report import (
+    CoverRedirects,
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
     LedgerFromNewerBuild,
@@ -178,7 +182,7 @@ def test_other_private_runtime_state_still_fails_closed(tmp_path: Path) -> None:
 def _kept_answers(
     root: Path, *, journal: bool = False, name: str = "provider-responses.sqlite"
 ) -> Path:
-    """Leave answers a clean rebuild may keep (ADR-0101, ADR-0112)."""
+    """Leave a store a clean rebuild may keep (ADR-0101, ADR-0112, ADR-0113)."""
     private = root / "private"
     private.mkdir(mode=0o700, exist_ok=True)
     kept = private / name
@@ -250,21 +254,32 @@ def test_a_real_kept_store_is_still_readable_after_setup_starts(
 
 
 _REVIEWER_ANSWERS = "reviewer-answers.sqlite"
+_COVER_DOWNLOADS = "cover-downloads.sqlite"
+_KEPT = {
+    "provider": "provider-responses.sqlite",
+    "reviewer": _REVIEWER_ANSWERS,
+    "cover": _COVER_DOWNLOADS,
+}
 
 
 @pytest.mark.parametrize(
     "stores",
-    (("reviewer",), ("provider", "reviewer")),
-    ids=("reviewer_alone", "both"),
+    (
+        ("reviewer",),
+        ("cover",),
+        ("provider", "reviewer"),
+        ("provider", "reviewer", "cover"),
+    ),
+    ids=("reviewer_alone", "cover_alone", "provider_and_reviewer", "all_three"),
 )
 @pytest.mark.parametrize("journal", [False, True], ids=["alone", "with_journal"])
 @pytest.mark.parametrize("resume", [False, True], ids=["first_run", "setup_resume"])
-def test_kept_reviewer_answers_do_not_block_setup(
+def test_kept_stores_do_not_block_setup(
     tmp_path: Path, stores: tuple[str, ...], journal: bool, resume: bool
 ) -> None:
-    kept = [_kept_answers(tmp_path, journal=journal, name=_REVIEWER_ANSWERS)]
-    if "provider" in stores:
-        kept.append(_kept_answers(tmp_path, journal=journal))
+    kept = [
+        _kept_answers(tmp_path, journal=journal, name=_KEPT[store]) for store in stores
+    ]
     if resume:
         (tmp_path / "application.sqlite3").touch()
         (tmp_path / "private" / "review-sessions.sqlite").touch()
@@ -278,16 +293,19 @@ def test_kept_reviewer_answers_do_not_block_setup(
     "unsafe",
     ("0644", "symlink", "journal_alone", "journal_beside_the_other_store"),
 )
+@pytest.mark.parametrize(
+    "name", (_REVIEWER_ANSWERS, _COVER_DOWNLOADS), ids=("reviewer", "cover")
+)
 @pytest.mark.parametrize("resume", [False, True], ids=["first_run", "setup_resume"])
-def test_kept_reviewer_answers_other_than_owner_files_fail_closed(
-    tmp_path: Path, unsafe: str, resume: bool
+def test_kept_stores_other_than_owner_files_fail_closed(
+    tmp_path: Path, unsafe: str, name: str, resume: bool
 ) -> None:
     root = tmp_path / "data"
     root.mkdir()
     private = root / "private"
-    kept = private / _REVIEWER_ANSWERS
+    kept = private / name
     if unsafe == "0644":
-        _kept_answers(root, name=_REVIEWER_ANSWERS).chmod(0o644)
+        _kept_answers(root, name=name).chmod(0o644)
     elif unsafe == "symlink":
         private.mkdir(mode=0o700)
         target = tmp_path / "elsewhere"
@@ -299,7 +317,7 @@ def test_kept_reviewer_answers_other_than_owner_files_fail_closed(
             _kept_answers(root)
         else:
             private.mkdir(mode=0o700)
-        journal = private / (_REVIEWER_ANSWERS + "-journal")
+        journal = private / (name + "-journal")
         journal.write_bytes(b"synthetic")
         journal.chmod(0o600)
     if resume:
@@ -325,6 +343,28 @@ def test_a_real_kept_reviewer_store_is_still_readable_after_setup_starts(
 
     store = SQLiteReviewerAnswerStore.open(private / _REVIEWER_ANSWERS)
     assert store.get("description_rewrite", "a" * 64) == "kept"
+    store.close()
+
+
+def test_a_real_kept_cover_store_is_still_readable_after_setup_starts(
+    tmp_path: Path,
+) -> None:
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    store = SQLiteCoverDownloadStore.open(private / _COVER_DOWNLOADS)
+    url = "https://assets.example.invalid/1.jpg"
+    store.keep(url, CoverRedirects.NONE, b"kept", "image/jpeg", None, 1)
+    store.close()
+
+    assert _select(tmp_path) is FirstBootMode.INITIALIZE_SETUP
+    database = tmp_path / "application.sqlite3"
+    _open_review_session_store(database).close()
+    database.touch()
+    assert _select(tmp_path, resume=True) is FirstBootMode.RESUME_SETUP
+
+    store = SQLiteCoverDownloadStore.open(private / _COVER_DOWNLOADS)
+    kept = store.get(url, CoverRedirects.NONE)
+    assert kept is not None and kept.content == b"kept"
     store.close()
 
 

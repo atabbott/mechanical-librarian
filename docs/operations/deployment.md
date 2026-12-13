@@ -2,8 +2,11 @@
 
 Mechanical Librarian runs as one non-root container built from this
 repository's `Dockerfile` and `compose.yaml`. It has one named `/data` volume,
-one web port, a read-only root filesystem and no other services. There is no
-published image: you build it from source.
+one web port, a read-only root filesystem and no other services. Besides the
+library's own state, the volume holds up to 8 GiB of downloaded covers kept for
+reuse. The file keeps its largest size when covers are removed, so it can
+stay near that bound; a test of repeated downloads measured it about 2% over
+the covers it held. There is no published image: you build it from source.
 
 This guide takes you from a clone to a running, claimed install. Settings
 fields are defined in the [configuration reference](../reference/configuration.md);
@@ -173,7 +176,7 @@ out for up to five minutes at a time. A reverse proxy listed in
 ## First-run setup
 
 An empty `/data` volume starts guided setup, as does one that holds only
-[answers kept across a clean rebuild](upgrades.md#keeping-earlier-answers).
+[answers and covers kept across a clean rebuild](upgrades.md#keeping-earlier-answers).
 Until setup finishes, the service serves only health checks and the setup
 pages.
 
@@ -242,8 +245,8 @@ to change them.
 ## Starting, stopping and restarting
 
 **Startup refuses rather than repairs.** The container starts only from an
-empty volume (kept answers aside), a resumable setup, or exact-current
-stores with complete settings. It stops without changing anything if it finds a
+empty volume (kept answers and covers aside), a resumable setup, or
+exact-current stores with complete settings. It stops without changing anything if it finds a
 schema mismatch, missing or incomplete settings, a volume owned by another
 user, an invalid configuration or bootstrap file, or a permission failure. It
 never falls back, imports, migrates or repairs. What to do after a refusal is

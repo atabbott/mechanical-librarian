@@ -15,6 +15,9 @@ from mechanical_librarian.adapters.cover_artifacts import (
 )
 from mechanical_librarian.adapters.cover_evidence_observer import CoverEvidenceObserver
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
+from mechanical_librarian.adapters.persistence.cover_downloads import (
+    SQLiteCoverDownloadStore,
+)
 from mechanical_librarian.adapters.providers.remote_cover import (
     CoverDeadline,
     RemoteCover,
@@ -1306,3 +1309,361 @@ def test_a_retained_original_that_cannot_be_trusted_or_read_in_time_is_not_offer
         ):
             sources, _ = _observe_retained(tmp_path, _UNDECODABLE)
     assert sources == ()
+
+
+# --- Kept downloads (#2151, ADR-0113) ---------------------------------------
+
+_KEPT_URL = "https://assets.hardcover.app/editions/kept.jpg"
+_FETCH = "mechanical_librarian.adapters.cover_evidence_observer.fetch_remote_cover"
+
+
+def _downloads(directory: Path) -> SQLiteCoverDownloadStore:
+    private = directory / "private"
+    private.mkdir(mode=0o700, exist_ok=True)
+    return SQLiteCoverDownloadStore.open(private / "cover-downloads.sqlite")
+
+
+def _kept_descriptor(
+    url: str = _KEPT_URL, wait: Mock | None = None
+) -> ProviderCoverDescriptor:
+    return ProviderCoverDescriptor(
+        "hardcover",
+        CoverSourceKind.HARDCOVER,
+        cover_source_id(CoverSourceKind.HARDCOVER, "hardcover:edition-1"),
+        url,
+        CoverProvenance(
+            "hardcover", CoverDesignation.EXACT_EDITION, "hardcover-book", "edition-1"
+        ),
+        wait=wait,
+    )
+
+
+def _observe_kept(
+    directory: Path,
+    downloads: SQLiteCoverDownloadStore,
+    descriptor: ProviderCoverDescriptor,
+    *,
+    refresh: bool = False,
+) -> CoverSource:
+    return CoverEvidenceObserver(
+        _Target(None),
+        CoverArtifactStore(directory / "artifacts"),
+        downloads=downloads,
+        refresh=refresh,
+    )._remote(descriptor, _deadline())
+
+
+def _live(content: bytes) -> Mock:
+    return Mock(return_value=RemoteCover(_KEPT_URL, "image/jpeg", content))
+
+
+def test_a_kept_download_is_used_without_a_request_or_a_pacing_wait(
+    tmp_path: Path,
+) -> None:
+    downloads = _downloads(tmp_path)
+    wait = Mock(return_value=True)
+    with patch(_FETCH, _live(_jpeg())) as fetch:
+        live = _observe_kept(tmp_path, downloads, _kept_descriptor(wait=wait))
+        kept = _observe_kept(tmp_path, downloads, _kept_descriptor(wait=wait))
+    assert fetch.call_count == 1 and wait.call_count == 1
+    assert live.state is CoverSourceState.RETRIEVED
+    # The same bytes give the same evidence.
+    assert kept == live
+    downloads.close()
+
+
+def test_a_kept_open_library_cover_is_keyed_at_position_0_with_the_datanode_family(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    downloads = _downloads(tmp_path)
+    route = _Route(_redirect(_HOP1), _redirect(_HOP2), _image(_jpeg()))
+    with (
+        patch("socket.getaddrinfo", side_effect=route._lookup),
+        patch("socket.create_connection", side_effect=route._connect),
+        patch("ssl.create_default_context", return_value=route.context),
+    ):
+        observer = CoverEvidenceObserver(
+            _Target(None),
+            CoverArtifactStore(tmp_path / "artifacts"),
+            downloads=downloads,
+        )
+        live = observer._remote(_open_library_descriptor(), _deadline())
+        kept = observer._remote(_open_library_descriptor(), _deadline())
+    assert route.connects == 3
+    assert (kept.state, kept.final_host) == (
+        CoverSourceState.RETRIEVED,
+        CoverFinalHost.US_ARCHIVE,
+    )
+    assert kept == live
+    stored = downloads.get(_COVER_URL, CoverRedirects.OPEN_LIBRARY_ARCHIVE)
+    assert stored is not None and stored.final_host is CoverFinalHost.US_ARCHIVE
+    assert downloads.get(_HOP2, CoverRedirects.OPEN_LIBRARY_ARCHIVE) is None
+    _assert_value_free(json.dumps(kept.to_data()) + "".join(capsys.readouterr()))
+    downloads.close()
+
+
+def test_a_kept_copy_the_decoder_refuses_is_deleted_and_fetched(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    downloads = _downloads(tmp_path)
+    downloads.keep(
+        _KEPT_URL, CoverRedirects.NONE, b"not a picture", "image/jpeg", None, 1
+    )
+    capsys.readouterr()
+    with patch(_FETCH, _live(_jpeg())) as fetch:
+        source = _observe_kept(tmp_path, downloads, _kept_descriptor())
+    assert fetch.call_count == 1
+    assert source.state is CoverSourceState.RETRIEVED
+    stored = downloads.get(_KEPT_URL, CoverRedirects.NONE)
+    assert stored is not None and stored.content == _jpeg()
+    err = capsys.readouterr().err
+    assert [json.loads(line) for line in err.splitlines()] == [
+        {
+            "event": "cover_download_store",
+            "level": "warning",
+            "store_fault": "copy_refused",
+        }
+    ]
+    assert "https://" not in err and "hardcover" not in err
+    assert hashlib.sha256(b"not a picture").hexdigest() not in err
+    downloads.close()
+
+
+def test_a_kept_copy_that_times_out_decoding_is_a_timeout_and_stays(
+    tmp_path: Path,
+) -> None:
+    downloads = _downloads(tmp_path)
+    downloads.keep(_KEPT_URL, CoverRedirects.NONE, _jpeg(), "image/jpeg", None, 1)
+    with (
+        patch(_FETCH) as fetch,
+        patch(
+            "mechanical_librarian.adapters.cover_evidence_observer.decode_cover",
+            side_effect=CoverDecodeTimeout("elapsed"),
+        ),
+    ):
+        source = _observe_kept(tmp_path, downloads, _kept_descriptor())
+    fetch.assert_not_called()
+    assert (source.state, source.timeout_scope) == (
+        CoverSourceState.TIMEOUT,
+        "attempted",
+    )
+    assert downloads.get(_KEPT_URL, CoverRedirects.NONE) is not None
+    downloads.close()
+
+
+def test_a_search_fetches_again_and_replaces_the_kept_copy(tmp_path: Path) -> None:
+    downloads = _downloads(tmp_path)
+    old = _jpeg()
+    output = io.BytesIO()
+    Image.new("RGB", (10, 20), "blue").save(output, "JPEG")
+    new = output.getvalue()
+    downloads.keep(_KEPT_URL, CoverRedirects.NONE, old, "image/jpeg", None, 1)
+    with patch(_FETCH, _live(new)) as fetch:
+        source = _observe_kept(tmp_path, downloads, _kept_descriptor(), refresh=True)
+    assert fetch.call_count == 1 and source.state is CoverSourceState.RETRIEVED
+    stored = downloads.get(_KEPT_URL, CoverRedirects.NONE)
+    assert stored is not None and stored.content == new
+
+    # A search whose fetch fails leaves nothing, so the withdrawn cover is not
+    # served at the next ordinary read.
+    from mechanical_librarian.adapters.providers.remote_cover import RemoteCoverError
+
+    with patch(_FETCH, side_effect=RemoteCoverError("remote cover unavailable")):
+        failed = _observe_kept(tmp_path, downloads, _kept_descriptor(), refresh=True)
+    assert failed.state is CoverSourceState.UNAVAILABLE
+    assert downloads.get(_KEPT_URL, CoverRedirects.NONE) is None
+    downloads.close()
+
+
+def test_a_failed_search_removes_the_copy_its_first_removal_missed(
+    tmp_path: Path,
+) -> None:
+    """The removal before the request can fail to commit; a fetch that then
+    keeps nothing removes the copy again."""
+    from mechanical_librarian.adapters.providers.remote_cover import RemoteCoverError
+
+    downloads = _downloads(tmp_path)
+    downloads.keep(_KEPT_URL, CoverRedirects.NONE, _jpeg(), "image/jpeg", None, 1)
+    discard = downloads.discard
+    calls: list[int] = []
+
+    def first_missed(*args: object, **kwargs: object) -> None:
+        calls.append(1)
+        if len(calls) > 1:
+            discard(*args, **kwargs)
+
+    with (
+        patch.object(downloads, "discard", side_effect=first_missed),
+        patch(_FETCH, side_effect=RemoteCoverError("remote cover unavailable")),
+    ):
+        failed = _observe_kept(tmp_path, downloads, _kept_descriptor(), refresh=True)
+    assert failed.state is CoverSourceState.UNAVAILABLE
+    assert len(calls) == 2
+    assert downloads.get(_KEPT_URL, CoverRedirects.NONE) is None
+    downloads.close()
+
+
+def test_a_failed_search_leaves_a_download_kept_after_it_started(
+    tmp_path: Path,
+) -> None:
+    """A preview that keeps the same address while a search's request is out
+    is newer than the search, so the search's failure leaves it."""
+    from mechanical_librarian.adapters.providers.remote_cover import RemoteCoverError
+
+    downloads = _downloads(tmp_path)
+    downloads.keep(_KEPT_URL, CoverRedirects.NONE, _jpeg(), "image/jpeg", None, 1)
+
+    def preview_meanwhile(*_args: object, **_kwargs: object) -> RemoteCover:
+        downloads.keep(
+            _KEPT_URL,
+            CoverRedirects.NONE,
+            _jpeg(),
+            "image/jpeg",
+            None,
+            time.time_ns() // 1000,
+        )
+        raise RemoteCoverError("remote cover unavailable")
+
+    with patch(_FETCH, side_effect=preview_meanwhile):
+        failed = _observe_kept(tmp_path, downloads, _kept_descriptor(), refresh=True)
+    assert failed.state is CoverSourceState.UNAVAILABLE
+    assert downloads.get(_KEPT_URL, CoverRedirects.NONE) is not None
+    downloads.close()
+
+
+def test_a_download_keeps_the_time_it_was_requested(tmp_path: Path) -> None:
+    """A download that finishes after a later one never counts as newer."""
+    downloads = _downloads(tmp_path)
+    clock = [1_000_000_000]
+
+    def slow_fetch(*_args: object, **_kwargs: object) -> RemoteCover:
+        # Time moves on while the bytes arrive.
+        clock[0] = 9_000_000_000
+        return RemoteCover(_KEPT_URL, "image/jpeg", _jpeg())
+
+    with (
+        patch(_FETCH, side_effect=slow_fetch),
+        patch(
+            "mechanical_librarian.adapters.cover_evidence_observer.time.time_ns",
+            side_effect=lambda: clock[0],
+        ),
+    ):
+        _observe_kept(tmp_path, downloads, _kept_descriptor())
+    (fetched_at_us,) = downloads._connection.execute(
+        "SELECT fetched_at_us FROM cover_downloads"
+    ).fetchone()
+    assert fetched_at_us == 1_000_000
+    downloads.close()
+
+
+def _remote_failure(name: str) -> Exception:
+    from mechanical_librarian.adapters.providers.remote_cover import (
+        RemoteCoverError,
+        RemoteCoverTimeout,
+    )
+
+    return {
+        "timeout": RemoteCoverTimeout("remote cover timed out"),
+        "unavailable": RemoteCoverError("remote cover unavailable"),
+        "unsafe_redirect": RemoteCoverError("unsafe remote redirect"),
+        "oversized": RemoteCoverError("remote cover is oversized"),
+        "unsupported_format": RemoteCoverError("remote cover format is unsupported"),
+    }[name]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    (
+        "timeout",
+        "unavailable",
+        "unsafe_redirect",
+        "oversized",
+        "unsupported_format",
+        "empty_body",
+        "decode_rejected",
+    ),
+    ids=(
+        "timeout",
+        "unavailable",
+        "unsafe_redirect",
+        "oversized",
+        "unsupported_format",
+        "empty_body",
+        "decode_rejected",
+    ),
+)
+def test_a_failed_download_keeps_nothing_and_is_asked_again(
+    tmp_path: Path, failure: str
+) -> None:
+    downloads = _downloads(tmp_path)
+    if failure == "empty_body":
+        # The transport itself refuses a 200 with no body.
+        route = _Route(_image(b""), _image(b""), answers={})
+
+        def fetch(url: str, **kwargs: object) -> RemoteCover:
+            with (
+                patch("socket.getaddrinfo", side_effect=route._lookup),
+                patch("socket.create_connection", side_effect=route._connect),
+                patch("ssl.create_default_context", return_value=route.context),
+            ):
+                from mechanical_librarian.adapters.providers.remote_cover import (
+                    fetch_remote_cover,
+                )
+
+                return fetch_remote_cover(url, **kwargs)
+
+        live = Mock(side_effect=fetch)
+    elif failure == "decode_rejected":
+        live = _live(b"not a picture")
+    else:
+        live = Mock(side_effect=_remote_failure(failure))
+    with patch(_FETCH, live):
+        first = _observe_kept(tmp_path, downloads, _kept_descriptor())
+        second = _observe_kept(tmp_path, downloads, _kept_descriptor())
+    assert first.state is not CoverSourceState.RETRIEVED
+    assert second.state is first.state
+    assert live.call_count == 2
+    assert downloads._connection.execute(
+        "SELECT count(*) FROM cover_downloads"
+    ).fetchone() == (0,)
+    downloads.close()
+
+
+def test_a_collapsed_same_art_cover_is_kept_and_its_next_read_sends_nothing(
+    tmp_path: Path,
+) -> None:
+    downloads = _downloads(tmp_path)
+    descriptors = tuple(
+        _descriptor(
+            "hardcover",
+            f"listed-{index}",
+            url=f"https://assets.hardcover.app/editions/{index}.jpg",
+            order=index,
+        )
+        for index in range(2)
+    )
+
+    def observe() -> tuple[CoverSource, ...]:
+        return CoverEvidenceObserver(
+            _Target(None),
+            CoverArtifactStore(tmp_path / "artifacts"),
+            (_connection("hardcover"),),
+            downloads=downloads,
+        ).observe(
+            TargetSnapshot("ebook", "Title", (), None),
+            (_book_observation("hardcover"),),
+            (),
+            descriptors,
+        )
+
+    with patch(_FETCH, _live(_jpeg())) as fetch:
+        first = observe()
+        assert fetch.call_count == 2
+        again = observe()
+    assert fetch.call_count == 2
+    assert again == first
+    assert {CoverTruncationReason.SAME_ART} == _reasons(first, "hardcover")
+    assert downloads._connection.execute(
+        "SELECT count(*) FROM cover_downloads"
+    ).fetchone() == (2,)
+    downloads.close()

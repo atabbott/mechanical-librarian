@@ -34,6 +34,11 @@ brackets are GitHub issues.
 - A retry interrupted when the server stopped no longer forgets that its
   earlier request may have reached Audiobookshelf, so a value already there
   is recorded as written (#2162).
+- A library read again no longer downloads the covers it already has.
+  Downloaded covers are kept in `/data/private/cover-downloads.sqlite`, up
+  to 8 GiB, checked again before each use, and fetched again when their
+  book is searched again (#2151).
+- Find this book shows Open Library cover previews (#2151).
 
 ## 0.39.0 — Owner trust (in progress)
 

@@ -98,15 +98,21 @@ def _private_directory(path: Path) -> bool:
     )
 
 
-# The answers an owner may carry across a clean rebuild: the providers'
-# (ADR-0101) and the reviewer's (ADR-0112). Each store is
-# `journal_mode=DELETE`, so only a rollback journal can sit beside it.
-_KEPT_ANSWERS = frozenset({"provider-responses.sqlite", "reviewer-answers.sqlite"})
-_KEPT_NAMES = _KEPT_ANSWERS | {name + "-journal" for name in _KEPT_ANSWERS}
+# The stores an owner may carry across a clean rebuild: the providers' answers
+# (ADR-0101), the reviewer's (ADR-0112) and the downloaded covers (ADR-0113).
+# Each is `journal_mode=DELETE`, so only a rollback journal can sit beside it.
+_KEPT_STORES = frozenset(
+    {
+        "provider-responses.sqlite",
+        "reviewer-answers.sqlite",
+        "cover-downloads.sqlite",
+    }
+)
+_KEPT_NAMES = _KEPT_STORES | {name + "-journal" for name in _KEPT_STORES}
 
 
-def _kept_answers(private: Path, names: set[str]) -> bool:
-    """Whether the kept answers among `names` are the owner's files, each
+def _kept_stores(private: Path, names: set[str]) -> bool:
+    """Whether the kept stores among `names` are the owner's files, each
     journal beside its own store.
 
     First boot never opens a store. Its own admission at the first
@@ -119,8 +125,8 @@ def _kept_answers(private: Path, names: set[str]) -> bool:
     )
 
 
-def _only_kept_answers(private: Path) -> bool:
-    """Whether `private/` is the owner's directory holding only kept answers."""
+def _only_kept_stores(private: Path) -> bool:
+    """Whether `private/` is the owner's directory holding only kept stores."""
     try:
         information = private.lstat()
         names = {entry.name for entry in private.iterdir()}
@@ -130,9 +136,9 @@ def _only_kept_answers(private: Path) -> bool:
         stat.S_ISDIR(information.st_mode)
         and stat.S_IMODE(information.st_mode) == 0o700
         and information.st_uid == os.geteuid()
-        and bool(names & _KEPT_ANSWERS)
+        and bool(names & _KEPT_STORES)
         and names <= _KEPT_NAMES
-        and _kept_answers(private, names)
+        and _kept_stores(private, names)
     )
 
 
@@ -162,12 +168,12 @@ def select_first_boot_mode(
             raise FirstBootError("first boot state is unavailable") from error
     if not entries or (entries == {"reviewer"} and reviewer_empty):
         return FirstBootMode.INITIALIZE_SETUP
-    # A clean rebuild may keep the provider and reviewer answers and nothing
-    # else.
+    # A clean rebuild may keep the provider and reviewer answers and the
+    # downloaded covers, and nothing else.
     if (
         entries in ({"private"}, {"private", "reviewer"})
         and ("reviewer" not in entries or reviewer_empty)
-        and _only_kept_answers(data_path / "private")
+        and _only_kept_stores(data_path / "private")
     ):
         return FirstBootMode.INITIALIZE_SETUP
     if database_name not in entries:
@@ -185,7 +191,7 @@ def select_first_boot_mode(
     # The private directory holds the dedicated session database (#912), which
     # setup's first sign-in legitimately creates before setup completes; it is
     # not evidence of a completed runtime. Any other private content, apart
-    # from kept answers, is runtime state and keeps the volume
+    # from kept stores, is runtime state and keeps the volume
     # failing closed as before.
     setup_entries = set(entries)
     setup_entries.discard("reviewer")
@@ -206,9 +212,10 @@ def select_first_boot_mode(
         # during setup into a boot that will not resume. Only `-journal` is
         # admitted, because this store is `journal_mode=DELETE` and no WAL is
         # adopted anywhere (ADR-0060).
-        # The setup claim token (ADR-0086) and the answers kept across a
-        # clean rebuild (ADR-0101, ADR-0112) are admitted only as the owner's
-        # regular 0600 files; a link, directory or wider mode is not one.
+        # The setup claim token (ADR-0086) and the stores kept across a
+        # clean rebuild (ADR-0101, ADR-0112, ADR-0113) are admitted only as
+        # the owner's regular 0600 files; a link, directory or wider mode is
+        # not one.
         if private_entries <= {
             "review-sessions.sqlite",
             "review-sessions.sqlite-journal",
@@ -221,7 +228,7 @@ def select_first_boot_mode(
             if (
                 SETUP_CLAIM_TOKEN_NAME not in private_entries
                 or _private_file(data_path / "private" / SETUP_CLAIM_TOKEN_NAME)
-            ) and _kept_answers(data_path / "private", private_entries):
+            ) and _kept_stores(data_path / "private", private_entries):
                 setup_entries.discard("private")
     try:
         if (

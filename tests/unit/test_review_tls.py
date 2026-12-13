@@ -396,6 +396,8 @@ def test_server_uses_validated_tls_before_opening_the_database(mode: str) -> Non
             assert tls12
             assert all("GCM" in name or "CHACHA20" in name for name in tls12)
 
+        downloads = Mock()
+
         def open_review_repository(*args: object, **kwargs: object) -> Mock:
             assert identity.call_count == (1 if mode == "direct" else 0)
             admission = kwargs["admission"]
@@ -442,6 +444,10 @@ def test_server_uses_validated_tls_before_opening_the_database(mode: str) -> Non
                 "mechanical_librarian.bootstrap.composition.uvicorn.run",
                 side_effect=qualified_run,
             ),
+            patch(
+                "mechanical_librarian.bootstrap.composition.open_cover_download_store",
+                return_value=downloads,
+            ),
         ):
             repository.reviewer_access_store.return_value.read.return_value = (
                 SimpleNamespace(cover_observation=None),
@@ -471,6 +477,10 @@ def test_server_uses_validated_tls_before_opening_the_database(mode: str) -> Non
         )
         assert pipeline.call_args.kwargs["admission"] is repository.operation_admission
         assert composed.call_args.kwargs["admission"] is repository.operation_admission
+        # A file-managed server's Find this book previews read through the
+        # kept cover downloads it opened (#2151).
+        search = composed.call_args.kwargs["owner_search"]
+        assert search._fetch_preview.keywords["downloads"] is downloads
         assert catalogue.is_file()
         assert artifacts.is_dir()
         review_application.start_dormant.assert_called_once_with()
