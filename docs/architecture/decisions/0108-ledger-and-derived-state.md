@@ -175,7 +175,8 @@ database, whose jobs name a package that no longer exists after a
 regeneration and so fail closed; the provider-response store (ADR-0101),
 which a regeneration never touches; and the catalogue. The artifact store is
 referenced by digest from both partitions. Its sweep also keeps the bytes of
-every owner cover pointer's selection, of each work's latest written owner
+every owner cover pointer's selection (an unwritten one the run keeps among
+them, amendment decision 7), of each work's latest written owner
 selection, of every cover answer the record holds, and of every non-terminal
 cover plan's desired value, and stops keeping other unwritten owner
 selections of earlier epochs and automatic history.
@@ -274,10 +275,18 @@ Amendment 3) is restated over the record: it is offered only on such a row,
 where the derived `cover_automatic_held` mark shows the measured stage would
 switch but for the owner; its request and completion are `owner_field_events`; and
 completion clears the record row and releases the work's owner pointer,
-whether it names the record's selection or one a regeneration repointed it
-to, before admission of the current comparison runs again. Who is offered
-cover Resume is therefore unchanged: a cover chosen in To decide still never
-shows it and is never switched. Covers are not carried by the question check.
+whether it names the record's selection or one an earlier build's
+regeneration repointed it to, before admission of the current comparison runs
+again. Who is offered cover Resume is therefore unchanged: a cover chosen in
+To decide still never shows it and is never switched. A cover answer given
+before the latest regeneration and not written is checked once, when the
+first complete comparison of a new case is recorded (#2154): when that
+comparison offers a candidate with the same transport digest, the server
+records a carried owner decision for it on the new case, with its own
+selection, and moves the pointer there; otherwise the cover is asked again,
+the pointer stays and settles nothing on that case, and the outcome is a
+`carry_outcomes` row as for any field (ledger format 4). A Put back or a
+larger copy names no digest and is asked again.
 
 **Ported rules.** The hold rules that landed before the cutover become rules
 over the record in C2, with no behaviour the owner sees dropped: every answer
@@ -345,7 +354,8 @@ note and Resume.
 `(review_case_id, episode)` differs from the record answer's (a new case, a
 return to an earlier case in a new episode, within a release or after a
 regeneration), inside the projection's transaction after its automatic block
-and on every path out of it, including Preview and the early returns. The
+and on every path out of it, including Preview and the early returns (a cover
+is checked instead when its comparison is recorded; see Covers). The
 case is staged there, not yet published, so a carried row is recorded under
 the staged-currentness guard the automatic mint uses, in place of the
 current-case checks of an owner's request; mint and carry commit together.
@@ -448,7 +458,8 @@ not by an owner request. It needs its own constructor, keeps its original's
 row names its root in `owner_authored_description_questions` instead), and
 grants exactly what its original
 granted, on a later case or episode of the same book asking the same
-question, within a release as after a regeneration. That is the one exception
+question, within a release as after a regeneration. A carried cover
+decision also names its own new owner selection on the new comparison. That is the one exception
 to "an owner decision is a request with session, CSRF, Origin, target
 fingerprint, case currentness and idempotency key" and to "preparation creates
 no owner decision" ([security](../security.md#owner-decisions),
@@ -476,7 +487,8 @@ no owner decision" ([security](../security.md#owner-decisions),
   withdraw a description.
 - Everything else that settles a field today still does: the case episode's
   latest human row that is not a withdrawal (carried rows, `settled` ones
-  included), an authored description, and the owner cover pointer. An owner
+  included), an authored description, and the owner cover pointer, except on
+a case that asks the record's cover answer again. An owner
   row at or below the latest completed Resume's `over_ordinal` no longer
   settles the field, and the case page does not show it as the field's
   decision.
@@ -626,15 +638,14 @@ a provider, and is composed with no network client.
    kept if the same question is asked again and otherwise asked again; one
    recorded before ledger format 3 is asked again (as in list 1, not one
    under an open Resume request or one whose plan list 5 names); (4)
-   owner cover choices not written, and what each work's owner pointer will
-   name afterwards; (5) plans stopped for the owner, which leave Activity's
+   owner cover choices not written: kept if the same cover is offered again
+   and otherwise asked again; a Put back or a larger copy is asked again; (5) plans stopped for the owner, which leave Activity's
    owner-action count and no longer stop a run: an owner's answer among them
    is asked again, and Automatic decides its own field again from the next
    read. Counts are upper bounds. It also says when
    an earlier retained copy will be replaced.
 4. **Decision rule.** With no flag it proceeds only when nothing blocks, no
-   Resume request or policy transition is open, and list 4 is empty (list 4
-   stops it only until decision 7 of the upgrade-on-start amendment lands);
+   Resume request or policy transition is open;
    otherwise it prints the report, writes
    nothing and exits non-zero. Every run moves `claimed` plans with no
    `applying` event to `retryable` (`not_sent`), and closes them, `planned`
@@ -669,11 +680,8 @@ a provider, and is composed with no network client.
       migration (see [Ledger format and migrations](#ledger-format-and-migrations)); then the closures of step 4; an
       owner answer whose plan is closed keeps carry eligibility and gets no
       event; every current authority is
-      revoked through the existing revocation; each owner cover pointer that
-      names a written, kept-current or rejected selection is kept, and any
-      other is repointed to the work's latest written owner selection or, with
-      none, deleted (the record still keeps Automatic from switching that
-      cover); `ledger_meta` gets the next epoch and the build's derived version
+      revoked through the existing revocation; every owner cover pointer is
+      kept (amendment decision 7); `ledger_meta` gets the next epoch and the build's derived version
       and schema digest;
    3. recreate every derived object from the build's DDL and seed the derived
       singletons; the scan table is left empty, so the server's next start
@@ -697,7 +705,7 @@ settled counts and Retry refuses for a generation with no item rows, review
 history shows earlier decisions from ledger copies, and provider-recovery jobs
 from before fail closed. Activity and Attention show one notice per
 regeneration, until dismissed, that counts the answers kept and the answers
-asked again from the regeneration's first new cases; its words go to the owner
+asked again from the regeneration's first new cases, covers included; its words go to the owner
 before C3 is pushed.
 
 **Activity's automatic rows of earlier cases are lost at a regeneration** until
@@ -716,7 +724,7 @@ comparisons, so until it has, Automatic switches no cover by taste.
 ### Ledger format and migrations
 
 - `ledger_format_version` is 1 at the cutover; startup accepts only the exact
-  version.
+  version. Format 4 (#2154) admits a cover's `carry_outcomes` row.
 - A **ledger migration** is a forward-only, code-defined function from exactly
   version `n` to `n+1`. It runs only inside `regenerate-derived`, after
   admission and the retained backup, in the same transaction as the derived
@@ -794,7 +802,7 @@ rejected.
 | ADR-0014 | Case identity binds the derived epoch through the proposal set. |
 | ADR-0034 | The transition header, with its settled counts, is ledger; a regeneration never runs while a transition is `processing`. |
 | ADR-0039 | A regeneration revokes every authority through the existing revocation, superseding ready and connection-stale plans with `authority_superseded`. |
-| ADR-0049, ADR-0059 | The owner cover selections and pointer are ledger and suppress automatic cover, together with the record; at a regeneration an unwritten owner choice is repointed to the latest written one or cleared. Automatic selections and pointers are derived. |
+| ADR-0049, ADR-0059 | The owner cover selections and pointer are ledger and suppress automatic cover, together with the record; an unwritten owner choice is kept, and carried or asked again at the first read after a regeneration. Automatic selections and pointers are derived. |
 | ADR-0057 | One file, two partitions; no shared job primitive. |
 | ADR-0071 | A carried copy of a written or settled answer takes a new application value, `settled`, admitted on both media and only on a carried row; it plans nothing and reads as the owner's carried answer. F45's `recorded_only` keeps its meaning, its audiobook-only admission and its historical reason. |
 | ADR-0082 | Activity reads ledger copies; the rows above are lost at a regeneration. |
@@ -1166,8 +1174,8 @@ smallest upgrade also needs it run by hand.
    built until a change needs one.
 9. **The command stays**, with its report and flag. Without the flag it
    still stops at its report when a Resume request or policy check would
-   be closed and, until decisions 7 and 10 land, when a cover choice would
-   be repointed or an authored description asked again. It is how an
+   be closed. Decisions 7 (#2154) and 10 (#2153) have landed, so a cover
+   choice or an authored description no longer stops it. It is how an
    owner reads the report before anything is set aside.
 10. **An authored description is carried when the question is the same.**
     The question check gains an offer part for an authored description:
@@ -1230,8 +1238,7 @@ on start (#2155), last of the four. Until #2155 lands, a start that needs a
 regeneration or a ledger migration, an index update that would go on as
 one included, shows the waiting page and names the command. Decision 7
 lands with its own change (#2154), before or after; decision 10 lands with
-#2153. Until decision 7 lands an unwritten cover choice is still repointed,
-and the notice lists it. Decision 8 is permitted
+#2153. Decision 7 landed with #2154 (ledger format 4). Decision 8 is permitted
 now and built with the first change that needs it.
 
 ### Consequences
@@ -1242,9 +1249,8 @@ an ordinary re-read treat a waiting answer the same way; an index-only
 upgrade takes seconds and asks nothing of the owner.
 
 Negative: the container entry point can write the canonical database; an
-open Resume and a running policy check, and until decision 7 lands a
-cover choice, and an authored description recorded before #2153, are set
-aside before the owner sees it; an upgrade can lapse consent and repeat
+open Resume and a running policy check, and an authored description
+recorded before #2153, are set aside before the owner sees it; an upgrade can lapse consent and repeat
 reviewer work unattended; every upgrade but an index-only one still reads
 every library again, which on a 960-work throwaway copy took 79% of the
 first preparation's time; a plain index put on a derived table by hand is

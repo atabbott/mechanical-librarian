@@ -512,11 +512,11 @@ scan succeeds, or a withdrawal leaves no earlier answer
 [ADR-0108](decisions/0108-ledger-and-derived-state.md)).
 
 The server carries an answer to a later case or episode of the same book that
-asks the same question, within a release or after a regeneration. The carried
-row names its original and grants exactly what it granted, under current
-consent and every write guard. It is the one owner decision not made by an
-owner request, and the one exception to preparation creating no owner
-decision.
+asks the same question, within a release or after a regeneration; an unwritten
+cover only when a regeneration's first comparison offers its exact picture.
+The carried row names its original and grants exactly what it granted, under
+current consent and every write guard. It is the one owner decision that
+preparation, not an owner request, creates.
 
 Owner-entered text is refused, never rewritten, unless it is 1 to 512 code
 points of NFC text with no control, path, credential or URI. No automatic path
@@ -738,7 +738,7 @@ None of these has target-write, media-write or startup authority.
   canonical database. On a stopped volume under the binding's lock,
   contacting nothing, it keeps a verified backup, then in one transaction
   replaces only derived state or its plain indexes, apart from migrating an
-  earlier ledger, revoking authority, repointing cover pointers, closing
+  earlier ledger, revoking authority, closing
   unsent writes and, with `--retire-pending`, Resume requests and policy
   checks. Its report names no title, path, value or credential.
 - [Reviewer cost measurement](../development/reviewer-cost-measurement.md)

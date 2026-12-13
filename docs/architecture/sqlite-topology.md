@@ -671,7 +671,8 @@ cannot see update-only changes or rolled-back work.
   refuses a store whose record differs. `carry_outcomes` keeps one row per
   answer, case and episode for the question check, which carries the answer
   to a later case asking the same question or leaves the field to be asked
-  again.
+  again; since ledger format 4 a cover's row too, checked when its first
+  comparison after a regeneration is recorded.
 - `ledger_meta` records the ledger format version (`LEDGER_FORMAT_VERSION`),
   the derived version (`DERIVED_VERSION`) and schema digest, and the derived
   epoch, which proposal identity binds so no case id recurs across a
@@ -691,7 +692,7 @@ cannot see update-only changes or rolled-back work.
   refuses while a server holds it, and validates the ledger alone. It keeps a
   verified copy in `regeneration-backup/`, then in one `BEGIN EXCLUSIVE`
   transaction drops every object outside the ledger, revokes every current
-  authority, repoints owner cover pointers, advances the epoch, recreates the
+  authority, advances the epoch, recreates the
   derived objects and their seed rows, appends its audit row and runs the
   open's full validation over the result. For an earlier ledger, admission
   checks it at its own format and proves the migrated ledger on its scratch
