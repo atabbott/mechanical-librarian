@@ -110,3 +110,34 @@ def test_a_kept_copy_the_decoder_refuses_is_deleted_and_fetched(
         }
     ]
     downloads.close()
+
+
+def test_a_preview_download_keeps_the_time_it_was_requested(tmp_path: Path) -> None:
+    """A preview that finishes after a later download never counts as newer."""
+    from mechanical_librarian.adapters.providers.remote_cover import RemoteCover
+
+    downloads = _store(tmp_path)
+    cover = OwnerSearchCover("https://assets.example.com/c.jpg")
+    clock = [1_000_000_000]
+
+    def slow_fetch(*_args: object, **_kwargs: object) -> RemoteCover:
+        # Time moves on while the bytes arrive.
+        clock[0] = 9_000_000_000
+        return RemoteCover(cover.url, "image/jpeg", _jpeg())
+
+    with (
+        patch(
+            "mechanical_librarian.adapters.owner_previews.fetch_remote_cover",
+            side_effect=slow_fetch,
+        ),
+        patch(
+            "mechanical_librarian.adapters.owner_previews.time.time_ns",
+            side_effect=lambda: clock[0],
+        ),
+    ):
+        fetch_owner_preview(cover, time.monotonic() + 20, downloads)
+    (fetched_at_us,) = downloads._connection.execute(
+        "SELECT fetched_at_us FROM cover_downloads"
+    ).fetchone()
+    assert fetched_at_us == 1_000_000
+    downloads.close()

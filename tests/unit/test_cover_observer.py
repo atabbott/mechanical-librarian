@@ -1475,6 +1475,59 @@ def test_a_search_fetches_again_and_replaces_the_kept_copy(tmp_path: Path) -> No
     downloads.close()
 
 
+def test_a_failed_search_removes_the_copy_its_first_removal_missed(
+    tmp_path: Path,
+) -> None:
+    """The removal before the request can fail to commit; a fetch that then
+    keeps nothing removes the copy again."""
+    from mechanical_librarian.adapters.providers.remote_cover import RemoteCoverError
+
+    downloads = _downloads(tmp_path)
+    downloads.keep(_KEPT_URL, CoverRedirects.NONE, _jpeg(), "image/jpeg", None, 1)
+    discard = downloads.discard
+    calls: list[int] = []
+
+    def first_missed(*args: object, **kwargs: object) -> None:
+        calls.append(1)
+        if len(calls) > 1:
+            discard(*args, **kwargs)
+
+    with (
+        patch.object(downloads, "discard", side_effect=first_missed),
+        patch(_FETCH, side_effect=RemoteCoverError("remote cover unavailable")),
+    ):
+        failed = _observe_kept(tmp_path, downloads, _kept_descriptor(), refresh=True)
+    assert failed.state is CoverSourceState.UNAVAILABLE
+    assert len(calls) == 2
+    assert downloads.get(_KEPT_URL, CoverRedirects.NONE) is None
+    downloads.close()
+
+
+def test_a_download_keeps_the_time_it_was_requested(tmp_path: Path) -> None:
+    """A download that finishes after a later one never counts as newer."""
+    downloads = _downloads(tmp_path)
+    clock = [1_000_000_000]
+
+    def slow_fetch(*_args: object, **_kwargs: object) -> RemoteCover:
+        # Time moves on while the bytes arrive.
+        clock[0] = 9_000_000_000
+        return RemoteCover(_KEPT_URL, "image/jpeg", _jpeg())
+
+    with (
+        patch(_FETCH, side_effect=slow_fetch),
+        patch(
+            "mechanical_librarian.adapters.cover_evidence_observer.time.time_ns",
+            side_effect=lambda: clock[0],
+        ),
+    ):
+        _observe_kept(tmp_path, downloads, _kept_descriptor())
+    (fetched_at_us,) = downloads._connection.execute(
+        "SELECT fetched_at_us FROM cover_downloads"
+    ).fetchone()
+    assert fetched_at_us == 1_000_000
+    downloads.close()
+
+
 def _remote_failure(name: str) -> Exception:
     from mechanical_librarian.adapters.providers.remote_cover import (
         RemoteCoverError,

@@ -208,8 +208,9 @@ class SQLiteCoverDownloadStore:
         media_type: str,
         final_host: CoverFinalHost | None,
         fetched_at_us: int,
-    ) -> None:
-        """Keep one download that decoded, under its address.
+    ) -> bool:
+        """Keep one download that decoded, under its address; return whether
+        the write committed.
 
         It replaces the one held unless that one was fetched later, so a
         preparation that finishes late cannot undo a newer download. The
@@ -253,6 +254,8 @@ class SQLiteCoverDownloadStore:
             except (sqlite3.Error, ValueError, TypeError, AttributeError):
                 self._rollback()
                 emit_cover_download_fault("write_failed")
+                return False
+        return True
 
     def discard(
         self,

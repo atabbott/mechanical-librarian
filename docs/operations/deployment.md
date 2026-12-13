@@ -4,7 +4,8 @@ Mechanical Librarian runs as one non-root container built from this
 repository's `Dockerfile` and `compose.yaml`. It has one named `/data` volume,
 one web port, a read-only root filesystem and no other services. Besides the
 library's own state, the volume holds up to 8 GiB of downloaded covers kept for
-reuse. There is no published image: you build it from source.
+reuse, in a file about 2% larger than the covers it holds. There is no
+published image: you build it from source.
 
 This guide takes you from a clone to a running, claimed install. Settings
 fields are defined in the [configuration reference](../reference/configuration.md);

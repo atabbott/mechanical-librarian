@@ -48,6 +48,8 @@ def fetch_owner_preview(
             return decode_cover(kept.content, deadline=deadline).preview
         except CoverDecodeRejected:
             downloads.discard(cover.url, redirects, refused=kept.content)
+    # Taken before the request, so a late download never counts as newer.
+    fetched_at_us = time.time_ns() // 1000
     # Open Library's route takes a `CoverDeadline` and refuses a bare float.
     remote = fetch_remote_cover(
         cover.url,
@@ -63,7 +65,7 @@ def fetch_owner_preview(
             remote.content,
             remote.media_type,
             final_host(redirects, remote.url),
-            time.time_ns() // 1000,
+            fetched_at_us,
         )
     return preview
 

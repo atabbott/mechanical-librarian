@@ -479,7 +479,8 @@ class CoverEvidenceObserver:
         A kept cover passes the store's checks and the same isolated decoder
         as a download; one the decoder refuses is deleted and fetched. A
         decode timeout is the live timeout and keeps the copy. A search of the
-        book removes the copy and fetches, and nothing is looked up.
+        book removes the copy and fetches, and nothing is looked up; `_remote`
+        removes it again when that fetch keeps nothing.
         """
         if self._downloads is None or descriptor.url is None:
             return None
@@ -533,6 +534,7 @@ class CoverEvidenceObserver:
                 timeout_scope="not_started_due_to_aggregate_deadline",
                 provenance=descriptor.provenance,
             )
+        replaced = False
         try:
             kept = self._kept(descriptor, deadline)
             if kept is not None:
@@ -548,6 +550,9 @@ class CoverEvidenceObserver:
                     provenance=descriptor.provenance,
                 )
             attempt = deadline.next_attempt()
+            # Taken before the request, so a download that finishes late
+            # never counts as newer than one fetched after it.
+            fetched_at_us = time.time_ns() // 1000
             remote = fetch_remote_cover(
                 descriptor.url,
                 deadline=attempt,
@@ -561,13 +566,13 @@ class CoverEvidenceObserver:
             )
             self._artifacts.stage(decoded.artifact, remote.content, decoded.preview)
             if self._downloads is not None:
-                self._downloads.keep(
+                replaced = self._downloads.keep(
                     descriptor.url,
                     descriptor.redirects,
                     remote.content,
                     remote.media_type,
                     host,
-                    time.time_ns() // 1000,
+                    fetched_at_us,
                 )
             return CoverSource(
                 source_id,
@@ -621,3 +626,8 @@ class CoverEvidenceObserver:
                 CoverSourceState.UNAVAILABLE,
                 provenance=descriptor.provenance,
             )
+        finally:
+            # A search whose fetch keeps nothing leaves no copy, even when the
+            # removal before the request could not commit.
+            if self._refresh and not replaced and self._downloads is not None:
+                self._downloads.discard(descriptor.url, descriptor.redirects)
