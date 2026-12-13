@@ -110,7 +110,7 @@ AUTHORED = (
     "kept if a new reading asks the same question, and asked again otherwise."
 )
 AUTHORED_EARLIER = (
-    "Descriptions you chose before this version that are not yet in "
+    "Descriptions you chose before 0.40.0 that are not yet in "
     "Audiobookshelf: {n}. Each is asked again, and Automatic stays off the "
     "description."
 )
