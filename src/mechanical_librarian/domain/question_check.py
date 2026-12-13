@@ -38,10 +38,13 @@ CARRY_OUTCOMES: Final = (
 )
 PROVISIONAL_CARRY_OUTCOMES: Final = frozenset({"resume_pending", "deferred"})
 # Refusals of the carried row that a retry of the same check may not see
-# again: the case moved, a decision landed, the link or the offer changed.
-# Any other refusal of the constructor is final (contract T6, Q11).
+# again: the case moved, a decision landed, the link or the offer changed,
+# or the comparison's evidence could not be read just then (`unavailable`:
+# a provider-fetching probe or artifact read failed, or the store has no
+# cover validation bound). Any other refusal of the constructor is final
+# (contract T6, Q11).
 _TRANSIENT_REFUSALS: Final = frozenset(
-    {"stale", "already_decided", "link_changed", "offer_changed"}
+    {"stale", "already_decided", "link_changed", "offer_changed", "unavailable"}
 )
 
 CarryOutcome = Literal[

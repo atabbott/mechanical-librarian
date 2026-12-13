@@ -360,7 +360,9 @@ note and Resume.
 return to an earlier case in a new episode, within a release or after a
 regeneration), inside the projection's transaction after its automatic block
 and on every path out of it, including Preview and the early returns (a cover
-is checked instead when its comparison is recorded; see Covers). The
+is checked instead when its comparison is recorded, and again as the
+projection publishes the case's package, which a carried cover needs; see
+Covers). The
 case is staged there, not yet published, so a carried row is recorded under
 the staged-currentness guard the automatic mint uses, in place of the
 current-case checks of an owner's request; mint and carry commit together.

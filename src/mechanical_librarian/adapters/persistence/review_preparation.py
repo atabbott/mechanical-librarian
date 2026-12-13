@@ -653,6 +653,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         current_resolved_metadata_policy: Callable[
             [str], ResolvedMetadataPolicy | None
         ],
+        check_published_cover: Callable[[str, int], None],
     ) -> None:
         super().__init__(connection, binding)
         self._has_open_resume_for_scan = has_open_resume_for_scan
@@ -664,6 +665,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         self._enqueue_provider_recovery_outbox = enqueue_provider_recovery_outbox
         self._supersede_displaced_waiting_effects = supersede_displaced_waiting_effects
         self._current_resolved_metadata_policy = current_resolved_metadata_policy
+        self._check_published_cover = check_published_cover
         self._review_pipeline_claim: PipelineAction | None = None
         self._claim_owner: Callable[[PipelineAction | None], None] | None = None
         self._pending_claim: tuple[PipelineAction | None] | None = None
@@ -2056,6 +2058,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     pointer,
                     completed_at,
                 )
+                if action.stage == "projection" and pointer[2] is not None:
+                    # The cover check ran at the comparison's recording,
+                    # before this package was published, so a carried cover
+                    # it owes a new case is recorded here (#2154).
+                    self._check_published_cover(str(pointer[2]), completed_at)
             if target[0] == "complete":
                 transition_row = self._connection.execute(
                     "SELECT transition_id FROM metadata_policy_transition_items WHERE work_id=? AND state='pending'",

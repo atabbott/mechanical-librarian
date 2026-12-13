@@ -229,6 +229,34 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
 
         check_cover_answer(self._connection, value, self._carry_cover, occurred_at)
 
+    def check_published_cover_answer(
+        self, review_case_id: str, occurred_at: int
+    ) -> None:
+        """The cover check over the case's current comparison, inside the
+        transaction that publishes the case's package (#2154). The check
+        first runs where the comparison is recorded, before projection; a
+        new case's carried cover needs its published package, so that first
+        check writes nothing and this one records it."""
+        row = self._connection.execute(
+            "SELECT consideration.document,report.document,report.document_digest,"
+            "consideration.document_digest,consideration.report_id "
+            "FROM current_cover_considerations current "
+            "JOIN cover_considerations consideration "
+            "ON consideration.consideration_id=current.consideration_id "
+            "LEFT JOIN metadata_reports report "
+            "ON report.report_id=consideration.report_id "
+            "WHERE current.review_case_id=? "
+            "AND NOT EXISTS (SELECT 1 FROM cover_consideration_events event "
+            "WHERE event.consideration_id=consideration.consideration_id "
+            "AND event.kind='stale')",
+            (review_case_id,),
+        ).fetchone()
+        if row is None:
+            return
+        self._check_cover_answer(
+            json.loads(expand_cover_consideration(*row)), occurred_at
+        )
+
     @staticmethod
     def _unavailable_owner_cover(_document: str, _artifact_id: str | None) -> None:
         raise HumanDecisionError("unavailable")

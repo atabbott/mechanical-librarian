@@ -504,6 +504,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             current_resolved_metadata_policy=(
                 lambda library: self.current_resolved_metadata_policy(library)
             ),
+            check_published_cover=(
+                lambda review_case_id, at: (
+                    self._cover_considerations.check_published_cover_answer(
+                        review_case_id, at
+                    )
+                )
+            ),
         )
         self._review_cases = SQLiteReviewCaseRepository(
             connection,

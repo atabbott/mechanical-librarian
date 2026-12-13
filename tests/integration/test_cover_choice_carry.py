@@ -20,6 +20,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import patch
 
 import pytest
 
@@ -46,8 +47,9 @@ from mechanical_librarian.application.review_web import (
     BrowseReviewLibrary,
     InspectCurrentReviewCase,
 )
+from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain import cover_qualification_policy
-from mechanical_librarian.domain.human_decision import HumanDecision
+from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecisionError
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
@@ -70,6 +72,11 @@ from tests.support.ledger_partition import rewrite
 from tests.support.owner_field_record import assert_record_recomputes
 from tests.support.prepared_library import current_proposal
 from tests.unit.test_review_attention_facts import _derived, _facts
+from tests.unit.test_shadow_outcome_persistence import (
+    _pipeline_configuration,
+    _run_qualified_cover_pipeline,
+    _test_reviewer_access,
+)
 
 _CHOSEN_AT = 11
 
@@ -579,3 +586,173 @@ def test_automatic_can_take_no_cover_the_owner_is_asked_again_about(
                 ),
             )
         repository._connection.rollback()
+
+
+# --- Through the production pipeline (CodeRabbit R0, finding 1) ---------------
+
+
+def test_the_first_pipeline_comparison_after_the_run_carries_the_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The work is read again by the review pipeline as production composes
+    it: the composed supervisor's projection stage prepares the cover
+    comparison, which runs the cover check, before the projection publishes
+    the new case's package. The one read after the run carries the choice.
+
+    Negative control (2e2fec9): the check at the comparison's recording is
+    the only one, the carried row's recorder refuses it `stale` for want of
+    the published package, and no outcome is written."""
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _cover_prepared(tmp_path, duplicate_size=(1200, 1800)) as prepared:
+        _service(prepared)
+        decision, chosen = _choose(prepared)
+        report = prepared.report
+        earlier_case = prepared.review_case_id
+        prepared.repository.close()
+    path = tmp_path / "reports.sqlite"
+    _another_build(path)
+    status, lines, outcome = _run(path, retire_pending=False)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    repository = open_repository(path, create=False, cross_thread=True)
+    # The proposal the first scan after the run evaluates for the report.
+    proposal = current_proposal(repository, report)
+    recovery = composition.SQLiteProviderRecoveryStore.open(
+        tmp_path / "provider-recovery.sqlite"
+    )
+    supervisor = composition.create_review_pipeline(
+        _pipeline_configuration(),
+        path,
+        tmp_path / "catalogue.sqlite",
+        tmp_path / "artifacts",
+        _test_reviewer_access(repository),
+        database_authority=repository.authority,
+        provider_recovery=recovery,
+    )
+    try:
+        with patch.object(composition, "OpenRouterReviewer") as dispatch:
+            pipeline = _run_qualified_cover_pipeline(
+                repository, tmp_path, report, proposal, supervisor
+            )
+            for _ in range(64):
+                if not pipeline.run_next(1):
+                    break
+            else:
+                pytest.fail("cover pipeline did not reach a terminal state")
+        dispatch.assert_not_called()
+        (case,) = repository._connection.execute(
+            "SELECT review_case_id FROM current_review_case_lineages"
+        ).fetchone()
+        assert case != earlier_case
+        assert repository._connection.execute(
+            "SELECT review_case_id FROM current_review_packages"
+        ).fetchone() == (case,)
+        ((answer, carried_case, destination, carried_outcome, carried),) = _outcomes(
+            repository
+        )
+        assert (answer, carried_case, destination, carried_outcome) == (
+            decision.decision_id,
+            case,
+            "cover",
+            "carried",
+        )
+        (selection,) = _selections(repository)
+        assert (selection["kind"], selection["decision_id"]) == ("owner", carried)
+        assert selection["candidate_artifact_id"] == chosen["artifact_id"]
+        assert (
+            HumanDecision.from_json(selection["decision_document"]).carried_from
+            == decision.decision_id
+        )
+        # As through the direct harness: the owner's carried choice alone is
+        # pending, Automatic holds no cover and Attention does not ask.
+        assert _pending(repository) == [carried]
+        assert _automatic_covers(repository) == []
+        assert not any(
+            item["destination"] == "cover" for item in _attention(repository)
+        )
+        assert_record_recomputes(repository._connection)
+    finally:
+        supervisor.stop()
+        repository.close()
+
+
+def test_a_cover_check_that_cannot_read_its_evidence_writes_nothing_and_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The carried row's evidence cannot be read at the first comparison
+    (the cover validation reports `unavailable`, as a failed artifact read
+    or provider-fetching probe does): the check writes no outcome and the
+    field is not asked. The next check, as the projection publishing the
+    case's package runs it, reads it and carries.
+
+    Negative control (2e2fec9): `unavailable` was a final refusal, so the
+    first check wrote `invalid` and the owner was asked again."""
+    with _upgraded(
+        tmp_path, monkeypatch, retire_pending=False, read_again=False
+    ) as upgraded:
+        repository = upgraded.later.repository
+        report = upgraded.later.report
+        repository.publish(report, lambda: True, None)
+        proposal = current_proposal(repository, report)
+        repository.publish_proposal(proposal)
+        admitted = json.loads(repository.admit_review_case(proposal))
+        later = _Prepared(
+            tmp_path, repository, report, admitted["review_case_id"], proposal
+        )
+        service = _service(later)
+        store = repository._cover_considerations
+        validate = store.require_owner_cover
+
+        def unreadable(_document: str, _artifact_id: str | None) -> None:
+            raise HumanDecisionError("unavailable")
+
+        store.require_owner_cover = unreadable
+        _reprepare(service, later)
+        assert _outcomes(repository) == []
+        assert _selections(repository) == [upgraded.root_selection]
+
+        # The check again, as the projection that publishes the case's
+        # package runs it.
+        store.require_owner_cover = validate
+        store.check_published_cover_answer(later.review_case_id, 30)
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome) == (
+            upgraded.root.decision_id,
+            later.review_case_id,
+            "carried",
+        )
+        (selection,) = _selections(repository)
+        assert (selection["kind"], selection["decision_id"]) == ("owner", carried)
+
+
+@pytest.mark.parametrize(
+    ("gone", "note"),
+    [(True, "asked_again_choices"), (False, None)],
+    ids=["asked_again", "carried"],
+)
+def test_history_says_why_a_cover_choice_is_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: bool, note: str | None
+) -> None:
+    """The ledger's row for the owner's cover choice says why the field asks
+    again, in the existing sentence for changed choices, while the check's
+    `question_changed` stands; a carried choice is not asked, so its row has
+    no note (#2154; review-experience, The ledger).
+
+    Negative control (2e2fec9): Activity's lookup left covers out, so the
+    row had no note."""
+    with _upgraded(tmp_path, monkeypatch, retire_pending=False, gone=gone) as upgraded:
+        repository = upgraded.later.repository
+        (event_id,) = repository._connection.execute(
+            "SELECT event_id FROM human_decision_events WHERE decision_id=?",
+            (upgraded.root.decision_id,),
+        ).fetchone()
+        page = repository.field_effect_activity_page(
+            search=None, event_type="all", occurred_after=0, page=1, page_size=100
+        )
+        assert event_id in {
+            event["event_id"] for event in cast("list[dict[str, Any]]", page["events"])
+        }
+        assert cast("dict[str, str]", page["notes"]).get(event_id) == note
