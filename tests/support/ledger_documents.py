@@ -103,9 +103,17 @@ def _names(document: str) -> object:
     return value
 
 
+# An audit row written before report list 4 had its count (#2154) holds
+# every other key.
+_EARLIER_COUNT_KEYS = sorted(set(regeneration._COUNT_KEYS) - {"covers_unwritten"})
+
+
 def _counts(document: str) -> object:
     value = json.loads(document)
-    if type(value) is not dict or sorted(value) != sorted(regeneration._COUNT_KEYS):
+    if type(value) is not dict or sorted(value) not in (
+        sorted(regeneration._COUNT_KEYS),
+        _EARLIER_COUNT_KEYS,
+    ):
         raise ValueError("not a regeneration's counts")
     return value
 

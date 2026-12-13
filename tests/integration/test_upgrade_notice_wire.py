@@ -57,7 +57,9 @@ _AFTER_REGENERATION = 1_700_000_100
 
 
 @contextmanager
-def _owner_client(store: OwnerStore, root: Path) -> Iterator[tuple[TestClient, str]]:
+def _owner_client(
+    store: OwnerStore, root: Path, cover_considerations: object = None
+) -> Iterator[tuple[TestClient, str]]:
     """A logged-in review client over the store's repository, and its CSRF
     token, at a time after the regeneration finished."""
     password = root / "owner.hash"
@@ -78,6 +80,7 @@ def _owner_client(store: OwnerStore, root: Path) -> Iterator[tuple[TestClient, s
         ),
         clock=lambda: _AFTER_REGENERATION,
         review_preparation=idle_preparation(connection, library),
+        cover_considerations=cover_considerations,
     )
     with TestClient(app, base_url=_ORIGIN) as client:
         login = client.post(
@@ -314,3 +317,50 @@ def test_a_carried_description_after_a_real_regeneration_reads_kept_over_the_wir
                 "asked_again": 0,
                 "not_yet_checked": 0,
             }
+
+
+def test_a_carried_cover_after_a_real_regeneration_reads_kept_over_the_wire(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An owner's unwritten cover choice reads over HTTP as one answer not
+    yet checked after the real `regenerate-derived`, then, once its work's
+    first comparison offers the same picture, as one kept; the new case's
+    history names the carried cover with `kept_from`, the day of the choice
+    it kept (C10, #2154)."""
+    from tests.integration import test_cover_choice_carry as covers
+
+    with covers._upgraded(
+        tmp_path, monkeypatch, retire_pending=False, read_again=False
+    ) as upgraded:
+        repository = upgraded.later.repository
+        store = cast(OwnerStore, SimpleNamespace(repository=repository))
+        with _owner_client(store, tmp_path) as (client, _csrf):
+            before = _notice(client)
+            assert before is not None
+            assert (before["kept"], before["not_yet_checked"]) == (0, 1)
+            later, service = covers._read_again(
+                tmp_path, repository, upgraded.later.report
+            )
+            assert _notice(client) == {
+                **before,
+                "kept": 1,
+                "asked_again": 0,
+                "not_yet_checked": 0,
+            }
+        # The case's history projects its cover comparisons, so the served
+        # application holds the comparison service, as the product does.
+        with _owner_client(store, tmp_path, service) as (client, _csrf):
+            history = client.get(f"/api/v1/review-cases/{later.review_case_id}/history")
+        assert history.status_code == 200, history.text
+        ((carried_id,),) = repository._connection.execute(
+            "SELECT decision_id FROM human_decisions WHERE carried_from=?",
+            (upgraded.root.decision_id,),
+        ).fetchall()
+        (item,) = (
+            value
+            for value in history.json()["items"]
+            if value.get("decision_id") == carried_id
+            and value.get("kind") == "human_decision_carried"
+        )
+        assert (item["destination"], item["outcome"]) == ("cover", "accept")
+        assert item["kept_from"] == upgraded.root.occurred_at

@@ -165,9 +165,10 @@ from mechanical_librarian.domain.value_flags import value_flags
 # v17: a field says whether the record's open Resume for it failed, whether
 # or not it offers Resume (ADR-0108), and why the record's earlier answer is
 # asked again, with classification cause `asked_again` (#2039).
-ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v17"]
+# v18: a cover asked again names its earlier choice's picture URL (#2154).
+ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v18"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
-    "review-case-detail-v17"
+    "review-case-detail-v18"
 )
 
 ReviewCaseEvidenceSchemaVersion = Literal["review-case-evidence-v6"]
@@ -381,6 +382,9 @@ class CurrentReviewCaseSnapshot:
     # again, and the earlier answer's source, outcome, value, the target
     # field its case showed and the day it was given (contract #2039 3.2).
     asked_again_answers: tuple[str, ...] = ()
+    # The cover asked again here names an earlier choice whose preview the
+    # earlier-choice route serves (#2154, Q2 B).
+    earlier_cover_picture: bool = False
     # Held destinations the question check left waiting on this case for a
     # plan in flight or an open Resume: settled meanwhile (ADR-0108).
     carry_waiting_destinations: tuple[str, ...] = ()
@@ -791,6 +795,7 @@ class ReviewLibraryStore(Protocol):
         review_case_id: str | None = None,
     ) -> CoverPageSnapshot: ...
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]: ...
+    def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None: ...
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
     def read_duplicate_candidates(self) -> DuplicateCandidates: ...
 
@@ -1650,6 +1655,22 @@ def asked_again_projection(
     return None
 
 
+def _with_earlier_picture(
+    asked_again: dict[str, object] | None, review_case_id: str | None
+) -> dict[str, object] | None:
+    """The case page's `asked_again`, with the earlier cover choice's picture
+    URL where the case has one to serve (#2154, Q2 B), and null otherwise.
+    The URL names only the case: the route finds the picture itself."""
+    if asked_again is None:
+        return None
+    return {
+        **asked_again,
+        "picture_url": None
+        if review_case_id is None
+        else "/api/v1/covers/earlier-choice?" + urlencode({"case": review_case_id}),
+    }
+
+
 def _owner_choosable(
     context: _ReviewCaseReadContext,
     proposal: dict[str, object],
@@ -1722,11 +1743,15 @@ def _other_human(
             destination in snapshot.carry_waiting_destinations
             and not _automatic_settles(snapshot, destination)
         )
+        # The owner's cover pointer, unless the cover check asked the
+        # record's cover again here, which the pointer then does not settle
+        # (#2154).
         or (
             destination == "cover"
             and context.cover_is_current
             and snapshot.current_cover_selection is not None
             and snapshot.current_cover_selection[1] == "owner"
+            and destination not in snapshot.asked_again_destinations
         )
         or (
             type(authored_selection) is dict
@@ -2353,8 +2378,11 @@ class InspectCurrentReviewCase:
             "resume_failed": destination in snapshot.return_failed_destinations,
             # Why the record's earlier answer is asked again, and that answer,
             # on a field asked for that reason (contract #2039 3.2).
-            "asked_again": asked_again_projection(
-                snapshot.asked_again_answers, destination
+            "asked_again": _with_earlier_picture(
+                asked_again_projection(snapshot.asked_again_answers, destination),
+                context.case.review_case_id
+                if destination == "cover" and snapshot.earlier_cover_picture
+                else None,
             )
             if classification.cause == "asked_again"
             else None,

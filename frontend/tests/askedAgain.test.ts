@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import type { AskedAgainView } from '../src/api/http'
+import type { AskedAgainView, CaseDetailView } from '../src/api/http'
 import { formatDate, formatWhen } from '../src/dates'
+import { fieldDecisionMode } from '../src/fieldDecisionMode'
 import { askedAgainSentence, keptFromSentence } from '../src/fieldReasons'
+import { detail } from './fixtures'
 
 // The sentences of #2039 (contract 3.1 and U2), with the formatter's locale
 // and zone fixed as the date tests fix them.
@@ -133,6 +135,18 @@ describe('askedAgainSentence (#2039)', () => {
     )
   })
 
+  // A cover asked again after an upgrade (#2154) names no artifact id.
+  it.each([
+    ['question_changed', 'The cover choices changed since you chose one on Tue 3 Nov.'],
+    ['target_changed', 'Audiobookshelf already shows the cover you chose on Tue 3 Nov.'],
+    ['other', 'You chose a cover on Tue 3 Nov. This field asks you again.'],
+  ] as const)('says a cover asked again by %s without its artifact id', (reason, sentence) => {
+    const cover = { kind: 'cover', value: `cover_${'a'.repeat(64)}` } as const
+    const said = say(asked(reason, 'accept', cover))
+    expect(said).toBe(sentence)
+    expect(said).not.toContain('cover_')
+  })
+
   it('says nothing without a reason', () => {
     expect(askedAgainSentence(null)).toBeUndefined()
     expect(askedAgainSentence(undefined)).toBeUndefined()
@@ -141,11 +155,41 @@ describe('askedAgainSentence (#2039)', () => {
 
 describe('keptFromSentence (#2039)', () => {
   it('names the day of the choice a carried answer kept', () => {
-    expect(keptFromSentence(day, now, zone)).toBe(
+    expect(keptFromSentence(day, 'title', now, zone)).toBe(
       'Kept from your choice on Tue 3 Nov, because the same choices were offered.',
     )
-    expect(keptFromSentence(lastYear, now, zone)).toBe(
+    expect(keptFromSentence(lastYear, 'title', now, zone)).toBe(
       'Kept from your choice on Tue, 4 Nov 2025, because the same choices were offered.',
     )
+  })
+
+  it('says a carried cover kept the same picture (#2154)', () => {
+    expect(keptFromSentence(day, 'cover', now, zone)).toBe(
+      'Kept from your choice on Tue 3 Nov, because the same cover was offered again.',
+    )
+  })
+})
+
+describe('a cover asked again after an upgrade (#2154)', () => {
+  type Field = CaseDetailView['fields'][number]
+  const base = detail.fields[0]
+  if (!base) throw new Error('fixture requires a field')
+  const cover: Field = {
+    ...base,
+    destination: 'cover',
+    currentCoverSelectionId: `cover_selection_${'b'.repeat(64)}`,
+    humanDecision: null,
+    automaticDecision: null,
+    editable: true,
+    decisionActions: ['accept', 'keep_current'],
+  }
+
+  it('reads a kept pointer as the choice it records', () => {
+    expect(fieldDecisionMode(cover).recorded).toBe(true)
+  })
+
+  it('records nothing while the cover is asked again, so its choices stay', () => {
+    const askedCover = { ...cover, askedAgain: asked('question_changed') }
+    expect(fieldDecisionMode(askedCover).recorded).toBe(false)
   })
 })

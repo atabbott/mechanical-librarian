@@ -34,9 +34,9 @@ CARRY_OUTCOMES_SQL = (
     "AND length(review_case_id)=76), "
     "episode INTEGER NOT NULL CHECK(typeof(episode)='integer' AND episode>=0), "
     "connection_name TEXT NOT NULL, library_name TEXT NOT NULL, item_id TEXT NOT NULL, "
-    # Covers are never carried (ADR-0108).
-    "destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64 "
-    "AND destination<>'cover'), "
+    # A cover's row is written when its comparison is recorded after a
+    # regeneration (ledger format 4, #2154; ADR-0108).
+    "destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64), "
     "outcome TEXT NOT NULL CHECK(outcome IN ("
     + ",".join(f"'{outcome}'" for outcome in CARRY_OUTCOMES)
     + ")), "

@@ -433,9 +433,12 @@ const coverCardState =
     const value: DecisionCommand['selectedValue'] = candidate.incumbent
       ? null
       : { kind: 'cover', value: candidate.artifactId }
+    // A cover asked again after an upgrade keeps its pointer, which records
+    // nothing here: its old card stays choosable (#2154), as in
+    // fieldDecisionMode.
     const selected =
       choiceSelected(field, progress, outcome, value) ||
-      field.currentCoverSelectionArtifactId === candidate.artifactId
+      (!field.askedAgain && field.currentCoverSelectionArtifactId === candidate.artifactId)
     const actionableCandidate = candidate.incumbent ? keeps : accepts && candidate.manualEligible
     return {
       outcome,

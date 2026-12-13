@@ -62,6 +62,7 @@ from mechanical_librarian.adapters.persistence.review_cases import (
 from mechanical_librarian.adapters.persistence.review_covers import (
     read_calibration_rows,
     read_cover_page,
+    read_earlier_choice_preview,
     read_switch_previews,
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
@@ -416,6 +417,10 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 is not None,
                 decision_effect_states=self._decision_effect_states(review_case_id),
                 **self._record_states(review_case_id),
+                earlier_cover_picture=read_earlier_choice_preview(
+                    self._connection, review_case_id, served=False
+                )
+                is not None,
                 pins=self._pins(review_case_id),
                 change_waiting_destinations=tuple(
                     row[0]
@@ -582,7 +587,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 states["resume_offer_destinations"].append(destination)
             if own:
                 states["own_answer_destinations"].append(destination)
-            if asked_again is not None and destination != "cover":
+            if asked_again is not None:
                 states["asked_again_destinations"].append(destination)
                 states["asked_again_answers"].append(
                     json.dumps(
@@ -1376,6 +1381,10 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]:
         with self._consistent_review_read():
             return read_switch_previews(self._connection, plan_id)
+
+    def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None:
+        with self._consistent_review_read():
+            return read_earlier_choice_preview(self._connection, review_case_id)
 
     def read_review_attention(
         self,

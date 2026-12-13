@@ -10,10 +10,10 @@ it retires nothing; a full volume or temporary area rolls that back and the
 run goes on as a regeneration, with the backup it already took (#2149). A
 write that may have reached Audiobookshelf stops the run even with
 `--retire-pending`.
-Without the flag, an open Resume request or policy check, and lists 3 and 4,
-stop the run after the report is printed, so the flag only ever confirms a
-report the owner has read (ADR-0108 step 4); every run closes writes never
-sent. Admission's scratch copy of the ledger is the run's first write, so the
+Without the flag, an open Resume request or policy check stops the run after
+the report is printed, so the flag only ever confirms a report the owner has
+read (ADR-0108 step 4); no list stops it, as each is kept or asked again
+(decisions 7 and 10, #2154). Every run closes writes never sent. Admission's scratch copy of the ledger is the run's first write, so the
 store checks the same reserve before it, and a write that meets a full volume
 later is the same refusal. It returns what happened; the caller prints it and turns it into the
 exit status.
@@ -110,21 +110,14 @@ class WorkField:
 
 
 @dataclass(frozen=True, slots=True)
-class CoverPointer:
-    """A work whose owner pointer names an unwritten choice: it will name the
-    work's last written owner choice, or be deleted."""
-
-    item_id: str
-    keeps_written: bool
-
-
-@dataclass(frozen=True, slots=True)
 class LibraryReport:
     """Report lists 1 to 5 for one library, by item key and destination.
 
     List 3 is split: `authored` descriptions are kept if the same question
     is asked again, and `authored_earlier` ones, chosen before ledger format
-    3, are asked again (#2153).
+    3, are asked again (#2153). So is list 4, the record's cover choices not
+    yet written: `covers` are kept if the same picture is offered again, and
+    `covers_asked`, a Put back or a larger copy, are asked again (#2154).
     """
 
     connection: str
@@ -133,13 +126,9 @@ class LibraryReport:
     written: int = 0
     authored: tuple[WorkField, ...] = ()
     authored_earlier: tuple[WorkField, ...] = ()
-    covers: tuple[CoverPointer, ...] = ()
+    covers: tuple[WorkField, ...] = ()
+    covers_asked: tuple[WorkField, ...] = ()
     stopped: tuple[WorkField, ...] = ()
-
-    @property
-    def stops_without_flag(self) -> bool:
-        """List 4 needs the owner's confirmation (ADR-0108 step 4)."""
-        return bool(self.covers)
 
     @property
     def empty(self) -> bool:
@@ -149,6 +138,7 @@ class LibraryReport:
             or self.authored
             or self.authored_earlier
             or self.covers
+            or self.covers_asked
             or self.stopped
         )
 
@@ -316,10 +306,7 @@ def _run(
             return Outcome("indexes_updated", backup_held=inspection.backup_held)
     if inspection.blocking:
         return Outcome("gate", items=inspection.blocking)
-    stops = inspection.retirable or any(
-        report.stops_without_flag for report in inspection.reports
-    )
-    if stops and not retire_pending:
+    if inspection.retirable and not retire_pending:
         return Outcome(
             "report",
             items=inspection.retirable,
@@ -339,7 +326,6 @@ def _run(
 __all__ = [
     "BlockingItem",
     "Cause",
-    "CoverPointer",
     "InsufficientSpace",
     "Inspection",
     "LibraryReport",

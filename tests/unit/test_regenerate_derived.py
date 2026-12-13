@@ -19,7 +19,7 @@ import os
 import socket
 import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1868,6 +1868,12 @@ _ONLY_LIST_1 = LibraryReport(
 _STOPPED_AND_LIST_1 = dataclasses.replace(
     _ONLY_LIST_1, stopped=(regeneration.WorkField("item-5", "genres"),)
 )
+_LIST_4 = LibraryReport(
+    "home",
+    "Books",
+    covers=(regeneration.WorkField("item-6", "cover"),),
+    covers_asked=(regeneration.WorkField("item-7", "cover"),),
+)
 
 
 @pytest.mark.parametrize(
@@ -1880,6 +1886,7 @@ _STOPPED_AND_LIST_1 = dataclasses.replace(
         ((), (_RESUME,), _AUTHORED, True, "regenerated", ()),
         ((), (), _ONLY_LIST_1, False, "regenerated", ()),
         ((), (), _STOPPED_AND_LIST_1, False, "regenerated", ()),
+        ((), (), _LIST_4, False, "regenerated", ()),
     ],
     ids=[
         "sent_write_stops_without_the_flag",
@@ -1889,6 +1896,7 @@ _STOPPED_AND_LIST_1 = dataclasses.replace(
         "flag_confirms_the_report",
         "nothing_to_confirm_goes_ahead",
         "unsent_and_stopped_only_go_ahead",
+        "list_4_goes_ahead",
     ],
 )
 def test_the_decision_rule(
@@ -2109,15 +2117,16 @@ def test_the_report_renders_covers_and_authored_descriptions() -> None:
             regeneration.WorkField("item-7", "description"),
         ),
         covers=(
-            regeneration.CoverPointer("item-3", True),
-            regeneration.CoverPointer("item-4", False),
-            regeneration.CoverPointer("item-5", True),
+            regeneration.WorkField("item-3", "cover"),
+            regeneration.WorkField("item-5", "cover"),
         ),
+        covers_asked=(regeneration.WorkField("item-4", "cover"),),
     )
-    assert report.stops_without_flag
+    assert not report.empty
     cli.render(Outcome("report", reports=(report,), backup_held=True), lines.append)
-    # No waiting item, so no gate heading; covers are grouped by what each
-    # keeps, each group's sentence once.
+    # No waiting item, so no gate heading. A cover choice not yet written is
+    # kept if its picture is offered again (C1); a put-back or larger-copy
+    # choice is listed apart, as asked again (C4).
     assert [line.rstrip("\n") for line in lines] == [
         "home/Books",
         "  " + cli.AUTHORED.format(n=1),
@@ -2125,12 +2134,11 @@ def test_the_report_renders_covers_and_authored_descriptions() -> None:
         "  " + cli.AUTHORED_EARLIER.format(n=2),
         "    work item-6, Description",
         "    work item-7, Description",
-        "  " + cli.COVERS.format(n=3),
-        "    " + cli.COVER_KEPT,
-        "      work item-3",
-        "      work item-5",
-        "    " + cli.COVER_NONE,
-        "      work item-4",
+        "  " + cli.COVERS.format(n=2),
+        "    work item-3, Cover",
+        "    work item-5, Cover",
+        "  " + cli.COVERS_ASKED.format(n=1),
+        "    work item-4, Cover",
         cli.UPPER_LIMITS,
         cli.REPLACES,
         cli.GO_AHEAD,
@@ -2389,9 +2397,12 @@ def test_only_a_live_companion_plan_needs_the_offline_admission(
 # --- Owner cover pointers ------------------------------------------------------------
 
 
-def test_an_unwritten_cover_choice_needs_the_flag_and_its_pointer_goes(
+def test_an_unwritten_cover_choice_no_longer_needs_the_flag_and_its_pointer_stays(
     tmp_path: Path,
 ) -> None:
+    """Since #2154 the run keeps every owner cover pointer: an unwritten
+    choice is listed (C1) and the run goes ahead without the flag, its
+    question checked at the first complete comparison afterwards."""
     from tests.support.cover_taste import record_owner_cover_decisions
 
     root = tmp_path / "data"
@@ -2403,118 +2414,34 @@ def test_an_unwritten_cover_choice_needs_the_flag_and_its_pointer_goes(
     finally:
         repository.close()
     _another_build(path)
-    with sqlite3.connect(path) as connection:
-        items = [
-            item
-            for (item,) in connection.execute(
-                "SELECT item_id FROM owner_cover_pointers ORDER BY item_id"
-            )
-        ]
-    connection.close()
-    assert items == ["item-0", "item-1"]
-    _, lines, _ = _refuses_unchanged(path)
+
+    def pointers() -> list[tuple[object, ...]]:
+        with closing(sqlite3.connect(path)) as connection:
+            return connection.execute(
+                "SELECT * FROM owner_cover_pointers ORDER BY item_id"
+            ).fetchall()
+
+    before = pointers()
+    assert [row[2] for row in before] == ["item-0", "item-1"]
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
     start = lines.index("  " + cli.COVERS.format(n=2))
-    assert lines[start : start + 4] == [
+    assert lines[start : start + 3] == [
         "  " + cli.COVERS.format(n=2),
-        "    " + cli.COVER_NONE,
-        *(f"      work {item}" for item in items),
+        *(f"    work {row[2]}, Cover" for row in before),
     ]
-    assert lines[-1] == cli.GO_AHEAD
-    status, _, _ = _run(path, retire_pending=True)
-    assert status == 0
     assert opens(path)
-    connection = sqlite3.connect(path)
-    try:
-        assert connection.execute(
-            "SELECT count(*) FROM owner_cover_pointers"
-        ).fetchone() == (0,)
+    assert pointers() == before
+    with closing(sqlite3.connect(path)) as connection:
         assert connection.execute(
             "SELECT count(*) FROM owner_cover_selections"
         ).fetchone() == (2,)
         (counts,) = connection.execute(
             "SELECT counts_document FROM derived_regenerations"
         ).fetchone()
-    finally:
-        connection.close()
-    assert json.loads(counts)["cover_pointers_deleted"] == 2
-
-
-def test_the_pointer_plan_keeps_repoints_or_deletes() -> None:
-    """On rows put straight in: a pointer at a written choice, a keep or a
-    rejection stays; one at an unwritten choice names the work's latest
-    written choice, or goes when there is none."""
-    connection = sqlite3.connect(":memory:")
-    schema._register_casefold(connection)
-    schema._create_schema(connection)
-    for (name,) in connection.execute(
-        "SELECT name FROM sqlite_master WHERE type='trigger'"
-    ).fetchall():
-        connection.execute(f'DROP TRIGGER "{name}"')
-    connection.execute("PRAGMA foreign_keys=OFF")
-    ordinal = iter(range(1, 100))
-
-    def choice(item: str, tag: str, outcome: str, *, written: bool = False) -> str:
-        decision = "human_decision_" + tag * 64
-        selection = "cover_selection_" + tag * 64
-        connection.execute(
-            "INSERT INTO human_decisions(ordinal,decision_id,review_case_id,proposal_id,"
-            "target_fingerprint,destination,actor,outcome,selected_value_document,"
-            "idempotency_digest,request_digest,occurred_at,document,connection_name,"
-            "library_name,item_id,target_field_document) VALUES(?,?,?,?,?,'cover',"
-            "'owner',?,'null',?,?,1,'{}','home','Books',?,'null')",
-            (
-                next(ordinal),
-                decision,
-                "review_case_" + "0" * 64,
-                "review_proposal_" + "0" * 64,
-                "0" * 64,
-                outcome,
-                tag * 64,
-                "0" * 64,
-                item,
-            ),
-        )
-        connection.execute(
-            "INSERT INTO owner_cover_selections(selection_id,connection_name,"
-            "library_name,item_id,decision_id,consideration_id,occurred_at,document,"
-            "cover_took_over) VALUES(?,'home','Books',?,?,?,1,?,0)",
-            (
-                selection,
-                item,
-                decision,
-                "cover_consideration_" + "0" * 64,
-                json.dumps({"schema_version": COVER_SELECTION_AUTHORITY_SCHEMA}),
-            ),
-        )
-        if written:
-            connection.execute(
-                "INSERT INTO field_effect_no_changes(decision_id,review_case_id,"
-                "report_id,connection_name,library_name,work_id,destination,"
-                "target_fingerprint,target_version,origin,occurred_at,event_id) "
-                "VALUES(?,?,?,'home','Books',?,'cover','0','0','human',1,?)",
-                (decision, "review_case_" + "0" * 64, "report_" + "0" * 64, item, tag),
-            )
-        return selection
-
-    def point(item: str, selection: str) -> None:
-        connection.execute(
-            "INSERT INTO owner_cover_pointers VALUES('home','Books',?,?)",
-            (item, selection),
-        )
-
-    point("written", choice("written", "1", "accept", written=True))
-    point("kept", choice("kept", "2", "keep_current"))
-    point("rejected", choice("rejected", "3", "reject"))
-    earlier = choice("repointed", "4", "accept", written=True)
-    choice("repointed", "5", "accept", written=True)
-    later = "cover_selection_" + "5" * 64
-    point("repointed", choice("repointed", "6", "accept"))
-    point("deleted", choice("deleted", "7", "accept"))
-    assert earlier != later
-    assert regeneration._pointer_plan(connection) == [
-        ("home", "Books", "deleted", None),
-        ("home", "Books", "repointed", later),
-    ]
+    assert json.loads(counts)["cover_pointers_deleted"] == 0
+    assert json.loads(counts)["cover_pointers_repointed"] == 0
+    assert json.loads(counts)["covers_unwritten"] == 2
 
 
 def test_the_ledger_references_the_owners_covers() -> None:

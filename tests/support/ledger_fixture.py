@@ -17,9 +17,9 @@ the shipped build can write:
 - a write waiting to be sent.
 
 It then runs the real `regenerate-derived --retire-pending` over the store,
-which closes the waiting write, keeping its answer, retires the unwritten
-cover choices' pointers and leaves the ledger at epoch 1 beside an empty
-derived partition.
+which closes the waiting write, keeping its answer, and the unwritten cover
+choices' planned writes, keeping every owner cover pointer (#2154), and
+leaves the ledger at epoch 1 beside an empty derived partition.
 
 `tests/fixtures/ledger/v<LEDGER_FORMAT_VERSION>.sqlite3` is that store, frozen.
 A ledger change after the cutover is a migration from this file (C6), so the
@@ -570,9 +570,9 @@ def generate(root: Path) -> Path:
         assert resume(library.root, library.case_id(), "authors", 36)
         _reread(library, 37)
         _write_pending(library, root / "automatic", 39, send=False)
-        # Owner cover choices: the first is written, so its pointer and the
-        # write's cleanup stay; the run retires the others' pointers and
-        # their planned writes.
+        # Owner cover choices: the first is written, so its write's cleanup
+        # stays; the run closes the others' planned writes and keeps every
+        # pointer (#2154).
         (root / "covers").mkdir(mode=0o700)
         record_owner_cover_decisions(
             root / "covers",

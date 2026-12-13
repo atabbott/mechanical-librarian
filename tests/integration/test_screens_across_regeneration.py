@@ -505,10 +505,11 @@ def _asked_again_answers_say_why(
             },
         }
         field = after["fields"][key]
+        # The case page names a picture only for a cover (#2154, Q2 B).
         assert (field["cause"], field["decision"], field["asked_again"]) == (
             "asked_again",
             None,
-            document,
+            {**document, "picture_url": None},
         ), key
         assert after["attention"][key] == ("This field needs your review.", document)
 

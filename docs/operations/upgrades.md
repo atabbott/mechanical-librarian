@@ -128,14 +128,16 @@ with nothing in it is left out:
   Audiobookshelf, each asked again, with Automatic staying off the
   description (a description under an open Resume request or whose write
   stopped for your decision is in neither line, as above);
-- cover choices not yet written, and whether the work keeps your last written
-  cover or has no cover choice left;
+- cover choices not yet written, each kept if the next read offers the same
+  cover and asked again otherwise;
+- an original you put back or a larger copy of the current cover, not yet
+  written, each asked again;
 - writes stopped for your decision, which Activity no longer counts as
   needing you.
 
 Counts can include answers from earlier reads, so they are upper limits. When
-anything is listed above the report, or cover choices are listed, the
-command stops after the report and changes nothing. Read the
+anything is listed above the report, the command stops after the report and
+changes nothing. Read the
 report, then run it again with `--retire-pending` to go ahead:
 
 ```text
@@ -220,7 +222,9 @@ Unused cover files are then removed as usual.
 Preparation reads every configured library from the start, reusing stored
 provider and reviewer answers, and a preparation pause you set stays. The first read of
 each work keeps your answer on a field when it asks the same question, and
-asks again when the choices or the value in Audiobookshelf changed. For a
+asks again when the choices or the value in Audiobookshelf changed. A cover
+you chose that is not yet written is kept when the work's new covers include
+the same picture, and asked again otherwise. For a
 description you chose from the adviser, the choices are the descriptions its
 sources offer and your cleanup choices. One chosen before 0.40.0 is
 asked again. Activity keeps your rows, every write and every "no change

@@ -195,9 +195,9 @@ def regenerate(
     path: Path, *, retire_pending: bool = False, at: int = 1_700_000_000
 ) -> Outcome:
     """`run_regeneration`, which must regenerate. A store holding an open
-    Resume request, a policy check still running, or an unwritten cover
-    choice regenerates only with ``retire_pending``, as the command stops
-    without the flag for them (ADR-0108 step 4)."""
+    Resume request or a policy check still running regenerates only with
+    ``retire_pending``, as the command stops without the flag for them
+    (ADR-0108 step 4); an unwritten cover choice no longer stops it (#2154)."""
     outcome = run_regeneration(path, retire_pending=retire_pending, at=at)
     assert outcome.kind == "regenerated", outcome
     return outcome

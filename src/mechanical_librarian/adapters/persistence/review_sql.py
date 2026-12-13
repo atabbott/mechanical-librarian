@@ -655,11 +655,13 @@ def asked_again_sql(answer: str, case: str, destination: str) -> str:
     was asked again, or the carried row was refused), or which is no longer
     carried at all (withdrawn, retired, superseded by Book matching, or a
     failed Resume closed over it). An answer the check has not yet reached,
-    or left waiting, does not ask by itself (contract Q14)."""
+    or left waiting, does not ask by itself (contract Q14). A cover asks only
+    by its outcome, which the cover check writes after a regeneration
+    (#2154), so a cover within a release asks as before."""
     return (
         f"({answer}.pin_fingerprint IS NULL AND NOT "
         + _read_as_own_sql(answer, case, destination)
-        + f" AND ({answer}.carry_eligible=0 OR "
+        + f" AND (({answer}.carry_eligible=0 AND {answer}.destination<>'cover') OR "
         + _carry_outcome_sql(
             answer,
             case,
@@ -721,9 +723,11 @@ def asked_again_reason_sql(answer: str, case: str) -> str:
     latest clearing row (`_cleared_reason_sql`); otherwise the question
     check's outcome for it on the case's current episode, `question_changed`
     or `target_changed`, and `other` for an answer it asked again or whose
-    carry it refused, or anything else that asks."""
+    carry it refused, or anything else that asks. A cover's reason is its
+    outcome's (#2154)."""
     return (
-        f"CASE WHEN {answer}.carry_eligible=0 THEN COALESCE("
+        f"CASE WHEN {answer}.carry_eligible=0 AND {answer}.destination<>'cover' "
+        "THEN COALESCE("
         + _cleared_reason_sql(answer)
         + ",'other') WHEN "
         + _carry_outcome_sql(answer, case, "'question_changed'")
@@ -780,16 +784,15 @@ def asked_again_unsettled_sql(answer: str, case: str, destination: str) -> str:
 def record_asked_again_sql(item: str, case: str, destination: str) -> str:
     """The record's answer for the field `destination` of the book row
     `item` names, asked again on case `case`, as `asked_again_document_sql`
-    gives it, or NULL. A cover's answer is the book's own pointer, never
-    asked again, and nothing is asked while Automatic's decision settles the
-    field (`asked_again_unsettled_sql`). Attention reads this; Activity reads
+    gives it, or NULL. A cover's answer asks only where the cover check asked
+    it again (#2154), and nothing is asked while Automatic's decision settles
+    the field (`asked_again_unsettled_sql`). Attention reads this; Activity reads
     the same terms; the case page reads the same document per record row
     (`review_projections`) and applies the same gate."""
     return (
         "(SELECT "
         + asked_again_document_sql("asked", case, destination)
         + " FROM owner_field_answers asked WHERE "
-        + f"{destination}<>'cover' AND "
         + _record_key_sql("asked", item, destination)
         + " AND "
         + asked_again_unsettled_sql("asked", case, destination)
@@ -804,7 +807,7 @@ def record_asked_again_sql(item: str, case: str, destination: str) -> str:
 def _record_asks_sql(item: str = "c") -> str:
     return (
         "(result.has_owner_decision_actions=1 AND EXISTS (SELECT 1 FROM "
-        "owner_field_answers answered WHERE result.destination<>'cover' AND "
+        "owner_field_answers answered WHERE "
         + _record_key_sql("answered", item, "result.destination")
         + " AND "
         + asked_again_sql("answered", "rc.review_case_id", "result.destination")
@@ -906,6 +909,17 @@ _AUTOMATIC_DECIDED_SQL = (
 )
 
 
+# The record's cover answer the cover check asked again on case `rc`: a
+# pointer then settles nothing there (#2154).
+_COVER_ASKED_AGAIN_SQL = (
+    "EXISTS (SELECT 1 FROM owner_field_answers cover_asked WHERE "
+    + _record_key_sql("cover_asked", "c", "'cover'")
+    + " AND "
+    + asked_again_sql("cover_asked", "rc.review_case_id", "'cover'")
+    + ")"
+)
+
+
 # A field the question check left waiting is settled meanwhile (ADR-0108).
 _CARRY_WAITING_CLEAR_SQL = (
     " AND NOT EXISTS (SELECT 1 FROM owner_field_answers waiting WHERE "
@@ -931,7 +945,9 @@ _CARRY_WAITING_CLEAR_SQL = (
 # Automatic: none, or one with a Resume open that has not failed; and never
 # while the case's latest row withdrew the field beside it, unless a Resume
 # over the withdrawal completed or is open and has not failed
-# (`_withdrawn_automatic_sql`). A pin in force settles its field. A pin or
+# (`_withdrawn_automatic_sql`). A cover pointer settles its field unless the
+# cover check asked the record's cover answer again on the case (#2154). A
+# pin in force settles its field. A pin or
 # unpin row is never the latest decision, so an answer under a pin settles its
 # field as it would without one, including while its pin waits for the chosen
 # value to be read back. A changed pin with no answer standing asks again over
@@ -978,7 +994,8 @@ _REVIEW_FIELD_ATTENTION_CLEAR_SQL = (
     "WHERE result.destination='cover' "
     "AND current_selection.connection_name=c.connection_name "
     "AND current_selection.library_name=c.library_name "
-    "AND current_selection.item_id=c.item_id AND NOT " + _PIN_CHANGED_SQL + ") "
+    "AND current_selection.item_id=c.item_id AND NOT " + _PIN_CHANGED_SQL + " "
+    "AND NOT " + _COVER_ASKED_AGAIN_SQL + ") "
     "AND NOT EXISTS (SELECT 1 FROM automatic_cover_pointers current_selection "
     "JOIN automatic_cover_selections selection "
     "ON selection.selection_id=current_selection.selection_id "
@@ -988,7 +1005,8 @@ _REVIEW_FIELD_ATTENTION_CLEAR_SQL = (
     "AND current_cover.consideration_id=selection.consideration_id "
     "AND current_selection.connection_name=c.connection_name "
     "AND current_selection.library_name=c.library_name "
-    "AND current_selection.item_id=c.item_id AND NOT " + _PIN_CHANGED_SQL + ") "
+    "AND current_selection.item_id=c.item_id AND NOT " + _PIN_CHANGED_SQL + " "
+    "AND NOT " + _COVER_ASKED_AGAIN_SQL + ") "
     "AND NOT EXISTS (SELECT 1 FROM field_effect_suspensions suspension "
     "WHERE suspension.connection_name=c.connection_name AND ("
     "(suspension.scope='connection' AND suspension.destination='') OR "

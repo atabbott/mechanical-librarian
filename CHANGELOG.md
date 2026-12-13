@@ -20,6 +20,13 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command (in progress)
 
+- **Ledger migration.** A cover you chose that is not yet written is kept
+  across an upgrade when the work's new covers include the same picture, and
+  is written once you allow it. Otherwise the cover is asked again and says
+  when you chose it. `regenerate-derived` no longer stops for cover choices
+  (#2154).
+- **Derived regeneration required.** A cover asked again after an upgrade is
+  listed in Attention (#2154).
 - **Ledger migration.** A description you chose from the adviser and not yet
   written is kept when the book is read again, after an upgrade or an ordinary
   read, while its sources offer the same descriptions under the same cleanup

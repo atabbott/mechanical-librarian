@@ -32,7 +32,10 @@ from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
-from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+    open_repository,
+)
 from mechanical_librarian.adapters.persistence.review_sessions import (
     SQLiteReviewSessionRepository,
 )
@@ -94,19 +97,30 @@ def _verified_playwright_browser() -> None:
 
 @contextmanager
 def _served(
-    root: Path, *, policy: bool = False, prepared: bool = False
+    root: Path,
+    *,
+    policy: bool = False,
+    prepared: bool = False,
+    database_name: str = "owner.sqlite",
+    cover_considerations: object = None,
+    repository: SQLiteMetadataReportRepository | None = None,
 ) -> Iterator[str]:
-    """Serve the store at ``root/owner.sqlite`` as `_server` serves its own,
-    at the time after the regeneration, and yield the origin. With
-    ``prepared``, an idle preparation lane reads the store's library, so the
-    upgrade notice counts its answers not yet checked as the server does."""
-    database = root / "owner.sqlite"
+    """Serve the store at ``root/owner.sqlite`` (or ``database_name``) as
+    `_server` serves its own, at the time after the regeneration, and yield
+    the origin. With ``prepared``, an idle preparation lane reads the store's
+    library, so the upgrade notice counts its answers not yet checked as the
+    server does. ``cover_considerations`` projects the store's covers, over
+    ``repository`` when given: the store is open once, as the product opens
+    it, and the caller closes it."""
+    database = root / database_name
     hash_path = root / "owner.hash"
     if not hash_path.exists():
         hash_path.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
         hash_path.chmod(0o600)
     certificate, key = _certificate(root)
-    repository = open_repository(database, cross_thread=True)
+    given = repository
+    if repository is None:
+        repository = open_repository(database, cross_thread=True)
     connection = repository._connection
     if connection.execute("SELECT count(*) FROM owner_settings").fetchone() == (0,):
         with connection:
@@ -147,13 +161,14 @@ def _served(
         ),
         session_store=sessions,
         clock=lambda: _NOW,
-        close_repository=True,
+        close_repository=given is None,
         owner_search=_owner_search(repository),
         policy_libraries=(("ebooks", None),) if policy else (),
         activity_projection=activity,
         review_preparation=idle_preparation("primary", "ebooks") if prepared else None,
         react_asset_loader=ReactAssetLoader(Path(os.environ["ML_REACT_ASSET_DIR"])),
         settings=OwnerSettingsOperations(repository.owner_settings_store()),
+        cover_considerations=cover_considerations,
     )
     server = uvicorn.Server(
         uvicorn.Config(
@@ -188,7 +203,7 @@ def _served(
 
 
 @contextmanager
-def _page(width: int = 1440) -> Iterator[Page]:
+def _page(width: int = 1440, scale: int = 1) -> Iterator[Page]:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
@@ -197,6 +212,7 @@ def _page(width: int = 1440) -> Iterator[Page]:
                 locale="en-GB",
                 timezone_id="UTC",
                 viewport={"width": width, "height": 900},
+                device_scale_factor=scale,
             )
             yield context.new_page()
             context.close()
@@ -511,3 +527,173 @@ def test_policy_hides_retry_failed_works_once_no_failed_work_is_left() -> None:
         read(expect_retry=True)
         regenerate(root / "owner.sqlite")
         read(expect_retry=False)
+
+
+# --- A cover choice after an upgrade (#2154) -------------------------------------
+
+# The cover harness chooses at 11 seconds, in en-GB and UTC.
+_COVER_DAY = "Thu, 1 Jan 1970"
+_COVER_ASKED = f"The cover choices changed since you chose one on {_COVER_DAY}."
+_COVER_KEPT = (
+    f"Kept from your choice on {_COVER_DAY}, because the same cover was offered again."
+)
+_COVER_QUESTION = "Which cover should this work use?"
+_COVER_PICTURE = f"The cover you chose on {_COVER_DAY}"
+# The first cover card's top, below the question's header.
+_FIRST_CARD_OFFSET = """() => {
+  const header = document.querySelector('header:has(h3.decision-question)')
+  const card = document.querySelector('.library-cover-card')
+  return card.getBoundingClientRect().top - header.getBoundingClientRect().top
+}"""
+
+
+def _asked_cover(page: Page, screen: str) -> float:
+    """The cover question's header holds its one reason line; the first
+    cover card's offset below it. With `ML_SCREENSHOT_DIR` set, the field is
+    saved there as `screen`.png for the owner (#2154, Q2 B)."""
+    expect(page.get_by_role("heading", name=_COVER_QUESTION)).to_be_visible()
+    expect(page.locator("header:has(h3.decision-question) p")).to_have_count(1)
+    expect(page.locator(".library-cover-card").first).to_be_visible()
+    screens = os.environ.get("ML_SCREENSHOT_DIR")
+    if screens:
+        page.locator("article.decision-canvas").screenshot(
+            path=str(Path(screens) / f"{screen}.png")
+        )
+    return float(page.evaluate(_FIRST_CARD_OFFSET))
+
+
+def _cover_offset(
+    root: Path,
+    repository: SQLiteMetadataReportRepository,
+    service: object,
+    case_id: str,
+    width: int,
+) -> float:
+    """The first cover card's offset below the question on the case page."""
+    with (
+        _served(
+            root,
+            database_name="reports.sqlite",
+            cover_considerations=service,
+            repository=repository,
+        ) as origin,
+        _page(width, scale=2) as page,
+    ):
+        _login(page, origin)
+        page.goto(f"{origin}/library?lens=all&preview={case_id}&field=cover")
+        return _asked_cover(page, f"waiting-{width}")
+
+
+@pytest.mark.parametrize("width", (1440, 390))
+def test_a_cover_asked_again_says_its_day_and_keeps_the_choices_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int
+) -> None:
+    """C6 and C9: the owner's cover choice, gone after the upgrade, is asked
+    again with its day under the question and in Attention, and the cover
+    cards sit no lower than on a cover waiting for its first answer: the
+    reason is the question's one line, not another block."""
+    import dataclasses
+
+    from mechanical_librarian.domain import cover_qualification_policy
+    from tests.integration import test_cover_choice_carry as covers
+    from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+    from tests.support.cover_producers import incumbent_identity
+
+    # The baseline waits for the owner's first answer under the same switching
+    # policy: a current cover whose sources name another book is held, so the
+    # field asks the question with one reason line, and nobody chose before.
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    baseline_root = tmp_path / "baseline"
+    baseline_root.mkdir(mode=0o700)
+    with incumbent_identity("conflict", ("edition_work_contradiction",)):
+        with covers._cover_prepared(
+            baseline_root, duplicate_size=(1200, 1800)
+        ) as prepared:
+            covers._service(prepared)
+            case_id = prepared.review_case_id
+            prepared.repository.close()
+        reopened = open_repository(baseline_root / "reports.sqlite", cross_thread=True)
+        try:
+            service = covers._service(
+                dataclasses.replace(prepared, repository=reopened)
+            )
+            baseline = _cover_offset(baseline_root, reopened, service, case_id, width)
+        finally:
+            reopened.close()
+
+    asked_root = tmp_path / "asked"
+    asked_root.mkdir(mode=0o700)
+    with covers._upgraded(
+        asked_root, monkeypatch, retire_pending=False, gone=True
+    ) as upgraded:
+        later = upgraded.later.review_case_id
+        with (
+            _served(
+                asked_root,
+                database_name="reports.sqlite",
+                cover_considerations=upgraded.service,
+                repository=upgraded.later.repository,
+            ) as origin,
+            _page(width, scale=2) as page,
+        ):
+            _login(page, origin)
+            page.goto(f"{origin}/library?lens=all&preview={later}&field=cover")
+            reason = page.locator("header:has(h3.decision-question) p")
+            # Q2 B: the earlier choice's picture, loaded, on the reason line.
+            picture = reason.get_by_role("img", name=_COVER_PICTURE, exact=True)
+            expect(picture).to_have_count(1)
+            page.wait_for_function(
+                "(image) => image.complete && image.naturalWidth > 0",
+                arg=picture.element_handle(),
+            )
+            offset = _asked_cover(page, f"asked-{width}")
+            expect(reason).to_have_text(_COVER_ASKED)
+            # The asked sentence and its picture push the cards no lower than
+            # a waiting cover's own reason line does, at either width.
+            print(f"cover offsets at {width}: asked {offset}, waiting {baseline}")
+            assert offset <= baseline + 1, (offset, baseline)
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
+            # No internal name reaches the owner.
+            assert "cover_" not in reason.inner_text()
+
+            page.goto(f"{origin}/library?lens=all&attention=open")
+            rail = page.get_by_label("Attention queue", exact=True)
+            row = rail.locator("button.attention-queue-item", has_text=_COVER_ASKED)
+            expect(row).to_have_count(1)
+            expect(row).to_contain_text(f"Cover · {_COVER_ASKED}")
+            # The picture is the work page's only: Attention keeps its line.
+            expect(row.get_by_role("img")).to_have_count(0)
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
+
+
+def test_a_kept_cover_says_in_history_which_choice_it_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C10: the carried cover's History item names the day of the choice it
+    kept."""
+    root = tmp_path / "kept"
+    root.mkdir(mode=0o700)
+    from tests.integration import test_cover_choice_carry as covers
+
+    with covers._upgraded(root, monkeypatch, retire_pending=False) as upgraded:
+        later = upgraded.later.review_case_id
+        with (
+            _served(
+                root,
+                database_name="reports.sqlite",
+                cover_considerations=upgraded.service,
+                repository=upgraded.later.repository,
+            ) as origin,
+            _page() as page,
+        ):
+            _login(page, origin)
+            page.goto(f"{origin}/review/{later}?subview=history")
+            line = page.get_by_text(_COVER_KEPT, exact=True)
+            expect(line).to_have_count(1)
+            expect(line).to_be_visible()
+            entry = page.locator("article.diagnostic-entry", has=line)
+            expect(entry).to_contain_text("Cover")

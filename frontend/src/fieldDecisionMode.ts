@@ -16,7 +16,11 @@ export const fieldDecisionMode = (selected: ReviewField | undefined) => {
     selected !== undefined &&
     (selected.humanDecision !== null ||
       selected.automaticDecision !== null ||
-      (selected.destination === 'cover' && Boolean(selected.currentCoverSelectionId)) ||
+      // A cover asked again after an upgrade keeps its choices in place:
+      // the pointer it keeps records nothing there (#2154).
+      (selected.destination === 'cover' &&
+        Boolean(selected.currentCoverSelectionId) &&
+        !selected.askedAgain) ||
       Boolean(
         selected.descriptionAdvice &&
         (selected.descriptionAdvice.selected_advice?.current === true ||

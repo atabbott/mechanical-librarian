@@ -334,6 +334,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     decision_id, changed_at, required=False
                 )
             ),
+            # The cover check carries an unwritten cover through the decision
+            # store, which is formed below (#2154).
+            carry_cover=lambda *carried: self._decisions.record_carried_cover(*carried),
         )
         self._reports = SQLiteReportRepository(
             connection,
@@ -500,6 +503,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             ),
             current_resolved_metadata_policy=(
                 lambda library: self.current_resolved_metadata_policy(library)
+            ),
+            check_published_cover=(
+                lambda review_case_id, at: (
+                    self._cover_considerations.check_published_cover_answer(
+                        review_case_id, at
+                    )
+                )
             ),
         )
         self._review_cases = SQLiteReviewCaseRepository(
@@ -1949,6 +1959,14 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]:
         try:
             return self._review_projections.read_switch_cover_previews(plan_id)
+        except sqlite3.Error as error:
+            raise MetadataReportError("review covers are unavailable") from error
+
+    def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None:
+        try:
+            return self._review_projections.read_earlier_cover_choice_preview(
+                review_case_id
+            )
         except sqlite3.Error as error:
             raise MetadataReportError("review covers are unavailable") from error
 

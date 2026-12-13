@@ -2256,8 +2256,8 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # beside; `derived_regenerations` audits each `regenerate-derived` run; and
 # `regeneration_notice_dismissals` holds the owner's one dismissal of each
 # run's upgrade notice. All three are ledger.
-LEDGER_FORMAT_VERSION = 3
-DERIVED_VERSION = 8
+LEDGER_FORMAT_VERSION = 4
+DERIVED_VERSION = 9
 
 
 def _whole(column: str, minimum: int) -> str:

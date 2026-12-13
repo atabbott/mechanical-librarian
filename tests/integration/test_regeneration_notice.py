@@ -631,3 +631,51 @@ def test_a_carried_description_counts_as_kept(
         assert _library_notice(library) == dataclasses.replace(
             counting, kept=kept, asked_again=asked_again, not_yet_checked=0
         )
+
+
+# --- A cover choice (#2154) --------------------------------------------------------
+
+
+@pytest.mark.parametrize("read", ["offered", "gone", "not_yet_read"])
+def test_a_cover_choice_counts_as_kept_or_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """An owner's unwritten cover choice counts as not yet checked until its
+    work is read again after the run, then as kept where the same picture is
+    offered and asked again where it is gone. Each count agrees with the
+    ledger's own `carry_outcomes` rows. A written cover is never counted
+    (`test_a_written_cover_is_not_checked`).
+
+    Negative control (main at 0879a32): the run deleted the pointer and the
+    notice counted no cover at all."""
+    from tests.integration import test_cover_choice_carry as covers
+
+    with covers._upgraded(
+        tmp_path,
+        monkeypatch,
+        retire_pending=False,
+        gone=read == "gone",
+        read_again=read != "not_yet_read",
+    ) as upgraded:
+        repository = upgraded.later.repository
+        notice = repository.regeneration_notice_store().read_regeneration_notice(
+            _CONFIGURED
+        )
+        assert notice is not None
+        outcomes = [
+            outcome
+            for (outcome,) in repository._connection.execute(
+                "SELECT outcome FROM carry_outcomes WHERE destination='cover'"
+            )
+        ]
+        expected = {
+            "offered": (["carried"], 1, 0, 0),
+            "gone": (["question_changed"], 0, 1, 0),
+            "not_yet_read": ([], 0, 0, 1),
+        }[read]
+        assert (
+            outcomes,
+            notice.kept,
+            notice.asked_again,
+            notice.not_yet_checked,
+        ) == expected

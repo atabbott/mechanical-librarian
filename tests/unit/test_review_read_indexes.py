@@ -14,6 +14,9 @@ from typing import TypeVar, cast
 import pytest
 
 from mechanical_librarian.adapters.persistence import schema
+from mechanical_librarian.adapters.persistence.cover_question_check import (
+    cover_answer_owed,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -1924,3 +1927,39 @@ def test_this_sqlite_classifies_and_pins_plain_indexes_as_the_build_does() -> No
     finally:
         connection.close()
     assert "TEMP_STORE=3" not in options, sqlite3.sqlite_version
+
+
+def test_the_publish_time_cover_gate_reads_only_keyed_rows() -> None:
+    """Each projection's publish-time cover check first asks whether the case
+    may owe a cover answer (#2154). That gate reaches the case's lineage, the
+    work's record cover row, the latest run and the outcome by key, and
+    never scans a table (`human_decisions` and the other ledger tables
+    included), so an ordinary projection pays only keyed reads."""
+    with tempfile.TemporaryDirectory() as directory:
+        connection = _representative_database(Path(directory) / "application.sqlite3")
+        try:
+            (case_id,) = connection.execute(
+                "SELECT review_case_id FROM current_review_case_lineages "
+                "WHERE item_id='item-0299'"
+            ).fetchone()
+            statements = _traced_selects(
+                connection, lambda: cover_answer_owed(connection, case_id)
+            )
+            assert len(statements) == 2, statements
+            for statement in statements:
+                plan = _plan(connection, statement, ())
+                assert plan, statement
+                # A constant row is the episode read's COALESCE, not a table.
+                assert not [
+                    step
+                    for step in plan
+                    if step.startswith("SCAN") and step != "SCAN CONSTANT ROW"
+                ], (
+                    statement,
+                    plan,
+                )
+            assert any("owner_field_answers" in sql for sql in statements)
+            assert not any("human_decisions" in sql for sql in statements)
+            assert cover_answer_owed(connection, case_id) is False
+        finally:
+            connection.close()

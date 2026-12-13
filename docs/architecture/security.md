@@ -72,7 +72,7 @@ visitor who reaches the port first cannot take the workspace
   earlier one and stores only its domain-separated SHA-256 digest. The token
   goes, without following links, to the owner-only
   `/data/private/setup-claim-token` and once to standard output, bypassing
-  logging. It never reaches a response, log, exception or evidence.
+  logging; never to a response, log, exception or evidence.
 - A claim needs the exact Origin, the token and a nonce in a host-only cookie
   and a header (at most 100 nonces for 600 seconds, 10 per client, in
   memory).
@@ -112,7 +112,7 @@ build each copy's path in the signed-in Duplicates read
   only while the stored one is the one checked. The changing browser gets a
   new session and every other session ends. File mode answers `409`.
 - In either mode, Sign out other browsers checks this session's CSRF token and
-  deletes every other session in one transaction. It clears no attempts.
+  deletes every other session in one transaction, clearing no attempts.
 - A workspace page opened without a session sends the browser to sign-in with
   that page as `next`. Sign-in returns only to a workspace page on this
   origin: the server matches `next` against the workspace routes and a
@@ -148,8 +148,7 @@ verification every three seconds.
   `x-ml-build-identity` header matching the installed build.
 - The build identity is a non-secret version gate. It is sent only as a
   response header to owner-authenticated `/api/v1` requests: never on a 401,
-  sign-in, asset recovery, an early Host, Origin or body-size refusal, or
-  without a valid session
+  sign-in, asset recovery, an early Host, Origin or body-size refusal
   ([ADR-0091](decisions/0091-decode-browser-responses-and-report-uncertain-writes.md)).
 - Serving an authenticated page rotates the CSRF digest. The raw token lives
   only in that no-store HTML and page memory.
@@ -186,8 +185,9 @@ Everything is `private, no-store` except content-hashed assets and
 session-checked cover previews addressed by digest (`private,
 max-age=31536000, immutable`). Logout keeps the browser cache, which
 can show a viewed cover for up to a year. The library cover route serves only
-the preview the current report binds to the item's cover, digest-verified and
-never decoded.
+the preview the current report binds to the item's cover, and the
+earlier-choice route only an asked, unwritten cover answer's (#2154),
+digest-verified and never decoded.
 
 The preparation panel's book names (at most five current and eight recent)
 never enter update-stream frames, logs, audit identifiers, diagnostics,
@@ -219,14 +219,14 @@ and item. The link view, search and preview need the session; search, choose
 and withdraw are unsafe requests under every check above, with the CSRF token
 checked before the body is read. Bodies are bounded at 16 KiB for a search
 and 4 KiB for a withdrawal. A work that could not finish, or whose library
-has no searchable source, is refused before any request is sent.
+has no searchable source, is refused before any request.
 
 A search is refused, before any request, unless its title and authors pass
 the owner-entered text rule, its ISBN has a valid checksum and its ASIN
 matches the ASIN grammar. One runs at a time per session and 30 per source per
 sliding hour. A source with a current recovery deferral is refused, and one
 whose shared pacer cannot admit it within 10 seconds is refused as busy. The
-search then sends one request in the source's existing shape
+search sends one request in the source's existing shape
 ([provider egress](provider-egress.md#owner-search)), on a worker thread.
 
 Search state is held only in process memory, keyed by a digest of the session
@@ -239,7 +239,7 @@ restart clears them.
 A preview is served only to the session that owns the search, only for a
 position on that search's cards, and refused when `Sec-Fetch-Site` is present
 and not `same-origin`. It is fetched only from the cover URL the source's
-adapter already admits, only while the connection's cover switch is on, and
+adapter admits, only while the connection's cover switch is on, and
 decoded and re-encoded to a bounded PNG in the cover child. It is kept with the
 search, served `private, no-store`, never written to disk or the artifact
 store, and never a cover candidate.
@@ -249,7 +249,7 @@ browser sends. Choose and withdraw each need an `Idempotency-Key` of 16 to 128
 printable characters. The key is read from the database first: the same
 request returns the stored answer, even after the search expired, and a
 different request under it is refused `idempotency_conflict`. Choose then
-refuses a card that names no record, a scope the card does not offer, a work
+refuses a card that names no record, a scope the card lacks, a work
 whose catalogue identity changed, and a link that changed since the search.
 Withdraw is refused unless the row it names is current. The link row and the
 work's fresh mark commit in one transaction. A fault after
@@ -257,12 +257,12 @@ it answers `503 unavailable`, and the browser asks the owner to check the
 link before choosing again.
 
 An [identifiers file](../reference/identifiers-file.md) is sent as its own
-`text/plain` bytes and refused above 1 MiB before it is read. It is
+`text/plain` bytes and refused above 1 MiB before it is read, then
 decoded as strict UTF-8 and parsed in process in linear time. Its paths are matched in memory only: no path, row or item ID is
 kept, logged or answered. The preview is held in process memory for its
 session for 15 minutes. Import and withdraw each need an `Idempotency-Key`.
 An import's links, its record and its event commit in one transaction, and
-Withdraw this import changes only links that are still current.
+Withdraw this import changes only links still current.
 
 ### Transport
 
@@ -296,7 +296,7 @@ transport detail.
 
 ### Providers and recovery
 
-Metadata providers, provider cover admission and provider recovery are
+Metadata providers, provider cover admission and recovery are
 specified in [provider egress](provider-egress.md), part of this
 authority: a change there is reviewed exactly as a change here.
 
@@ -312,7 +312,7 @@ immutable snapshot
 revalidates file content and target identity inside the publication
 transaction, so a replaced file is refused. Digits inside non-ISBN schemes
 and URIs never become ISBNs. A declared cover that `encryption.xml` lists is
-refused as `unsupported_format` before any byte is read, and no member
+refused `unsupported_format` before any byte is read, and no member
 name reaches a report.
 
 When neither the EPUB 3 `cover-image` nor the legacy `meta name="cover"` is
@@ -330,7 +330,7 @@ that name different images is a closed refusal, never a choice. A recovery is sh
 `absent`, no image byte is read, and it is neither a candidate nor
 verification of the current cover. No bound is raised. Only closed fallback
 and refusal codes reach the report; no reference, member name, wrapper text or
-image byte reaches a report, log, diagnostic, status or support bundle.
+image byte reaches a log, diagnostic, status or support bundle.
 
 **Audiobooks.** `ffprobe` runs over a passed descriptor
 ([ADR-0063](decisions/0063-isolated-audiobook-inspector.md)) with no inherited
@@ -355,13 +355,13 @@ an XML or container parser.
   gets its own child; one hostile file denies the whole item.
 - A folder name or title tag over 255 characters, or holding a control,
   format, surrogate or bidirectional code point, is refused whole. It is only
-  ever query text, never a claim.
+  query text, never a claim.
 - Sidecars (#1481) are opened `O_NOFOLLOW` and `O_NONBLOCK`, regular files
   only, at most 8 per item and 1 MiB each, track-bound documents first.
   Audiobookshelf's own `metadata.json` and `metadata.abs` are digested and
   never handed to a child. A folder-level document beside another item's audio
-  or ebook file, or beside an item whose file list is unknown, is never handed
-  to a child either. No archive member is opened.
+  or ebook file, or beside an item whose file list is unknown, is never
+  handed to a child. No archive member is opened.
 - The OPF reader is two linear scanners: each tag closes within 4 KiB, names
   within 64 characters, at most 64 matches, and no DTD or entity beyond the
   five XML escapes is resolved. A JSON document is parsed whole within 1 MiB;
@@ -443,7 +443,7 @@ profile](ai-boundary.md#taste-profile-builder) and taste judge requests deny
 data collection, and description requests set `allow_fallbacks: false`.
 Upstream data practice is unverified. A reply from another model, a refusal
 or a cut-off answer is unusable. Responses past each endpoint's cap are
-refused as `response_too_large`, whatever `Content-Length` says. One deadline
+refused `response_too_large`, whatever `Content-Length` says. One deadline
 spans a call's requests; a single read can overrun it by its phase cap (30
 seconds by default). OpenRouter error bodies are read up to 8 KiB to recognise
 known refusals and never kept; a lab's are not read.
@@ -512,11 +512,11 @@ scan succeeds, or a withdrawal leaves no earlier answer
 [ADR-0108](decisions/0108-ledger-and-derived-state.md)).
 
 The server carries an answer to a later case or episode of the same book that
-asks the same question, within a release or after a regeneration. The carried
-row names its original and grants exactly what it granted, under current
-consent and every write guard. It is the one owner decision not made by an
-owner request, and the one exception to preparation creating no owner
-decision.
+asks the same question, within a release or after a regeneration; an unwritten
+cover only when a later case's first comparison offers its exact picture.
+The carried row names its original and grants exactly what it granted, under
+current consent and every write guard. It is the one owner decision not made by
+an owner request, and the one exception to preparation creating none.
 
 Owner-entered text is refused, never rewritten, unless it is 1 to 512 code
 points of NFC text with no control, path, credential or URI. No automatic path
@@ -552,7 +552,7 @@ a case's report binds another link than the current one, or a link where none
 stands now, every owner decision on it, pin, unpin, withdrawal and description
 choice is refused `link_changed`, checked inside the decision's own write
 transaction, until preparation records a new report. A link grants
-no write authority: it never fills an identifier field and never withdraws an
+no write authority: it never fills an identifier field or withdraws an
 owner decision. Preparation re-reads it each time and re-checks an edition or
 recording link against the book's own facts; one that fails admits nothing.
 
@@ -654,7 +654,8 @@ and media currentness; reports are immutable by trigger. Proposal creation
 and review admission recheck the report and pointers inside SQLite and hold
 no credential or write capability. External reads stay outside write
 transactions. [Preparation](../operations/review-case.md#preparation) creates
-no owner decision, plan or write.
+no plan or write, and no owner decision but a
+[carried answer](#owner-decisions).
 
 ### Schema admission
 
@@ -738,7 +739,7 @@ None of these has target-write, media-write or startup authority.
   canonical database. On a stopped volume under the binding's lock,
   contacting nothing, it keeps a verified backup, then in one transaction
   replaces only derived state or its plain indexes, apart from migrating an
-  earlier ledger, revoking authority, repointing cover pointers, closing
+  earlier ledger, revoking authority, closing
   unsent writes and, with `--retire-pending`, Resume requests and policy
   checks. Its report names no title, path, value or credential.
 - [Reviewer cost measurement](../development/reviewer-cost-measurement.md)

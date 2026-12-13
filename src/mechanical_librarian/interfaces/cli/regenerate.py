@@ -114,9 +114,14 @@ AUTHORED_EARLIER = (
     "Audiobookshelf: {n}. Each is asked again, and Automatic stays off the "
     "description."
 )
-COVERS = "Cover choices not yet written: {n}."
-COVER_KEPT = "Keeps your last written cover:"
-COVER_NONE = "No cover choice remains, and Automatic still leaves the cover alone:"
+COVERS = (
+    "Cover choices not yet written: {n}. Each is kept if the same cover is "
+    "offered again, and asked again otherwise."
+)
+COVERS_ASKED = (
+    "Originals you put back and larger copies of the current cover, not yet "
+    "written: {n}. Each is asked again."
+)
 STOPPED = (
     "Writes stopped for your decision: {n}. Activity no longer counts them as "
     "needing you."
@@ -219,17 +224,12 @@ def _report_lines(report: LibraryReport) -> list[str]:
     for heading, entries in (
         (AUTHORED, report.authored),
         (AUTHORED_EARLIER, report.authored_earlier),
+        (COVERS, report.covers),
+        (COVERS_ASKED, report.covers_asked),
     ):
         if entries:
             lines.append("  " + heading.format(n=len(entries)))
             lines.extend(_work(e) for e in entries)
-    if report.covers:
-        lines.append("  " + COVERS.format(n=len(report.covers)))
-        for heading, keeps in ((COVER_KEPT, True), (COVER_NONE, False)):
-            items = [p.item_id for p in report.covers if p.keeps_written is keeps]
-            if items:
-                lines.append("    " + heading)
-                lines.extend(f"      work {item}" for item in items)
     if report.stopped:
         lines.append("  " + STOPPED.format(n=len(report.stopped)))
         lines.extend(_work(e) for e in report.stopped)

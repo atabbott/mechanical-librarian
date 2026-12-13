@@ -3702,6 +3702,7 @@ def test_openapi_is_deterministic_and_secret_free(
         ("get", "/api/v1/covers"),
         ("get", "/api/v1/covers/calibration"),
         ("get", "/api/v1/covers/replaced"),
+        ("get", "/api/v1/covers/earlier-choice"),
         ("get", "/api/v1/covers/taste"),
         ("get", "/api/v1/covers/taste/preview"),
         ("post", "/api/v1/covers/taste/retry"),

@@ -132,10 +132,9 @@ def test_a_provisional_outcome_may_be_updated_but_not_deleted(
     [
         ("carried", None, "genres"),
         ("asked_again", "human_decision_" + "0" * 64, "genres"),
-        ("asked_again", None, "cover"),
         ("lapsed", None, "genres"),
     ],
-    ids=["carried_names_nothing", "asked_names_a_decision", "cover", "vocabulary"],
+    ids=["carried_names_nothing", "asked_names_a_decision", "vocabulary"],
 )
 def test_a_row_its_checks_rule_out_is_refused(
     ledger: sqlite3.Connection, outcome: str, carried: str | None, destination: str
@@ -151,6 +150,26 @@ def test_a_row_its_checks_rule_out_is_refused(
             carried_decision_id=carried,
             checked_at=5,
         )
+
+
+def test_a_covers_outcome_is_kept_since_ledger_format_4(
+    ledger: sqlite3.Connection,
+) -> None:
+    """A cover's question is checked after a regeneration (#2154), so its
+    outcome is a ledger row like any other field's."""
+    record_carry_outcome(
+        ledger,
+        (*_KEY, "cover"),
+        answer_id=_id("answer"),
+        review_case_id=_OTHER_CASE,
+        episode=1,
+        outcome="question_changed",
+        carried_decision_id=None,
+        checked_at=5,
+    )
+    assert ledger.execute(
+        "SELECT destination,outcome FROM carry_outcomes"
+    ).fetchall() == [("cover", "question_changed")]
 
 
 def test_a_carried_outcome_names_a_row_carried_from_the_answers_root(

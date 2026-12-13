@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Ref } from 'react'
 
 import { displayValue } from '../api/http'
@@ -27,6 +27,7 @@ import {
   comparisonNotices,
   fieldReason,
   noticeText,
+  askedAgainPicture,
   questionReason,
   selectedAutomaticLanguageForm,
 } from '../fieldReasons'
@@ -219,6 +220,14 @@ export function FieldDecisionCanvas({
     choiceFailure && choiceStatus.text === noWayBackSentence(selected)
       ? null
       : noWayBackSentence(selected)
+  // A cover asked again shows the earlier choice's picture beside its sentence;
+  // a picture that fails to load is left out, so no broken image shows.
+  const [failedPicture, setFailedPicture] = useState<string | null>(null)
+  const askedAgainPictureFound = askedAgainPicture(selected.askedAgain)
+  const askedAgainPictureShown =
+    askedAgainPictureFound && askedAgainPictureFound.url !== failedPicture
+      ? askedAgainPictureFound
+      : undefined
   // On the case that wrote the field the card holds what the case read before
   // its write, and never calls it current (#1523).
   const before = keepKind === 'before'
@@ -477,6 +486,15 @@ export function FieldDecisionCanvas({
             <p
               className={selected.automaticWithheldReason ? 'automatic-withheld-reason' : undefined}
             >
+              {askedAgainPictureShown ? (
+                // One line tall, so the cover cards stay where they are (#2154).
+                <img
+                  className="asked-again-picture"
+                  src={askedAgainPictureShown.url}
+                  alt={askedAgainPictureShown.alt}
+                  onError={() => setFailedPicture(askedAgainPictureShown.url)}
+                />
+              ) : null}
               {questionReason(selected, mediaKind)}
               {wayBackSentence ? ` ${wayBackSentence}` : ''}
             </p>

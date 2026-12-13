@@ -19,31 +19,30 @@ This is the product contract for the workspace you sign in to.
 ## Review cases
 
 A review case covers one library item as it stood at one moment: its library
-connection, its internal identity, its fingerprint and its proposals
-([review cases](../operations/review-case.md)). A new fingerprint or any change
-to its proposals replaces an unresolved case. Mechanical Librarian never
-changes a recorded case or decision. An item in two libraries is two items;
-titles and authors never decide identity.
+connection, its internal identity, its fingerprint and its proposals ([review
+cases](../operations/review-case.md)). A new fingerprint or any change to its
+proposals replaces an unresolved case. Mechanical Librarian never changes a
+recorded case or decision. An item in two libraries is two items; titles and
+authors never decide identity.
 
-A case holds the current metadata and cover, and says when either is missing
-or not loaded. It holds the field proposals, the cover and series choices and
-references to their evidence. It holds the rule-based recommendation and
-your decision. Identical
-proposed values become one choice that keeps every source and
+A case holds the current metadata and cover, and says when either is missing or
+not loaded. It holds the field proposals, the cover and series choices,
+references to their evidence, the rule-based recommendation and your decision.
+Identical proposed values become one choice that keeps every source and
 disagreement. Evidence alone never adds a row to Attention. A field that needs
-you never holds back a field that is ready on the same item. Rejected and
-no-change alternatives stay on record and are never written.
+you never holds back a ready field on the same item. Rejected and no-change
+alternatives stay on record and are never written.
 
 An ebook and its audiobook are separate works with separate cases.
 
 Mechanical Librarian keeps these apart: the evidence, the recommendation, what
-your policy does with the field, your decision, write permission, and the
-write with its check. A recommendation alone never decides a field or allows a
-write. An Automatic decision needs its own qualification, tied to the exact
-case and policy version
+your policy does with the field, your decision, write permission, and the write
+with its check. A recommendation alone never decides a field or allows a write.
+An Automatic decision needs its own qualification, tied to the exact case and
+policy version
 ([ADR-0036](../architecture/decisions/0036-qualified-decision-only-automatic-policy.md)).
-Every write, yours or automatic, needs write permission, unchanged
-evidence and library values and a consistent database, and is read back
+Every write, yours or automatic, needs write permission, unchanged evidence and
+library values and a consistent database, and is read back
 ([ADR-0037](../architecture/decisions/0037-origin-neutral-guarded-field-effects.md)).
 
 For each field you can keep the current value, choose an eligible proposed
@@ -60,8 +59,8 @@ setup cannot find a library's folder. [Deployment](../operations/deployment.md)
 covers the claim token and container.
 
 - Each step opens on its title and controls, with no checklist before it. A
-  refusal sits beside its field and clears when the field changes. It gives a
-  safe cause and one remedy, never a code, and stays in view at 200% text.
+  refusal sits beside its field until the field changes, gives a safe cause and
+  one remedy, never a code, and stays in view at 200% text.
 - Completed steps collapse to a row with Change. The step list stays beside
   the step while it fits the window, and otherwise scrolls inside itself.
   Reopening a step removes only the answers and secrets that depend on
@@ -108,22 +107,21 @@ The destinations are Library (with Attention and work detail), Policy, Activity
 and Settings. Every page opens in the saved theme, or the system theme with
 none saved, on its first frame.
 
-Sign-in has Show password. It says whether the password was wrong or the device
+Sign-in has Show password and says whether the password was wrong or the device
 must wait five minutes after too many attempts. The app has no password reset
 ([Forgotten owner password](../operations/deployment.md#forgotten-owner-password)).
 Signing in returns to the page you opened, or to Library, and opening the
 address while signed in goes straight to Library. Attention has no page of its
 own: an old `/attention` address opens Library with Attention open.
 
-The masthead holds still while the live-update and preparation status change.
-It stays at the top unless taller than a sixth of the window, so it never
-covers content or focus. The
-masthead marks the current destination, and Library stays marked while a
-review or Attention is open.
+The masthead holds still while the live-update and preparation status change. It
+stays at the top unless taller than a sixth of the window, so it never covers
+content or focus. It marks the current destination, and Library stays marked
+while a review or Attention is open.
 
 Navigation appears without waiting for data. Loading reads as one small line
-beside a dot. The dot pulses unless reduced motion is set in your system or
-Settings › Appearance. A count that is loading or failed never shows as zero,
+beside a dot that pulses unless reduced motion is set in your system or
+Settings › Appearance. A loading or failed count never shows as zero,
 and a failed read keeps a retry. A page that cannot load says why and what to
 do. Its status and code are under Technical detail.
 
@@ -145,7 +143,7 @@ at zero; an unknown count reads `…`. Counts describe the run's books as
 they stand. Each stage bar counts books that first reached it in this run.
 A book that could not finish stops at its last stage. Bars glide to each new
 count. The status line's wipe plays only when the run's state changes. Recent
-completions record each book's first finish, one row each: the title, linked
+completions record each book's first finish in one row: the title, linked
 into Library, then "Prepared" or "Couldn't
 finish". A rate in works a minute appears only while running.
 
@@ -169,18 +167,19 @@ These controls retry different things:
 A failure before a report has no automatic retry
 ([provider recovery](../operations/provider-recovery.md)).
 
-The background-work control marks lookups waiting to retry: its popover
-lists each source and library with the reason, any lookups waiting and the next
-automatic retry, offers Retry now while lookups wait, and says what it did. Library and Settings show a notice only when lookups will not be retried
-unless the owner acts, or a source's lookups have waited 24 hours. A
-refused key is never retried on its own: fix it, then use Retry now. An entry
-needing an API key added or checked links to Settings › Metadata sources. A
-file-managed deployment shows the file instruction instead.
+The background-work control marks lookups waiting to retry: its popover lists
+each source and library with the reason, any lookups waiting and the next
+automatic retry, offers Retry now while lookups wait, and says what it did.
+Library and Settings show a notice only when lookups will not be retried unless
+you act, or a source's lookups have waited 24 hours. A refused key is never
+retried on its own: fix it, then use Retry now. An entry needing an API key
+added or checked links to Settings › Metadata sources. A file-managed deployment
+shows the file instruction instead.
 
 A work whose preparation could not finish, including one Audiobookshelf could
 not give, stays in Library as a row that does not open, marked Could not
 finish. It keeps its title while the catalogue matches. Each failure code has
-one reason and one next step. The next step is your change and a scan, an
+one reason and one next step: your change and a scan, an
 automatic retry, or a new scan. A new scan queues a failed book again from the
 step that failed. That retry rereads what earlier steps saved. So when saved data could
 not be read, the row says "Library has no step that fixes this." The row
@@ -190,8 +189,8 @@ or raw source response. Once the catalogue no longer matches, the row reads
 
 ## Library
 
-Library is the complete work list and the only place you make decisions. It
-opens with its write handoff in place, so the notice never moves the works.
+Library, the complete work list and the only place you make decisions, opens
+with its write handoff in place, so the notice never moves the works.
 Finished runs show [Library progress](library-progress.md).
 [Duplicates](duplicates.md) lists works held more than once.
 
@@ -228,12 +227,11 @@ iTunes gives an audiobook only its cover, so one only iTunes found reads "No
 source matched". An iTunes failure never makes its sources unavailable or puts
 it under "Some lookups gave no usable answer".
 
-A work whose latest preparation could not finish reads Could not finish,
-counted beside Works as `2 could not finish`. This holds even with an earlier
-report. A decision still open on its earlier case keeps it in Needs attention.
-An ebook
-that a source matched without offering a change worth proposing stays in No
-attention needed.
+A work whose latest preparation could not finish reads Could not finish, counted
+beside Works as `2 could not finish`, even with an earlier report. A decision
+still open on its earlier case keeps it in Needs attention. An ebook that a
+source matched without offering a change worth proposing stays in No attention
+needed.
 
 ### Rows and selection
 
@@ -249,7 +247,7 @@ counts as recorded, and its summary shows its evidence
 Selecting a work never moves the workspace. Above 760 pixels, Library opens
 the first reviewable work and records nothing. At 760 or narrower the list
 comes first. A search or outcome that moves the selected work off the page
-leaves it open. It reads as not loaded only when its own read fails.
+leaves it open, reading as not loaded only when its own read fails.
 [Find this book](find-this-book.md), in a work's header, links it to the
 record that is its book.
 
@@ -260,7 +258,8 @@ once with its field count, and its fields follow. The open work shows its
 Needs you and Automatic counts. The queue follows the search,
 reading `Matching: f of a works needing a decision`, and keeps its own place.
 Load more attention moves focus to the first new row. A field asked again
-says why, with your earlier answer and its day.
+says why, with your earlier answer and its day. A cover asked again says the
+day you chose it, beside its picture.
 
 ## Deciding a field
 
@@ -359,11 +358,11 @@ pin changed. A work returning to earlier content reads as new.
 
 ### Pinning a value
 
-Pressing a value's pin chooses that value and pins it, and the page stays on
-the field; if only the choice was recorded, the page says so. Pressing it
-again unpins. The pinned card says Pinned. A field pinned under `No change:`
-stays there. A Library row counts its work's pinned fields
-([pinned fields](automation-policy.md#pinned-fields)).
+Pressing a value's pin chooses that value and pins it, and the page stays on the
+field, saying so if only the choice was recorded. Pressing it again unpins. The
+pinned card says Pinned. A field pinned under `No change:` stays there. A
+Library row counts its work's pinned fields ([pinned
+fields](automation-policy.md#pinned-fields)).
 
 ### Audiobooks
 
@@ -372,12 +371,12 @@ need the same checks
 ([ADR-0071](../architecture/decisions/0071-book-media-guarded-application.md)).
 Until its recording qualifies
 ([ADR-0073](../architecture/decisions/0073-audiobook-decision-qualification.md)),
-an undecided field outside Attention still offers its choices and reads
+an undecided field outside Attention offers its choices and reads
 Optional. Tag and ASIN fills never enter Attention on their own. A narrator fill
 enters it only when Authors and narrators is set to Ask me.
 
 When the evidence supports only the book, Recording match says the exact
-recording is not known. It also says this evidence cannot set recording
+recording is not known and that this evidence cannot set recording
 identifiers or make automatic changes. The canvas then offers choices only for series, title,
 description, genre, publication date, cover and an empty Narrators field, never
 subtitle. When the book is the first in its series and shares the series' title,
@@ -433,7 +432,7 @@ step. A cover that contradicts the book stays in the
 row, but you cannot choose it. It reads "Contradicts this book" and says whether
 a source says it belongs to a different book or edition, or names a different
 author or contributor. A current cover whose own source names another book
-reads "Contradicts this book" too, and you can still keep it. A choice against
+reads "Contradicts this book" too, and you can keep it. A choice against
 an outdated comparison shows the current one.
 
 ### Covers view
@@ -442,9 +441,11 @@ Works and Covers, beside Library's title, switch views. Covers
 groups every work with a case by what its cover asks of you, under four counted
 tabs. To decide lists suggested switches under Switch suggested, then open
 choices under Choose. Kept lists works keeping their current cover while you
-can still choose another. All is a wall of every cover, with each title and
+can choose another. All is a wall of every cover, with each title and
 author. A cover you chose that is not yet written shows only under All, as
-Your choice, with the cover Audiobookshelf holds now.
+Your choice, with the cover Audiobookshelf holds now. After an upgrade it
+stays your choice when the same cover is offered; otherwise the work moves
+to To decide.
 
 A suggested switch is a cover the measured cover rules would replace
 ([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md))
@@ -472,16 +473,16 @@ closes it. If a work's covers changed since the page loaded, Covers refuses
 the choice below its covers and offers Reload. An unconfirmed choice asks you
 there to check first.
 
-Switched lists automatic cover writes you have not answered since, newest
-first. Each row shows Before and Now with their sizes; a fill reads "No
-cover" under Before. A replacement names its fault in a pill and says why in
-one line; an unreadable one says whether Audiobookshelf had no image or the old
-cover could not be read. A taste switch names its profile version and rules,
-and a Show menu narrows the list to one version or one fault; a fill has
-neither, so it appears only under All.
-A replacement stays listed only while Mechanical Librarian keeps a copy of the
-old cover. Keep keeps the current cover, releases that copy and marks the row
-Kept. Others opens the comparison. Both need another cover to choose from.
+Switched lists automatic cover writes you have not answered since, newest first.
+Each row shows Before and Now with their sizes; a fill reads "No cover" under
+Before. A replacement names its fault in a pill and says why in one line; an
+unreadable one says whether Audiobookshelf had no image or the old cover could
+not be read. A taste switch names its profile version and rules, and a Show menu
+narrows the list to one version or one fault; a fill has neither, so it appears
+only under All. A replacement stays listed only while Mechanical Librarian keeps
+a copy of the old cover. Keep keeps the current cover, releases that copy and
+marks the row Kept. Others opens the comparison. Both need another cover to
+choose from.
 
 Once a replaced cover's work is prepared again, its row offers Put back,
 and the comparison names the old cover Replaced cover; an unreadable one shows
@@ -506,10 +507,9 @@ shows internal identifiers.
   EPUB reads "ISBN lookup (EPUB in this folder)" here, in the work summary
   and in the comparison footer. An audiobook's iTunes lookup
   is for a cover only, so a listing it finds reads "Cover found".
-- History lists your choices and automatic outcomes for the case, each with
-  its time. It shows a value only where the record links it exactly. An
-  answer kept from an earlier read names that read's day and adds no Activity
-  row.
+- History lists your choices and automatic outcomes for the case, each with its
+  time, showing a value only where the record links it exactly. An answer kept
+  from an earlier read names that read's day and adds no Activity row.
 
 Both keep your place in Library, and Back to work returns to the same work and
 field. In Library, History is under More; Activity holds it across
@@ -532,11 +532,11 @@ appear beside each option and in activation review.
 A preview runs the draft on recorded evidence and changes nothing. Under each
 library and field are the works the draft changes, grouped as Filled, Changed,
 Left to you or No change. Each sets the current value beside both policies'
-results. Results that read the same under both policies are listed apart and
-not counted. "Not previewed" holds what the preview could not reach, each
-with its reason. An edited draft is named "Custom policy". Activation names
-the libraries that keep write permission, or says none has it and activating
-grants none. Retry failed works shows only while some remain.
+results. Results that read the same under both policies are listed apart,
+uncounted. "Not previewed" holds what the preview could not reach, each with its
+reason. An edited draft is named "Custom policy". Activation names the libraries
+that keep write permission, or says none has it and activating grants none.
+Retry failed works shows only while some remain.
 
 ## Activity
 
@@ -621,11 +621,11 @@ in this browser, in a file-managed deployment too.
 
 ## Words and values
 
-`DESIGN.md` states the voice. Mechanical Librarian
-refuses an unknown code rather than sentence-casing it. Acronyms stay capitalised, languages read by name with
+`DESIGN.md` states the voice. Mechanical Librarian refuses an unknown code,
+never sentence-casing it. Acronyms stay capitalised, languages read by name with
 their tag ("English (en)"), and sizes use MB. Times within the past hour are
-relative, others today show the clock time, and other days add the date. A
-time still ahead is never relative.
+relative, others today show the clock time, and other days add the date. A time
+still ahead is never relative.
 
 ## Responsive and accessible behaviour
 

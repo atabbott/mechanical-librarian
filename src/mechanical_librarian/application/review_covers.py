@@ -180,6 +180,7 @@ class CoverBrowseStore(Protocol):
         review_case_id: str | None = None,
     ) -> CoverPageSnapshot: ...
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]: ...
+    def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None: ...
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
 
 
@@ -440,5 +441,30 @@ def replaced_cover_preview(store: CoverBrowseStore, plan: str, preview: str) -> 
     except Exception as error:
         raise ReviewWebError("unavailable") from error
     if preview not in bound:
+        raise ReviewWebError("missing")
+    return preview
+
+
+def earlier_choice_preview(store: CoverBrowseStore, review_case: str) -> str:
+    """Name the preview of the earlier cover choice a case asks again.
+
+    The request names only the case: the store finds the record's cover
+    answer the case asks again, unwritten, and the preview its own selection
+    names (#2154, Q2 B). A case that asks no cover again, one not current, a
+    written answer, a choice that kept no preview or a guessed id is missing,
+    as on the other cover routes.
+    """
+    if (
+        type(review_case) is not str
+        or not review_case.startswith("review_case_")
+        or len(review_case) != 76
+        or _PREVIEW_DIGEST.fullmatch(review_case.removeprefix("review_case_")) is None
+    ):
+        raise ReviewWebError("missing")
+    try:
+        preview = store.read_earlier_cover_choice_preview(review_case)
+    except Exception as error:
+        raise ReviewWebError("unavailable") from error
+    if preview is None or _PREVIEW_DIGEST.fullmatch(preview) is None:
         raise ReviewWebError("missing")
     return preview

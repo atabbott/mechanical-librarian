@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from pathlib import Path
 
 import pytest
 
@@ -355,3 +356,98 @@ def test_existing_decision_ids_do_not_move() -> None:
             "daba3ac6b178bdade407bf8a58fcb81a31a409e8af8a72d07b5e7ba6eff64e7a",
         ),
     }
+
+
+# --- A carried cover (#2154) -----------------------------------------------------
+
+
+@pytest.fixture
+def cover_choice(tmp_path: Path) -> tuple[ReviewCase, HumanDecision]:
+    """A case and its owner's unwritten cover choice, recorded through the
+    real decision command."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+    from tests.support.cover_taste import record_owner_cover_decisions
+
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    repository = open_repository(root / "application.sqlite3")
+    try:
+        record_owner_cover_decisions(root, repository, 1)
+        case_id, document = repository._connection.execute(
+            "SELECT review_case_id,document FROM human_decisions "
+            "WHERE destination='cover' AND actor='owner'"
+        ).fetchone()
+        case = ReviewCase.create_from_data(
+            json.loads(repository.get_review_case(case_id))["case"]
+        )
+    finally:
+        repository.close()
+    return case, HumanDecision.from_json(document)
+
+
+def test_a_cover_choice_is_carried_to_the_same_picture(
+    cover_choice: tuple[ReviewCase, HumanDecision],
+) -> None:
+    case, original = cover_choice
+    artifact = str((original.selected_value or {})["value"])
+
+    def carry(episode: int, root: HumanDecision = original) -> HumanDecision:
+        return HumanDecision.carried_cover(
+            case,
+            root,
+            artifact_id=artifact,
+            offer=case.proposals,
+            episode=episode,
+            occurred_at=2_000,
+        )
+
+    carried = carry(7)
+    assert (carried.destination, carried.outcome) == ("cover", "accept")
+    assert carried.selected_value == {"kind": "cover", "value": artifact}
+    assert carried.carried_from == original.decision_id
+    assert carried.application == original.application
+    assert carried.episode == 7
+    assert HumanDecision.from_json(carried.to_json()) == carried
+    carried.validate_for(case)
+    # One carried row per root, case and episode; a carried row's own carry
+    # names the same root.
+    assert carry(7).decision_id == carried.decision_id
+    assert carry(8).decision_id != carried.decision_id
+    assert carry(7, carried).idempotency_digest == carried.idempotency_digest
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ("reject", "invalid"),
+        ("other_field", "invalid"),
+        ("no_cover_proposal", "stale"),
+        ("negative_episode", "invalid"),
+    ],
+)
+def test_what_is_never_carried_as_a_cover_is_refused(
+    cover_choice: tuple[ReviewCase, HumanDecision], change: str, code: str
+) -> None:
+    case, original = cover_choice
+    offer = case.proposals
+    episode = 7
+    if change == "reject":
+        original = dataclasses.replace(original, outcome="reject")
+    elif change == "other_field":
+        original = dataclasses.replace(original, destination="title")
+    elif change == "no_cover_proposal":
+        offer = tuple(row for row in offer if row["destination"] != "cover")
+    else:
+        episode = -1
+    with pytest.raises(HumanDecisionError) as raised:
+        HumanDecision.carried_cover(
+            case,
+            original,
+            artifact_id=str((original.selected_value or {})["value"]),
+            offer=offer,
+            episode=episode,
+            occurred_at=2_000,
+        )
+    assert raised.value.code == code

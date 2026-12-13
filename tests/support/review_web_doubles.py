@@ -1175,6 +1175,11 @@ class FakeReviewRepository:
         del plan_id
         return frozenset()
 
+    def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None:
+        # No record of owner answers here, so no cover is asked again.
+        del review_case_id
+        return None
+
     def read_duplicate_candidates(self) -> DuplicateCandidates:
         # The copies a test sets; a fresh double holds none (#1342).
         return self.duplicate_candidates

@@ -5233,7 +5233,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # page do, and not while Automatic's decision settles the field
             # (`asked_again_unsettled_sql`); it wins over Book matching's note
             # above (contract #2039 3.3). A carried row has no row of its own
-            # (Q1).
+            # (Q1). A cover asks only by the cover check's outcome (#2154).
             rows = self._connection.execute(
                 "SELECT event.event_id,"
                 + asked_again_reason_sql("asked", "current.review_case_id")
@@ -5254,7 +5254,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 "AND asked_field.has_owner_decision_actions=1 "
                 "WHERE event.event_id IN ("
                 + ",".join("?" for _ in decisions)
-                + ") AND asked.destination<>'cover' AND decision.decision_id="
+                + ") AND decision.decision_id="
                 "COALESCE((SELECT asked_decision.carried_from FROM human_decisions "
                 "asked_decision WHERE asked_decision.decision_id=asked.answer_id),"
                 "asked.answer_id) AND "

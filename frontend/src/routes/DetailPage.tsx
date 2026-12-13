@@ -215,7 +215,7 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
         ) : null}
         {item.category === 'owner' && item.keptFrom != null ? (
           // A carried answer keeps the choice it was carried from (#2039).
-          <p className="diagnostic-note">{keptFromSentence(item.keptFrom)}</p>
+          <p className="diagnostic-note">{keptFromSentence(item.keptFrom, item.destination)}</p>
         ) : null}
         {isRetention(item) ? (
           <HistoryValue

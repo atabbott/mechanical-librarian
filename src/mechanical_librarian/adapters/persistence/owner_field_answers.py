@@ -163,8 +163,10 @@ OWNER_FIELD_EVENT_TRIGGERS = {
     for operation in ("update", "delete")
 }
 # One row per field of a book: the owner's latest answer there. The question
-# halves are the answer's own (null for a cover, a pin, and an authored
-# description chosen before ledger format 3), both or neither.
+# halves are the answer's own (null for a cover chosen directly, a pin, and an
+# authored description chosen before ledger format 3), both or neither; a
+# carried cover's are its picture's transport digest and its case's cover
+# target (#2154).
 OWNER_FIELD_ANSWERS_SQL = (
     "CREATE TABLE owner_field_answers ("
     "connection_name TEXT NOT NULL, library_name TEXT NOT NULL, item_id TEXT NOT NULL, "
