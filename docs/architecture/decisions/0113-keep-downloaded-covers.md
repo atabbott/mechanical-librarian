@@ -1,6 +1,6 @@
 # ADR-0113: Keep downloaded covers and reuse them, checked like live ones
 
-- Status: proposed
+- Status: accepted (2026-12-13, the owner's own answer)
 - Date: 2026-12-11
 - Owners: project maintainers
 - Issues: #2151
