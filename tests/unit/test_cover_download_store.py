@@ -408,15 +408,20 @@ def test_a_store_that_cannot_be_used_degrades_with_one_event(
     blocker.execute("BEGIN IMMEDIATE")
     capsys.readouterr()
     # Another writer holds the lock past the busy timeout: the write is
-    # skipped, and a read still answers.
+    # skipped, and the removal that could not commit leaves a miss, so a
+    # withdrawn cover is not reused while this store is open.
     _keep(store, f"{_URL}?other", b"other", at=2)
     store.discard(_URL, _NONE)
     blocker.execute("ROLLBACK")
     blocker.close()
-    assert store.get(_URL, _NONE) == KeptCover(b"kept", "image/jpeg", None)
-    assert store.get(f"{_URL}?other", _NONE) is None
-    store.close()
     assert store.get(_URL, _NONE) is None
+    assert _count(store, "cover_downloads") == 1
+    assert store.get(f"{_URL}?other", _NONE) is None
+    # A download kept later under the address ends the miss.
+    _keep(store, _URL, b"fresh", at=3)
+    assert store.get(_URL, _NONE) == KeptCover(b"fresh", "image/jpeg", None)
+    store.close()
+    assert store.get(f"{_URL}?other", _NONE) is None
     assert [event["store_fault"] for event in _events(capsys.readouterr().err)] == [
         "write_failed",
         "write_failed",
@@ -489,6 +494,16 @@ def test_a_refused_discard_leaves_a_download_that_replaced_it(
     ]
     # A search of the book removes whatever is held.
     store.discard(_URL, _NONE)
+    assert store.get(_URL, _NONE) is None
+    store.close()
+
+
+def test_a_removal_bounded_by_time_leaves_a_later_download(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _keep(store, _URL, b"later", at=500)
+    store.discard(_URL, _NONE, before_us=400)
+    assert store.get(_URL, _NONE) == KeptCover(b"later", "image/jpeg", None)
+    store.discard(_URL, _NONE, before_us=501)
     assert store.get(_URL, _NONE) is None
     store.close()
 

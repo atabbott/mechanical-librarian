@@ -1503,6 +1503,34 @@ def test_a_failed_search_removes_the_copy_its_first_removal_missed(
     downloads.close()
 
 
+def test_a_failed_search_leaves_a_download_kept_after_it_started(
+    tmp_path: Path,
+) -> None:
+    """A preview that keeps the same address while a search's request is out
+    is newer than the search, so the search's failure leaves it."""
+    from mechanical_librarian.adapters.providers.remote_cover import RemoteCoverError
+
+    downloads = _downloads(tmp_path)
+    downloads.keep(_KEPT_URL, CoverRedirects.NONE, _jpeg(), "image/jpeg", None, 1)
+
+    def preview_meanwhile(*_args: object, **_kwargs: object) -> RemoteCover:
+        downloads.keep(
+            _KEPT_URL,
+            CoverRedirects.NONE,
+            _jpeg(),
+            "image/jpeg",
+            None,
+            time.time_ns() // 1000,
+        )
+        raise RemoteCoverError("remote cover unavailable")
+
+    with patch(_FETCH, side_effect=preview_meanwhile):
+        failed = _observe_kept(tmp_path, downloads, _kept_descriptor(), refresh=True)
+    assert failed.state is CoverSourceState.UNAVAILABLE
+    assert downloads.get(_KEPT_URL, CoverRedirects.NONE) is not None
+    downloads.close()
+
+
 def test_a_download_keeps_the_time_it_was_requested(tmp_path: Path) -> None:
     """A download that finishes after a later one never counts as newer."""
     downloads = _downloads(tmp_path)

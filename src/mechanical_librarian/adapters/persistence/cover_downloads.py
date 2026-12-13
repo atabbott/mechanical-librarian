@@ -101,6 +101,10 @@ _HELD = (
     "SELECT CASE WHEN length(CAST(content_digest AS BLOB))=64 THEN content_digest "
     "END FROM cover_downloads WHERE address_digest=?"
 )
+_HELD_AT = (
+    "SELECT CASE WHEN length(CAST(content_digest AS BLOB))=64 THEN content_digest "
+    "END,fetched_at_us FROM cover_downloads WHERE address_digest=?"
+)
 _GET = (
     "SELECT CASE WHEN length(CAST(d.redirects AS BLOB))<=32 THEN d.redirects END,"
     "d.fetched_at_us,"
@@ -146,6 +150,9 @@ class SQLiteCoverDownloadStore:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
         self._lock = threading.RLock()
+        # Addresses whose removal could not commit: a miss until it does, or
+        # until a download replaces them, for as long as this store is open.
+        self._withdrawn: set[str] = set()
 
     @classmethod
     def open(cls, path: Path) -> SQLiteCoverDownloadStore:
@@ -174,6 +181,8 @@ class SQLiteCoverDownloadStore:
         with self._lock:
             try:
                 key = cover_download_key(address, redirects)
+                if key in self._withdrawn:
+                    return None
                 row = self._connection.execute(_GET, (MAX_BYTES, key)).fetchone()
                 if row is None:
                     return None
@@ -251,6 +260,7 @@ class SQLiteCoverDownloadStore:
                     self._connection.execute(_DELETE_ORPHAN, (released, released))
                 self._prune()
                 self._connection.execute("COMMIT")
+                self._withdrawn.discard(key)
             except (sqlite3.Error, ValueError, TypeError, AttributeError):
                 self._rollback()
                 emit_cover_download_fault("write_failed")
@@ -263,22 +273,35 @@ class SQLiteCoverDownloadStore:
         redirects: CoverRedirects,
         *,
         refused: bytes | None = None,
+        before_us: int | None = None,
     ) -> None:
         """Remove one kept download: the one its book's search replaces, or,
         given the `refused` content the decoder refused, that download only,
-        so one kept since under the same address stays."""
+        so one kept since under the same address stays. With `before_us`,
+        only a download fetched before that time goes, so a search never
+        removes one a later request kept. An unconditional removal that
+        cannot commit leaves the address a miss while this store is open."""
+        key = None
         with self._lock:
             try:
                 key = cover_download_key(address, redirects)
                 self._connection.execute("BEGIN IMMEDIATE")
-                held = self._connection.execute(_HELD, (key,)).fetchone()
+                held = self._connection.execute(_HELD_AT, (key,)).fetchone()
                 if held is not None and (
-                    refused is None or held[0] == hashlib.sha256(refused).hexdigest()
+                    (refused is None or held[0] == hashlib.sha256(refused).hexdigest())
+                    and (
+                        before_us is None
+                        or type(held[1]) is not int
+                        or held[1] < before_us
+                    )
                 ):
                     self._release(key, held[0])
                 self._connection.execute("COMMIT")
+                self._withdrawn.discard(key)
             except (sqlite3.Error, ValueError, TypeError):
                 self._rollback()
+                if key is not None and refused is None:
+                    self._withdrawn.add(key)
                 emit_cover_download_fault("write_failed")
                 return
         if refused is not None:

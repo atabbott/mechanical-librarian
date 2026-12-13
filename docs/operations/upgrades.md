@@ -324,6 +324,10 @@ Some refusals affect one store only. Fix only that store.
 | Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and the reviewer is asked again. |
 | Cover-download database (`/data/private/cover-downloads.sqlite`) | It never stops startup: while refused, every cover is downloaded and a `cover_download_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and covers are downloaded again. |
 
+On a volume not yet set up after a clean rebuild, also remove `private/` if
+moving a store aside leaves it empty: setup starts only on an empty volume or
+one whose `private/` holds kept stores.
+
 ## Changes that need owner action without a rebuild
 
 - **Consent lapses when write destinations change.** Library consent is bound

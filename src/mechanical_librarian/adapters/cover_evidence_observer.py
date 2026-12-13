@@ -535,6 +535,8 @@ class CoverEvidenceObserver:
                 provenance=descriptor.provenance,
             )
         replaced = False
+        # A search removes only what was fetched before it started.
+        started_us = time.time_ns() // 1000
         try:
             kept = self._kept(descriptor, deadline)
             if kept is not None:
@@ -630,4 +632,6 @@ class CoverEvidenceObserver:
             # A search whose fetch keeps nothing leaves no copy, even when the
             # removal before the request could not commit.
             if self._refresh and not replaced and self._downloads is not None:
-                self._downloads.discard(descriptor.url, descriptor.redirects)
+                self._downloads.discard(
+                    descriptor.url, descriptor.redirects, before_us=started_us
+                )
