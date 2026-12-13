@@ -171,9 +171,8 @@ const askedAgainVerbs = {
 // (#2154): a cover is never quoted by its artifact id.
 export const coverAskedAgainWords = {
   value: 'a cover',
-  questionChanged: (day: string) => `The cover you chose on ${day} is no longer offered.`,
-  targetChanged: (day: string) =>
-    `Audiobookshelf’s cover changed since you chose a cover on ${day}.`,
+  questionChanged: (day: string) => `The cover choices changed since you chose one on ${day}.`,
+  targetChanged: (day: string) => `Audiobookshelf already shows the cover you chose on ${day}.`,
   keptFrom: (day: string) =>
     `Kept from your choice on ${day}, because the same cover was offered again.`,
 } as const

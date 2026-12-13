@@ -22,7 +22,7 @@ brackets are GitHub issues.
 
 - **Ledger migration.** A cover you chose that is not yet written is kept
   across an upgrade when the work's new covers include the same picture, and
-  is written once you allow it; otherwise the cover is asked again and says
+  is written once you allow it. Otherwise the cover is asked again and says
   when you chose it. `regenerate-derived` no longer stops for cover choices
   (#2154).
 - **Derived regeneration required.** A cover asked again after an upgrade is

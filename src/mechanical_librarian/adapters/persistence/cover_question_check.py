@@ -1,15 +1,16 @@
 """The cover check run over the store (ADR-0108 amendment, decision 7; #2154).
 
 A cover the owner chose before the latest regeneration and has not had
-written is kept across it: the run keeps its pointer, and the work's first
-complete comparison on a new case checks it once. `check_cover_answer` runs
+written is kept across it: the run keeps its pointer, and each new case of
+the work checks it at its first complete comparison. `check_cover_answer` runs
 inside the comparison's own transaction, before Automatic's admission, and
 writes the answer's `carry_outcomes` row: `carried` where the comparison
 offers the same picture, by its transport digest, and the carried decision,
 formed by the decision store's recorder, moves the pointer to its own owner
 selection; otherwise the cover is asked again on the case, with the pointer
-kept and settling nothing there. A later comparison of the same case is not
-checked again: its outcome row stops it.
+kept and settling nothing there. A case is skipped once it has an outcome
+row for the answer, so a later comparison of the same case is not checked
+again, while a later new case of the work is.
 """
 
 from __future__ import annotations

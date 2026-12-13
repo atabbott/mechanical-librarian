@@ -32,7 +32,10 @@ from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
-from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+    open_repository,
+)
 from mechanical_librarian.adapters.persistence.review_sessions import (
     SQLiteReviewSessionRepository,
 )
@@ -100,19 +103,24 @@ def _served(
     prepared: bool = False,
     database_name: str = "owner.sqlite",
     cover_considerations: object = None,
+    repository: SQLiteMetadataReportRepository | None = None,
 ) -> Iterator[str]:
     """Serve the store at ``root/owner.sqlite`` (or ``database_name``) as
     `_server` serves its own, at the time after the regeneration, and yield
     the origin. With ``prepared``, an idle preparation lane reads the store's
     library, so the upgrade notice counts its answers not yet checked as the
-    server does. ``cover_considerations`` projects the store's covers."""
+    server does. ``cover_considerations`` projects the store's covers, over
+    ``repository`` when given: the store is open once, as the product opens
+    it, and the caller closes it."""
     database = root / database_name
     hash_path = root / "owner.hash"
     if not hash_path.exists():
         hash_path.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
         hash_path.chmod(0o600)
     certificate, key = _certificate(root)
-    repository = open_repository(database, cross_thread=True)
+    given = repository
+    if repository is None:
+        repository = open_repository(database, cross_thread=True)
     connection = repository._connection
     if connection.execute("SELECT count(*) FROM owner_settings").fetchone() == (0,):
         with connection:
@@ -153,7 +161,7 @@ def _served(
         ),
         session_store=sessions,
         clock=lambda: _NOW,
-        close_repository=True,
+        close_repository=given is None,
         owner_search=_owner_search(repository),
         policy_libraries=(("ebooks", None),) if policy else (),
         activity_projection=activity,
@@ -524,7 +532,7 @@ def test_policy_hides_retry_failed_works_once_no_failed_work_is_left() -> None:
 
 # The cover harness chooses at 11 seconds, in en-GB and UTC.
 _COVER_DAY = "Thu, 1 Jan 1970"
-_COVER_ASKED = f"The cover you chose on {_COVER_DAY} is no longer offered."
+_COVER_ASKED = f"The cover choices changed since you chose one on {_COVER_DAY}."
 _COVER_KEPT = (
     f"Kept from your choice on {_COVER_DAY}, because the same cover was offered again."
 )
@@ -537,19 +545,35 @@ _FIRST_CARD_OFFSET = """() => {
 }"""
 
 
-def _cover_offset(root: Path, service: object, case_id: str, width: int) -> float:
+def _asked_cover(page: Page) -> float:
+    """The cover question's header holds its one reason line; the first
+    cover card's offset below it."""
+    expect(page.get_by_role("heading", name=_COVER_QUESTION)).to_be_visible()
+    expect(page.locator("header:has(h3.decision-question) p")).to_have_count(1)
+    expect(page.locator(".library-cover-card").first).to_be_visible()
+    return float(page.evaluate(_FIRST_CARD_OFFSET))
+
+
+def _cover_offset(
+    root: Path,
+    repository: SQLiteMetadataReportRepository,
+    service: object,
+    case_id: str,
+    width: int,
+) -> float:
     """The first cover card's offset below the question on the case page."""
     with (
         _served(
-            root, database_name="reports.sqlite", cover_considerations=service
+            root,
+            database_name="reports.sqlite",
+            cover_considerations=service,
+            repository=repository,
         ) as origin,
         _page(width) as page,
     ):
         _login(page, origin)
         page.goto(f"{origin}/library?lens=all&preview={case_id}&field=cover")
-        expect(page.get_by_role("heading", name=_COVER_QUESTION)).to_be_visible()
-        expect(page.locator(".library-cover-card").first).to_be_visible()
-        return float(page.evaluate(_FIRST_CARD_OFFSET))
+        return _asked_cover(page)
 
 
 @pytest.mark.parametrize("width", (1440, 390))
@@ -558,24 +582,40 @@ def test_a_cover_asked_again_says_its_day_and_keeps_the_choices_in_place(
 ) -> None:
     """C6 and C9: the owner's cover choice, gone after the upgrade, is asked
     again with its day under the question and in Attention, and the cover
-    cards stay where a cover not asked again puts them: the reason is the
-    question's one line, not another block."""
+    cards sit no lower than on a cover waiting for its first answer: the
+    reason is the question's one line, not another block."""
     import dataclasses
 
+    from mechanical_librarian.domain import cover_qualification_policy
     from tests.integration import test_cover_choice_carry as covers
+    from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+    from tests.support.cover_producers import incumbent_identity
 
+    # The baseline waits for the owner's first answer under the same switching
+    # policy: a current cover whose sources name another book is held, so the
+    # field asks the question with one reason line, and nobody chose before.
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
     baseline_root = tmp_path / "baseline"
     baseline_root.mkdir(mode=0o700)
-    with covers._cover_prepared(baseline_root, duplicate_size=(1200, 1800)) as prepared:
-        covers._service(prepared)
-        case_id = prepared.review_case_id
-        prepared.repository.close()
-    reopened = open_repository(baseline_root / "reports.sqlite", cross_thread=True)
-    try:
-        service = covers._service(dataclasses.replace(prepared, repository=reopened))
-        baseline = _cover_offset(baseline_root, service, case_id, width)
-    finally:
-        reopened.close()
+    with incumbent_identity("conflict", ("edition_work_contradiction",)):
+        with covers._cover_prepared(
+            baseline_root, duplicate_size=(1200, 1800)
+        ) as prepared:
+            covers._service(prepared)
+            case_id = prepared.review_case_id
+            prepared.repository.close()
+        reopened = open_repository(baseline_root / "reports.sqlite", cross_thread=True)
+        try:
+            service = covers._service(
+                dataclasses.replace(prepared, repository=reopened)
+            )
+            baseline = _cover_offset(baseline_root, reopened, service, case_id, width)
+        finally:
+            reopened.close()
 
     asked_root = tmp_path / "asked"
     asked_root.mkdir(mode=0o700)
@@ -588,23 +628,18 @@ def test_a_cover_asked_again_says_its_day_and_keeps_the_choices_in_place(
                 asked_root,
                 database_name="reports.sqlite",
                 cover_considerations=upgraded.service,
+                repository=upgraded.later.repository,
             ) as origin,
             _page(width) as page,
         ):
             _login(page, origin)
             page.goto(f"{origin}/library?lens=all&preview={later}&field=cover")
-            expect(page.get_by_role("heading", name=_COVER_QUESTION)).to_be_visible()
-            reason = page.locator(
-                "header:has(h3.decision-question) p", has_text=_COVER_ASKED
-            )
-            expect(reason).to_have_count(1)
+            offset = _asked_cover(page)
+            reason = page.locator("header:has(h3.decision-question) p")
             expect(reason).to_have_text(_COVER_ASKED)
-            expect(page.locator(".library-cover-card").first).to_be_visible()
-            if width == 1440:
-                # One line either way at this width; at 390 either reason
-                # may wrap, so only the line itself is checked there.
-                offset = float(page.evaluate(_FIRST_CARD_OFFSET))
-                assert offset == pytest.approx(baseline, abs=1), (offset, baseline)
+            # The asked sentence pushes the cards no lower than a waiting
+            # cover's own reason line does, at either width.
+            assert offset <= baseline + 1, (offset, baseline)
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
             # No internal name reaches the owner.
             assert "cover_" not in reason.inner_text()
@@ -633,6 +668,7 @@ def test_a_kept_cover_says_in_history_which_choice_it_kept(
                 root,
                 database_name="reports.sqlite",
                 cover_considerations=upgraded.service,
+                repository=upgraded.later.repository,
             ) as origin,
             _page() as page,
         ):

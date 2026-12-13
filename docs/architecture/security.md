@@ -112,7 +112,7 @@ build each copy's path in the signed-in Duplicates read
   only while the stored one is the one checked. The changing browser gets a
   new session and every other session ends. File mode answers `409`.
 - In either mode, Sign out other browsers checks this session's CSRF token and
-  deletes every other session in one transaction. It clears no attempts.
+  deletes every other session in one transaction, clearing no attempts.
 - A workspace page opened without a session sends the browser to sign-in with
   that page as `next`. Sign-in returns only to a workspace page on this
   origin: the server matches `next` against the workspace routes and a
@@ -219,7 +219,7 @@ and item. The link view, search and preview need the session; search, choose
 and withdraw are unsafe requests under every check above, with the CSRF token
 checked before the body is read. Bodies are bounded at 16 KiB for a search
 and 4 KiB for a withdrawal. A work that could not finish, or whose library
-has no searchable source, is refused before any request is sent.
+has no searchable source, is refused before any request.
 
 A search is refused, before any request, unless its title and authors pass
 the owner-entered text rule, its ISBN has a valid checksum and its ASIN
@@ -239,7 +239,7 @@ restart clears them.
 A preview is served only to the session that owns the search, only for a
 position on that search's cards, and refused when `Sec-Fetch-Site` is present
 and not `same-origin`. It is fetched only from the cover URL the source's
-adapter already admits, only while the connection's cover switch is on, and
+adapter admits, only while the connection's cover switch is on, and
 decoded and re-encoded to a bounded PNG in the cover child. It is kept with the
 search, served `private, no-store`, never written to disk or the artifact
 store, and never a cover candidate.
@@ -249,7 +249,7 @@ browser sends. Choose and withdraw each need an `Idempotency-Key` of 16 to 128
 printable characters. The key is read from the database first: the same
 request returns the stored answer, even after the search expired, and a
 different request under it is refused `idempotency_conflict`. Choose then
-refuses a card that names no record, a scope the card does not offer, a work
+refuses a card that names no record, a scope the card lacks, a work
 whose catalogue identity changed, and a link that changed since the search.
 Withdraw is refused unless the row it names is current. The link row and the
 work's fresh mark commit in one transaction. A fault after
@@ -257,12 +257,12 @@ it answers `503 unavailable`, and the browser asks the owner to check the
 link before choosing again.
 
 An [identifiers file](../reference/identifiers-file.md) is sent as its own
-`text/plain` bytes and refused above 1 MiB before it is read. It is
+`text/plain` bytes and refused above 1 MiB before it is read, then
 decoded as strict UTF-8 and parsed in process in linear time. Its paths are matched in memory only: no path, row or item ID is
 kept, logged or answered. The preview is held in process memory for its
 session for 15 minutes. Import and withdraw each need an `Idempotency-Key`.
 An import's links, its record and its event commit in one transaction, and
-Withdraw this import changes only links that are still current.
+Withdraw this import changes only links still current.
 
 ### Transport
 
@@ -296,7 +296,7 @@ transport detail.
 
 ### Providers and recovery
 
-Metadata providers, provider cover admission and provider recovery are
+Metadata providers, provider cover admission and recovery are
 specified in [provider egress](provider-egress.md), part of this
 authority: a change there is reviewed exactly as a change here.
 
@@ -355,7 +355,7 @@ an XML or container parser.
   gets its own child; one hostile file denies the whole item.
 - A folder name or title tag over 255 characters, or holding a control,
   format, surrogate or bidirectional code point, is refused whole. It is only
-  ever query text, never a claim.
+  query text, never a claim.
 - Sidecars (#1481) are opened `O_NOFOLLOW` and `O_NONBLOCK`, regular files
   only, at most 8 per item and 1 MiB each, track-bound documents first.
   Audiobookshelf's own `metadata.json` and `metadata.abs` are digested and
@@ -513,10 +513,10 @@ scan succeeds, or a withdrawal leaves no earlier answer
 
 The server carries an answer to a later case or episode of the same book that
 asks the same question, within a release or after a regeneration; an unwritten
-cover only when a regeneration's first comparison offers its exact picture.
+cover only when a later case's first comparison offers its exact picture.
 The carried row names its original and grants exactly what it granted, under
-current consent and every write guard. It is the one owner decision that
-preparation, not an owner request, creates.
+current consent and every write guard. It is the one owner decision not made by
+an owner request, and the one exception to preparation creating none.
 
 Owner-entered text is refused, never rewritten, unless it is 1 to 512 code
 points of NFC text with no control, path, credential or URI. No automatic path
@@ -552,7 +552,7 @@ a case's report binds another link than the current one, or a link where none
 stands now, every owner decision on it, pin, unpin, withdrawal and description
 choice is refused `link_changed`, checked inside the decision's own write
 transaction, until preparation records a new report. A link grants
-no write authority: it never fills an identifier field and never withdraws an
+no write authority: it never fills an identifier field or withdraws an
 owner decision. Preparation re-reads it each time and re-checks an edition or
 recording link against the book's own facts; one that fails admits nothing.
 
@@ -654,7 +654,8 @@ and media currentness; reports are immutable by trigger. Proposal creation
 and review admission recheck the report and pointers inside SQLite and hold
 no credential or write capability. External reads stay outside write
 transactions. [Preparation](../operations/review-case.md#preparation) creates
-no owner decision, plan or write.
+no plan or write, and no owner decision but a
+[carried answer](#owner-decisions).
 
 ### Schema admission
 

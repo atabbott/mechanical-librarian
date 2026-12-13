@@ -279,8 +279,9 @@ whether it names the record's selection or one an earlier build's
 regeneration repointed it to, before admission of the current comparison runs
 again. Who is offered cover Resume is therefore unchanged: a cover chosen in
 To decide still never shows it and is never switched. A cover answer given
-before the latest regeneration and not written is checked once, when the
-first complete comparison of a new case is recorded (#2154): when that
+before the latest regeneration and not written is checked on each new case,
+at its first complete comparison, and skipped once that case has an outcome
+row for it (#2154): when that
 comparison offers a candidate with the same transport digest, the server
 records a carried owner decision for it on the new case, with its own
 selection, and moves the pointer there; otherwise the cover is asked again,

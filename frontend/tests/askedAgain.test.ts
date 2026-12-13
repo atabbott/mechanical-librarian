@@ -137,8 +137,8 @@ describe('askedAgainSentence (#2039)', () => {
 
   // A cover asked again after an upgrade (#2154) names no artifact id.
   it.each([
-    ['question_changed', 'The cover you chose on Tue 3 Nov is no longer offered.'],
-    ['target_changed', 'Audiobookshelf’s cover changed since you chose a cover on Tue 3 Nov.'],
+    ['question_changed', 'The cover choices changed since you chose one on Tue 3 Nov.'],
+    ['target_changed', 'Audiobookshelf already shows the cover you chose on Tue 3 Nov.'],
     ['other', 'You chose a cover on Tue 3 Nov. This field asks you again.'],
   ] as const)('says a cover asked again by %s without its artifact id', (reason, sentence) => {
     const cover = { kind: 'cover', value: `cover_${'a'.repeat(64)}` } as const

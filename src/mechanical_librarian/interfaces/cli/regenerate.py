@@ -119,7 +119,8 @@ COVERS = (
     "offered again, and asked again otherwise."
 )
 COVERS_ASKED = (
-    "Put back and larger-copy cover choices not yet written: {n}. Each is asked again."
+    "Originals you put back and larger copies of the current cover, not yet "
+    "written: {n}. Each is asked again."
 )
 STOPPED = (
     "Writes stopped for your decision: {n}. Activity no longer counts them as "

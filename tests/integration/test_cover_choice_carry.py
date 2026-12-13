@@ -400,7 +400,7 @@ def test_an_unwritten_cover_stands_when_its_picture_is_offered_again(
         assert _automatic_covers(repository) == []
 
 
-# --- AC2, AC4, AC6: the picture is no longer offered ---------------------------
+# --- AC2, AC4, AC6: the picture is gone -------------------------------------------
 
 
 @pytest.mark.parametrize("retire_pending", [False, True], ids=["command", "on_start"])

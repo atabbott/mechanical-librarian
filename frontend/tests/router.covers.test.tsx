@@ -448,6 +448,52 @@ describe('Covers view (#1633)', () => {
     expect(screen.getByRole('button', { name: /^First Book.*Reviewed$/u })).toBeVisible()
   })
 
+  it('lets one tap choose again a cover asked again whose old picture is offered (#2154)', async () => {
+    const user = userEvent.setup()
+    const http = coversHttp({ decide })
+    // The work's pointer still names the old choice, which the comparison
+    // still offers, but the field asks again: the card is not the owner's
+    // choice, and one tap records it.
+    http.getCaseDetail.mockImplementation(async (id) => {
+      const before = coverDetail(id, titles[id] ?? id)
+      return {
+        ...before,
+        fields: before.fields.map((field) =>
+          field.destination === 'cover'
+            ? {
+                ...field,
+                currentCoverSelectionId: 'selection-old',
+                currentCoverSelectionArtifactId: `cover_${'2'.repeat(64)}`,
+                askedAgain: {
+                  reason: 'question_changed' as const,
+                  earlier: {
+                    outcome: 'accept' as const,
+                    value: { kind: 'cover', value: `cover_${'2'.repeat(64)}` },
+                    occurred_at: 11,
+                  },
+                },
+              }
+            : field,
+        ),
+      }
+    })
+    renderRoute('/library?lens=all&view=covers&tab=decide&cover=case-1', http)
+    const group = await screen.findByRole('radiogroup', {
+      name: 'Which cover should this work use?',
+    })
+    const old = within(group).getByRole('radio', { name: /Open Library cover/u })
+    expect(old).toHaveAttribute('aria-checked', 'false')
+    expect(within(group).queryByText('Your choice')).toBeNull()
+    await user.click(old)
+    await waitFor(() => expect(http.recordDecision).toHaveBeenCalledOnce())
+    expect(http.recordDecision.mock.calls[0]?.[1]).toMatchObject({
+      destination: 'cover',
+      outcome: 'accept',
+      selectedValue: { kind: 'cover', value: `cover_${'2'.repeat(64)}` },
+      coverConfirmation: { expected_selection_id: 'selection-old' },
+    })
+  })
+
   it('records a late acknowledgement without leaving the book opened since', async () => {
     const user = userEvent.setup()
     const http = coversHttp({
