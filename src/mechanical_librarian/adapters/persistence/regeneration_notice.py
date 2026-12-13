@@ -71,7 +71,9 @@ _FIRST_CASES_SQL = (
 # `completed` when its next scan is requested), or the work is still
 # preparing, or its row reached a case. A cover is checked only if it is a
 # choice not yet written, and only at a complete comparison, which a case
-# may never get, so a case alone does not keep it counting (#2154).
+# may never get, so a case alone does not keep it counting (#2154); a
+# current case with a complete comparison does, since its check is retried
+# there until it writes an outcome.
 _NOT_YET_CHECKED_SQL = (
     "SELECT COUNT(*) FROM owner_field_answers record WHERE record.ordinal<=:hwm "
     "AND (record.destination<>'cover' OR (record.outcome='accept' AND NOT "
@@ -92,7 +94,20 @@ _NOT_YET_CHECKED_SQL = (
     "WHERE work.connection_name=record.connection_name "
     "AND work.library_name=record.library_name AND work.item_id=record.item_id "
     "AND (work.state IN ('queued','delayed','running') OR (work.outcome='case' "
-    "AND record.destination<>'cover'))))"
+    "AND record.destination<>'cover'))) "
+    "OR (record.destination='cover' AND EXISTS (SELECT 1 "
+    "FROM current_review_case_lineages lineage "
+    "JOIN current_cover_considerations current "
+    "ON current.review_case_id=lineage.review_case_id "
+    "JOIN cover_considerations consideration "
+    "ON consideration.consideration_id=current.consideration_id "
+    "WHERE lineage.connection_name=record.connection_name "
+    "AND lineage.library_name=record.library_name "
+    "AND lineage.item_id=record.item_id "
+    "AND json_extract(consideration.currentness_document,'$.provider_fetching')=0 "
+    "AND NOT (record.review_case_id=lineage.review_case_id AND record.episode="
+    "COALESCE((SELECT episode.decision_floor FROM review_case_episodes episode "
+    "WHERE episode.review_case_id=lineage.review_case_id),0)))))"
 )
 
 

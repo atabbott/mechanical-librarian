@@ -156,6 +156,10 @@ def check_cover_answer(
     ).fetchone() is None or not owner_link_bound(connection, case_id):
         return
     episode = case_episode(connection, case_id)
+    # Keyed reads first: a case that owes nothing, its outcome already
+    # recorded included, never reaches the written test's decision history.
+    if not _may_owe(connection, case_id, episode):
+        return
     row = connection.execute(
         _OWED_SQL, {"case": case_id, "episode": episode}
     ).fetchone()
@@ -281,13 +285,15 @@ def cover_answer_owed(connection: sqlite3.Connection, review_case_id: str) -> bo
     """Whether case `review_case_id` may owe the check a cover answer, by
     keyed reads alone (`_MAY_OWE_SQL`): where it owes none, the check reads
     no comparison."""
+    return _may_owe(
+        connection, review_case_id, case_episode(connection, review_case_id)
+    )
+
+
+def _may_owe(connection: sqlite3.Connection, case_id: str, episode: int) -> bool:
     return (
         connection.execute(
-            _MAY_OWE_SQL,
-            {
-                "case": review_case_id,
-                "episode": case_episode(connection, review_case_id),
-            },
+            _MAY_OWE_SQL, {"case": case_id, "episode": episode}
         ).fetchone()
         is not None
     )

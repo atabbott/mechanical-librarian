@@ -41,6 +41,7 @@ from mechanical_librarian.adapters.persistence.cover_considerations import (
     SQLiteCoverConsiderationRepository,
 )
 from mechanical_librarian.adapters.persistence.cover_question_check import (
+    check_cover_answer,
     cover_answer_owed,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
@@ -729,10 +730,12 @@ def test_a_publish_time_check_that_fails_still_publishes(
     """The publish-time check's comparison cannot be read (or the check
     refuses): it writes nothing, the projection still publishes the case's
     package and completes, and the answer stays owed, so its outcome is
-    still to come.
+    still to come and the upgrade notice still counts it as not yet checked.
 
-    Negative control (a233b26): the expansion ran outside any savepoint,
-    the error failed the projection, and no package was published."""
+    Negative controls: at a233b26 the expansion ran outside any savepoint,
+    the error failed the projection, and no package was published; at
+    e020e44 the completed scan dropped the owed cover from the notice's
+    count."""
 
     def unreadable(_self: object, _case: str) -> object:
         raise refusal
@@ -744,6 +747,16 @@ def test_a_publish_time_check_that_fails_still_publishes(
         case = _published_case(piped)
         assert _outcomes(piped.repository) == []
         assert cover_answer_owed(piped.repository._connection, case)
+        notice = piped.repository.regeneration_notice_store().read_regeneration_notice(
+            frozenset({("primary", "ebooks")})
+        )
+        # The library's scan completed, yet the check is still owed, so the
+        # upgrade notice still counts it as not yet checked (CodeRabbit R1).
+        assert piped.repository._connection.execute(
+            "SELECT state FROM review_preparation_scans"
+        ).fetchall() == [("completed",)]
+        assert notice is not None
+        assert (notice.kept, notice.asked_again, notice.not_yet_checked) == (0, 0, 1)
         assert_record_recomputes(piped.repository._connection)
 
 
@@ -857,3 +870,35 @@ def test_history_says_why_a_cover_choice_is_asked_again(
             event["event_id"] for event in cast("list[dict[str, Any]]", page["events"])
         }
         assert cast("dict[str, str]", page["notes"]).get(event_id) == note
+
+
+def test_a_case_with_its_outcome_recorded_is_not_checked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once the case has the answer's outcome, a comparison recorded or
+    admitted again runs the check's keyed gate only: no statement reads
+    the decision history the written test walks (CodeRabbit R1).
+
+    Negative control (e020e44): the comparison-time check ran `_OWED_SQL`,
+    whose written test reads `human_decisions`, on every such comparison."""
+    with _upgraded(tmp_path, monkeypatch, retire_pending=False) as upgraded:
+        repository = upgraded.later.repository
+        connection = repository._connection
+        ((_, case, _, outcome, _),) = _outcomes(repository)
+        assert (case, outcome) == (upgraded.later.review_case_id, "carried")
+        document = repository.current_cover_consideration_document(case)
+        assert document is not None
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+        try:
+            check_cover_answer(
+                connection,
+                json.loads(document),
+                lambda *_carried: pytest.fail("nothing is owed"),
+                40,
+            )
+        finally:
+            connection.set_trace_callback(None)
+        assert any("owner_field_answers" in sql for sql in statements), statements
+        assert not [sql for sql in statements if "human_decisions" in sql], statements
+        assert len(_outcomes(repository)) == 1
