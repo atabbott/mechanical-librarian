@@ -1955,6 +1955,14 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         except sqlite3.Error as error:
             raise MetadataReportError("review covers are unavailable") from error
 
+    def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None:
+        try:
+            return self._review_projections.read_earlier_cover_choice_preview(
+                review_case_id
+            )
+        except sqlite3.Error as error:
+            raise MetadataReportError("review covers are unavailable") from error
+
     def read_current_report_document(
         self, connection: str, library: str, item: str
     ) -> str | None:

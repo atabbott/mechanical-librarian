@@ -27,6 +27,7 @@ import {
   comparisonNotices,
   fieldReason,
   noticeText,
+  askedAgainPicture,
   questionReason,
   selectedAutomaticLanguageForm,
 } from '../fieldReasons'
@@ -219,6 +220,8 @@ export function FieldDecisionCanvas({
     choiceFailure && choiceStatus.text === noWayBackSentence(selected)
       ? null
       : noWayBackSentence(selected)
+  // A cover asked again shows the earlier choice's picture beside its sentence.
+  const askedAgainPictureShown = askedAgainPicture(selected.askedAgain)
   // On the case that wrote the field the card holds what the case read before
   // its write, and never calls it current (#1523).
   const before = keepKind === 'before'
@@ -477,6 +480,14 @@ export function FieldDecisionCanvas({
             <p
               className={selected.automaticWithheldReason ? 'automatic-withheld-reason' : undefined}
             >
+              {askedAgainPictureShown ? (
+                // One line tall, so the cover cards stay where they are (#2154).
+                <img
+                  className="asked-again-picture"
+                  src={askedAgainPictureShown.url}
+                  alt={askedAgainPictureShown.alt}
+                />
+              ) : null}
               {questionReason(selected, mediaKind)}
               {wayBackSentence ? ` ${wayBackSentence}` : ''}
             </p>

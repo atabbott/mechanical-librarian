@@ -1153,6 +1153,22 @@ class _AskedAgain(_ClosedModel):
     earlier: _AskedAgainEarlier
 
 
+class _FieldAskedAgain(_AskedAgain):
+    """The case page's `asked_again`: a cover's also names the picture of the
+    earlier choice, served by case at /api/v1/covers/earlier-choice, or null
+    where there is none to serve (#2154, Q2 B)."""
+
+    picture_url: (
+        Annotated[
+            str,
+            Field(
+                pattern=r"^/api/v1/covers/earlier-choice\?case=review_case_[0-9a-f]{64}$"
+            ),
+        ]
+        | None
+    )
+
+
 class _ReviewField(_ClosedModel):
     classification: ReviewFieldState
     classification_cause: ReviewFieldClassificationCause
@@ -1194,7 +1210,7 @@ class _ReviewField(_ClosedModel):
     resume_failed: bool
     # Why the record's earlier answer is asked again, on a field asked for
     # that reason (ADR-0108; v17).
-    asked_again: _AskedAgain | None
+    asked_again: _FieldAskedAgain | None
     manual_required: bool
     needs_attention: bool
     navigation_role: Literal["attention", "inspect"]
@@ -6002,6 +6018,47 @@ def _register_cover_routes(
             media_type="image/png",
             # Not content-addressed for good: a released original stops being
             # served, so this keeps the default no-store rather than caching.
+            headers={
+                "Content-Security-Policy": "default-src 'none'",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.get(
+        "/api/v1/covers/earlier-choice",
+        response_class=Response,
+        responses={
+            200: {
+                "content": {
+                    "image/png": {"schema": {"type": "string", "format": "binary"}}
+                }
+            },
+            **{status: {"model": _ErrorResponse} for status in (401, 404, 422, 503)},
+        },
+    )
+    def earlier_cover_choice(
+        case: str = Query(max_length=76),
+        ml_session: str | None = Security(session_cookie),
+    ) -> Response:
+        """Read-only: the picture of the earlier cover choice a case asks again.
+
+        The request names only the case. The server serves the preview the
+        record's own cover answer names, while the case asks it again and it
+        is unwritten; anything else is not found (#2154, Q2 B).
+        """
+        _require_session(sessions, ml_session)
+        try:
+            payload = application.earlier_cover_choice(case)
+        except (ReviewWebError, ReviewApplicationError) as error:
+            status = 404 if error.code == "missing" else 503
+            code = "not_found" if status == 404 else "unavailable"
+            raise HTTPException(status, detail={"code": code}) from None
+        return Response(
+            content=payload,
+            media_type="image/png",
+            # The URL names the case, not the bytes: once the answer is
+            # written or asked no more the route has nothing to serve, so
+            # this keeps the default no-store rather than caching.
             headers={
                 "Content-Security-Policy": "default-src 'none'",
                 "X-Content-Type-Options": "nosniff",

@@ -5851,6 +5851,64 @@ describe('Library route', () => {
     expect(comparison).not.toContainElement(resume)
   })
 
+  // A cover asked again after an upgrade shows the earlier choice's picture
+  // on its reason line, one line tall, and the sentence alone when the
+  // server names no picture (#2154, Q2 B).
+  it.each([
+    ['/api/v1/covers/earlier-choice?case=case-1', true],
+    [null, false],
+  ] as const)('shows the earlier cover choice %s beside its sentence', async (url, shown) => {
+    const { consideration, coverField } = coverChecks()
+    renderRoute('/library?lens=all&preview=case-1&field=cover', {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        fields: [
+          {
+            ...coverField,
+            classification: 'needs_attention' as const,
+            classificationCause: 'asked_again' as const,
+            needsAttention: true,
+            editable: true,
+            decisionActions: ['keep_current', 'accept'] as const,
+            coverConsideration: { ...consideration, providerFetching: false, ready: true },
+            askedAgain: {
+              reason: 'question_changed' as const,
+              earlier: {
+                outcome: 'accept' as const,
+                value: { kind: 'cover', value: `cover_${'2'.repeat(64)}` },
+                occurred_at: 11,
+              },
+              picture_url: url,
+            },
+          },
+        ],
+      })),
+    })
+    const question = await screen.findByRole('heading', {
+      name: 'Which cover should this work use?',
+    })
+    const header = question.closest('header')
+    expect(header).not.toBeNull()
+    const reasons = header?.querySelectorAll('p') ?? []
+    expect(reasons).toHaveLength(1)
+    const line = reasons[0] as HTMLElement
+    expect(line).toHaveTextContent(/^The cover choices changed since you chose one on .+\.$/u)
+    const picture = within(line).queryByRole('img')
+    if (shown) {
+      expect(picture).toHaveAttribute('src', url)
+      expect(picture).toHaveClass('asked-again-picture')
+      expect(picture?.getAttribute('alt')).toMatch(/^The cover you chose on .+[^.]$/u)
+      // The alt names the same day as the sentence.
+      const day = /chose one on (.+)\.$/u.exec(line.textContent)?.[1] ?? ''
+      expect(day).not.toBe('')
+      expect(picture).toHaveAttribute('alt', `The cover you chose on ${day}`)
+    } else {
+      expect(picture).toBeNull()
+      expect(within(line).queryByRole('presentation')).toBeNull()
+    }
+  })
+
   it.each(['epub', 'm4b'] as const)('retains %s cover checks', async (mediaKind) => {
     const user = userEvent.setup()
     const { consideration, coverField } = coverChecks()

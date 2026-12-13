@@ -26,7 +26,7 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecision,
     HumanDecisionError,
 )
-from mechanical_librarian.interfaces.web.app import _AskedAgain, _AttentionItem
+from mechanical_librarian.interfaces.web.app import _AttentionItem, _FieldAskedAgain
 from tests.integration.test_question_check_placement import (
     _outcomes,
     _publisher_changed,
@@ -123,8 +123,10 @@ def _agrees(
         field["classification_reason"],
         field["needs_attention"],
     ) == ("needs_attention", "asked_again", "This field needs your review.", True)
-    assert field["asked_again"] == expected
-    _AskedAgain.model_validate(field["asked_again"])
+    # The case page's carries the earlier cover's picture, none for a field
+    # that is not a cover (#2154, Q2 B).
+    assert field["asked_again"] == {**expected, "picture_url": None}
+    _FieldAskedAgain.model_validate(field["asked_again"])
     item = _attention(store, destination)
     assert item is not None
     assert item["asked_again"] == expected

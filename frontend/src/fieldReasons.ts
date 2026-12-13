@@ -175,6 +175,7 @@ export const coverAskedAgainWords = {
   targetChanged: (day: string) => `Audiobookshelf already shows the cover you chose on ${day}.`,
   keptFrom: (day: string) =>
     `Kept from your choice on ${day}, because the same cover was offered again.`,
+  picture: (day: string) => `The cover you chose on ${day}`,
 } as const
 const askedAgainValue = (value: AskedAgainView['earlier']['value']) => {
   if (!value || isClear(value)) return 'nothing'
@@ -218,6 +219,19 @@ export const askedAgainSentence = (
       return `You ${answer} on ${day}. This field asks you again.`
   }
 }
+// The earlier cover choice's picture beside its asked-again sentence (#2154,
+// Q2 B): its URL and alt text, or undefined where the server serves none.
+export const askedAgainPicture = (
+  askedAgain: (AskedAgainView & { picture_url?: string | null }) | null | undefined,
+  now: Date = new Date(),
+  zone: DateZone = {},
+) =>
+  askedAgain?.picture_url && askedAgain.earlier.value?.kind === 'cover'
+    ? {
+        url: askedAgain.picture_url,
+        alt: coverAskedAgainWords.picture(formatDate(askedAgain.earlier.occurred_at, now, zone)),
+      }
+    : undefined
 // A carried answer's line in History: the day of the choice it kept (#2039),
 // a cover's by its picture (#2154).
 export const keptFromSentence = (

@@ -259,7 +259,7 @@ Needs you and Automatic counts. The queue follows the search,
 reading `Matching: f of a works needing a decision`, and keeps its own place.
 Load more attention moves focus to the first new row. A field asked again
 says why, with your earlier answer and its day. A cover asked again says the
-day you chose it.
+day you chose it, beside its picture.
 
 ## Deciding a field
 
@@ -371,7 +371,7 @@ need the same checks
 ([ADR-0071](../architecture/decisions/0071-book-media-guarded-application.md)).
 Until its recording qualifies
 ([ADR-0073](../architecture/decisions/0073-audiobook-decision-qualification.md)),
-an undecided field outside Attention still offers its choices and reads
+an undecided field outside Attention offers its choices and reads
 Optional. Tag and ASIN fills never enter Attention on their own. A narrator fill
 enters it only when Authors and narrators is set to Ask me.
 
@@ -432,7 +432,7 @@ step. A cover that contradicts the book stays in the
 row, but you cannot choose it. It reads "Contradicts this book" and says whether
 a source says it belongs to a different book or edition, or names a different
 author or contributor. A current cover whose own source names another book
-reads "Contradicts this book" too, and you can still keep it. A choice against
+reads "Contradicts this book" too, and you can keep it. A choice against
 an outdated comparison shows the current one.
 
 ### Covers view
@@ -441,7 +441,7 @@ Works and Covers, beside Library's title, switch views. Covers
 groups every work with a case by what its cover asks of you, under four counted
 tabs. To decide lists suggested switches under Switch suggested, then open
 choices under Choose. Kept lists works keeping their current cover while you
-can still choose another. All is a wall of every cover, with each title and
+can choose another. All is a wall of every cover, with each title and
 author. A cover you chose that is not yet written shows only under All, as
 Your choice, with the cover Audiobookshelf holds now. After an upgrade it
 stays your choice when the same cover is offered; otherwise the work moves

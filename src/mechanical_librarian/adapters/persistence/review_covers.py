@@ -28,8 +28,13 @@ import json
 import sqlite3
 from typing import cast
 
+from mechanical_librarian.adapters.persistence.owner_field_answers import (
+    answer_written_sql,
+)
 from mechanical_librarian.adapters.persistence.review_sql import (
     _ATTENTION_FACT_CURRENT_SQL,
+    asked_again_sql,
+    asked_again_unsettled_sql,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_covers import (
@@ -646,3 +651,38 @@ def read_switch_previews(
     if replaced is not None:
         previews.add(replaced.preview_digest)
     return frozenset(previews)
+
+
+# The preview of the owner's earlier cover choice on case `:case`, which the
+# case asks again (#2154, Q2 B): the record's cover answer for the case's
+# book, while the case is its book's current one, the cover check asked it
+# again there and nothing settles it meanwhile (`record_asked_again_sql`'s
+# terms), not written, and the preview its own selection names. Nothing the
+# request sends names a digest, so no other artifact is reachable.
+_EARLIER_CHOICE_PREVIEW_SQL = (
+    "SELECT json_extract(selection.document,'$.preview_sha256') "
+    "FROM current_review_case_lineages asked_case "
+    "JOIN owner_field_answers asked "
+    "ON asked.connection_name=asked_case.connection_name "
+    "AND asked.library_name=asked_case.library_name "
+    "AND asked.item_id=asked_case.item_id AND asked.destination='cover' "
+    "JOIN owner_cover_selections selection "
+    "ON selection.selection_id=asked.cover_selection_id "
+    "WHERE asked_case.review_case_id=:case AND asked.outcome='accept' AND "
+    + asked_again_sql("asked", ":case", "'cover'")
+    + " AND "
+    + asked_again_unsettled_sql("asked", ":case", "'cover'")
+    + " AND NOT "
+    + answer_written_sql("asked.answer_id")
+)
+
+
+def read_earlier_choice_preview(
+    connection: sqlite3.Connection, review_case_id: str
+) -> str | None:
+    """The preview digest of the earlier cover choice case `review_case_id`
+    asks again, or None where it asks none or the choice kept no preview."""
+    row = connection.execute(
+        _EARLIER_CHOICE_PREVIEW_SQL, {"case": review_case_id}
+    ).fetchone()
+    return None if row is None or type(row[0]) is not str else row[0]

@@ -129,7 +129,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.review_web",
         "REVIEW_CASE_DETAIL_SCHEMA",
-        "review-case-detail-v17",
+        "review-case-detail-v18",
     ),
     (
         "mechanical_librarian.application.review_web",

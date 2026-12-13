@@ -455,7 +455,13 @@ def test_a_cover_whose_picture_is_gone_is_asked_again_with_its_day(
             for item in cover_page(repository, "decide", None)["items"]
         ] == [upgraded.later.review_case_id]
         field = _cover_field(upgraded)
-        assert field["asked_again"] == expected
+        # The case page also names the earlier choice's picture by its case
+        # (#2154, Q2 B); Attention does not show it.
+        assert field["asked_again"] == {
+            **expected,
+            "picture_url": "/api/v1/covers/earlier-choice?case="
+            + upgraded.later.review_case_id,
+        }
         assert field["needs_attention"] is True
         assert _pending(repository) == []
         assert _automatic_covers(repository) == []

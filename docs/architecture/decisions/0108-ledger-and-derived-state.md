@@ -287,7 +287,11 @@ records a carried owner decision for it on the new case, with its own
 selection, and moves the pointer there; otherwise the cover is asked again,
 the pointer stays and settles nothing on that case, and the outcome is a
 `carry_outcomes` row as for any field (ledger format 4). A Put back or a
-larger copy names no digest and is asked again.
+larger copy names no digest and is asked again. The case page shows an asked
+cover's earlier choice by its day and its picture: the preview the record
+answer's own selection names, which the ledger keeps, served by case alone at
+`/api/v1/covers/earlier-choice` only while that case asks the answer again
+and it is unwritten.
 
 **Ported rules.** The hold rules that landed before the cutover become rules
 over the record in C2, with no behaviour the owner sees dropped: every answer
@@ -1159,7 +1163,8 @@ smallest upgrade also needs it run by hand.
    deleted by the run. On the first read after it, the choice stands when
    the work's new comparison offers a candidate with the same transport
    digest as the record's cover answer; otherwise the cover is asked again
-   and shows the earlier choice. The record keeps Automatic off the cover
+   and shows the earlier choice (as built in #2154: its day and its
+   picture). The record keeps Automatic off the cover
    in both cases, as today. This replaces "Covers are not carried by the
    question check."
 8. **Reset steps.** A ledger change whose meaning cannot be kept for some

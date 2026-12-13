@@ -71,8 +71,8 @@ visitor who reaches the port first cannot take the workspace
 - Each unclaimed start mints a `secrets.token_urlsafe(32)` token, revokes any
   earlier one and stores only its domain-separated SHA-256 digest. The token
   goes, without following links, to the owner-only
-  `/data/private/setup-claim-token` and once to standard output, bypassing
-  logging. It never reaches a response, log, exception or evidence.
+  `/data/private/setup-claim-token` and once to standard output. It never
+  reaches a response, log, exception or evidence.
 - A claim needs the exact Origin, the token and a nonce in a host-only cookie
   and a header (at most 100 nonces for 600 seconds, 10 per client, in
   memory).
@@ -148,8 +148,7 @@ verification every three seconds.
   `x-ml-build-identity` header matching the installed build.
 - The build identity is a non-secret version gate. It is sent only as a
   response header to owner-authenticated `/api/v1` requests: never on a 401,
-  sign-in, asset recovery, an early Host, Origin or body-size refusal, or
-  without a valid session
+  sign-in, asset recovery, an early Host, Origin or body-size refusal
   ([ADR-0091](decisions/0091-decode-browser-responses-and-report-uncertain-writes.md)).
 - Serving an authenticated page rotates the CSRF digest. The raw token lives
   only in that no-store HTML and page memory.
@@ -186,8 +185,9 @@ Everything is `private, no-store` except content-hashed assets and
 session-checked cover previews addressed by digest (`private,
 max-age=31536000, immutable`). Logout keeps the browser cache, which
 can show a viewed cover for up to a year. The library cover route serves only
-the preview the current report binds to the item's cover, digest-verified and
-never decoded.
+the preview the current report binds to the item's cover, and the
+earlier-choice route only an asked, unwritten cover answer's (#2154),
+digest-verified and never decoded.
 
 The preparation panel's book names (at most five current and eight recent)
 never enter update-stream frames, logs, audit identifiers, diagnostics,
@@ -312,7 +312,7 @@ immutable snapshot
 revalidates file content and target identity inside the publication
 transaction, so a replaced file is refused. Digits inside non-ISBN schemes
 and URIs never become ISBNs. A declared cover that `encryption.xml` lists is
-refused as `unsupported_format` before any byte is read, and no member
+refused `unsupported_format` before any byte is read, and no member
 name reaches a report.
 
 When neither the EPUB 3 `cover-image` nor the legacy `meta name="cover"` is
@@ -330,7 +330,7 @@ that name different images is a closed refusal, never a choice. A recovery is sh
 `absent`, no image byte is read, and it is neither a candidate nor
 verification of the current cover. No bound is raised. Only closed fallback
 and refusal codes reach the report; no reference, member name, wrapper text or
-image byte reaches a report, log, diagnostic, status or support bundle.
+image byte reaches a log, diagnostic, status or support bundle.
 
 **Audiobooks.** `ffprobe` runs over a passed descriptor
 ([ADR-0063](decisions/0063-isolated-audiobook-inspector.md)) with no inherited
@@ -360,7 +360,7 @@ an XML or container parser.
   only, at most 8 per item and 1 MiB each, track-bound documents first.
   Audiobookshelf's own `metadata.json` and `metadata.abs` are digested and
   never handed to a child. A folder-level document beside another item's audio
-  or ebook file, or beside an item whose file list is unknown, is never handed
+  or ebook file, or an item whose file list is unknown, is never handed
   to a child either. No archive member is opened.
 - The OPF reader is two linear scanners: each tag closes within 4 KiB, names
   within 64 characters, at most 64 matches, and no DTD or entity beyond the
@@ -443,7 +443,7 @@ profile](ai-boundary.md#taste-profile-builder) and taste judge requests deny
 data collection, and description requests set `allow_fallbacks: false`.
 Upstream data practice is unverified. A reply from another model, a refusal
 or a cut-off answer is unusable. Responses past each endpoint's cap are
-refused as `response_too_large`, whatever `Content-Length` says. One deadline
+refused `response_too_large`, whatever `Content-Length` says. One deadline
 spans a call's requests; a single read can overrun it by its phase cap (30
 seconds by default). OpenRouter error bodies are read up to 8 KiB to recognise
 known refusals and never kept; a lab's are not read.

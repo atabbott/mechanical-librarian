@@ -4399,7 +4399,7 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-case-detail-v17",
+            "const": "review-case-detail-v18",
             "title": "Schema Version",
             "type": "string"
           },
@@ -7774,6 +7774,47 @@
           "option"
         ],
         "title": "_ExplicitQualification",
+        "type": "object"
+      },
+      "_FieldAskedAgain": {
+        "additionalProperties": false,
+        "description": "The case page's `asked_again`: a cover's also names the picture of the\nearlier choice, served by case at /api/v1/covers/earlier-choice, or null\nwhere there is none to serve (#2154, Q2 B).",
+        "properties": {
+          "earlier": {
+            "$ref": "#/components/schemas/_AskedAgainEarlier"
+          },
+          "picture_url": {
+            "anyOf": [
+              {
+                "pattern": "^/api/v1/covers/earlier-choice\\?case=review_case_[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Picture Url"
+          },
+          "reason": {
+            "enum": [
+              "question_changed",
+              "target_changed",
+              "withdrawn",
+              "resume_failed",
+              "retired",
+              "matching_changed",
+              "other"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "earlier",
+          "picture_url"
+        ],
+        "title": "_FieldAskedAgain",
         "type": "object"
       },
       "_FieldChoiceContext": {
@@ -14261,7 +14302,7 @@
           "asked_again": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/_AskedAgain"
+                "$ref": "#/components/schemas/_FieldAskedAgain"
               },
               {
                 "type": "null"
@@ -17489,6 +17530,83 @@
           }
         ],
         "summary": "Cover Calibration"
+      }
+    },
+    "/api/v1/covers/earlier-choice": {
+      "get": {
+        "description": "Read-only: the picture of the earlier cover choice a case asks again.\n\nThe request names only the case. The server serves the preview the\nrecord's own cover answer names, while the case asks it again and it\nis unwritten; anything else is not found (#2154, Q2 B).",
+        "operationId": "earlier_cover_choice_api_v1_covers_earlier_choice_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "case",
+            "required": true,
+            "schema": {
+              "maxLength": 76,
+              "title": "Case",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Earlier Cover Choice"
       }
     },
     "/api/v1/covers/replaced": {

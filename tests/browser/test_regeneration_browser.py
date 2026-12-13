@@ -203,7 +203,7 @@ def _served(
 
 
 @contextmanager
-def _page(width: int = 1440) -> Iterator[Page]:
+def _page(width: int = 1440, scale: int = 1) -> Iterator[Page]:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
@@ -212,6 +212,7 @@ def _page(width: int = 1440) -> Iterator[Page]:
                 locale="en-GB",
                 timezone_id="UTC",
                 viewport={"width": width, "height": 900},
+                device_scale_factor=scale,
             )
             yield context.new_page()
             context.close()
@@ -537,6 +538,7 @@ _COVER_KEPT = (
     f"Kept from your choice on {_COVER_DAY}, because the same cover was offered again."
 )
 _COVER_QUESTION = "Which cover should this work use?"
+_COVER_PICTURE = f"The cover you chose on {_COVER_DAY}"
 # The first cover card's top, below the question's header.
 _FIRST_CARD_OFFSET = """() => {
   const header = document.querySelector('header:has(h3.decision-question)')
@@ -545,12 +547,18 @@ _FIRST_CARD_OFFSET = """() => {
 }"""
 
 
-def _asked_cover(page: Page) -> float:
+def _asked_cover(page: Page, screen: str) -> float:
     """The cover question's header holds its one reason line; the first
-    cover card's offset below it."""
+    cover card's offset below it. With `ML_SCREENSHOT_DIR` set, the field is
+    saved there as `screen`.png for the owner (#2154, Q2 B)."""
     expect(page.get_by_role("heading", name=_COVER_QUESTION)).to_be_visible()
     expect(page.locator("header:has(h3.decision-question) p")).to_have_count(1)
     expect(page.locator(".library-cover-card").first).to_be_visible()
+    screens = os.environ.get("ML_SCREENSHOT_DIR")
+    if screens:
+        page.locator("article.decision-canvas").screenshot(
+            path=str(Path(screens) / f"{screen}.png")
+        )
     return float(page.evaluate(_FIRST_CARD_OFFSET))
 
 
@@ -569,11 +577,11 @@ def _cover_offset(
             cover_considerations=service,
             repository=repository,
         ) as origin,
-        _page(width) as page,
+        _page(width, scale=2) as page,
     ):
         _login(page, origin)
         page.goto(f"{origin}/library?lens=all&preview={case_id}&field=cover")
-        return _asked_cover(page)
+        return _asked_cover(page, f"waiting-{width}")
 
 
 @pytest.mark.parametrize("width", (1440, 390))
@@ -630,15 +638,23 @@ def test_a_cover_asked_again_says_its_day_and_keeps_the_choices_in_place(
                 cover_considerations=upgraded.service,
                 repository=upgraded.later.repository,
             ) as origin,
-            _page(width) as page,
+            _page(width, scale=2) as page,
         ):
             _login(page, origin)
             page.goto(f"{origin}/library?lens=all&preview={later}&field=cover")
-            offset = _asked_cover(page)
             reason = page.locator("header:has(h3.decision-question) p")
+            # Q2 B: the earlier choice's picture, loaded, on the reason line.
+            picture = reason.get_by_role("img", name=_COVER_PICTURE, exact=True)
+            expect(picture).to_have_count(1)
+            page.wait_for_function(
+                "(image) => image.complete && image.naturalWidth > 0",
+                arg=picture.element_handle(),
+            )
+            offset = _asked_cover(page, f"asked-{width}")
             expect(reason).to_have_text(_COVER_ASKED)
-            # The asked sentence pushes the cards no lower than a waiting
-            # cover's own reason line does, at either width.
+            # The asked sentence and its picture push the cards no lower than
+            # a waiting cover's own reason line does, at either width.
+            print(f"cover offsets at {width}: asked {offset}, waiting {baseline}")
             assert offset <= baseline + 1, (offset, baseline)
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
             # No internal name reaches the owner.
@@ -649,6 +665,8 @@ def test_a_cover_asked_again_says_its_day_and_keeps_the_choices_in_place(
             row = rail.locator("button.attention-queue-item", has_text=_COVER_ASKED)
             expect(row).to_have_count(1)
             expect(row).to_contain_text(f"Cover · {_COVER_ASKED}")
+            # The picture is the work page's only: Attention keeps its line.
+            expect(row.get_by_role("img")).to_have_count(0)
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
 
 
