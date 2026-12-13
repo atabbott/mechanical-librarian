@@ -660,12 +660,12 @@ no plan or write, and no owner decision but a
 
 A store fails closed before any mutation on anything
 [the clean-state rule](../reference/compatibility.md#the-clean-state-rule)
-does not admit. Each accepted gap below needs write access to the volume:
+does not admit. Each accepted gap below needs volume write access:
 
 - The application database reads `ledger_meta` first. The entry point
   updates plain derived indexes in place; the waiting page names
   `regenerate-derived` for other derived state or a migratable earlier
-  ledger, and a newer build's ledger; no record or other format needs a
+  ledger, and a newer build for its ledger; no record or other format needs a
   clean rebuild.
 - `regenerate-derived` checks an earlier ledger's rows only on a migrated
   scratch copy, so a value only the newer format admits is accepted.

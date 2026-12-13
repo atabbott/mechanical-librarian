@@ -7,9 +7,9 @@ needs a clean rebuild, under the rule in
 [Compatibility](../reference/compatibility.md#the-clean-state-rule).
 
 [CHANGELOG.md](../../CHANGELOG.md) marks every change that needs the command
-with **Derived regeneration required** or **Ledger migration**, a change the
-container applies itself when it starts with **Index update**, and every
-change that needs a rebuild with **Clean rebuild required.** Read the entries
+with **Derived regeneration required** or **Ledger migration**, every change
+that needs a rebuild with **Clean rebuild required**, and a change the
+container applies itself as it starts with **Index update**. Read the entries
 between your build and the new one before you upgrade.
 
 ## Before every upgrade
@@ -362,22 +362,23 @@ one whose `private/` holds kept stores.
 
 When a start cannot go ahead, the container keeps running, changes nothing
 and shows one page at its usual address that says why and what to do. It
-needs no sign-in and shows no work or value. `/health/ready` answers
+needs no sign-in and shows nothing from your library. `/health/ready` answers
 `503 upgrade_waiting`, so Docker reports the container unhealthy, and the log
 has one `upgrade_waiting` line naming the reason
 ([Observability](observability.md)). Each start makes one attempt; if another
-container holds `/data`, it waits up to 10 minutes first. After you act,
-restart the container: that is the next attempt.
+container holds `/data`, it waits up to 10 minutes first, and nothing answers
+at the address until that wait ends. After you act, restart the container:
+that is the next attempt.
 
 | The page says | What to do |
 | --- | --- |
 | "The /data volume is too full to upgrade the database. Free some space, then restart the container." | Free space for four times the database ([The restore point](#the-restore-point)), then restart. |
 | "The database failed SQLite's integrity check, so nothing was changed. Restore your backup of /data, then restart the container." | Restore your backup, as in [Backups and recovery](backups-and-recovery.md). |
 | "/data/regeneration-backup is not a private folder Mechanical Librarian made. Move it out of /data, then restart the container." | Move the folder out of the volume, then restart. |
-| "Another container is still using /data after 10 minutes. Stop it, then restart this one." | Stop the other container or `regenerate-derived` run, then restart. |
+| "Another container is using /data. When it stops, restart this one." | Let the other container or `regenerate-derived` run finish, or stop it, then restart. |
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
 | "This database was prepared by another build. Stop the container, run docker compose run --rm mechanical-librarian regenerate-derived, then start it again. Upgrades has the steps." | [Upgrading with a regeneration](#upgrading-with-a-regeneration). |
-| "The database could not be checked or upgraded, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
+| "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
 
 ## What is refused
 

@@ -586,7 +586,8 @@ Startup stays read-only before any mutation and reads `ledger_meta` first:
 | ledger exact, derived this build's apart from plain indexes on derived tables | the container entry point updates them in place before the server starts ([decision 11](#amendment-upgrade-on-start-2155)); the server's own open still refuses ([amendment](#amendment-plain-indexes-updated-in-place-2149)) |
 | ledger from a newer build | refuses before any write and says a newer build upgraded the database: start that build again or put back the restore point (#2152); the container shows the waiting page in these words |
 | ledger from an earlier build, or no `ledger_meta` | refuses: clean rebuild required until C6; after C6, names `regenerate-derived`, which migrates the ledger; for an earlier ledger, the container shows the waiting page naming the command until #2155 |
-| an extra or altered object in either partition | refuses, as today |
+| an extra or altered ledger object | refuses, as today |
+| an extra or altered derived object | refuses before any write; the container shows the waiting page naming `regenerate-derived` until #2155 |
 
 The server process never drops, migrates or regenerates; the container
 entry point runs the index update before it. Each refusal raises one
