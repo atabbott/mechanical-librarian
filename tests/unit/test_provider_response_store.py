@@ -84,6 +84,25 @@ def test_a_store_that_is_not_exact_is_refused_unchanged(
     assert path.read_bytes() == before
 
 
+def test_an_exact_schema_in_another_text_encoding_is_refused_unchanged(
+    tmp_path: Path,
+) -> None:
+    """Every bound a read applies is in UTF-8 bytes, so a UTF-16 copy of the
+    exact schema is not this store."""
+    path = tmp_path / "provider-responses.sqlite"
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA encoding='UTF-16le'")
+    for _kind, _name, sql in provider_responses._EXPECTED_OBJECTS[::-1]:
+        connection.execute(sql)
+    connection.commit()
+    connection.close()
+    path.chmod(0o600)
+    before = path.read_bytes()
+    with pytest.raises(MetadataReportError):
+        SQLiteProviderResponseStore.open(path)
+    assert path.read_bytes() == before
+
+
 def test_a_symlink_or_shared_file_is_refused_and_left_alone(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -178,9 +197,11 @@ def test_an_overlong_stored_value_is_refused_before_it_is_read(
     fetched: list[object] = []
     verified = provider_responses._verified
 
-    def spy(payload_digest: object, payload_bytes: object, stored: object) -> object:
+    def spy(
+        payload_digest: object, payload_bytes: object, stored: object, limit: int
+    ) -> object:
         fetched.append(stored)
-        return verified(payload_digest, payload_bytes, stored)
+        return verified(payload_digest, payload_bytes, stored, limit)
 
     monkeypatch.setattr(provider_responses, "_verified", spy)
     store = SQLiteProviderResponseStore.open(path)
@@ -193,6 +214,61 @@ def test_an_overlong_stored_value_is_refused_before_it_is_read(
     assert store._connection.execute(
         "SELECT digest FROM provider_responses"
     ).fetchall() == [("a" * 64,)]
+    store.close()
+
+
+def test_a_digest_past_its_byte_bound_never_leaves_sqlite(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """length() stops at a NUL, so a CHECK cannot bound these; the reads do."""
+    path = tmp_path / "provider-responses.sqlite"
+    store = SQLiteProviderResponseStore.open(path)
+    store.commit("google_books", (("a" * 64, 1, b"body"), ("b" * 64, 1, b"body")))
+    store.close()
+    padded = "e" * 64 + "\0" + "x" * 4096
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA ignore_check_constraints=ON")
+    connection.execute(
+        "UPDATE provider_responses SET payload_digest=? WHERE digest=?",
+        (padded, "a" * 64),
+    )
+    connection.execute(
+        "UPDATE provider_responses SET digest=? WHERE digest=?", (padded, "b" * 64)
+    )
+    connection.commit()
+    connection.close()
+
+    fetched: list[object] = []
+    verified = provider_responses._verified
+
+    def spy(
+        payload_digest: object, payload_bytes: object, stored: object, limit: int
+    ) -> object:
+        fetched.append(payload_digest)
+        return verified(payload_digest, payload_bytes, stored, limit)
+
+    monkeypatch.setattr(provider_responses, "_verified", spy)
+    store = SQLiteProviderResponseStore.open(path)
+    capsys.readouterr()
+    assert store.get("google_books", "a" * 64) is None
+    assert fetched == [None]
+    assert [event["store_fault"] for event in _events(capsys.readouterr().err)] == [
+        "row_corrupt"
+    ]
+    # The read removed its row; the one with the padded name is never
+    # brought out for removal. Once nothing else is left, removal deletes it
+    # in SQLite rather than keeping the store over its ceiling.
+    assert store._connection.execute(
+        "SELECT count(*) FROM provider_responses"
+    ).fetchone() == (1,)
+    assert store._connection.execute(provider_responses._OLDEST).fetchall() == []
+    monkeypatch.setattr(provider_responses, "MAX_STORE_BYTES", 1)
+    store.commit("google_books", (("c" * 64, 2, b"body"),))
+    assert store._connection.execute(
+        "SELECT count(*) FROM provider_responses"
+    ).fetchone() == (0,)
     store.close()
 
 
@@ -284,9 +360,8 @@ def test_the_size_sum_and_the_oldest_first_removal_read_only_the_index(
 ) -> None:
     store = _store(tmp_path)
     for query in (
-        "SELECT coalesce(sum(stored_bytes),0) FROM provider_responses",
-        "SELECT adapter,digest,stored_bytes FROM provider_responses "
-        "ORDER BY fetched_at_us LIMIT 64",
+        provider_responses._TOTAL,
+        provider_responses._OLDEST,
     ):
         plan = " ".join(
             row[-1] for row in store._connection.execute("EXPLAIN QUERY PLAN " + query)

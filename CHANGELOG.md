@@ -26,6 +26,11 @@ brackets are GitHub issues.
   choices and Audiobookshelf still shows what you saw. A new reviewer model
   does not ask it again; one chosen before this version is asked again once.
   `regenerate-derived` no longer stops for them (#2153).
+- After an upgrade or a `regenerate-derived` run, the reviewer is not asked
+  again for an answer it has kept. Its description rewrites, cover
+  observations and taste suggestions are kept in
+  `/data/private/reviewer-answers.sqlite`, checked again before each use, and
+  a kept suggestion does not count toward the daily limit (#2150).
 - `regenerate-derived` no longer stops for a write waiting to be sent or a
   write stopped for your decision. It closes the waiting write and keeps your
   answer, which the next read writes once if it asks the same question, as an

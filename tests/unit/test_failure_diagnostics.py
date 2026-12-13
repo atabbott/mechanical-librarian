@@ -10,6 +10,7 @@ from mechanical_librarian.application.failure_diagnostics import (
     FailureComponent,
     FailureDiagnostic,
     FailureStage,
+    emit_reviewer_answer_fault,
     provider_attempt_diagnostics,
     provider_result_diagnostics,
 )
@@ -835,3 +836,40 @@ def test_retained_refused_answers_leave_failure_diagnostics_unchanged() -> None:
     encoded = json.dumps([value.to_data() for value in observed])
     assert candidate.identity not in encoded
     assert "Private Synthetic Title" not in encoded
+
+
+@pytest.mark.parametrize(
+    ("task", "fault"),
+    (
+        (None, "unavailable"),
+        ("description_rewrite", "read_failed"),
+        ("cover_observation", "write_failed"),
+        ("cover_taste_judge", "row_corrupt"),
+        ("cover_observation", "answer_refused"),
+    ),
+    ids=("unavailable", "read_failed", "write_failed", "row_corrupt", "answer_refused"),
+)
+def test_a_reviewer_answer_fault_names_only_its_task_and_fault(
+    task: str | None, fault: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    emit_reviewer_answer_fault(task, fault)
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {
+        "event": "reviewer_answer_store",
+        "level": "warning",
+        "store_fault": fault,
+        **({} if task is None else {"reviewer_task": task}),
+    }
+
+
+def test_a_reviewer_answer_fault_outside_its_vocabulary_names_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    emit_reviewer_answer_fault("/private/library/secret", "credential=secret")
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {
+        "event": "reviewer_answer_store",
+        "level": "warning",
+        "reviewer_task": None,
+        "store_fault": None,
+    }

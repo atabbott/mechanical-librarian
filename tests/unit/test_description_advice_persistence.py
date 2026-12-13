@@ -65,7 +65,7 @@ def test_attempt_persisted_before_dispatch_and_success_rebinds_without_call(
         original.model,
         15,
         lambda: store.binding_is_current(binding),
-    ) == (attempt[0], candidate)
+    ) == (attempt[0], candidate, False)
     with sqlite3.connect(path) as observer:
         assert observer.execute(
             "SELECT count(*) FROM description_advice_attempts"
@@ -227,7 +227,7 @@ def test_coalesced_retry_is_consumed_and_terminal_continuation_does_not_retry(
         17,
         lambda: store.binding_is_current(fresh),
     )
-    assert reused == ((attempt[0], candidate) if candidate is not None else None)
+    assert reused == ((attempt[0], candidate, False) if candidate is not None else None)
     assert store.read(fresh.review_case_id)["current"] is True
     assert (store.read(fresh.review_case_id)["candidate"] is not None) is (
         candidate is not None

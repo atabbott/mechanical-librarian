@@ -98,22 +98,23 @@ def _private_directory(path: Path) -> bool:
     )
 
 
-# The provider answers an owner may carry across a clean rebuild (ADR-0101).
-# The store is `journal_mode=DELETE`, so only a rollback journal can sit
-# beside it.
-_KEPT_ANSWERS = "provider-responses.sqlite"
-_KEPT_ANSWERS_JOURNAL = _KEPT_ANSWERS + "-journal"
+# The answers an owner may carry across a clean rebuild: the providers'
+# (ADR-0101) and the reviewer's (ADR-0112). Each store is
+# `journal_mode=DELETE`, so only a rollback journal can sit beside it.
+_KEPT_ANSWERS = frozenset({"provider-responses.sqlite", "reviewer-answers.sqlite"})
+_KEPT_NAMES = _KEPT_ANSWERS | {name + "-journal" for name in _KEPT_ANSWERS}
 
 
 def _kept_answers(private: Path, names: set[str]) -> bool:
-    """Whether the kept provider answers among `names` are the owner's files.
+    """Whether the kept answers among `names` are the owner's files, each
+    journal beside its own store.
 
-    First boot never opens the store. Its own admission at the first
+    First boot never opens a store. Its own admission at the first
     preparation refuses a damaged or foreign file without changing it and asks
-    every source live, so a bad kept file cannot stop setup.
+    live, so a bad kept file cannot stop setup.
     """
-    kept = names & {_KEPT_ANSWERS, _KEPT_ANSWERS_JOURNAL}
-    return (not kept or _KEPT_ANSWERS in kept) and all(
+    kept = names & _KEPT_NAMES
+    return all(name.removesuffix("-journal") in kept for name in kept) and all(
         _private_file(private / name) for name in kept
     )
 
@@ -129,8 +130,8 @@ def _only_kept_answers(private: Path) -> bool:
         stat.S_ISDIR(information.st_mode)
         and stat.S_IMODE(information.st_mode) == 0o700
         and information.st_uid == os.geteuid()
-        and _KEPT_ANSWERS in names
-        and names <= {_KEPT_ANSWERS, _KEPT_ANSWERS_JOURNAL}
+        and bool(names & _KEPT_ANSWERS)
+        and names <= _KEPT_NAMES
         and _kept_answers(private, names)
     )
 
@@ -161,7 +162,8 @@ def select_first_boot_mode(
             raise FirstBootError("first boot state is unavailable") from error
     if not entries or (entries == {"reviewer"} and reviewer_empty):
         return FirstBootMode.INITIALIZE_SETUP
-    # A clean rebuild may keep the provider answers and nothing else.
+    # A clean rebuild may keep the provider and reviewer answers and nothing
+    # else.
     if (
         entries in ({"private"}, {"private", "reviewer"})
         and ("reviewer" not in entries or reviewer_empty)
@@ -183,7 +185,7 @@ def select_first_boot_mode(
     # The private directory holds the dedicated session database (#912), which
     # setup's first sign-in legitimately creates before setup completes; it is
     # not evidence of a completed runtime. Any other private content, apart
-    # from kept provider answers, is runtime state and keeps the volume
+    # from kept answers, is runtime state and keeps the volume
     # failing closed as before.
     setup_entries = set(entries)
     setup_entries.discard("reviewer")
@@ -204,15 +206,14 @@ def select_first_boot_mode(
         # during setup into a boot that will not resume. Only `-journal` is
         # admitted, because this store is `journal_mode=DELETE` and no WAL is
         # adopted anywhere (ADR-0060).
-        # The setup claim token (ADR-0086) and the provider answers kept
-        # across a clean rebuild (ADR-0101) are admitted only as the owner's
+        # The setup claim token (ADR-0086) and the answers kept across a
+        # clean rebuild (ADR-0101, ADR-0112) are admitted only as the owner's
         # regular 0600 files; a link, directory or wider mode is not one.
         if private_entries <= {
             "review-sessions.sqlite",
             "review-sessions.sqlite-journal",
             SETUP_CLAIM_TOKEN_NAME,
-            _KEPT_ANSWERS,
-            _KEPT_ANSWERS_JOURNAL,
+            *_KEPT_NAMES,
         } and (
             "review-sessions.sqlite-journal" not in private_entries
             or "review-sessions.sqlite" in private_entries

@@ -58,6 +58,15 @@ digest can be confirmed by guessing the title it asked for, so the file is
 private evidence like the reports. No report, diagnostic or support bundle
 reads it, and the answers fetched longest ago are removed past 2 GiB.
 
+**Reviewer answers.** `/data/private/reviewer-answers.sqlite` keeps each
+answer the reviewer gave that passed admission, so a later preparation reuses
+it instead of asking again ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
+An answer is kept under a digest of its question, never the request text, a
+header or a credential. Description answers are rewritten descriptions of the
+owner's books, so the file is private evidence like the reports. No report,
+diagnostic or support bundle reads it, and the answers kept longest ago are
+removed past 512 MiB.
+
 **Derived records.** ProposalSets, review cases, policy-preview outcome sets
 and preparation work rows hold only bounded values, opaque identities,
 evidence references, hashed correlation groups and fixed codes already

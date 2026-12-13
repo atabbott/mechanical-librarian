@@ -16,7 +16,6 @@ from typing import ClassVar
 
 import httpx
 
-from mechanical_librarian.adapters.reviewers.envelope import cover_envelope
 from mechanical_librarian.adapters.reviewers.schema_subset import (
     SchemaSubset,
     render_schema,
@@ -28,6 +27,7 @@ from mechanical_librarian.application.contained_reviewer_contract import (
     canonical_json,
     unique_json_object,
 )
+from mechanical_librarian.application.cover_observation import cover_envelope
 from mechanical_librarian.application.cover_taste_contract import (
     AdmittedTasteBuildRequest,
     TasteBuildReply,
