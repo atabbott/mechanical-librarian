@@ -13,13 +13,18 @@ starting the new build, as [Upgrades](docs/operations/upgrades.md) says.
 An entry marked **Ledger migration** also changes the format your answers,
 settings and write history are stored in: run `regenerate-derived` the same
 way, and it converts them. An entry marked **Index update** changes only the
-indexes the database is read through: run `regenerate-derived` the same way,
-and it updates them in place, keeping prepared work.
+indexes the database is read through: the new build updates them in place
+when it starts, keeping prepared work.
 Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command (in progress)
 
+- An upgrade that changes only the database's indexes is applied when the
+  container starts: answers, writes and prepared work are kept, no library is
+  read again and no notice is shown. When an upgrade cannot go ahead, the
+  container no longer exits and restarts: it stays up, reports not ready and
+  shows a page that says why and what to do (#2163).
 - **Ledger migration.** A cover you chose that is not yet written is kept
   across an upgrade when the work's new covers include the same picture, and
   is written once you allow it. Otherwise the cover is asked again and says

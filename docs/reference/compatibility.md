@@ -9,24 +9,26 @@ supports and the exact versions it accepts. Support terms are in
 Every database, report, configuration and internal document accepts only two
 states: absent, or its exact current version. The exceptions are the ledger,
 which `regenerate-derived` converts from an earlier format, and the plain
-indexes on derived tables, which it updates in place. This build has no other
+indexes on derived tables, which the container updates in place when it
+starts. This build has no other
 migration, import, conversion, adoption or downgrade.
 
 The application database has two parts. The **ledger** holds the owner's
 answers, settings, consents, cover choices, write plans and their history.
 **Derived state** is everything preparation rebuilds from the library, its
 providers and the ledger. A build that changes only derived state is marked
-**Derived regeneration required**: startup refuses the database and names the
-offline `regenerate-derived` command, which keeps the ledger and drops derived
+**Derived regeneration required**: the container does not start the server
+and its waiting page names the offline `regenerate-derived` command, which keeps the ledger and drops derived
 state for preparation to rebuild. A build that changes only plain indexes on
 derived tables (not unique, keyed by stored columns, with at most a simple
-condition) is marked **Index update**: startup refuses the same way, and the
-command rebuilds those indexes in place and keeps every row. A build that
+condition) is marked **Index update**: the container updates them in place
+when it starts and keeps every row, as the command does. A build that
 changes the ledger is marked
 **Ledger migration**, and the same command converts the ledger in its run. A
 ledger change that cannot be converted is marked **Clean rebuild required**.
 Startup refuses a ledger this build cannot convert. It also refuses one a
-newer build upgraded, and says to go back to that build or its restore point.
+newer build upgraded, and its waiting page says to go back to that build or
+its restore point.
 The other stores and documents keep the rule above.
 [Upgrades](../operations/upgrades.md) says how to do each.
 [ADR-0108](../architecture/decisions/0108-ledger-and-derived-state.md) records

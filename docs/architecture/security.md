@@ -59,7 +59,8 @@ owner-operation gate
 
 Without a session a client can reach only liveness and readiness words, the
 login form and its assets, the fixed login failure envelope and, while setup
-is unclaimed, the setup page and its nonce.
+is unclaimed, the setup page and its nonce, and, while an upgrade waits, one
+fixed page naming no work or value.
 
 ### First-owner setup
 
@@ -91,9 +92,7 @@ alone; any other non-empty, malformed or store-mode state fails closed.
 Connection setup stores endpoint and key only after one bounded
 `GET /api/libraries` under the [egress rules](#credentials-and-egress)
 succeeds, and failures echo no key or userinfo. Service folder paths are kept
-to compare with mount mappings, and those checks never read media. They also
-build each copy's path in the signed-in Duplicates read
-([data privacy](data-privacy.md)).
+to compare with mount mappings, and those checks never read media.
 
 ### Sign-in and sessions
 
@@ -663,11 +662,11 @@ A store fails closed before any mutation on anything
 [the clean-state rule](../reference/compatibility.md#the-clean-state-rule)
 does not admit. Each accepted gap below needs write access to the volume:
 
-- The application database reads `ledger_meta` first: another build's
-  derived state or plain derived indexes, or an earlier ledger this build
-  migrates, name `regenerate-derived`; a newer build's ledger says so;
-  no record or other format needs a clean rebuild. First-boot detection
-  passes these through.
+- The application database reads `ledger_meta` first. The entry point
+  updates plain derived indexes in place; the waiting page names
+  `regenerate-derived` for other derived state or a migratable earlier
+  ledger, and a newer build's ledger; no record or other format needs a
+  clean rebuild.
 - `regenerate-derived` checks an earlier ledger's rows only on a migrated
   scratch copy, so a value only the newer format admits is accepted.
 - A read-only open re-evaluates every CHECK constraint, because

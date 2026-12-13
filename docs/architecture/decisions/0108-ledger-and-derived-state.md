@@ -582,16 +582,19 @@ Startup stays read-only before any mutation and reads `ledger_meta` first:
 | --- | --- |
 | absent | created fresh |
 | ledger exact, derived exact | opens |
-| ledger exact, derived from another build | refuses before any write and names `regenerate-derived` |
-| ledger exact, derived this build's apart from plain indexes on derived tables | refuses before any write and names `regenerate-derived`, which updates them in place ([amendment](#amendment-plain-indexes-updated-in-place-2149)) |
-| ledger from a newer build | refuses before any write and says a newer build upgraded the database: start that build again or put back the restore point (#2152) |
-| ledger from an earlier build, or no `ledger_meta` | refuses: clean rebuild required until C6; after C6, names `regenerate-derived`, which migrates the ledger |
+| ledger exact, derived from another build | refuses before any write and names `regenerate-derived`; the container shows the waiting page naming the command until #2155 |
+| ledger exact, derived this build's apart from plain indexes on derived tables | the container entry point updates them in place before the server starts ([decision 11](#amendment-upgrade-on-start-2155)); the server's own open still refuses ([amendment](#amendment-plain-indexes-updated-in-place-2149)) |
+| ledger from a newer build | refuses before any write and says a newer build upgraded the database: start that build again or put back the restore point (#2152); the container shows the waiting page in these words |
+| ledger from an earlier build, or no `ledger_meta` | refuses: clean rebuild required until C6; after C6, names `regenerate-derived`, which migrates the ledger; for an earlier ledger, the container shows the waiting page naming the command until #2155 |
 | an extra or altered object in either partition | refuses, as today |
 
-Startup never drops, migrates or regenerates. Each refusal raises one
+The server process never drops, migrates or regenerates; the container
+entry point runs the index update before it. Each refusal raises one
 exception family, `PersistedStateRefusal`, which first-boot detection passes
 through unchanged, so the owner sees the message in file and store mode;
-every other error keeps failing closed as it does today.
+the entry point shows the waiting page for these, except a clean rebuild's,
+which still exits with its message. Every other error keeps failing closed
+as it does today.
 
 ### The offline command `regenerate-derived`
 
@@ -1003,8 +1006,9 @@ index order.
 is exactly this build's and never creates or drops an index. When the ledger
 is exact, `ledger_meta` names this build's derived version and digest, its
 browse facts are current, and the only differences are plain indexes on
-derived tables, it refuses before any write with the regeneration words,
-`DerivedIndexUpdateRequired`, in file and store mode.
+derived tables, the server's open refuses before any write with the
+regeneration words, `DerivedIndexUpdateRequired`, in file and store mode;
+the container entry point updates them first (upgrade on start, decision 11).
 
 **The index update.** `regenerate-derived` admits such a database as any
 other, with the same reserve and ledger dry run, and takes the verified
@@ -1043,8 +1047,9 @@ access to the volume, changes no row, and the full open check runs before
 anything is saved. A build from before this amendment still regenerates when
 it meets a later build's indexes. The change that brought it takes
 `DERIVED_VERSION` 8, because the digest's definition changed. Reconciling
-indexes when the server opens the database, the re-read after evaluation-rule
-changes and cover re-downloads stay out of scope.
+indexes when the server opens the database stays out of scope; the container
+entry point updates them before (decision 11). The re-read after
+evaluation-rule changes and cover re-downloads stay out of scope too.
 
 **Validation.** Every index of the build is classified from SQLite's own
 description; negative controls move only the index pin for a plain index, the
@@ -1247,8 +1252,9 @@ on start (#2155), last of the four. Until #2155 lands, a start that needs a
 regeneration or a ledger migration, an index update that would go on as
 one included, shows the waiting page and names the command. Decision 7
 lands with its own change (#2154), before or after; decision 10 lands with
-#2153. Decision 7 landed with #2154 (ledger format 4). Decision 8 is permitted
-now and built with the first change that needs it.
+#2153. Decision 7 landed with #2154 (ledger format 4). Decisions 4 and 11
+landed with #2163. Decision 8 is permitted now and built with the first
+change that needs it.
 
 ### Consequences
 
