@@ -1307,6 +1307,24 @@ def _written_value(
     return {"kind": "text", "value": advised[0]}, advised[1]
 
 
+def chosen_description_value(candidate_document: str) -> object | None:
+    """The projected description value an owner's chosen candidate writes,
+    as its plan's desired value holds it, or None where it no longer reads
+    (ADR-0108, step 3; #2153)."""
+    from mechanical_librarian.domain.field_effect import (
+        FieldEffectError,
+        project_decision_value,
+    )
+
+    try:
+        return project_decision_value(
+            "description",
+            _written_value(DescriptionAdviceCandidate.from_json(candidate_document))[0],
+        )
+    except (FieldEffectError, ValueError):
+        return None
+
+
 def _advised_reading(candidate: DescriptionAdviceCandidate) -> dict[str, str | None]:
     """A chosen advice's formatted copy and visible text, as it is written."""
     advised = advised_description(candidate.output.description)
@@ -1392,7 +1410,8 @@ def pending_description_libraries(
     )
 
 
-# A question row that is no owner description's, or a carried one whose
+# A question row that is no owner description's, or whose offer part is not
+# the advice request its kept candidate answered, or a carried one whose
 # root is not an owner description of the same work and candidate, recorded
 # before it, carried from nothing itself and answering the same advice
 # request (#2153).
@@ -1404,7 +1423,9 @@ _BROKEN_QUESTION_SQL = (
     "ON root.decision_id=question.carried_from "
     "LEFT JOIN owner_authored_description_questions root_question "
     "ON root_question.decision_id=question.carried_from "
-    "WHERE carried.decision_id IS NULL OR (question.carried_from IS NOT NULL "
+    "WHERE carried.decision_id IS NULL OR question.offer_digest IS NOT "
+    "json_extract(carried.candidate_document,'$.request_digest') "
+    "OR (question.carried_from IS NOT NULL "
     "AND (root.decision_id IS NULL "
     "OR root.connection_name<>carried.connection_name "
     "OR root.library_name<>carried.library_name "

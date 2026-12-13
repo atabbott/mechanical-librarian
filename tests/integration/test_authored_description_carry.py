@@ -778,6 +778,10 @@ _BROKEN_HISTORY = {
         "DROP TRIGGER owner_authored_descriptions_no_delete",
         "DELETE FROM owner_authored_descriptions WHERE decision_id=:carried",
     ),
+    "offer_not_the_candidates_request": (
+        "DROP TRIGGER owner_authored_description_questions_no_update",
+        "UPDATE owner_authored_description_questions SET offer_digest=:other",
+    ),
     "other_offer_than_root": (
         "DROP TRIGGER owner_authored_description_questions_no_update",
         "UPDATE owner_authored_description_questions SET offer_digest=:other "
@@ -792,7 +796,8 @@ def test_the_open_validator_refuses_a_broken_description_question(
 ) -> None:
     """The real carry's question rows validate; a carried row whose root is
     carried from it, names another item, comes after it or answers another
-    advice request, or a question row whose owner row is gone, refuses the
+    advice request, a question row whose offer part is not its kept
+    candidate's request, or one whose owner row is gone, refuses the
     store."""
     qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
@@ -822,3 +827,33 @@ def test_the_open_validator_refuses_a_broken_description_question(
             connection.execute("RELEASE broken")
             connection.execute(f"PRAGMA foreign_keys={int(keys)}")
         validate_description_history(connection)
+
+
+def test_a_description_the_library_already_held_expects_its_own_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner chooses a text Audiobookshelf already holds but for its
+    spacing, which the description comparison ignores: the choice records
+    no change. Its chain is then written, so the next read expects the
+    chosen text itself (ADR-0108, step 3), and carries it where the library
+    holds exactly that text."""
+    qualify_description_advice(monkeypatch)
+    spaced = _CHOSEN.replace(" ", "  ")
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        _store(library)
+        _, chosen = _choose(library, _book(current=spaced))
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("description",), 750
+        )
+        assert _written(library, tmp_path, 751) == []
+        assert library.root._connection.execute(
+            "SELECT count(*) FROM field_effect_no_changes WHERE decision_id=?",
+            (chosen,),
+        ).fetchone() == (1,)
+        case_id = _read(
+            library, _book(current=_CHOSEN, publisher="Publisher read again"), 900
+        )
+        outcome, carried = _outcome(library, chosen, case_id)
+        assert outcome == "carried" and carried is not None
+        assert _written(library, tmp_path, 922) == []
+        assert_record_recomputes(library.root._connection)

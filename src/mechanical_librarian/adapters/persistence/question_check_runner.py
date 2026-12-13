@@ -13,6 +13,9 @@ import sqlite3
 from collections.abc import Callable
 from typing import Literal, Protocol, cast
 
+from mechanical_librarian.adapters.persistence.description_advice import (
+    chosen_description_value,
+)
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     case_level_unreconciled,
     current_level_offer,
@@ -197,6 +200,20 @@ def _chain_plan(
                 )
             except FieldEffectError:
                 written = None
+    if is_written and written is None:
+        # An owner's chosen description has no `human_decisions` row: the
+        # value its no-change row kept is its chosen text (#2153).
+        chosen = connection.execute(
+            "SELECT chosen.candidate_document FROM field_effect_no_changes "
+            "no_change JOIN owner_authored_descriptions chosen "
+            "ON chosen.decision_id=no_change.decision_id WHERE no_change.decision_id IN ("
+            + _CHAIN_SQL
+            + ") ORDER BY chosen.ordinal DESC LIMIT 1",
+            (answer_id,),
+        ).fetchone()
+        if chosen is not None:
+            value = chosen_description_value(chosen[0])
+            written = None if value is None else (value,)
     if plan == "none" and stopped and not is_written:
         plan = "stopped"
     return plan, written
