@@ -425,6 +425,7 @@ def test_an_owner_authored_description_agrees_with_its_case_and_candidate(
     "edits",
     [
         (
+            "DELETE FROM owner_authored_description_questions",
             "DELETE FROM owner_authored_descriptions",
             "DELETE FROM owner_field_answers",
         ),

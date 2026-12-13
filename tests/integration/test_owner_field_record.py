@@ -530,13 +530,13 @@ def test_automatic_description_waits_for_resume_under_either_owner_source(
             )
         report, fresh = _publish_successor(repository, binding)
         # The successor is admitted without a projection here, so the
-        # question check runs from its retry (ADR-0108): an authored answer
-        # is asked again, a keep of a description that changed too.
+        # question check runs from its retry (ADR-0108): the description
+        # changed, so an authored answer and a keep are both asked again.
         assert repository.retry_question_checks(None, 12) == 1
         assert repository._connection.execute(
             "SELECT outcome FROM carry_outcomes WHERE review_case_id=?",
             (fresh.review_case_id,),
-        ).fetchall() == [("asked_again" if source == "authored" else "target_changed",)]
+        ).fetchall() == [("target_changed",)]
         candidate = DescriptionAdviceService(
             store, access[0], store.current_settings, lambda: 12
         ).prepare(report, fresh, lambda: store.binding_is_current(fresh))
@@ -1748,13 +1748,13 @@ def test_a_later_description_case_asks_and_a_failed_resume_keeps_asking(
             )
         report, fresh = _publish_successor(repository, binding)
         # The successor is admitted without a projection here, so the
-        # question check runs from its retry (ADR-0108): an authored answer
-        # is asked again, a keep of a description that changed too.
+        # question check runs from its retry (ADR-0108): the description
+        # changed, so an authored answer and a keep are both asked again.
         assert repository.retry_question_checks(None, 12) == 1
         assert repository._connection.execute(
             "SELECT outcome FROM carry_outcomes WHERE review_case_id=?",
             (fresh.review_case_id,),
-        ).fetchall() == [("asked_again" if source == "authored" else "target_changed",)]
+        ).fetchall() == [("target_changed",)]
         candidate = DescriptionAdviceService(
             store, access[0], store.current_settings, lambda: 12
         ).prepare(report, fresh, lambda: store.binding_is_current(fresh))

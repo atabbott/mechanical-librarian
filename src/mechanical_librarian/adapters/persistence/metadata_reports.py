@@ -2503,6 +2503,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             case,
             checked_at,
             self._decisions.record_carried_decision,
+            self._description_advice,
         )
 
     @local_operation
@@ -2549,6 +2550,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     ReviewCase.from_json(raw[0]),
                     retried_at,
                     self._decisions.record_carried_decision,
+                    self._description_advice,
                     retry=True,
                 )
                 if self._binding is not None:

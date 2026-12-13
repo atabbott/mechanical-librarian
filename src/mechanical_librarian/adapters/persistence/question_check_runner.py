@@ -11,13 +11,17 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
-from typing import Literal, cast
+from typing import Literal, Protocol, cast
 
+from mechanical_librarian.adapters.persistence.description_advice import (
+    chosen_description_value,
+)
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     case_level_unreconciled,
     current_level_offer,
 )
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
+    ANSWER_OWNERS_SQL,
     answer_written_sql,
     case_episode,
     close_resume_over_answer,
@@ -58,6 +62,30 @@ CarryRecorder = Callable[
     [ReviewCase, tuple[dict[str, object], ...], str, DecisionQuestion, bool, int, int],
     str,
 ]
+
+
+class AuthoredCarry(Protocol):
+    """The description advice store's side of the check for an owner's
+    chosen description (ADR-0108, step 5), as
+    `SQLiteDescriptionAdviceRepository` provides it."""
+
+    def carry_question(self, case: ReviewCase) -> tuple[DecisionQuestion | None, bool]:
+        """The question a chosen description is given against on ``case``,
+        and whether the field offers a choice with advice."""
+        ...
+
+    def record_carried_description(
+        self,
+        case: ReviewCase,
+        answer_id: str,
+        expected: DecisionQuestion,
+        episode: int,
+        occurred_at: int,
+    ) -> str:
+        """Form the carried row inside the check's savepoint."""
+        ...
+
+
 # The record's answers of the case's book the check has not settled on the
 # case and episode: every field but the cover, other than one answered there.
 # `{settled}` says which existing outcome rows settle it.
@@ -78,19 +106,25 @@ _UNCHECKED_SQL = (
     "WHERE outcome.answer_id=record.answer_id AND outcome.review_case_id=:case "
     "AND outcome.episode=:episode AND {settled}) ORDER BY record.destination"
 )
-# The carry chain of answer `?`: its root and every row carried from it.
-# The answer's carry chain: its root and every row carried from that root.
-# An authored description has no `human_decisions` row and is never carried,
-# so it is its own chain (as in `answer_written_sql`).
-_OWNERS_SQL = (
-    "(SELECT decision_id,carried_from FROM human_decisions UNION ALL "
-    "SELECT decision_id,NULL FROM owner_authored_descriptions)"
-)
+# The carry chain of answer `?`: its root and every row carried from it, an
+# authored description's through its question rows (as in
+# `answer_written_sql`).
+_OWNERS_SQL = ANSWER_OWNERS_SQL
 _CHAIN_SQL = (
     f"SELECT chain.decision_id FROM {_OWNERS_SQL} answer JOIN {_OWNERS_SQL} "
     "chain ON chain.decision_id=COALESCE(answer.carried_from,answer.decision_id) "
     "OR chain.carried_from=COALESCE(answer.carried_from,answer.decision_id) "
     "WHERE answer.decision_id=?"
+)
+# The target an owner description's no-change row found holding its text,
+# where no verified plan of the chain wrote it (#2153).
+_UNCHANGED_TARGET_SQL = (
+    "SELECT question.seen_target_digest FROM field_effect_no_changes no_change "
+    "JOIN owner_authored_description_questions question "
+    "ON question.decision_id=no_change.decision_id WHERE no_change.decision_id IN ("
+    + _CHAIN_SQL
+    + ") AND NOT EXISTS (SELECT 1 FROM field_effects WHERE state='verified' "
+    "AND decision_id IN (" + _CHAIN_SQL + ")) LIMIT 1"
 )
 # A verified title plan that wrote the chain's subtitle as its companion.
 _COMPANION_SQL = (
@@ -176,6 +210,20 @@ def _chain_plan(
                 )
             except FieldEffectError:
                 written = None
+    if is_written and written is None:
+        # An owner's chosen description has no `human_decisions` row: the
+        # value its no-change row kept is its chosen text (#2153).
+        chosen = connection.execute(
+            "SELECT chosen.candidate_document FROM field_effect_no_changes "
+            "no_change JOIN owner_authored_descriptions chosen "
+            "ON chosen.decision_id=no_change.decision_id WHERE no_change.decision_id IN ("
+            + _CHAIN_SQL
+            + ") ORDER BY chosen.ordinal DESC LIMIT 1",
+            (answer_id,),
+        ).fetchone()
+        if chosen is not None:
+            value = chosen_description_value(chosen[0])
+            written = None if value is None else (value,)
     if plan == "none" and stopped and not is_written:
         plan = "stopped"
     return plan, written
@@ -186,6 +234,7 @@ def check_case_answers(
     case: ReviewCase,
     at: int,
     carry: CarryRecorder,
+    authored: AuthoredCarry,
     *,
     retry: bool = False,
 ) -> None:
@@ -199,7 +248,9 @@ def check_case_answers(
     has its own savepoint, so a store refusal undoes only that field and
     writes no row, and the retry takes it. A case whose Book matching check
     is still owed, or whose report no longer binds the book's link, writes
-    nothing: its offer is not yet the one the owner would answer.
+    nothing: its offer is not yet the one the owner would answer. An owner's
+    chosen description is checked against ``authored``'s question and
+    carried by its recorder.
     """
     target = case.target
     item = (str(target["connection"]), str(target["library"]), str(target["item"]))
@@ -233,7 +284,30 @@ def check_case_answers(
         },
     ).fetchall()
     for row in rows:
-        _check_answer(connection, case, offer, item, episode, at, carry, row)
+        _check_answer(
+            connection, case, offer, item, episode, at, (carry, authored), row
+        )
+
+
+def _question(
+    connection: sqlite3.Connection,
+    case: ReviewCase,
+    offer: tuple[dict[str, object], ...],
+    answer: CheckedAnswer,
+    authored: AuthoredCarry,
+) -> tuple[DecisionQuestion | None, bool]:
+    """The field's question on ``case`` and whether the case offers the
+    owner a decision there. An owner's chosen description is given against
+    the advice request and counts as offered wherever advice can be chosen
+    (`_description_choosable`), a field every source repeats included."""
+    if answer.source == "authored_description":
+        return authored.carry_question(case)
+    actionable = connection.execute(
+        "SELECT has_owner_decision_actions FROM review_case_field_facts "
+        "WHERE review_case_id=? AND destination=?",
+        (case.review_case_id, answer.destination),
+    ).fetchone() == (1,)
+    return case_question(case, offer, answer.destination), actionable
 
 
 def _check_answer(
@@ -243,7 +317,7 @@ def _check_answer(
     item: tuple[str, str, str],
     episode: int,
     at: int,
-    carry: CarryRecorder,
+    recorders: tuple[CarryRecorder, AuthoredCarry],
     row: tuple[object, ...],
 ) -> None:
     """One field's check in its own savepoint (ADR-0108, steps 0 to 5)."""
@@ -252,6 +326,9 @@ def _check_answer(
     connection.execute("SAVEPOINT question_check")
     try:
         plan, written = _chain_plan(connection, answer_id, destination)
+        unchanged = connection.execute(
+            _UNCHANGED_TARGET_SQL, (answer_id, answer_id)
+        ).fetchone()
         answer = CheckedAnswer(
             destination=destination,
             source=cast("Literal['human', 'authored_description']", row[1]),
@@ -264,13 +341,10 @@ def _check_answer(
             corrective=bool(row[8]),
             offer_digest=cast("str | None", row[6]),
             seen_target_digest=cast("str | None", row[7]),
+            unchanged_target=None if unchanged is None else unchanged[0],
         )
-        question = case_question(case, offer, destination)
-        actionable = connection.execute(
-            "SELECT has_owner_decision_actions FROM review_case_field_facts "
-            "WHERE review_case_id=? AND destination=?",
-            (case.review_case_id, destination),
-        ).fetchone() == (1,)
+        carry, authored = recorders
+        question, actionable = _question(connection, case, offer, answer, authored)
         step = check_question(answer, question, actionable)
         outcome = step.outcome
         if outcome is None or outcome == existing:
@@ -283,16 +357,17 @@ def _check_answer(
             # A carried step has the question and the halves it compared.
             if question is None or answer.offer_digest is None:
                 raise _Transient
+            expected = DecisionQuestion(answer.offer_digest, question.target_part)
             connection.execute("SAVEPOINT question_carry")
             try:
-                carried = carry(
-                    case,
-                    offer,
-                    answer_id,
-                    DecisionQuestion(answer.offer_digest, question.target_part),
-                    step.written,
-                    episode,
-                    at,
+                carried = (
+                    authored.record_carried_description(
+                        case, answer_id, expected, episode, at
+                    )
+                    if answer.source == "authored_description"
+                    else carry(
+                        case, offer, answer_id, expected, step.written, episode, at
+                    )
                 )
             except HumanDecisionError as error:
                 connection.execute("ROLLBACK TO question_carry")
@@ -392,4 +467,4 @@ def retry_cases(
     )
 
 
-__all__ = ["CarryRecorder", "check_case_answers", "retry_cases"]
+__all__ = ["AuthoredCarry", "CarryRecorder", "check_case_answers", "retry_cases"]

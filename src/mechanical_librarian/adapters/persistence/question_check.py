@@ -124,7 +124,8 @@ _CARRY_RULES = (
     "AND authored.library_name=outcome.library_name "
     "AND authored.item_id=outcome.item_id)",
     # A carried outcome names a decision carried from the answer's root, on
-    # the outcome's case and episode.
+    # the outcome's case and episode: an owner decision's, or an authored
+    # description's through its question rows (#2153).
     "SELECT 1 FROM carry_outcomes outcome WHERE outcome.outcome='carried' "
     "AND NOT EXISTS (SELECT 1 FROM human_decisions answer JOIN human_decisions "
     "carried ON carried.decision_id=outcome.carried_decision_id "
@@ -132,7 +133,20 @@ _CARRY_RULES = (
     "WHERE answer.decision_id=outcome.answer_id "
     "AND carried.review_case_id=outcome.review_case_id "
     "AND json_extract(carried.document,'$.episode') IS outcome.episode "
-    "AND carried.destination=outcome.destination)",
+    "AND carried.destination=outcome.destination) "
+    "AND NOT EXISTS (SELECT 1 FROM owner_authored_descriptions answer "
+    "LEFT JOIN owner_authored_description_questions answer_question "
+    "ON answer_question.decision_id=answer.decision_id "
+    "JOIN owner_authored_description_questions carried_question "
+    "ON carried_question.decision_id=outcome.carried_decision_id "
+    "AND carried_question.carried_from="
+    "COALESCE(answer_question.carried_from,answer.decision_id) "
+    "JOIN owner_authored_descriptions carried "
+    "ON carried.decision_id=carried_question.decision_id "
+    "WHERE answer.decision_id=outcome.answer_id "
+    "AND carried.review_case_id=outcome.review_case_id "
+    "AND carried.episode=outcome.episode "
+    "AND outcome.destination='description')",
 )
 
 

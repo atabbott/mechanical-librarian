@@ -87,6 +87,7 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
     BUNDLE_ANSWERED_SQL,
     case_record_sql,
     owner_row_counts_sql,
+    settled_description_sql,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _AUTOMATIC_SAFETY_ROW_SQL,
@@ -522,6 +523,20 @@ _CARRIED_PUBLISHED_SQL = (
     + _PUBLISHED_JOIN_SQL
     + " WHERE package.review_case_id=human.review_case_id)) AND "
 )
+# An owner's chosen description the question check carried likewise
+# (#2153), bound to the row as `d`.
+_CARRIED_DESCRIPTION_PUBLISHED_SQL = (
+    "(NOT EXISTS (SELECT 1 FROM owner_authored_description_questions question "
+    "WHERE question.decision_id=d.decision_id AND question.carried_from IS NOT NULL) "
+    "OR EXISTS (SELECT 1 FROM "
+    + _PUBLISHED_JOIN_SQL
+    + " WHERE package.review_case_id=d.review_case_id)) AND "
+)
+# A carried owner description of a written chain settles its field and
+# plans nothing, as a carried human answer of one does (#2153).
+_DESCRIPTION_NOT_SETTLED_SQL = (
+    "NOT " + settled_description_sql("d.decision_id") + " AND "
+)
 # The planning query's record clauses (ADR-0108, "The owner's arm after
 # Resume" and "Readers"): an owner's row, human or authored description,
 # plans only while the record names it; an automatic decision, description
@@ -605,6 +620,7 @@ _PENDING_PREPARED_SQL = (
     + _AUTOMATIC_POSTURE_SQL
     + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','human' FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id"
     " WHERE "
+    + _DESCRIPTION_NOT_SETTLED_SQL
     + _RECORD_NAMES_AUTHORED_SQL
     + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','automatic' FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id"
     " WHERE "
@@ -1231,10 +1247,18 @@ def _description_decision_arm(scope: _ActivityArmScope, scalar: dict[str, str]) 
 def _description_decision_half_arm(scope: _ActivityArmScope, table: str) -> str:
     # The owner's half is ledger: once a regeneration took its candidate,
     # case and report, it reads its work, title and candidate from its own
-    # copies and names no connection or report. Automatic's is derived and
-    # goes with them (ADR-0108).
+    # copies and names no connection or report. A row the question check
+    # carried has no row of its own: the original it was carried from has
+    # one (ADR-0108, Q1). Automatic's is derived and goes with them.
     owner = table == "owner_authored_descriptions"
     join = "LEFT JOIN" if owner else "JOIN"
+    carried = (
+        " WHERE NOT EXISTS (SELECT 1 FROM owner_authored_description_questions "
+        "question WHERE question.decision_id=decision.decision_id "
+        "AND question.carried_from IS NOT NULL)"
+        if owner
+        else ""
+    )
     library, item, title, candidate, authors = (
         (
             "decision.library_name",
@@ -1256,7 +1280,7 @@ def _description_decision_half_arm(scope: _ActivityArmScope, table: str) -> str:
               FROM {table} decision
               {join} description_advice_candidates candidate ON candidate.candidate_id=decision.candidate_id
               {join} review_cases review ON review.review_case_id=decision.review_case_id
-              {join} metadata_reports report ON report.report_id=review.report_id{scope("description_decision", "decision.decision_id", "WHERE")}"""
+              {join} metadata_reports report ON report.report_id=review.report_id{carried}{scope("description_decision", "decision.decision_id", "AND" if owner else "WHERE")}"""
 
 
 def _cover_selection_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
@@ -3153,6 +3177,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
                 " WHERE "
                 + described
+                + _CARRIED_DESCRIPTION_PUBLISHED_SQL
+                + _DESCRIPTION_NOT_SETTLED_SQL
                 + _RECORD_NAMES_AUTHORED_SQL
                 + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
                 " WHERE "

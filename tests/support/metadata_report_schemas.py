@@ -722,7 +722,7 @@ PRE_2038_DESCRIPTION_DECISIONS_CASE_INDEX_SQL = _renamed(
 def _undo_description_split(connection: sqlite3.Connection) -> None:
     """One description decisions table again, keeping every row and every
     trigger a predecessor kept on the case's chosen one, its Attention refresh
-    watching the case alone."""
+    watching the case alone, and no owner description questions (#2153)."""
     kept = [
         sql.replace(*_DESCRIPTION_GUARD_STEP)
         for (sql,) in connection.execute(
@@ -739,6 +739,7 @@ def _undo_description_split(connection: sqlite3.Connection) -> None:
         "CREATE TEMP TABLE pre_2038_current_description AS "
         "SELECT * FROM current_description_decisions;"
         "DROP TABLE current_description_decisions;"
+        "DROP TABLE owner_authored_description_questions;"
         "DROP TABLE owner_authored_descriptions;"
         "DROP TABLE automatic_description_decisions;"
         + PRE_2038_DESCRIPTION_DECISIONS_SQL

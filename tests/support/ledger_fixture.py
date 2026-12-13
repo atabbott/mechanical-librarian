@@ -647,6 +647,10 @@ def ledger_dump(path: Path) -> dict[str, list[tuple[object, ...]]]:
         dump: dict[str, list[tuple[object, ...]]] = {}
         for table in sorted(schema.LEDGER_TABLES):
             info = connection.execute(f'PRAGMA table_info("{table}")').fetchall()
+            if not info:
+                # A ledger table a later format created holds no row here.
+                dump[table] = []
+                continue
             columns = [
                 f'"{row[1]}"'
                 for row in info

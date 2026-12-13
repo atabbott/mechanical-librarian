@@ -53,6 +53,7 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
+from tests.integration import test_authored_description_carry as carry
 from tests.integration.test_cover_rules_activation import (
     _prepared as _cover_prepared,
 )
@@ -64,6 +65,7 @@ from tests.integration.test_cover_rules_activation import (
 from tests.integration.test_cover_taste_automatic import _republished
 from tests.integration.test_owner_field_record import _write_all, _writes
 from tests.support import ledger_fixture
+from tests.support.description_advice import qualify_description_advice
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_partition import opens, rewrite
@@ -567,12 +569,21 @@ def test_the_run_keeps_every_ledger_row_it_does_not_name(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(
-    ("epoch", "waiting"),
-    (("increments", False), ("never_increments", False), ("increments", True)),
-    ids=("increments", "never_increments", "waiting"),
+    ("epoch", "waiting", "field"),
+    (
+        ("increments", False, "authors"),
+        ("never_increments", False, "authors"),
+        ("increments", True, "authors"),
+        ("increments", False, "description"),
+    ),
+    ids=("increments", "never_increments", "waiting", "description"),
 )
 def test_the_recurring_case_writes_only_what_was_decided_after_the_run(
-    tmp_path: Path, epoch: str, waiting: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    epoch: str,
+    waiting: bool,
+    field: str,
 ) -> None:
     """Design 14.5 cases 1, 6 and 7. The work reads the same report before
     and after the run. The owner's answer was not written: no consent at
@@ -587,7 +598,13 @@ def test_the_recurring_case_writes_only_what_was_decided_after_the_run(
     test-side rewrite of `ledger_meta` reaching every real reader, contract
     S9) the same case comes back, nothing is checked and the old decision is
     pending, so the proof fails on its pending listing. The id comparison is
-    skipped in that mode, so the control cannot pass for the wrong reason."""
+    skipped in that mode, so the control cannot pass for the wrong reason.
+
+    `description`: the owner's chosen description of one more work, not yet
+    written, is carried the same way (#2153)."""
+    if field == "description":
+        _recurring_description(tmp_path, monkeypatch)
+        return
     frozen = epoch == "never_increments"
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         owner = accept(library.case(), "authors", "owner-answers-authors", 11)
@@ -639,6 +656,32 @@ def test_the_recurring_case_writes_only_what_was_decided_after_the_run(
                 proof(library)
         else:
             proof(library)
+        assert_record_recomputes(library.root._connection)
+
+
+def _recurring_description(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The description case of the test above: the run needs no flag, the
+    chosen description is never pending after it, the question check carries
+    it on the work's next case, and once consent is given the one write the
+    fake library receives is the carried row's, recorded after the run."""
+    qualify_description_advice(monkeypatch)
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        carry._store(library)
+        _, chosen = carry._choose(library, carry._book())
+        regenerate(library, 20)
+        carry._store(library)
+        case_id = carry._read(library, carry._book(), 22)
+        pending = library.pending()
+        assert chosen not in pending, "the old decision is pending"
+        outcome, carried = carry._outcome(library, chosen, case_id)
+        assert outcome == "carried" and carried in pending
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("description",), 30
+        )
+        written = carry._written(library, tmp_path, 31)
+        assert written == [(carried, carry._CHOSEN)]
+        assert decided_after_the_run(library, str(carried))
+        assert chosen not in planned(library)
         assert_record_recomputes(library.root._connection)
 
 

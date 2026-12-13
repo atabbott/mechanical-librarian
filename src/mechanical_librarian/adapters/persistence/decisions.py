@@ -50,6 +50,7 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
     next_ordinal,
     owner_row_counts_sql,
     record_answer,
+    settled_description_sql,
     withdraw_answer,
 )
 from mechanical_librarian.adapters.persistence.owner_links import (
@@ -342,7 +343,9 @@ def field_change_waiting_sql(case: str, destination: str) -> str:
         + f" OR ({destination}='description' AND EXISTS (SELECT 1 FROM "
         "current_description_decisions chosen_advice JOIN owner_authored_descriptions "
         "advice ON advice.decision_id=chosen_advice.decision_id "
-        f"WHERE chosen_advice.review_case_id={case}))) END)"
+        f"WHERE chosen_advice.review_case_id={case} AND NOT "
+        + settled_description_sql("advice.decision_id")
+        + "))) END)"
     )
 
 

@@ -152,6 +152,28 @@ def _migrate_reviewer_access_v7(connection: sqlite3.Connection) -> None:
     )
 
 
+# --- Format 2 -> 3: an owner's chosen description keeps its question (#2153) --
+# The table and its two triggers, frozen as format 3 creates them. It starts
+# empty: a description chosen before format 3 has no question, so the next
+# reading asks it again once (ADR-0108, step 5).
+V3_AUTHORED_DESCRIPTION_QUESTIONS_SQL = "CREATE TABLE owner_authored_description_questions (decision_id TEXT PRIMARY KEY NOT NULL REFERENCES owner_authored_descriptions(decision_id), offer_digest TEXT NOT NULL CHECK(length(offer_digest)=64 AND offer_digest NOT GLOB '*[^0-9a-f]*'), seen_target_digest TEXT NOT NULL CHECK(length(seen_target_digest)=64 AND seen_target_digest NOT GLOB '*[^0-9a-f]*'), carried_from TEXT REFERENCES owner_authored_descriptions(decision_id) CHECK(carried_from IS NULL OR carried_from<>decision_id))"
+V3_AUTHORED_DESCRIPTION_QUESTION_TRIGGERS = {
+    f"owner_authored_description_questions_no_{operation}": (
+        f"CREATE TRIGGER owner_authored_description_questions_no_{operation} "
+        f"BEFORE {operation.upper()} ON owner_authored_description_questions "
+        "BEGIN SELECT RAISE(ABORT, 'description history is immutable'); END"
+    )
+    for operation in ("update", "delete")
+}
+
+
+def _create_authored_description_questions(connection: sqlite3.Connection) -> None:
+    """Create the empty question table and its triggers; no row is written."""
+    connection.execute(V3_AUTHORED_DESCRIPTION_QUESTIONS_SQL)
+    for statement in V3_AUTHORED_DESCRIPTION_QUESTION_TRIGGERS.values():
+        connection.execute(statement)
+
+
 # This build's chain, in order of `source`.
 LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
     LedgerMigration(
@@ -168,6 +190,19 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
         ),
         created=frozenset(
             {("table", "reviewer_access"), ("table", "reviewer_access_secrets")}
+        ),
+    ),
+    LedgerMigration(
+        2,
+        _create_authored_description_questions,
+        created=frozenset(
+            {
+                ("table", "owner_authored_description_questions"),
+                *(
+                    ("trigger", name)
+                    for name in V3_AUTHORED_DESCRIPTION_QUESTION_TRIGGERS
+                ),
+            }
         ),
     ),
 )
@@ -276,6 +311,8 @@ __all__ = [
     "LEDGER_MIGRATIONS",
     "V2_REVIEWER_ACCESS_SECRETS_SQL",
     "V2_REVIEWER_ACCESS_SQL",
+    "V3_AUTHORED_DESCRIPTION_QUESTIONS_SQL",
+    "V3_AUTHORED_DESCRIPTION_QUESTION_TRIGGERS",
     "LedgerMigration",
     "LedgerObject",
     "ledger_objects_at",

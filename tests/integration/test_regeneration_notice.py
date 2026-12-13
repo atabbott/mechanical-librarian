@@ -43,7 +43,9 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.question_check import PROVISIONAL_CARRY_OUTCOMES
 from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS
+from tests.integration import test_authored_description_carry as carry
 from tests.integration.test_owner_field_record import _write_all, _writes
+from tests.support.description_advice import qualify_description_advice
 from tests.support.ledger_partition import opens, rewrite
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import (
@@ -593,3 +595,39 @@ def test_an_answer_whose_library_is_no_longer_configured_stops_counting(
             )
     finally:
         store.close()
+
+
+@pytest.mark.parametrize(
+    ("sources", "kept", "asked_again"),
+    [("same", 1, 0), ("changed", 0, 1)],
+    ids=["same", "changed_sources"],
+)
+def test_a_carried_description_counts_as_kept(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sources: str,
+    kept: int,
+    asked_again: int,
+) -> None:
+    """An owner's chosen description not yet written counts as not yet
+    checked after the run; its work's first new case carries it, so it
+    counts as kept, or, where the sources offer another description, as
+    asked again (#2153)."""
+    qualify_description_advice(monkeypatch)
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        carry._store(library)
+        carry._choose(library, carry._book())
+        # No scan: one completed without the work would stop it counting.
+        regenerate(library, 900, read_again=False)
+        carry._store(library)
+        counting = _library_notice(library)
+        assert counting is not None and counting.not_yet_checked == 1
+        offered = None if sources == "same" else "Another source description."
+        carry._read(
+            library,
+            carry._book() if offered is None else carry._book(offered=offered),
+            902,
+        )
+        assert _library_notice(library) == dataclasses.replace(
+            counting, kept=kept, asked_again=asked_again, not_yet_checked=0
+        )

@@ -106,8 +106,13 @@ UNWRITTEN = (
 )
 WRITTEN = "Answers already written: {n}."
 AUTHORED = (
-    "Descriptions you wrote that are not yet in Audiobookshelf: {n}. Each is "
-    "asked again, and Automatic stays off the description."
+    "Descriptions you chose that are not yet in Audiobookshelf: {n}. Each is "
+    "kept if a new reading asks the same question, and asked again otherwise."
+)
+AUTHORED_EARLIER = (
+    "Descriptions you chose before 0.40.0 that are not yet in "
+    "Audiobookshelf: {n}. Each is asked again, and Automatic stays off the "
+    "description."
 )
 COVERS = "Cover choices not yet written: {n}."
 COVER_KEPT = "Keeps your last written cover:"
@@ -211,9 +216,13 @@ def _report_lines(report: LibraryReport) -> list[str]:
         lines.append("  " + UNWRITTEN.format(n=len(report.unwritten)))
     if report.written:
         lines.append("  " + WRITTEN.format(n=report.written))
-    if report.authored:
-        lines.append("  " + AUTHORED.format(n=len(report.authored)))
-        lines.extend(_work(e) for e in report.authored)
+    for heading, entries in (
+        (AUTHORED, report.authored),
+        (AUTHORED_EARLIER, report.authored_earlier),
+    ):
+        if entries:
+            lines.append("  " + heading.format(n=len(entries)))
+            lines.extend(_work(e) for e in entries)
     if report.covers:
         lines.append("  " + COVERS.format(n=len(report.covers)))
         for heading, keeps in ((COVER_KEPT, True), (COVER_NONE, False)):

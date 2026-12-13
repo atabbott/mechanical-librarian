@@ -1876,7 +1876,7 @@ _STOPPED_AND_LIST_1 = dataclasses.replace(
         ((_SENT,), (_RESUME,), _AUTHORED, False, "gate", (_SENT,)),
         ((_SENT,), (_RESUME,), _AUTHORED, True, "gate", (_SENT,)),
         ((), (_RESUME,), _ONLY_LIST_1, False, "report", (_RESUME,)),
-        ((), (), _AUTHORED, False, "report", ()),
+        ((), (), _AUTHORED, False, "regenerated", ()),
         ((), (_RESUME,), _AUTHORED, True, "regenerated", ()),
         ((), (), _ONLY_LIST_1, False, "regenerated", ()),
         ((), (), _STOPPED_AND_LIST_1, False, "regenerated", ()),
@@ -1885,7 +1885,7 @@ _STOPPED_AND_LIST_1 = dataclasses.replace(
         "sent_write_stops_without_the_flag",
         "sent_write_stops_with_the_flag",
         "open_resume_stops_for_the_report",
-        "list_3_stops_for_the_report",
+        "list_3_goes_ahead",
         "flag_confirms_the_report",
         "nothing_to_confirm_goes_ahead",
         "unsent_and_stopped_only_go_ahead",
@@ -1901,10 +1901,10 @@ def test_the_decision_rule(
 ) -> None:
     """ADR-0108 step 4: a write that may have reached Audiobookshelf stops
     the run, flag or not, and only it is named; without the flag, an open
-    Resume request or policy check, and lists 3 and 4, stop the run with the
+    Resume request or policy check, and list 4, stop the run with the
     report, so the flag only confirms what was printed, while unwritten
-    answers and writes stopped for the owner do not (#2162); nothing is
-    written unless the run goes ahead."""
+    answers, chosen descriptions (#2153) and writes stopped for the owner do
+    not (#2162); nothing is written unless the run goes ahead."""
     session = _Session(Inspection(blocking, retirable, (report,), False))
     outcome = regenerate_derived(
         _Store(session), retire_pending=flag, configuration=_store_mode
@@ -2104,6 +2104,10 @@ def test_the_report_renders_covers_and_authored_descriptions() -> None:
         "home",
         "Books",
         authored=(regeneration.WorkField("item-2", "description"),),
+        authored_earlier=(
+            regeneration.WorkField("item-6", "description"),
+            regeneration.WorkField("item-7", "description"),
+        ),
         covers=(
             regeneration.CoverPointer("item-3", True),
             regeneration.CoverPointer("item-4", False),
@@ -2118,6 +2122,9 @@ def test_the_report_renders_covers_and_authored_descriptions() -> None:
         "home/Books",
         "  " + cli.AUTHORED.format(n=1),
         "    work item-2, Description",
+        "  " + cli.AUTHORED_EARLIER.format(n=2),
+        "    work item-6, Description",
+        "    work item-7, Description",
         "  " + cli.COVERS.format(n=3),
         "    " + cli.COVER_KEPT,
         "      work item-3",
@@ -2624,9 +2631,14 @@ def test_the_ledger_references_the_owners_covers() -> None:
         assert not referenced(tag * 64) and not referenced(tag * 63 + "f"), tag
 
 
-def test_an_unwritten_authored_description_needs_the_flag(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("earlier", [False, True], ids=["chosen", "chosen_earlier"])
+def test_an_unwritten_authored_description_no_longer_needs_the_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, earlier: bool
 ) -> None:
+    """An unwritten chosen description is listed and kept, and the run goes
+    ahead without the flag (#2153). One chosen before ledger format 3, with
+    no question, as the earlier producer left it, is listed apart: it is
+    asked again."""
     from tests.support.description_advice import _prepared, qualify_description_advice
 
     qualify_description_advice(monkeypatch)
@@ -2642,14 +2654,23 @@ def test_an_unwritten_authored_description_needs_the_flag(
         repository.close()
     path = root / "reports.sqlite"
     path.chmod(0o600)
+    if earlier:
+        assert rewrite(path, "DELETE FROM owner_authored_description_questions") == 1
+        assert (
+            rewrite(
+                path,
+                "UPDATE owner_field_answers SET offer_digest=NULL,"
+                "seen_target_digest=NULL WHERE source='authored_description'",
+            )
+            == 1
+        )
     _another_build(path)
-    _, lines, _ = _refuses_unchanged(path)
-    assert lines[-4:-2] == [
-        "  " + cli.AUTHORED.format(n=1),
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    assert lines[1:3] == [
+        "  " + (cli.AUTHORED_EARLIER if earlier else cli.AUTHORED).format(n=1),
         f"    work {item}, Description",
     ]
-    status, _, _ = _run(path, retire_pending=True)
-    assert status == 0
     assert opens(path)
 
 

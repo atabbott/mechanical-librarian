@@ -52,10 +52,10 @@ def migrate(connection):
     if killing:
         os.kill(os.getpid(), signal.SIGKILL)
 ledger_migrations.LEDGER_MIGRATIONS = (
-    *ledger_migrations.LEDGER_MIGRATIONS, LedgerMigration(2, migrate),
+    *ledger_migrations.LEDGER_MIGRATIONS, LedgerMigration(3, migrate),
 )
-schema.LEDGER_FORMAT_VERSION = 3
-regeneration.LEDGER_FORMAT_VERSION = 3
+schema.LEDGER_FORMAT_VERSION = 4
+regeneration.LEDGER_FORMAT_VERSION = 4
 def configuration():
     raise FileNotFoundError
 outcome = regenerate_derived(
@@ -110,7 +110,7 @@ def test_a_kill_during_the_migration_rolls_back_and_the_rerun_completes(
     assert ledger_dump(retained) == before
     # Startup under the build that migrates: it recovers nothing it would
     # have to write and names the command.
-    chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, identity(2), current=3)
+    chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, identity(3), current=4)
     files = _state(path.parent)
     with pytest.raises(LedgerMigrationRequired):
         open_repository(path, create=False, recover_stale_bindings=True)
@@ -129,10 +129,10 @@ def test_a_kill_during_the_migration_rolls_back_and_the_rerun_completes(
     try:
         assert connection.execute(
             "SELECT ledger_format_version FROM ledger_meta"
-        ).fetchone() == (3,)
+        ).fetchone() == (4,)
         assert connection.execute(
             "SELECT ledger_format_version_before,ledger_format_version_after "
             "FROM derived_regenerations ORDER BY regeneration_id DESC LIMIT 1"
-        ).fetchone() == (2, 3)
+        ).fetchone() == (3, 4)
     finally:
         connection.close()

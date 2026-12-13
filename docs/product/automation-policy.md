@@ -60,8 +60,11 @@ Amendment 1). A later read that gives the work a new case keeps your answer
 on a field when that case asks the same question, and writes a choice not yet
 written once. It asks you again when the choices or the value in
 Audiobookshelf changed, even where Automatic decided the field there; with no
-choice to make, the field reads as decided. Withdrawing a decision gives the
-field back to your answer from an earlier read of the work, if there is one,
+choice to make, the field reads as decided. For a description you chose from
+the adviser, the choices are the descriptions its sources offer and your
+cleanup choices. A change of reviewer model alone does not ask it again.
+Withdrawing a decision gives the field back to your answer from an earlier
+read of the work, if there is one,
 and Automatic stays off it; otherwise Automatic decides the field from the
 work's next read. After you choose Resume automatic handling, Automatic's
 decision for the field, if it has one, takes the place of yours, which can
@@ -91,7 +94,8 @@ it has something to decide, and the field then reads as decided. Otherwise a
 pin taken back reads as if you had not pinned it, or, for a field set to
 Automatic, in Preview as held. Choosing another value ends the pin. A field has no pin while a change that is not your own standing answer waits to be written, after
 Resume automatic handling until you choose again, on a description while your
-choice of the adviser's text stands, where the library's value could not be
+choice of the adviser's text stands, unless a later scan found it written and
+carried it forward, where the library's value could not be
 read, and on covers
 ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
 Amendments 2 and 6).

@@ -1217,3 +1217,58 @@ def test_a_lab_description_is_configured_and_an_off_one_is_not(tmp_path):
     store.consume_pending_if_unconfigured(case_id)
     assert _pending(repository) == 0
     repository.close()
+
+
+def test_an_owner_choice_records_its_question(tmp_path):
+    """The owner's choice records the question it answers (ADR-0108, step
+    5): the advice request it was advised for and the description the case
+    read. The record holds the same halves, and the check asks the same
+    question of the case."""
+    from mechanical_librarian.domain.decision_question import DecisionQuestion
+    from mechanical_librarian.domain.human_decision import case_target_part
+    from mechanical_librarian.domain.review_case import ReviewCase
+    from tests.support.description_advice import _prepared
+
+    repository, store, binding, candidate, _ = _prepared(tmp_path, automatic=False)
+    decision = store.admit(candidate.candidate_id, binding, "human", "a" * 64, 11)
+    (document,) = repository._connection.execute(
+        "SELECT document FROM review_cases WHERE review_case_id=?",
+        (binding.review_case_id,),
+    ).fetchone()
+    target = case_target_part(ReviewCase.from_json(document), "description")
+    question = (candidate.request_digest, target, None)
+    assert (
+        repository._connection.execute(
+            "SELECT offer_digest,seen_target_digest,carried_from "
+            "FROM owner_authored_description_questions WHERE decision_id=?",
+            (decision.decision_id,),
+        ).fetchone()
+        == question
+    )
+    assert (
+        repository._connection.execute(
+            "SELECT offer_digest,seen_target_digest FROM owner_field_answers "
+            "WHERE answer_id=?",
+            (decision.decision_id,),
+        ).fetchone()
+        == question[:2]
+    )
+    # The check asks the same question of this case, and the field offers
+    # the owner a choice.
+    assert store.carry_question(ReviewCase.from_json(document)) == (
+        DecisionQuestion(candidate.request_digest, target),
+        True,
+    )
+
+
+def test_a_recording_admission_refusal_asks_no_description_question():
+    """An audiobook whose recording is not admitted has no advice request,
+    so a chosen description has no question to be carried against."""
+    from mechanical_librarian.adapters.persistence.description_advice import (
+        description_request_digest,
+    )
+    from mechanical_librarian.domain.description_advice import DescriptionPreferences
+    from tests.support.audiobook_synopsis import synopsis_report
+
+    with pytest.raises(ValueError, match="recording admission"):
+        description_request_digest(synopsis_report(), DescriptionPreferences())

@@ -59,6 +59,10 @@ class CheckedAnswer:
     neither. ``written`` holds the projected value a verified plan or a
     no-change row of the chain put in the field (None inside for a clear).
     ``corrective`` marks a keep that goes back on an earlier write.
+    ``unchanged_target`` is the target an owner description's no-change row
+    found already holding its text, where that is how its chain is written:
+    the description comparison ignores spacing and case, so it is expected
+    too (#2153).
     """
 
     destination: str
@@ -72,6 +76,7 @@ class CheckedAnswer:
     corrective: bool
     offer_digest: str | None
     seen_target_digest: str | None
+    unchanged_target: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,8 +113,9 @@ def check_question(
     # 2. A write of the answer is still under way.
     if answer.plan == "in_flight":
         return QuestionStep("deferred")
-    # 5. An authored description has no offer part to compare.
-    if answer.source == "authored_description":
+    # 5. An authored description chosen before its question was kept has
+    # no question to compare (ledger format 3, #2153).
+    if answer.source == "authored_description" and answer.offer_digest is None:
         return QuestionStep("asked_again")
     # 3. Same question: the offer part, then the expected target.
     if (
@@ -126,7 +132,7 @@ def check_question(
         if answer.written is None
         else value_target_part(answer.destination, answer.written)
     )
-    if question.target_part != expected:
+    if question.target_part not in {expected, answer.unchanged_target}:
         return QuestionStep("target_changed")
     # 5. A keep that goes back on a write it never made writes again only
     # where the owner says so.
