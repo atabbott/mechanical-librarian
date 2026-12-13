@@ -937,13 +937,14 @@ def test_the_frozen_ddl_of_format_4_is_this_builds() -> None:
     """The step's v3 literals are what the v3 fixture stores, and its v4
     literals are this build's DDL: the step never reads either from the
     build, so a later DDL change cannot move what it recreates."""
-    stored = dict(
-        _rows(
+    stored: dict[object, object] = {
+        row[0]: row[1]
+        for row in _rows(
             _V3,
             "SELECT name,sql FROM sqlite_master WHERE name IN ('carry_outcomes',"
             "'carry_outcomes_no_delete','carry_outcomes_final')",
         )
-    )
+    }
     step = ledger_migrations.LEDGER_MIGRATIONS[2]
     assert step.source == 3
     assert {value[1]: value[3] for value in step.replaced} == stored
