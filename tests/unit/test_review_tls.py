@@ -17,6 +17,7 @@ from unittest.mock import ANY, Mock, patch
 
 import httpx
 import pytest
+import uvicorn
 from argon2 import PasswordHasher
 from uvicorn.config import Config, create_ssl_context
 from uvicorn.server import ServerState
@@ -29,7 +30,11 @@ from mechanical_librarian.application.configuration import (
     ReviewWebConfiguration,
 )
 from mechanical_librarian.application.operation_admission import OperationAdmission
-from mechanical_librarian.bootstrap.composition import run_review_server
+from mechanical_librarian.bootstrap import container_health
+from mechanical_librarian.bootstrap.composition import (
+    run_review_server,
+    serve_upgrade_waiting,
+)
 from mechanical_librarian.infrastructure.security.review_protocol import (
     MAX_REVIEW_CONNECTIONS,
     REVIEW_HEADER_TIMEOUT_SECONDS,
@@ -40,6 +45,11 @@ from mechanical_librarian.infrastructure.security.review_tls import (
     REJECT_ENCRYPTED_PRIVATE_KEY_PASSWORD,
     open_review_tls_identity,
 )
+from mechanical_librarian.infrastructure.settings_authority import (
+    REVIEW_BOOTSTRAP_SCHEMA,
+    load_review_bootstrap,
+)
+from mechanical_librarian.interfaces.web.upgrade_waiting import Waiting
 from tests.support.ports import ReservedPort
 from tests.support.tls import synthetic_tls_identity
 
@@ -570,3 +580,133 @@ def test_missing_or_invalid_tls_fails_before_database_or_server() -> None:
                 )
             opened.assert_not_called()
             served.assert_not_called()
+
+
+def _listener_document(
+    root: Path, mode: str, transport: str, port: int
+) -> tuple[Path, Path]:
+    """The listener as the owner configures it: a file's review section, or
+    the store-mode bootstrap. Returns the config and bootstrap paths."""
+    certificate, private_key = synthetic_tls_identity(root)
+    listener: dict[str, object] = {
+        "canonical_origin": ("http" if transport == "http" else "https")
+        + f"://127.0.0.1:{port}",
+        "tls_certificate_file": str(certificate) if transport == "direct" else None,
+        "tls_private_key_file": str(private_key) if transport == "direct" else None,
+        "trusted_proxy_ips": ["127.0.0.1"] if transport == "proxy" else [],
+    }
+    config, bootstrap = root / "config.json", root / "review-bootstrap.json"
+    if mode == "file":
+        listener["owner_password_hash_file"] = str(root / "owner.hash")
+        document: dict[str, object] = {
+            "schema_version": CONFIG_SCHEMA,
+            "provider_recovery_generation": 1,
+            "connections": [
+                {
+                    "name": "target",
+                    "adapter": "audiobookshelf",
+                    "endpoint": "https://target.invalid",
+                    "secret_file": str(root / "unused.secret"),
+                }
+            ],
+            "libraries": [
+                {
+                    "name": "books",
+                    "connection": "target",
+                    "library_id": "synthetic-library",
+                    "mount": None,
+                    "provider_connections": [],
+                }
+            ],
+            "mounts": [],
+            "providers": [],
+            "review": listener,
+        }
+        config.write_text(json.dumps(document), encoding="utf-8")
+    else:
+        document = {"schema_version": REVIEW_BOOTSTRAP_SCHEMA, **listener}
+        bootstrap.write_text(json.dumps(document), encoding="utf-8")
+    return config, bootstrap
+
+
+@pytest.mark.parametrize("transport", ["direct", "proxy", "http"])
+@pytest.mark.parametrize("mode", ["file", "store"])
+def test_the_waiting_page_serves_on_the_servers_listener(
+    tmp_path: Path, mode: str, transport: str
+) -> None:
+    """A start that waits binds the server's own listener: the same TLS
+    identity, protocol, limits and canonical-origin check, and the health
+    probe reads it as not ready (#2163)."""
+    with closing(ReservedPort()) as reservation:
+        port = reservation.number
+        config, bootstrap = _listener_document(tmp_path, mode, transport, port)
+        certificate = tmp_path / "review.crt"
+        base = f"{'https' if transport == 'direct' else 'http'}://127.0.0.1:{port}"
+        seen: dict[str, object] = {}
+        real_run = uvicorn.Server.run
+
+        def run(server: uvicorn.Server) -> None:
+            settings = server.config
+            assert settings.http is BoundedReviewH11Protocol
+            assert settings.proxy_headers is False
+            assert settings.server_header is False
+            assert settings.limit_concurrency == MAX_REVIEW_CONNECTIONS
+            assert settings.backlog == MAX_REVIEW_CONNECTIONS
+            assert settings.h11_max_incomplete_event_size == 16_384
+            if transport == "direct":
+                assert Path(str(settings.ssl_certfile)).exists()
+                assert (
+                    settings.ssl_keyfile_password
+                    == REJECT_ENCRYPTED_PRIVATE_KEY_PASSWORD
+                )
+                assert settings.ssl_ciphers == REVIEW_TLS_CIPHERS
+            else:
+                assert settings.ssl_certfile is None
+            reservation.release()
+            thread = threading.Thread(target=real_run, args=(server,), daemon=True)
+            thread.start()
+            try:
+                deadline = time.monotonic() + 10
+                while not server.started and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                assert server.started
+                seen["probe"] = container_health.check(
+                    config, bootstrap_path=bootstrap, port=port
+                )
+                with httpx.Client(
+                    verify=(
+                        ssl.create_default_context(cafile=str(certificate))
+                        if transport == "direct"
+                        else False
+                    ),
+                    timeout=5,
+                ) as client:
+                    host = {"host": f"127.0.0.1:{port}"}
+                    forwarded = {
+                        "x-forwarded-host": f"127.0.0.1:{port}",
+                        "x-forwarded-proto": "https",
+                    }
+                    seen["page"] = client.get(base + "/", headers=host).status_code
+                    seen["forwarded"] = client.get(
+                        base + "/", headers=host | forwarded
+                    ).status_code
+                    seen["rebound"] = client.get(
+                        base + "/", headers={"host": "rebound.example"}
+                    ).status_code
+            finally:
+                server.should_exit = True
+                thread.join(timeout=10)
+
+        with (
+            patch(
+                "mechanical_librarian.bootstrap.composition.load_review_bootstrap",
+                lambda _path: load_review_bootstrap(bootstrap),
+            ),
+            patch.object(uvicorn.Server, "run", run),
+        ):
+            serve_upgrade_waiting(config, "127.0.0.1", port, Waiting.COMMAND)
+    assert seen["probe"] == "not_ready_503"
+    # A proxied origin needs the trusted proxy's forwarding, as on the server.
+    assert seen["page"] == (400 if transport == "proxy" else 503)
+    assert seen["forwarded"] == (503 if transport == "proxy" else 400)
+    assert seen["rebound"] == 400

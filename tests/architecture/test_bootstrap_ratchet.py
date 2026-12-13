@@ -62,8 +62,11 @@ ENTRY_POINTS = {
     "probe_shim.py": 70,
     # 107 since #2040 wired regenerate-derived, its upgrade notice and the
     # question check into the container entry point (owner raised, 2026-11-26).
-    # 98 since #2056 stopped creating the reviewer directory.
-    "container.py": 98,
+    # 98 since #2056 stopped creating the reviewer directory. 112 since #2163
+    # runs the index update on every start and serves the waiting page when it
+    # cannot go ahead: two imports, the grace constant, one call and one
+    # dispatch (straight-line wiring).
+    "container.py": 112,
     "container_health.py": 110,
 }
 CEILING = {
@@ -131,8 +134,11 @@ CEILING = {
     # the three reviewer tasks: straight-line wiring. 3364 since #2151 opens
     # the cover-download store beside them and in each web generation for
     # Find this book, passes it to the observer and the preview, and closes
-    # it: straight-line wiring.
-    "composition.py": 3364,
+    # it: straight-line wiring. 3396 since #2163 moved the server's listener
+    # loading into _review_listener, shared with serve_upgrade_waiting, which
+    # serves the upgrade waiting page on the same listener: one import, one
+    # helper and one server, no decision added.
+    "composition.py": 3396,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -144,8 +150,9 @@ DEF_COUNT = {
     # (2026-11-15); 116 since #1477's _compose_owner_search, a one-call
     # constructor; 118 since #1372 PR 4's _compose_cover_taste_judge and
     # _open_cover_taste_repository, one-call constructors. 103 since #2056
-    # removed the Codex bindings, runners and lease.
-    "composition.py": 103,
+    # removed the Codex bindings, runners and lease. 105 since #2163's
+    # _review_listener and serve_upgrade_waiting.
+    "composition.py": 105,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
 # stage's own net change; raised only on the owner's instruction.
@@ -235,8 +242,9 @@ RESIDUAL: dict[str, int | None] = {
     # constructor and two keywords. 381 since #2116 marked file mode's root
     # as the request connection: one keyword. 388 since #2151 opens file
     # mode's cover-download store for its owner search, passes it, and closes
-    # it with the generation.
-    _C + "run_review_server": 388,
+    # it with the generation. 369 since #2163 moved its listener loading
+    # into _review_listener.
+    _C + "run_review_server": 369,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79

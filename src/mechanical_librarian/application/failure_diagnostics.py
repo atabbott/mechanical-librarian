@@ -661,6 +661,29 @@ def emit_derived_index_update(tables: int | None) -> None:
     _emit_events(_DERIVED_INDEX_EVENT_FIELDS, lambda: (event,), {})
 
 
+# A container start that shows the waiting page instead of serving (#2163)
+# has its own allow-list: the one reason, as `docker logs` would otherwise
+# show nothing about why. Never a path, size, count or value.
+_UPGRADE_WAITING_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("upgrade_waiting"),
+    "reason": one_of(
+        "no_space",
+        "integrity",
+        "backup_unsafe",
+        "in_use",
+        "newer_build",
+        "command",
+        "stopped",
+    ),
+}
+
+
+def emit_upgrade_waiting(reason: str) -> None:
+    """One line for a start that waits, naming why."""
+    event = {"event": "upgrade_waiting", "reason": reason}
+    _emit_events(_UPGRADE_WAITING_EVENT_FIELDS, lambda: (event,), {})
+
+
 # The reviewer-answer store (#2150, ADR-0112) has its own allow-list: which
 # task, when known, and what kept it from serving or keeping an answer. Never
 # a key, digest, answer text, path or exception.

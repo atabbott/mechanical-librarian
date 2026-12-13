@@ -1,17 +1,20 @@
-"""A process killed during an index update (ADR-0108, #2149).
+"""A process killed during an index update (ADR-0108, #2149, #2163).
 
-The child runs the real `regenerate-derived` over a store of an earlier build,
-which lacks one of this build's plain indexes. It kills itself with SIGKILL
-inside the update's transaction, after the index is built, or as the
+The child runs the real `regenerate-derived`, or the container start's
+upgrade, over a store of an earlier build, which lacks one of this build's
+plain indexes. It kills itself with SIGKILL while the restore point is
+verified, inside the update's transaction after the index is built, or as the
 transaction commits, each after spilling every page so the database file
-itself was written. The retained copy holds the store as it was; the earlier
-build recovers the journal and opens the store with its objects and rows as
-they were; and the rerun updates it in place.
+itself was written. The retained copy holds the store as it was; after the
+command, the earlier build recovers the journal and opens the store with its
+objects and rows as they were; and the next start, recovering the journal
+itself when nothing else did, updates it in place, keeping one restore point.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import signal
 import sqlite3
 import subprocess
@@ -36,9 +39,18 @@ from mechanical_librarian.adapters.persistence import regeneration
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
-from mechanical_librarian.application.regenerate_derived import regenerate_derived
-moment = sys.argv[2]
+from mechanical_librarian.application.regenerate_derived import (
+    regenerate_derived,
+    upgrade_on_start,
+)
+entry, moment = sys.argv[2], sys.argv[3]
 real = regeneration._update_plain_indexes
+real_verify = regeneration._verify_copy
+def verify(source, copy):
+    if moment == "backup":
+        os.kill(os.getpid(), signal.SIGKILL)
+    real_verify(source, copy)
+regeneration._verify_copy = verify
 def kill(statement):
     if statement == "COMMIT":
         os.kill(os.getpid(), signal.SIGKILL)
@@ -56,20 +68,21 @@ def update(connection, build, tables):
 regeneration._update_plain_indexes = update
 def configuration():
     raise FileNotFoundError
-outcome = regenerate_derived(
-    SQLiteRegenerationStore(Path(sys.argv[1]), lambda: 1_800_000_000),
-    retire_pending=False,
-    configuration=configuration,
-)
-print(outcome.kind)
+store = SQLiteRegenerationStore(Path(sys.argv[1]), lambda: 1_800_000_000)
+if entry == "start":
+    print(upgrade_on_start(store, grace_seconds=0))
+else:
+    print(regenerate_derived(
+        store, retire_pending=False, configuration=configuration
+    ).kind)
 """
 # The plain index this build has and the earlier one lacks.
 _EARLIER = ("review_cases_report",)
 
 
-def _child(path: Path, moment: str) -> subprocess.CompletedProcess[str]:
+def _child(path: Path, entry: str, moment: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-c", _CHILD, str(path), moment],
+        [sys.executable, "-c", _CHILD, str(path), entry, moment],
         capture_output=True,
         text=True,
         timeout=120,
@@ -86,9 +99,12 @@ def _state(path: Path) -> tuple[object, ...]:
         connection.close()
 
 
-@pytest.mark.parametrize("moment", ["inside", "commit"], ids=["inside", "commit"])
+@pytest.mark.parametrize(
+    "moment", ["backup", "inside", "commit"], ids=["backup", "inside", "commit"]
+)
+@pytest.mark.parametrize("entry", ["command", "start"], ids=["command", "start"])
 def test_a_kill_during_the_index_update_leaves_the_earlier_database(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str, moment: str
 ) -> None:
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
@@ -109,21 +125,26 @@ def test_a_kill_during_the_index_update_leaves_the_earlier_database(
     monkeypatch.undo()
     earlier = _state(path)
 
-    killed = _child(path, moment)
+    killed = _child(path, entry, moment)
 
     assert killed.returncode == -signal.SIGKILL, killed.stderr
     (alias,) = root.glob(".metadata-report-binding-*.sqlite")
-    assert Path(f"{alias}-journal").stat().st_size > 0
-    assert _state(root / "regeneration-backup" / "epoch-0.sqlite3") == earlier
-    # The earlier build recovers the journal and opens the store as it was.
-    another_index_set(monkeypatch, drop=_EARLIER)
-    open_repository(path, create=False, recover_stale_bindings=True).close()
-    assert not alias.exists()
-    assert _state(path) == earlier
-    monkeypatch.undo()
-    rerun = _child(path, "complete")
-    assert (rerun.returncode, rerun.stdout.split()) == (0, ["indexes_updated"]), (
-        rerun.stderr
-    )
+    if moment != "backup":
+        assert Path(f"{alias}-journal").stat().st_size > 0
+        assert _state(root / "regeneration-backup" / "epoch-0.sqlite3") == earlier
+    if entry == "command":
+        # The earlier build recovers the journal and opens the store as it was.
+        another_index_set(monkeypatch, drop=_EARLIER)
+        open_repository(path, create=False, recover_stale_bindings=True).close()
+        assert not alias.exists()
+        assert _state(path) == earlier
+        monkeypatch.undo()
+    # The next start recovers what is left and updates the store in place.
+    rerun = _child(path, "start", "complete")
+    assert (rerun.returncode, rerun.stdout.split()) == (0, ["None"]), rerun.stderr
     assert opens(path)
     assert _state(path)[1] == earlier[1]
+    assert not list(root.glob(".metadata-report-*"))
+    assert os.listdir(root / "regeneration-backup") == ["epoch-0.sqlite3"]
+    again = _child(path, "command", "complete")
+    assert again.stdout.split() == ["nothing_to_do"], again.stderr
