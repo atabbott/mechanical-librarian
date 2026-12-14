@@ -60,6 +60,7 @@ from tests.support.field_effects import (
     effects as effects,
 )
 from tests.support.genre_reports import genre_report, publish_genre_case
+from tests.support.ledger_partition import copied_store, opens, run_regeneration
 from tests.support.owner_values import OwnerStore
 from tests.unit.test_activity_end_to_end import _facts, _ledger
 
@@ -1700,3 +1701,59 @@ def test_the_lane_observes_a_waiting_read_back_and_plans_nothing_on_its_field(
         "primary", "ebooks", kept.plan.work_id, "description"
     )
     assert plan_id not in sent
+
+
+@pytest.mark.parametrize(
+    ("landed", "outcome"),
+    [("desired", ("verified", None)), ("pre", ("stale", "not_applied"))],
+    ids=["holds_the_change", "holds_the_value_from_before"],
+)
+def test_a_cover_sent_before_a_regeneration_is_read_back_and_cleaned_up(
+    effects: _EffectEnvironment,
+    tmp_path: Path,
+    landed: str,
+    outcome: tuple[str, object],
+) -> None:
+    """A cover sent once and then waiting for its connection is kept by the
+    run for its read-back with its restore point and no cleanup yet, as a
+    waiting cover has none (#2200). The new build's read decides it, its
+    decision withdrawn, and only then is its restore point removed. Nothing
+    is sent again."""
+    operation = _cover(effects)
+    plan_id = operation.plan.plan_id
+    effects.target.fail_read_after_apply_for.add(plan_id)
+    assert effects.service.apply(plan_id).state == "reconciling"
+    assert effects.service.reconcile(plan_id).state == "retryable"
+    effects.target.fail_reads_for.clear()
+    effects.capabilities.category = "connection_unavailable"
+    assert effects.service.apply(plan_id).failure == "connection"
+    effects.capabilities.category = "allowed"
+    copy = copied_store(effects.repository, tmp_path / "sent")
+    assert run_regeneration(copy).kind == "regenerated"
+    after = open_repository(copy, create=False)
+    try:
+        kept = after.get_field_effect(plan_id)
+        assert (kept.state, kept.failure) == ("reconciling", "restart_readback")
+        assert effects.recovery.exists(plan_id)
+        assert after._connection.execute(
+            "SELECT count(*) FROM field_effect_cleanups WHERE plan_id=?", (plan_id,)
+        ).fetchone() == (0,)
+        if landed == "pre":
+            effects.target._values[effects.target._key(operation.plan)] = (
+                operation.plan.pre_value
+            )
+        sent = _sent(effects)
+        service = effects.persisted_service(
+            after, effects.target, PersistedFieldEffectAuthority(after)
+        )
+        assert service.recover_startup()[0] == 1
+        read = after.get_field_effect(plan_id)
+        assert (read.state, read.failure) == outcome
+        assert sent == []
+        assert after._connection.execute(
+            "SELECT state FROM field_effect_cleanups WHERE plan_id=?", (plan_id,)
+        ).fetchall() == [("completed",)]
+        assert not effects.recovery.exists(plan_id)
+    finally:
+        after.close()
+    assert opens(copy)
