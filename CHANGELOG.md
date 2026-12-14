@@ -1173,6 +1173,9 @@ brackets are GitHub issues.
   up to 64 MiB of the database held in memory between requests, where 2 MiB
   sent most of each read back to the filesystem. This helps while nothing is
   being prepared (#2116).
+- A workspace link opened from another site, a local file or a chat opens
+  signed in instead of asking for the password again; a change sent from
+  another site is still refused (#2109).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
