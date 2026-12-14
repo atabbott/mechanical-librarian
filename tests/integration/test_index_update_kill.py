@@ -9,6 +9,8 @@ itself was written. The retained copy holds the store as it was; after the
 command, the earlier build recovers the journal and opens the store with its
 objects and rows as they were; and the next start, recovering the journal
 itself when nothing else did, updates it in place, keeping one restore point.
+A write killed over a store that needs the command is recovered by the start,
+which then waits, leaving the last committed store.
 """
 
 from __future__ import annotations
@@ -23,11 +25,12 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.proposal_sets import CreateProposalSet
 from mechanical_librarian.domain.proposal_set import ProposalSet
 from tests.support.genre_reports import genre_report
-from tests.support.ledger_partition import opens
+from tests.support.ledger_partition import opens, rewrite
 from tests.support.plain_indexes import another_index_set, row_digests, schema_objects
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux inode binding")
@@ -148,3 +151,72 @@ def test_a_kill_during_the_index_update_leaves_the_earlier_database(
     assert os.listdir(root / "regeneration-backup") == ["epoch-0.sqlite3"]
     again = _child(path, "command", "complete")
     assert again.stdout.split() == ["nothing_to_do"], again.stderr
+
+
+_KILLED_WRITE = """
+import os, signal, sqlite3, sys
+from pathlib import Path
+from mechanical_librarian.adapters.persistence import schema
+from mechanical_librarian.adapters.persistence.regeneration import (
+    SQLiteRegenerationStore,
+)
+session = SQLiteRegenerationStore(Path(sys.argv[1]), lambda: 1_800_000_000).admit()
+connection = session._connection
+# Spilling every page syncs the journal and writes the database itself.
+connection.execute("PRAGMA cache_size=1")
+connection.execute("BEGIN IMMEDIATE")
+for (table,) in connection.execute(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+).fetchall():
+    if table not in schema.LEDGER_TABLES:
+        try:
+            connection.execute(f'DELETE FROM "{table}"')
+        except sqlite3.IntegrityError:
+            pass  # an append-only table's trigger refuses; the rest go on
+os.kill(os.getpid(), signal.SIGKILL)
+"""
+
+
+def test_a_start_that_waits_for_the_command_leaves_the_last_committed_store(
+    tmp_path: Path,
+) -> None:
+    """A write killed over a store whose derived state needs the command
+    leaves a journal. The start recovers it as the command would, checking
+    the ledger alone, then waits on the command's page. The recovery is
+    SQLite's own rollback, so the store is the last committed one, object for
+    object and row for row, which is what any build's open restores; and the
+    command still regenerates it."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    path = root / "application.sqlite3"
+    repository = open_repository(path)
+    try:
+        repository.publish(genre_report(), lambda: True, None)
+    finally:
+        repository.close()
+    assert (
+        rewrite(
+            path, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
+        )
+        == 1
+    )
+    committed = _state(path)
+
+    killed = subprocess.run(
+        [sys.executable, "-c", _KILLED_WRITE, str(path)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert killed.returncode == -signal.SIGKILL, killed.stderr
+    (alias,) = root.glob(".metadata-report-binding-*.sqlite")
+    assert Path(f"{alias}-journal").stat().st_size > 0
+    start = _child(path, "start", "complete")
+    assert (start.returncode, start.stdout.split()) == (0, ["command"]), start.stderr
+    assert sorted(os.listdir(root)) == ["application.sqlite3"]
+    assert _state(path) == committed
+    command = _child(path, "command", "complete")
+    assert command.stdout.split() == ["regenerated"], command.stderr
+    assert opens(path)

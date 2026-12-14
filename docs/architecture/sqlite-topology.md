@@ -474,9 +474,10 @@ lock:
    replays nor removes; recovery removes it once its bytes are confirmed
    unchanged.
 
-Under `regenerate-derived` step 3 validates the ledger alone, so a journal a
-killed server left is rolled back even though the derived state is from
-another build. Recovery ignores the command's `regeneration-backup` folder.
+Under `regenerate-derived` and a start's upgrade, step 3 validates the ledger
+alone, so a killed server's journal is rolled back even when the derived state
+is another build's: SQLite's own rollback, leaving the last committed database
+if the start then waits. Recovery ignores `regeneration-backup`.
 
 Scratch copies left by an interrupted recovery are cleaned up first.
 Anything unknown or malformed refuses with
