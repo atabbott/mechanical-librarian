@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, replace
 
 import pytest
 
@@ -9,6 +10,8 @@ from mechanical_librarian.application.failure_diagnostics import (
     FailureComponent,
     FailureDiagnostic,
     FailureStage,
+    emit_cover_download_fault,
+    emit_reviewer_answer_fault,
     provider_attempt_diagnostics,
     provider_result_diagnostics,
 )
@@ -17,6 +20,11 @@ from mechanical_librarian.application.provider_evidence import (
 )
 from mechanical_librarian.domain.metadata_report import (
     _PROVIDER_DIAGNOSTIC_STAGES,
+    ClaimKind,
+    ClaimScope,
+    FieldState,
+    ProviderCandidate,
+    ProviderClaim,
     ProviderLaneObservation,
     ProviderObservation,
     ProviderQueryKind,
@@ -798,3 +806,100 @@ def test_an_unbounded_duration_names_no_milliseconds_and_keeps_the_event(
         deadline_kind="provider_share",
     )
     assert (None, 86_400_000) == (event["elapsed_ms"], event["deadline_ms"])
+
+
+def test_retained_refused_answers_leave_failure_diagnostics_unchanged() -> None:
+    """Diagnostics carry counts only (#1355): a kept refused answer adds none."""
+    plain = _no_match_observation(0, 3)
+    candidate = ProviderCandidate(
+        "audible-product-B0SYNE7P1K",
+        "unresolved",
+        (
+            ProviderClaim.create(
+                provider="audible",
+                candidate="audible-product-B0SYNE7P1K",
+                kind=ClaimKind.TITLE,
+                value="Private Synthetic Title",
+                state=FieldState.VALID,
+                scope=ClaimScope.WORK,
+                applicability="not_applicable",
+            ),
+        ),
+    )
+    retained = replace(
+        plain,
+        lanes=(replace(plain.lanes[0], identity_refused_new=(candidate.identity,)),),
+        identity_refused_candidates=(candidate,),
+    )
+    observed = provider_result_diagnostics(retained, ProviderOperationalEvidence())
+
+    assert observed == provider_result_diagnostics(plain, ProviderOperationalEvidence())
+    encoded = json.dumps([value.to_data() for value in observed])
+    assert candidate.identity not in encoded
+    assert "Private Synthetic Title" not in encoded
+
+
+@pytest.mark.parametrize(
+    ("task", "fault"),
+    (
+        (None, "unavailable"),
+        ("description_rewrite", "read_failed"),
+        ("cover_observation", "write_failed"),
+        ("cover_taste_judge", "row_corrupt"),
+        ("cover_observation", "answer_refused"),
+    ),
+    ids=("unavailable", "read_failed", "write_failed", "row_corrupt", "answer_refused"),
+)
+def test_a_reviewer_answer_fault_names_only_its_task_and_fault(
+    task: str | None, fault: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    emit_reviewer_answer_fault(task, fault)
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {
+        "event": "reviewer_answer_store",
+        "level": "warning",
+        "store_fault": fault,
+        **({} if task is None else {"reviewer_task": task}),
+    }
+
+
+def test_a_reviewer_answer_fault_outside_its_vocabulary_names_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    emit_reviewer_answer_fault("/private/library/secret", "credential=secret")
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {
+        "event": "reviewer_answer_store",
+        "level": "warning",
+        "reviewer_task": None,
+        "store_fault": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ("unavailable", "read_failed", "write_failed", "row_corrupt", "copy_refused"),
+    ids=("unavailable", "read_failed", "write_failed", "row_corrupt", "copy_refused"),
+)
+def test_a_cover_download_fault_names_only_its_fault(
+    fault: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    emit_cover_download_fault(fault)
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {
+        "event": "cover_download_store",
+        "level": "warning",
+        "store_fault": fault,
+    }
+
+
+def test_a_cover_download_fault_outside_its_vocabulary_names_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    emit_cover_download_fault("https://covers.example/" + "a" * 64)
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {
+        "event": "cover_download_store",
+        "level": "warning",
+        "store_fault": None,
+    }

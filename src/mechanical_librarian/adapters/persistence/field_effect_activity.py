@@ -39,19 +39,20 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 import sys
 import time
 from collections import deque
-from collections.abc import Callable
-from contextlib import closing, nullcontext
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import closing, contextmanager, nullcontext
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import KW_ONLY, dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from threading import Event, Lock, RLock
-from typing import Any, Literal, TypeVar, cast
+from typing import Any, Final, Literal, TypeVar, cast
 
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
@@ -68,22 +69,45 @@ from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBind
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     expand_cover_consideration,
 )
+from mechanical_librarian.adapters.persistence.description_advice import (
+    advised_description,
+)
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _automatic_decision_value,
     _consent_state,
     _cover_automatic_decision_value,
     _validate_automatic_decision_authority,
+    cover_pre_value,
+)
+from mechanical_librarian.adapters.persistence.level_reconciliation import (
+    stored_level_offer_documents,
+)
+from mechanical_librarian.adapters.persistence.owner_field_answers import (
+    BUNDLE_ANSWERED_SQL,
+    case_record_sql,
+    owner_row_counts_sql,
+    settled_description_sql,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
+    _AUTOMATIC_SAFETY_ROW_SQL,
+    _LANDED_IN_EPISODE_SQL,
+    _LANDED_LAST_SQL,
+    _LANDED_SQL,
+    _PLAN_REPORT_JOIN_SQL,
     _active_generation_automatic_sql,
+    _authored_description_sql,
     _episode_decision_sql,
+    asked_again_reason_sql,
+    asked_again_sql,
+    asked_again_unsettled_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _AUTOMATIC_POSTURE_SQL,
     _FIELD_EFFECT_COMPANION_DECISION_SQL,
     _FIELD_EFFECT_NOT_DEFERRED_SQL,
     _FIELD_EFFECT_WAITING_STATES_SQL,
+    _UNRECONCILED_OWNER_EFFECT_SQL,
     _validate_report_row,
     _validated_report_row,
 )
@@ -91,16 +115,21 @@ from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     local_operation,
 )
+from mechanical_librarian.application.cover_packets import cover_source_reference
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operation_admission import AdmissionClosedError
 from mechanical_librarian.application.review_pipeline import (
     preparation_failure_reference,
 )
+from mechanical_librarian.application.write_plan import LOCAL_LIBRARY_RECORD
 from mechanical_librarian.domain.activity_records import (
     ReadableActivityEvent,
     activity_search_text,
+    author_label,
+    report_work_labels,
 )
 from mechanical_librarian.domain.automatic_decision import (
+    AUTOMATIC_POSTURE,
     AutomaticDecision,
     AutomaticDecisionError,
     automatic_safety_category,
@@ -110,11 +139,20 @@ from mechanical_librarian.domain.cover_automatic_decision import (
     CoverAutomaticDecision,
     parse_automatic_authority,
 )
+from mechanical_librarian.domain.cover_evidence import LOCAL_COVER_SOURCE_KINDS
+from mechanical_librarian.domain.cover_qualification_policy import (
+    RECORDED_IDENTITIES,
+    TASTE_REPLACEMENT_IDENTITY,
+)
 from mechanical_librarian.domain.description_advice import (
     AuthoredDescriptionDecision,
     DescriptionAdviceCandidate,
 )
+from mechanical_librarian.domain.description_formatting import alternative_formatted
 from mechanical_librarian.domain.field_effect import (
+    CLEARABLE_DESTINATIONS,
+    EMPTY_DECISION_KIND,
+    FIELD_EFFECT_EVENT_SCHEMA,
     FIELD_EFFECT_FAILURES,
     SUPPORTED_DESTINATIONS,
     EffectAuthority,
@@ -132,11 +170,14 @@ from mechanical_librarian.domain.field_effect import (
     canonical_json as canonical_effect_json,
 )
 from mechanical_librarian.domain.human_decision import (
-    OWNER_SUBSET_DESTINATION,
-    OWNER_TEXT_DESTINATIONS,
+    HUMAN_DECISION_EVENT_KINDS,
+    HUMAN_DECISION_EVENT_SCHEMA,
+    OWNER_ENTRY_DESTINATIONS,
     VALUE_OUTCOMES,
+    DecisionScope,
     HumanDecision,
     HumanDecisionError,
+    description_unrestorable,
     manual_cover_eligible,
 )
 from mechanical_librarian.domain.metadata_policy import (
@@ -150,6 +191,12 @@ from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     ProviderStatus,
     ReportValueError,
+    TargetDestination,
+)
+from mechanical_librarian.domain.owner_link import OWNER_LINK_PROVIDERS
+from mechanical_librarian.domain.owner_settings import (
+    provider_label,
+    provider_source_labels,
 )
 from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
@@ -171,9 +218,16 @@ from mechanical_librarian.domain.shadow_outcome import (
     ShadowOutcomeError,
     ShadowOutcomeSet,
 )
+from mechanical_librarian.domain.validation import prefixed_hex_identity
 
+FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA: Final = "field-effect-consent-envelope-v1"
 _ACTIVITY_PAGE_BUSY_TIMEOUT_MILLISECONDS = 150
 _ACTIVITY_PAGE_BUSY_RETRY_SECONDS = 0.75
+_REVIEW_CASE_ID = prefixed_hex_identity("review_case_")
+# A write plan file waits this long at each begin for a busy store before it
+# fails: it holds no lock anyone needs meanwhile, and a fault would cost the
+# owner the whole download (#1336).
+_WRITE_PLAN_BUSY_RETRY_SECONDS = 30.0
 # A read whose own refresh leaves candidates pending finishes them in bounded
 # transactions and retries; the last attempt serves the canonical page (#1225).
 _ACTIVITY_CATCH_UP_ATTEMPTS = 3
@@ -198,8 +252,11 @@ _ActivityStamp = tuple[tuple[int, int], _ActivityDatabaseIdentity]
 # pending work: it must not be offered for consent, counted as prepared, or
 # handed to the scheduler at all.  The scheduler skips one too, but a decision
 # the owner is told about is decided here (#968).
+# A carried copy of a written answer or a refusal (`settled`) is not work
+# either: it settles its field and plans nothing (ADR-0108).
 _RECORDED_ONLY_EXCLUDED_SQL = (
-    "json_extract(human.document,'$.application') IS NOT 'recorded_only' AND "
+    "COALESCE(json_extract(human.document,'$.application'),'') "
+    "NOT IN ('recorded_only','settled') AND "
 )
 
 # An effect holds its decision unless it was superseded, abandoned, or staled
@@ -219,6 +276,9 @@ _OWNER_ACTION_FAILURES = (
     "third_value",
     "readback",
     "restore_unavailable",
+    # A cover chosen under another Book matching level: its field asks the
+    # owner again (#1355).
+    "matching_changed",
 )
 _OWNER_ACTION_COUNT_SQL = (
     "SELECT count(*) FROM field_effects effect JOIN field_effect_authorities authority "
@@ -232,11 +292,27 @@ _OWNER_ACTION_COUNT_SQL = (
     + ")"
 )
 
+# The fields a case's own write can set: a cover is chosen through its
+# consideration, never kept or entered.
+_WRITTEN_DESTINATIONS = tuple(
+    sorted(
+        destination for destination in SUPPORTED_DESTINATIONS if destination != "cover"
+    )
+)
+
 _CORRECTIVE_KEEP_CURRENT_SQL = (
-    "human.outcome='keep_current' AND EXISTS (SELECT 1 FROM review_cases review, "
+    # A keep goes back on the write frozen with it when it was recorded
+    # (#1523): one that follows none is a plain keep.
+    "human.outcome='keep_current' AND json_extract(human.document,'$.follows') IS NOT NULL "
+    "AND EXISTS (SELECT 1 FROM review_cases review, "
     "json_each(review.document,'$.target.fields') target WHERE review.review_case_id=human.review_case_id "
     "AND json_extract(target.value,'$.destination')=human.destination "
-    "AND json_extract(target.value,'$.state')='value' AND ((human.destination IN "
+    # A clearable field the case read empty goes back to empty (#1523).
+    "AND ((human.destination IN ("
+    + ",".join(f"'{name}'" for name in sorted(CLEARABLE_DESTINATIONS))
+    + ") "
+    "AND json_extract(target.value,'$.state') IN ('null','empty','missing')) OR "
+    "json_extract(target.value,'$.state')='value' AND ((human.destination IN "
     "('authors','genres','narrators','tags','series') AND "
     "json_type(target.value,'$.value')='array' "
     "AND json_array_length(json_extract(target.value,'$.value'))>0) OR "
@@ -245,16 +321,31 @@ _CORRECTIVE_KEEP_CURRENT_SQL = (
     "(human.destination NOT IN "
     "('authors','genres','narrators','tags','series','cover') "
     "AND json_type(target.value,'$.value')='text' "
-    "AND length(json_extract(target.value,'$.value'))>0)) AND EXISTS (SELECT 1 FROM field_effects prior "
-    "JOIN (SELECT decision_id,ordinal FROM human_decisions earlier WHERE "
-    "earlier.review_case_id=human.review_case_id AND earlier.destination=human.destination "
-    "AND earlier.ordinal<human.ordinal UNION ALL SELECT decision_id,-1 FROM "
-    "automatic_decisions earlier WHERE earlier.review_case_id=human.review_case_id "
-    "AND earlier.destination=human.destination UNION ALL SELECT decision_id,-1 FROM "
-    "description_decisions earlier WHERE earlier.review_case_id=human.review_case_id "
-    "AND human.destination='description') recorded ON recorded.decision_id=prior.decision_id "
-    "WHERE prior.state='verified'))"
+    "AND length(json_extract(target.value,'$.value'))>0))))"
 )
+
+
+def _written_plan(
+    document: str, review_case_id: str, destination: str
+) -> FieldEffectPlan:
+    """The plan of a case's verified write to one field, as that field reads it.
+
+    A subtitle a title plan wrote as its companion is read from the
+    companion. A plan that names another case or field is a corrupt binding.
+    """
+    try:
+        plan: FieldEffectPlan | None = FieldEffectOperation.from_json(document).plan
+    except FieldEffectError as error:
+        raise FieldEffectError("authority_binding") from error
+    if destination == "subtitle" and plan is not None and plan.subtitle_companion:
+        plan = plan.subtitle_plan()
+    if (
+        plan is None
+        or plan.authority.review_case_id != review_case_id
+        or plan.destination != destination
+    ):
+        raise FieldEffectError("authority_binding")
+    return plan
 
 
 def _operational_signal(
@@ -413,6 +504,945 @@ _ACTIVE_GENERATION_DESCRIPTION_SQL = (
 )
 
 
+# A case the projection has published as its book's current case: its
+# lineage and its package agree.
+_PUBLISHED_JOIN_SQL = (
+    "current_review_case_lineages lineage JOIN "
+    "current_review_packages package ON package.connection_name=lineage.connection_name "
+    "AND package.library_name=lineage.library_name AND package.item_id=lineage.item_id "
+    "AND package.proposal_set_id=lineage.proposal_set_id AND package.report_id=lineage.report_id "
+    "AND package.review_case_id=lineage.review_case_id AND package.checkpoint=lineage.checkpoint"
+)
+_PUBLISHED_CASES_SQL = "SELECT lineage.review_case_id FROM " + _PUBLISHED_JOIN_SQL
+# A row the question check carried plans only once the projection has
+# published its case, as an automatic decision does (ADR-0108, "The owner's
+# arm after Resume"). It is tested per carried row only, so the owner arm
+# still builds no list of its own.
+_CARRIED_PUBLISHED_SQL = (
+    "(human.carried_from IS NULL OR EXISTS (SELECT 1 FROM "
+    + _PUBLISHED_JOIN_SQL
+    + " WHERE package.review_case_id=human.review_case_id)) AND "
+)
+# An owner's chosen description the question check carried likewise
+# (#2153), bound to the row as `d`.
+_CARRIED_DESCRIPTION_PUBLISHED_SQL = (
+    "(NOT EXISTS (SELECT 1 FROM owner_authored_description_questions question "
+    "WHERE question.decision_id=d.decision_id AND question.carried_from IS NOT NULL) "
+    "OR EXISTS (SELECT 1 FROM "
+    + _PUBLISHED_JOIN_SQL
+    + " WHERE package.review_case_id=d.review_case_id)) AND "
+)
+# A carried owner description of a written chain settles its field and
+# plans nothing, as a carried human answer of one does (#2153).
+_DESCRIPTION_NOT_SETTLED_SQL = (
+    "NOT " + settled_description_sql("d.decision_id") + " AND "
+)
+# The planning query's record clauses (ADR-0108, "The owner's arm after
+# Resume" and "Readers"): an owner's row, human or authored description,
+# plans only while the record names it; an automatic decision, description
+# or cover plans only while the record holds no answer for the field of its
+# case's book, and a field decision only while no owner decision on its case
+# still keeps Automatic off it (one Resume has not taken back).
+_RECORD_NAMES_HUMAN_SQL = (
+    "EXISTS (SELECT 1 FROM owner_field_answers record WHERE "
+    "record.source='human' AND record.answer_id=human.decision_id)"
+)
+_RECORD_NAMES_AUTHORED_SQL = (
+    "EXISTS (SELECT 1 FROM owner_field_answers record WHERE "
+    "record.source='authored_description' AND record.answer_id=d.decision_id)"
+)
+_AUTOMATIC_UNANSWERED_SQL = (
+    "NOT EXISTS (SELECT 1 FROM human_decisions human WHERE "
+    "human.review_case_id=automatic.review_case_id AND "
+    "human.destination=automatic.destination AND "
+    + owner_row_counts_sql("human")
+    + ") AND NOT EXISTS ("
+    + case_record_sql("automatic.review_case_id", "automatic.destination")
+    + ")"
+)
+_DESCRIPTION_UNANSWERED_SQL = (
+    "NOT EXISTS (" + case_record_sql("d.review_case_id", "'description'") + ")"
+)
+_COVER_UNANSWERED_SQL = (
+    "NOT EXISTS (SELECT 1 FROM owner_field_answers record "
+    "WHERE record.connection_name=lineage.connection_name "
+    "AND record.library_name=lineage.library_name "
+    "AND record.item_id=lineage.item_id AND record.destination='cover')"
+)
+
+
+_PENDING_PREPARED_SQL = (
+    "WITH pending AS ("
+    "SELECT human.decision_id,human.review_case_id,human.destination,'human' origin "
+    "FROM human_decisions human WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
+    "WHERE authored.review_case_id=human.review_case_id AND human.destination='description') AND (human.outcome IN ('accept','owner_entered') OR ("
+    + _CORRECTIVE_KEEP_CURRENT_SQL
+    + ")) AND "
+    + _RECORDED_ONLY_EXCLUDED_SQL
+    + "CASE WHEN human.review_case_id IN (SELECT review_case_id FROM current_review_case_lineages) "
+    "THEN human.ordinal=(SELECT MAX(current.ordinal) FROM human_decisions current "
+    "WHERE current.review_case_id=human.review_case_id AND "
+    "current.destination=human.destination "
+    "AND current.outcome NOT IN ('pin','unpin')) END AND "
+    + _episode_decision_sql("human")
+    + " AND "
+    + _RECORD_NAMES_HUMAN_SQL
+    + " UNION ALL "
+    "SELECT automatic.decision_id,automatic.review_case_id,automatic.destination,'automatic' origin "
+    "FROM automatic_decisions automatic WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
+    "json_extract(automatic.document,'$.outcome')='candidate' AND "
+    "+automatic.review_case_id IN (SELECT lineage.review_case_id FROM current_review_case_lineages lineage JOIN "
+    "current_review_packages package ON package.connection_name=lineage.connection_name "
+    "AND package.library_name=lineage.library_name AND package.item_id=lineage.item_id "
+    "AND package.proposal_set_id=lineage.proposal_set_id AND package.report_id=lineage.report_id "
+    "AND package.review_case_id=lineage.review_case_id AND package.checkpoint=lineage.checkpoint)"
+    " AND "
+    + _AUTOMATIC_UNANSWERED_SQL
+    + " AND "
+    # Only the active generation's decision is pending (#1573).
+    + _active_generation_automatic_sql("automatic")
+    + " AND "
+    + _AUTOMATIC_POSTURE_SQL
+    + " UNION ALL "
+    "SELECT selection.decision_id,consideration.review_case_id,'cover','automatic' "
+    "FROM automatic_cover_pointers current "
+    "JOIN automatic_cover_selections selection "
+    "ON selection.selection_id=current.selection_id "
+    "JOIN cover_considerations consideration "
+    "ON consideration.consideration_id=selection.consideration_id "
+    "JOIN current_cover_considerations current_consideration "
+    "ON current_consideration.consideration_id=consideration.consideration_id "
+    "JOIN current_review_case_lineages lineage "
+    "ON lineage.review_case_id=consideration.review_case_id "
+    "WHERE "
+    + _COVER_UNANSWERED_SQL
+    + " AND "
+    + _AUTOMATIC_POSTURE_SQL
+    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','human' FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id"
+    " WHERE "
+    + _DESCRIPTION_NOT_SETTLED_SQL
+    + _RECORD_NAMES_AUTHORED_SQL
+    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','automatic' FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id"
+    " WHERE "
+    + _DESCRIPTION_UNANSWERED_SQL
+    + " AND "
+    + _AUTOMATIC_POSTURE_SQL
+    + _ACTIVE_GENERATION_DESCRIPTION_SQL
+    + ") "
+)
+
+# The record's answer Activity notes against an automatic choice: one the
+# owner can end with Resume. A pin offers Unpin instead, and a requested
+# Resume is already on its way, unless its checks ended with failures, which
+# keeps the answer and asks for Resume again (#1755, ADR-0108). Bound to the
+# record row as `record`.
+_RESUMABLE_RECORD_SQL = (
+    "record.pin_fingerprint IS NULL AND (record.open_resume_id IS NULL "
+    "OR EXISTS (SELECT 1 FROM owner_field_events failed "
+    "WHERE failed.request_id=record.open_resume_id AND failed.kind='resume_failed'))"
+)
+
+
+def _unwritten_choice_sql(decision: str) -> str:
+    """Whether choice `decision` still waits to be written: the pending query
+    would plan it but for the record. No change it records, no change stopped for
+    the owner, and no write of it or of the title it travels with has
+    started; a planned or retryable write waits like the choice does, and a
+    superseded or abandoned one plans the choice again."""
+    holding = (
+        _FIELD_EFFECT_HOLDS_DECISION_SQL + " AND state NOT IN ('planned','retryable')"
+    )
+    return (
+        f"NOT EXISTS (SELECT 1 FROM field_effect_no_changes no_change "
+        f"WHERE no_change.decision_id={decision}) "
+        f"AND NOT EXISTS (SELECT 1 FROM field_effects WHERE decision_id={decision} "
+        f"AND {holding}) AND NOT EXISTS (SELECT 1 FROM field_effects WHERE "
+        f"{_FIELD_EFFECT_COMPANION_DECISION_SQL}={decision} AND {holding})"
+    )
+
+
+# Automatic's choices on the page that the record of the owner's answers
+# keeps unwritten until Resume (ADR-0085, ADR-0108). A title and subtitle pair
+# is written together, so the record's answer for either member keeps both. An automatic description is chosen in its own
+# table. Leaving Automatic always starts a new generation, so an
+# active-generation choice means Automatic is on. Bound by the page's
+# automatic event ids as JSON, twice.
+# The Activity note on the record's answer a work's current case asks again,
+# by why (`asked_again_reason_sql`; contract #2039 3.3).
+_ASKED_AGAIN_NOTES: Final = {
+    "question_changed": "asked_again_choices",
+    "target_changed": "asked_again_value",
+    "withdrawn": "asked_again_withdrawn",
+    "resume_failed": "asked_again_resume",
+    "retired": "asked_again_retired",
+    "matching_changed": "asked_again_matching",
+    "other": "asked_again",
+}
+_HELD_AUTOMATIC_NOTE_SQL = (
+    "SELECT automatic.decision_id FROM automatic_decisions automatic "
+    "JOIN current_review_packages current "
+    "ON current.review_case_id=automatic.review_case_id "
+    "WHERE automatic.decision_id IN (SELECT value FROM json_each(?)) "
+    "AND json_extract(automatic.document,'$.outcome')='candidate' AND "
+    + _active_generation_automatic_sql("automatic")
+    + " AND NOT (automatic.destination='description' AND EXISTS (SELECT 1 FROM "
+    "current_description_decisions authored "
+    "WHERE authored.review_case_id=automatic.review_case_id)) "
+    "AND EXISTS (SELECT 1 FROM automatic_decisions member "
+    "WHERE member.review_case_id=automatic.review_case_id "
+    "AND (member.decision_id=automatic.decision_id "
+    "OR (member.policy_generation=automatic.policy_generation "
+    "AND json_extract(member.document,'$.bundle_id')="
+    "json_extract(automatic.document,'$.bundle_id'))) AND EXISTS ("
+    + case_record_sql("member.review_case_id", "member.destination")
+    + " AND "
+    + _RESUMABLE_RECORD_SQL
+    + ")) AND "
+    + _unwritten_choice_sql("automatic.decision_id")
+    + " UNION ALL SELECT d.decision_id FROM current_description_decisions p "
+    "JOIN automatic_description_decisions d ON d.decision_id=p.decision_id "
+    "WHERE d.decision_id IN (SELECT value FROM json_each(?)) AND "
+    + _AUTOMATIC_POSTURE_SQL
+    + _ACTIVE_GENERATION_DESCRIPTION_SQL
+    + " AND EXISTS ("
+    + case_record_sql("d.review_case_id", "'description'")
+    + " AND "
+    + _RESUMABLE_RECORD_SQL
+    + ") AND "
+    + _unwritten_choice_sql("d.decision_id")
+)
+
+
+# The plan lists fields in the order the owner reads them everywhere else.
+_PLAN_DESTINATION_ORDER = json.dumps(
+    [destination.value for destination in TargetDestination]
+)
+
+_PENDING_PREPARED_FROM_SQL = (
+    "FROM pending JOIN current_review_case_lineages lineage "
+    "ON lineage.review_case_id=pending.review_case_id JOIN current_review_packages package "
+    "ON package.connection_name=lineage.connection_name AND package.library_name=lineage.library_name "
+    "AND package.item_id=lineage.item_id AND package.proposal_set_id=lineage.proposal_set_id "
+    "AND package.report_id=lineage.report_id AND package.review_case_id=lineage.review_case_id "
+    "AND package.checkpoint=lineage.checkpoint "
+    "WHERE NOT EXISTS (SELECT 1 FROM field_effects WHERE decision_id=pending.decision_id "
+    "AND "
+    + _FIELD_EFFECT_HOLDS_DECISION_SQL
+    + ") AND NOT EXISTS (SELECT 1 FROM field_effects WHERE "
+    + _FIELD_EFFECT_COMPANION_DECISION_SQL
+    + "=pending.decision_id AND "
+    + _FIELD_EFFECT_HOLDS_DECISION_SQL
+    + ") AND NOT EXISTS (SELECT 1 FROM field_effect_no_changes no_change WHERE no_change.decision_id=pending.decision_id) "
+)
+
+
+# Entries each plan-read cache keeps. A plan file lists a work's rows together,
+# so this bounds memory at any plan size without losing reuse (#1336).
+_PLAN_REUSE = 256
+
+
+_IDENTIFIER_IMPORT_ID = re.compile(r"identifier_import_[0-9a-f]{64}")
+_FILE_LINK_IDENTITY = {
+    "edition": re.compile(r"97[89][0-9]{10}"),
+    "recording": re.compile(r"[0-9A-Z]{10}"),
+}
+
+
+def _owner_link_source_valid(raw: dict[str, Any]) -> bool:
+    """A search link names its source and title; a file link names neither,
+    only its canonical ISBN-13 or ASIN (#1478)."""
+    title = raw.get("title")
+    if raw.get("source") == "search":
+        return (
+            raw.get("provider") in OWNER_LINK_PROVIDERS
+            and type(title) is str
+            and 1 <= len(title) <= 512
+        )
+    pattern = _FILE_LINK_IDENTITY.get(str(raw.get("scope")))
+    identity = raw.get("identity")
+    return (
+        raw.get("source") == "file"
+        and raw.get("provider") is None
+        and title is None
+        and pattern is not None
+        and type(identity) is str
+        and pattern.fullmatch(identity) is not None
+    )
+
+
+_ACTIVITY_SOURCE_KINDS = frozenset(
+    {
+        "field_effect",
+        "field_effect_no_change",
+        "human_decision",
+        "description_decision",
+        "description_preparation",
+        "automatic_decision",
+        "isbn_refusal",
+        "cover_safeguard",
+        "policy_transition",
+        "owner_link",
+        "identifier_import",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _ActivityDependencies:
+    """The immutable records one bounded Activity batch names, read once."""
+
+    report_documents: dict[str, str]
+    reports: dict[str, MetadataReport]
+    policy_profiles: dict[str, MetadataPolicyProfile]
+    automatic_decisions: dict[str, AutomaticDecision | CoverAutomaticDecision]
+    automatic_authority: dict[
+        tuple[str, str, str, str, int],
+        tuple[ReviewCase, ProposalSet, ShadowOutcomeSet],
+    ]
+    authored_records: dict[
+        str, tuple[AuthoredDescriptionDecision, DescriptionAdviceCandidate]
+    ]
+    replaced: dict[str, object]
+    # Each owner decision's first plan and latest state, for a keep (#1523).
+    went_back: dict[str, dict[str, object]]
+
+
+@dataclass(slots=True)
+class _ActivityRow:
+    """One union row, in its selected column order.
+
+    ``_activity_row`` checks what every source kind shares and fills ``raw``
+    and ``change_id``; ``_shared_activity_record`` settles ``connection``,
+    ``event_title`` and ``failure`` once the source's own checks have passed.
+    """
+
+    event_id: Any
+    connection: Any
+    destination: Any
+    library: Any
+    occurred_at: Any
+    origin: Any
+    report_id: Any
+    state: Any
+    work_id: Any
+    document: Any
+    projected_type: Any
+    title: Any
+    detail: Any
+    source_kind: Any
+    source_document: Any
+    source_parent_id: Any
+    source_sequence: Any
+    source_identity: Any
+    policy_from: Any
+    policy_to: Any
+    source_valid: Any
+    # An owner row's copy of its work's authors, read when its report is
+    # gone (ADR-0108).
+    authors: Any
+    _: KW_ONLY
+    raw: dict[str, Any]
+    change_id: str = ""
+    event_title: str | None = None
+    failure: str | None = None
+
+
+def _activity_scalar(
+    value: object, maximum: int = 512, *, nullable: bool = False
+) -> str | None:
+    if value is None and nullable:
+        return None
+    if type(value) is not str or not value or len(value) > maximum:
+        raise FieldEffectError("persistence")
+    return value
+
+
+def _activity_row(values: tuple[Any, ...], document_limit: int) -> _ActivityRow:
+    """Check what every Activity source shares before its own builder runs."""
+    row = _ActivityRow(*values, raw={})
+    if (
+        row.source_valid != 1
+        or type(row.document) is not str
+        or not 2 <= len(row.document.encode("utf-8")) <= document_limit
+    ):
+        raise FieldEffectError("persistence")
+    raw = json.loads(row.document)
+    if type(raw) is not dict:
+        raise FieldEffectError("persistence")
+    row.raw = raw
+    row.event_id = _activity_scalar(row.event_id, 128)
+    _activity_scalar(row.connection, nullable=True)
+    row.destination = _activity_scalar(row.destination)
+    row.library = _activity_scalar(row.library)
+    row.origin = _activity_scalar(row.origin)
+    row.state = _activity_scalar(row.state)
+    row.work_id = _activity_scalar(row.work_id)
+    row.projected_type = _activity_scalar(row.projected_type, 32)
+    if row.projected_type not in {
+        "review",
+        "policy",
+        "metadata",
+        "safety",
+        "unknown",
+    }:
+        raise FieldEffectError("persistence")
+    row.source_kind = _activity_scalar(row.source_kind)
+    if row.source_kind not in _ACTIVITY_SOURCE_KINDS:
+        raise FieldEffectError("persistence")
+    change_id = (
+        row.source_parent_id if row.source_kind == "field_effect" else row.event_id
+    )
+    if type(change_id) is not str or not change_id or len(change_id) > 128:
+        raise FieldEffectError("persistence")
+    row.change_id = change_id
+    if row.source_document is not None and (
+        type(row.source_document) is not str
+        or not 2 <= len(row.source_document.encode("utf-8")) <= document_limit
+    ):
+        raise FieldEffectError("persistence")
+    return row
+
+
+@contextmanager
+def _persisted_source_checks() -> Iterator[None]:
+    """Refuse a source document its own checks cannot parse as persistence."""
+    try:
+        yield
+    except (
+        AutomaticDecisionError,
+        HumanDecisionError,
+        TypeError,
+        ValueError,
+    ) as error:
+        raise FieldEffectError("persistence") from error
+
+
+def _shared_activity_record(
+    row: _ActivityRow,
+    authored_records: dict[
+        str, tuple[AuthoredDescriptionDecision, DescriptionAdviceCandidate]
+    ],
+) -> dict[str, object]:
+    """Finish the checks every source shares and begin its closed record."""
+    row.event_title = _activity_scalar(row.title, nullable=True)
+    row.authors = _activity_scalar(row.authors, 65_536, nullable=True)
+    row.failure = _activity_scalar(row.raw.get("failure"), nullable=True)
+    if row.report_id is not None:
+        _activity_scalar(row.report_id)
+    if row.source_kind == "field_effect" and row.report_id is None:
+        # An older field-effect event may not have a persisted
+        # decision-to-report lineage. Keep that canonical event
+        # value-free rather than substituting a later current report.
+        row.connection = None
+    # Every fact below leaves its builder from the document that was just
+    # checked against its own identity, or, for an owner decision that chose
+    # a value, from that decision's own first plan (the value its write
+    # replaced), so an Activity row is a function of immutable records -- a
+    # later catalogue change cannot move it.
+    # The owner-facing words are composed one layer out, where the
+    # pinned report is already parsed; ``record`` is the closed
+    # private carrier the application consumes and removes, the
+    # same way ``connection`` and ``report_id`` are consumed there.
+    durable: dict[str, object] = {"source_kind": row.source_kind}
+    if row.source_kind == "description_preparation":
+        durable.update(advised=True, engine=row.raw["engine"], model=row.raw["model"])
+    if row.source_identity in authored_records:
+        authored, candidate = authored_records[row.source_identity]
+        durable["advised"] = True
+        durable["engine"] = candidate.engine
+        durable["model"] = candidate.model
+        durable["target_fingerprint"] = authored.target_fingerprint
+        if row.source_kind == "description_decision":
+            # The description written, as its visible text and copy, never
+            # the adviser's own markup (#2003). Unreadable advice can't be
+            # chosen; were it ever, its text shows as text.
+            advised = advised_description(candidate.output.description)
+            durable["selected_value"] = {
+                "kind": "text",
+                "value": candidate.output.description
+                if advised is None
+                else advised[0],
+            }
+            if advised is not None and advised[1] is not None:
+                durable["selected_form"] = advised[1]
+    return durable
+
+
+def _activity_event(
+    row: _ActivityRow, failure: str | None, durable: dict[str, object]
+) -> dict[str, object]:
+    return {
+        "change_id": row.change_id,
+        **(
+            {"transition_id": row.change_id}
+            if row.source_kind == "field_effect"
+            else {}
+        ),
+        "connection": row.connection,
+        "destination": row.destination,
+        "event_id": row.event_id,
+        "event_type": row.projected_type,
+        "failure": failure,
+        "library": row.library,
+        "occurred_at": row.occurred_at,
+        "origin": row.origin,
+        "report_id": row.report_id,
+        "state": row.state,
+        "work_id": row.work_id,
+        **({"work_label": row.event_title} if row.event_title else {}),
+        # The copy's author label is attached whenever the row has a copy;
+        # while the row's report is there, the report's own label overrides
+        # it (`project_readable_activity_event`, ADR-0108).
+        **(
+            {"author_label": author_label(json.loads(row.authors))}
+            if row.authors is not None
+            else {}
+        ),
+        "record": durable,
+    }
+
+
+def _finished_activity_event(
+    row: _ActivityRow, durable: dict[str, object]
+) -> dict[str, object]:
+    if row.failure is not None:
+        durable["failure"] = row.failure
+    if type(row.occurred_at) is not int or not 0 <= row.occurred_at <= 253_402_300_799:
+        raise FieldEffectError("persistence")
+    return _activity_event(row, row.failure, durable)
+
+
+def _activity_automatic_decisions(
+    rows: list[tuple[Any, ...]], document_limit: int
+) -> dict[str, AutomaticDecision | CoverAutomaticDecision]:
+    """Parse each automatic decision the batch names exactly once."""
+    # An automatic Activity row needs the value the policy selected,
+    # not only the policy's name. Reconstruct it from the immutable
+    # authority documents the decision names. Several decisions can
+    # share one review aggregate, so retrieve and parse each aggregate
+    # once rather than duplicating its bounded private documents for
+    # every field on the page.
+    automatic_decisions: dict[str, AutomaticDecision | CoverAutomaticDecision] = {}
+    try:
+        for row in rows:
+            if row[13] != "automatic_decision":
+                continue
+            document = row[9]
+            if (
+                row[20] != 1
+                or type(document) is not str
+                or not 2 <= len(document.encode("utf-8")) <= document_limit
+            ):
+                raise FieldEffectError("persistence")
+            automatic_decision = parse_automatic_authority(document)
+            if (
+                automatic_decision.decision_id != row[17]
+                or automatic_decision.decision_id in automatic_decisions
+            ):
+                raise FieldEffectError("persistence")
+            automatic_decisions[automatic_decision.decision_id] = automatic_decision
+    except (AutomaticDecisionError, TypeError, ValueError) as error:
+        raise FieldEffectError("persistence") from error
+    return automatic_decisions
+
+
+_ActivityArmScope = Callable[[str, str, str], str]
+
+# Only the selected non-search ledger page needs guarded report scalars.
+# Search retains its streaming projection and validate-before-match order.
+_ACTIVITY_REPORT_SCALARS = {
+    "connection": "CASE WHEN typeof(report.document)='text' AND length(CAST(report.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(report.document) THEN json_extract(report.document, '$.target.connection') END",
+    "library": "CASE WHEN typeof(report.document)='text' AND length(CAST(report.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(report.document) THEN json_extract(report.document, '$.target.library') END",
+    "work_id": "CASE WHEN typeof(report.document)='text' AND length(CAST(report.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(report.document) THEN json_extract(report.document, '$.target.item') END",
+    "title": "CASE WHEN typeof(report.document)='text' AND length(CAST(report.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(report.document) THEN json_extract(report.document, '$.target.fields[0].value') END",
+}
+_ACTIVITY_ISBN_TITLE = "CASE WHEN json_valid(report.document) THEN json_extract(report.document, '$.target.fields[0].value') END"
+_ACTIVITY_LEDGER_COLUMNS = (
+    "event_id,connection,destination,library,occurred_at,origin,report_id,state,"
+    "work_id,document,event_type,title,detail,source_kind,source_document,"
+    "source_parent_id,source_sequence,source_identity,policy_from,policy_to,source_valid"
+    ",authors,report_target"
+)
+_ACTIVITY_GROUP_IDENTITY = (
+    "CASE WHEN source_kind='field_effect' THEN source_parent_id ELSE event_id END"
+)
+# One total order everywhere: a ranked row is unique on its window
+# partition, so the kind and group identity break any remaining tie
+# explicitly rather than through sorter stability (#1218).
+_ACTIVITY_ORDER = " ORDER BY occurred_at DESC,event_id DESC,source_kind," + (
+    _ACTIVITY_GROUP_IDENTITY
+)
+_ACTIVITY_SELECT = (
+    "SELECT event_id,connection,destination,library,occurred_at,origin,"
+    "report_id,state,work_id,document,event_type,title,detail,source_kind,"
+    "source_document,source_parent_id,source_sequence,source_identity,"
+    "policy_from,policy_to,source_valid,authors FROM activity_events"
+)
+_SELECTED_ACTIVITY_PROJECTION = ", selected_activity_events AS MATERIALIZED ("
+_RESTORED_ACTIVITY_PROJECTION = (
+    " FROM selected_activity_events event LEFT JOIN metadata_reports report "
+    "ON report.report_id=event.report_id "
+    "ORDER BY event.occurred_at DESC,event.event_id DESC,event.source_kind,"
+    "CASE WHEN event.source_kind='field_effect' THEN event.source_parent_id "
+    "ELSE event.event_id END"
+)
+
+
+def _activity_projection(requested: str, events: str) -> str:
+    """Rank the union arms into one row per (source kind, group identity)."""
+    # Rows of one ranking partition tie on time and identifier only as
+    # out-of-band duplicates: candidates of one attempt, an ISBN outcome
+    # and its BLOB twin, or one automatic decision id in both decision
+    # ledgers. The lowest witnessed identifier ranks first, and a cover
+    # selection before an automatic decision, so the choice never depends
+    # on scan, storage or arm order (#1218).
+    return (
+        "WITH "
+        + requested
+        + "raw_activity_events("
+        + _ACTIVITY_LEDGER_COLUMNS
+        + ",source_tiebreak) AS ("
+        + events
+        + "), ranked_activity_events AS (SELECT raw_activity_events.*, "
+        "row_number() OVER (PARTITION BY source_kind,"
+        + _ACTIVITY_GROUP_IDENTITY
+        + " ORDER BY CASE WHEN source_kind='field_effect' THEN source_sequence END DESC, "
+        "occurred_at DESC,event_id DESC,source_tiebreak) AS activity_rank, "
+        "min(source_valid) OVER (PARTITION BY source_kind,"
+        + _ACTIVITY_GROUP_IDENTITY
+        + ") AS group_valid FROM raw_activity_events), "
+        "activity_events("
+        + _ACTIVITY_LEDGER_COLUMNS
+        + ") AS (SELECT "
+        + _ACTIVITY_LEDGER_COLUMNS.replace(
+            "source_valid", "CASE WHEN group_valid=1 THEN source_valid ELSE 0 END"
+        )
+        + " FROM ranked_activity_events WHERE activity_rank=1) "
+    )
+
+
+def _restored_activity_columns() -> str:
+    """Re-read guarded report scalars for the selected rows only."""
+    # Materialization makes guarded report scalar extraction a page-bounded
+    # operation, after grouping, filtering, count and offset selection.
+    restored_columns = []
+    for name in _ACTIVITY_LEDGER_COLUMNS.split(",")[:-1]:
+        if name in _ACTIVITY_REPORT_SCALARS:
+            source_condition = (
+                "event.source_kind IN ('field_effect','human_decision',"
+                "'automatic_decision','field_effect_no_change','cover_safeguard')"
+                if name == "title"
+                else "(event.report_target=1 OR event.source_kind IN "
+                "('human_decision','cover_safeguard'))"
+            )
+            isbn_case = (
+                " WHEN event.source_kind='isbn_refusal' THEN " + _ACTIVITY_ISBN_TITLE
+                if name == "title"
+                else ""
+            )
+            # A row whose report a regeneration took keeps the title, library
+            # and work id its arm read from the ledger copies; its connection
+            # is the report's alone (ADR-0108).
+            restored = (
+                _ACTIVITY_REPORT_SCALARS[name]
+                if name == "connection"
+                else "COALESCE("
+                + _ACTIVITY_REPORT_SCALARS[name]
+                + ",event."
+                + name
+                + ")"
+            )
+            restored_columns.append(
+                "CASE WHEN "
+                + source_condition
+                + " THEN "
+                + restored
+                + isbn_case
+                + " ELSE event."
+                + name
+                + " END AS "
+                + name
+            )
+        else:
+            restored_columns.append("event." + name)
+    return ",".join(restored_columns)
+
+
+def _field_effect_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
+    """Every field-effect transition, grouped by plan."""
+    return f"""
+            SELECT event.event_id, effect.connection_name, effect.destination,
+                   effect.library_name, event.occurred_at,
+                   COALESCE(CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.origin') END, 'unknown'),
+                   COALESCE(human_review.report_id,automatic_review.report_id,cover_review.report_id,description_review.report_id), event.kind, effect.work_id, event.document,
+                   CASE WHEN event.kind IN ('retryable','stale','superseded','abandoned')
+                             OR CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.failure') END IS NOT NULL
+                        THEN 'safety'
+                        WHEN CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.origin') END='human' THEN 'review'
+                        WHEN CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.origin') END='automatic_policy' THEN 'metadata'
+                        ELSE 'unknown' END,
+                   COALESCE({scalar["title"]}, effect.display_title), NULL, 'field_effect', NULL, event.plan_id, event.sequence, effect.decision_id, NULL, NULL,
+                   CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN 1 ELSE 0 END, effect.display_authors, 0, 0
+              FROM field_effect_events event
+              JOIN field_effects effect ON effect.plan_id=event.plan_id{_PLAN_REPORT_JOIN_SQL}{scope("field_effect", "event.plan_id", "WHERE")}"""
+
+
+def _human_decision_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
+    """Every recorded owner decision but a carried one: the question check
+    carried an earlier answer, which already has its row (ADR-0108, Q1).
+
+    Once a regeneration took its case and report, the row reads its work and
+    title from the decision's copies and names no connection or report, as an
+    owner link's row does (ADR-0108).
+    """
+    return f"""
+            SELECT event.event_id, {scalar["connection"]}, event.destination,
+                   COALESCE({scalar["library"]}, decision.library_name), event.occurred_at, 'human', report.report_id,
+                   decision.outcome, COALESCE({scalar["work_id"]}, decision.item_id), event.document, 'review', COALESCE({scalar["title"]}, decision.display_title), NULL, 'human_decision', decision.document, event.review_case_id, NULL, event.decision_id, NULL, NULL,
+                   CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN 1 ELSE 0 END, decision.display_authors, 0, 0
+              FROM human_decision_events event
+              JOIN human_decisions decision ON decision.decision_id=event.decision_id
+         LEFT JOIN review_cases review ON review.review_case_id=event.review_case_id
+         LEFT JOIN metadata_reports report ON report.report_id=review.report_id
+             WHERE event.kind<>'human_decision_carried'{scope("human_decision", "event.event_id", "AND")}"""
+
+
+def _automatic_decision_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
+    """Every recorded automatic policy decision."""
+    return f"""
+            SELECT decision.decision_id, {scalar["connection"]}, decision.destination,
+                   {scalar["library"]}, decision.occurred_at, 'automatic_policy', review.report_id,
+                   'recorded', {scalar["work_id"]}, decision.document, 'metadata', {scalar["title"]}, NULL, 'automatic_decision', NULL, decision.review_case_id, NULL, decision.decision_id, NULL, NULL,
+                   CASE WHEN typeof(decision.document)='text' AND length(CAST(decision.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(decision.document) THEN 1 ELSE 0 END, NULL, 1, 1
+              FROM automatic_decisions decision
+              JOIN review_cases review ON review.review_case_id=decision.review_case_id
+              JOIN metadata_reports report ON report.report_id=review.report_id{scope("automatic_decision", "decision.decision_id", "WHERE")}"""
+
+
+def _description_preparation_arm(
+    scope: _ActivityArmScope, scalar: dict[str, str]
+) -> str:
+    """Every description adviser attempt."""
+    return f"""
+            SELECT attempt.attempt_id, json_extract(report.document,'$.target.connection'), 'description',
+                   json_extract(report.document,'$.target.library'), attempt.updated_at, 'adviser', review.report_id,
+                   attempt.state, json_extract(report.document,'$.target.item'),
+                   json_object('attempt_id',attempt.attempt_id,'engine',attempt.engine,'model',attempt.model,'state',attempt.state,'failure',attempt.failure,'updated_at',attempt.updated_at),
+                   'metadata', json_extract(report.document,'$.target.fields[0].value'), NULL,
+                   'description_preparation', candidate.document, review.review_case_id, NULL, attempt.attempt_id, NULL, NULL, 1, NULL, 0, candidate.candidate_id
+              FROM description_advice_attempts attempt
+              JOIN review_cases review ON review.review_case_id=json_extract(attempt.binding_document,'$.review_case_id')
+              JOIN metadata_reports report ON report.report_id=review.report_id
+              LEFT JOIN description_advice_candidates candidate ON candidate.attempt_id=attempt.attempt_id{scope("description_preparation", "attempt.attempt_id", "WHERE")}"""
+
+
+def _description_decision_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
+    """Every authored description decision, the owner's and Automatic's."""
+    return "\n            UNION ALL".join(
+        _description_decision_half_arm(scope, table)
+        for table in ("owner_authored_descriptions", "automatic_description_decisions")
+    )
+
+
+def _description_decision_half_arm(scope: _ActivityArmScope, table: str) -> str:
+    # The owner's half is ledger: once a regeneration took its candidate,
+    # case and report, it reads its work, title and candidate from its own
+    # copies and names no connection or report. A row the question check
+    # carried has no row of its own: the original it was carried from has
+    # one (ADR-0108, Q1). Automatic's is derived and goes with them.
+    owner = table == "owner_authored_descriptions"
+    join = "LEFT JOIN" if owner else "JOIN"
+    carried = (
+        " WHERE NOT EXISTS (SELECT 1 FROM owner_authored_description_questions "
+        "question WHERE question.decision_id=decision.decision_id "
+        "AND question.carried_from IS NOT NULL)"
+        if owner
+        else ""
+    )
+    library, item, title, candidate, authors = (
+        (
+            "decision.library_name",
+            "decision.item_id",
+            "decision.display_title",
+            "decision.candidate_document",
+            "decision.display_authors",
+        )
+        if owner
+        else ("NULL", "NULL", "NULL", "NULL", "NULL")
+    )
+    return f"""
+            SELECT decision.decision_id, json_extract(report.document,'$.target.connection'), 'description',
+                   COALESCE(json_extract(report.document,'$.target.library'), {library}), json_extract(decision.document,'$.occurred_at'), json_extract(decision.document,'$.origin'), report.report_id,
+                   'recorded', COALESCE(json_extract(report.document,'$.target.item'), {item}), decision.document,
+                   CASE json_extract(decision.document,'$.origin') WHEN 'human' THEN 'review' ELSE 'metadata' END,
+                   COALESCE(json_extract(report.document,'$.target.fields[0].value'), {title}), NULL, 'description_decision', COALESCE(candidate.document, {candidate}), decision.review_case_id, NULL, decision.decision_id, NULL, NULL,
+                   CASE WHEN length(CAST(decision.document AS BLOB)) BETWEEN 2 AND 16384 AND json_valid(decision.document) THEN 1 ELSE 0 END, {authors}, 0, 0
+              FROM {table} decision
+              {join} description_advice_candidates candidate ON candidate.candidate_id=decision.candidate_id
+              {join} review_cases review ON review.review_case_id=decision.review_case_id
+              {join} metadata_reports report ON report.report_id=review.report_id{carried}{scope("description_decision", "decision.decision_id", "AND" if owner else "WHERE")}"""
+
+
+def _cover_selection_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
+    """Every automatic cover selection, as an automatic decision."""
+    return f"""
+            SELECT selection.decision_id, selection.connection_name, 'cover',
+                   selection.library_name, selection.occurred_at, 'automatic_policy', review.report_id,
+                   'recorded', selection.item_id, json_extract(selection.document,'$.decision_document'), 'metadata', {scalar["title"]}, NULL, 'automatic_decision', NULL, review.review_case_id, NULL, selection.decision_id, NULL, NULL,
+                   CASE WHEN typeof(selection.document)='text' AND length(CAST(selection.document AS BLOB)) BETWEEN 2 AND 131072 AND json_valid(selection.document) AND json_valid(json_extract(selection.document,'$.decision_document')) THEN 1 ELSE 0 END, NULL, 0, 0
+              FROM automatic_cover_selections selection
+              JOIN cover_considerations consideration ON consideration.consideration_id=selection.consideration_id
+              JOIN review_cases review ON review.review_case_id=consideration.review_case_id
+         LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id{scope("automatic_decision", "selection.decision_id", "WHERE")}"""
+
+
+def _field_effect_no_change_arm(
+    scope: _ActivityArmScope, scalar: dict[str, str]
+) -> str:
+    """Every decision that needed no write; an owner's is the owner's own
+    choice, listed with the owner's (ADR-0105). Once a regeneration took its
+    report, the row reads its title from its copy and names no connection or
+    report; its projector reads the stored report id (ADR-0108)."""
+    return f"""
+            SELECT no_change.event_id, CASE WHEN report.report_id IS NULL THEN NULL ELSE no_change.connection_name END, no_change.destination,
+                   no_change.library_name, no_change.occurred_at, no_change.origin,
+                   CASE WHEN report.report_id IS NULL THEN NULL ELSE no_change.report_id END, 'no_change_required', no_change.work_id, '{{}}',
+                   CASE no_change.origin WHEN 'human' THEN 'review' ELSE 'metadata' END,
+                   COALESCE({scalar["title"]}, no_change.display_title),
+                   NULL, 'field_effect_no_change', NULL, no_change.review_case_id,
+                   NULL, no_change.decision_id, NULL, NULL, 1, no_change.display_authors, 0, 0
+              FROM field_effect_no_changes no_change
+         LEFT JOIN metadata_reports report ON report.report_id=no_change.report_id{scope("field_effect_no_change", "no_change.event_id", "WHERE")}"""
+
+
+def _cover_safeguard_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
+    """Every cover consideration event an automatic selection does not own."""
+    return f"""
+            SELECT event.event_id, {scalar["connection"]}, 'cover', {scalar["library"]},
+                   event.occurred_at, CASE event.kind WHEN 'automatic_prepared' THEN 'automatic_pipeline' WHEN 'owner_retry_prepared' THEN 'owner_retry' WHEN 'selected' THEN 'human' WHEN 'kept_incumbent' THEN 'human' WHEN 'no_action' THEN 'human' ELSE 'unknown' END, review.report_id,
+                   CASE WHEN event.kind IN ('automatic_prepared','owner_retry_prepared') THEN json_extract(consideration.document, '$.reviewer_status') ELSE event.kind END, {scalar["work_id"]},
+                   event.document,
+                   CASE WHEN event.kind IN ('stale','superseded') THEN 'safety' WHEN event.kind='automatic_prepared' THEN 'metadata' WHEN event.kind IN ('owner_retry_prepared','selected','kept_incumbent','no_action') THEN 'review' ELSE 'unknown' END,
+                   {scalar["title"]}, NULL, 'cover_safeguard', CASE WHEN json_extract(consideration.document, '$.reviewer_status') IN ('completed','unavailable','failed') THEN json_object('reviewer_status', json_extract(consideration.document, '$.reviewer_status')) ELSE '{{}}' END, event.review_case_id, NULL, event.consideration_id, NULL, NULL,
+                   CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) AND typeof(consideration.document)='text' AND length(CAST(consideration.document AS BLOB)) BETWEEN 2 AND 12582912 AND json_valid(consideration.document) AND report.report_id=review.report_id AND report.document_digest=json_extract(consideration.document,'$.report_document_digest') THEN 1 ELSE 0 END, NULL, 0, 0
+              FROM cover_consideration_events event
+              JOIN cover_considerations consideration ON consideration.consideration_id=event.consideration_id
+              JOIN review_cases review ON review.review_case_id=event.review_case_id
+         LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id
+             WHERE (event.kind<>'selected' OR NOT EXISTS (
+                   SELECT 1 FROM automatic_cover_selections selection
+                    WHERE selection.decision_id=event.decision_id)){scope("cover_safeguard", "event.event_id", "AND")}"""
+
+
+def _policy_transition_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
+    """Every library policy transition."""
+    return f"""
+            SELECT transition.transition_id, NULL, 'policy', 'Library policy', transition.updated_at,
+                   'policy', NULL, transition.state, 'Library policy', '{{}}', 'policy',
+                   'Library policy', 'Policy generation ' || transition.generation, 'policy_transition', NULL, NULL, NULL, NULL, transition.from_policy_id, transition.to_policy_id, 1, NULL, 0, 0
+              FROM metadata_policy_transitions transition{scope("policy_transition", "transition.transition_id", "WHERE")}"""
+
+
+def _owner_link_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
+    """Every book link the owner made, changed or withdrew (#1477, S31).
+
+    The work is named by its latest report, the one a new report for the
+    item replaces (`item_report` in the fact witness); with none, the row
+    names no report and reads as a recorded work. A withdrawal names the
+    link it withdrew. A link an identifiers file import made or withdrew is
+    left to that import's own row (#1478); a link from a file that Find this
+    book changed or withdrew is shown, naming its identity, since a file link
+    keeps no title or source.
+    """
+    return f"""
+            SELECT link.link_row_id,
+                   CASE WHEN report.report_id IS NULL THEN NULL ELSE link.connection_name END,
+                   'book_link', link.library_name, link.occurred_at, 'human', report.report_id,
+                   CASE link.action WHEN 'link' THEN 'linked' WHEN 'replace' THEN 'link_changed' ELSE 'link_withdrawn' END,
+                   link.item_id,
+                   json_object('action',link.action,'scope',COALESCE(link.scope,prior.scope),'provider',COALESCE(link.provider,prior.provider),'title',COALESCE(link.display_title,prior.display_title),'source',COALESCE(prior.source,link.source),'identity',COALESCE(link.record_identity,prior.record_identity)),
+                   'review', NULL, NULL, 'owner_link', NULL, NULL, NULL, link.link_row_id, NULL, NULL, 1, NULL, 0, 0
+              FROM owner_links link
+         LEFT JOIN owner_links prior ON link.action='withdraw'
+               AND prior.connection_name=link.connection_name AND prior.library_name=link.library_name
+               AND prior.item_id=link.item_id AND prior.sequence=link.sequence-1
+         LEFT JOIN metadata_reports report ON report.rowid=(
+                   SELECT MAX(latest.rowid) FROM metadata_reports latest
+                    WHERE latest.connection_name=link.connection_name
+                      AND latest.library_name=link.library_name
+                      AND latest.item_id=link.item_id)
+             WHERE link.import_id IS NULL{scope("owner_link", "link.link_row_id", "AND")}"""
+
+
+def _identifier_import_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
+    """Every identifiers file import and its withdrawal, one row each (#1478).
+
+    Only the import's immutable facts are carried: how many links are still
+    current is read live when its details open, never cached here.
+    """
+    return f"""
+            SELECT event.event_id, NULL, 'links', held.library_name, event.occurred_at, 'human', NULL,
+                   CASE event.kind WHEN 'imported' THEN 'imported' ELSE 'withdraw' END,
+                   'Identifiers file',
+                   json_object('kind',event.kind,'import_id',event.import_id,'rows',held.row_count,'linked',held.will_link,'affected',event.affected),
+                   'review', 'Identifiers file', NULL, 'identifier_import', NULL, NULL, NULL, event.event_id, NULL, NULL, 1, NULL, 0, 0
+              FROM identifier_import_events event
+              JOIN identifier_imports held ON held.import_id=event.import_id{scope("identifier_import", "event.event_id", "WHERE")}"""
+
+
+def _isbn_refusal_arm(scoped: bool, title: str) -> str:
+    """Every ISBN the policy refused, one row per outcome set."""
+    # Concatenation reads a BLOB identifier as text, so a BLOB row stays
+    # in the arm and the candidate predicate decides it.
+    isbn_scope = (
+        ""
+        if not scoped
+        else " AND (outcome.outcome_set_id IN (SELECT substr(identity,1,"
+        "length(identity)-5) FROM requested WHERE kind='isbn_refusal' AND "
+        "substr(identity,-5)=':isbn') OR outcome.outcome_set_id>=x'')"
+    )
+    return f"""
+            SELECT outcome.outcome_set_id || ':isbn', report.connection_name, 'isbn',
+                   report.library_name, outcome.evaluated_at, 'automatic_policy', outcome.report_id,
+                   'unchanged', report.item_id, outcome.document, 'metadata',
+                   {title},
+                   NULL, 'isbn_refusal', NULL, outcome.review_case_id, NULL,
+                   outcome.outcome_set_id, NULL, NULL, 1, NULL, 0, outcome.outcome_set_id
+              FROM shadow_decision_outcomes outcome
+              JOIN metadata_reports report ON report.report_id=outcome.report_id
+              JOIN json_each(CASE WHEN json_valid(outcome.document) THEN outcome.document ELSE '{{}}' END, '$.outcomes') field
+             WHERE json_extract(field.value, '$.destination')='isbn'
+               AND json_extract(field.value, '$.reason_code') IN (
+                   'source_value_absent','source_unavailable','source_value_malformed_or_incomplete',
+                   'source_values_conflict','source_value_insufficient_association'){isbn_scope}"""
+
+
+_ACTIVITY_ARMS: tuple[Callable[[_ActivityArmScope, dict[str, str]], str], ...] = (
+    _field_effect_arm,
+    _human_decision_arm,
+    _automatic_decision_arm,
+    _description_preparation_arm,
+    _description_decision_arm,
+    _cover_selection_arm,
+    _field_effect_no_change_arm,
+    _cover_safeguard_arm,
+    _policy_transition_arm,
+    _owner_link_arm,
+    _identifier_import_arm,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _PlanReuse:
+    """Read-scoped, bounded reuse of what one write-plan read validates."""
+
+    case: Callable[[str], ReviewCase]
+    report: Callable[[str], MetadataReport]
+    parse_report: Callable[[str], MetadataReport]
+    parse_proposal: Callable[[str], ProposalSet]
+    parse_outcome: Callable[[str], ShadowOutcomeSet]
+
+
 class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     """Project field-effect activity, pending work and operational signals."""
 
@@ -434,7 +1464,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         current_cover_policy_reference: Callable[[], str | None],
         current_cover_replay_reference: Callable[[], str | None],
         require_owner_cover: Callable[[str, str | None], None],
-        description_authority_value: Callable[[AuthoredDescriptionDecision], object],
+        taste_switching: Callable[[], bool] = lambda: False,
+        description_authority_value: Callable[
+            [AuthoredDescriptionDecision], tuple[object, str | None]
+        ],
+        documents: ActivityDocuments,
     ) -> None:
         super().__init__(connection, binding)
         self._review_case_accepts_authority = review_case_accepts_authority
@@ -450,6 +1484,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self._cover_policy_reference = current_cover_policy_reference
         self._cover_replay_reference = current_cover_replay_reference
         self._require_owner_cover = require_owner_cover
+        self._taste_switching = taste_switching
         self._description_authority_value = description_authority_value
         # Activity's page is immutable at one SQLite data revision.  The
         # bounded reader-local cache prevents repeated foreground refreshes
@@ -497,10 +1532,16 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         # A configured reader's pending counts and readiness example, each with
         # the revision and file identity it was read at (#1223).
         self._pending_reads: dict[str, tuple[_ActivityStamp, object]] | None = None
-        # A configured reader keeps the reports it validated (#1231).
-        self._reused_report: Callable[[str], MetadataReport] | None = None
+        # What each exact report, case, proposal and outcome text validated
+        # as (#1231, #2115). Keyed by the exact text, it maps what the current
+        # snapshot read to its parse, so it never serves a value a later
+        # commit replaced; every row check around a parse still runs.
+        self._documents = documents
         self._reused_case: Callable[[str], ReviewCase] | None = None
         self._reused_outcome: Callable[[str], ShadowOutcomeSet] | None = None
+        # Within one write-plan snapshot, each current case is validated once
+        # however many of its decisions are listed.
+        self._plan_reuse: _PlanReuse | None = None
         # Held by readiness from its fresh check to its snapshot; a background
         # projector takes no step inside it (#1231).
         self._readiness_window = Lock()
@@ -551,16 +1592,18 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             raise FieldEffectError("authority_binding")
         if type(decision) is AuthoredDescriptionDecision:
             row = self._connection.execute(
-                "SELECT document FROM description_decisions WHERE decision_id=?",
-                (decision.decision_id,),
+                _authored_description_sql(
+                    "SELECT document FROM {table} WHERE decision_id=?"
+                ),
+                (decision.decision_id, decision.decision_id),
             ).fetchone()
         elif type(decision) is CoverAutomaticDecision:
             row = self._connection.execute(
                 "SELECT json_extract(selection.document,'$.decision_document') "
-                "FROM current_cover_selection_authorities current "
-                "JOIN cover_selection_authorities selection "
+                "FROM automatic_cover_pointers current "
+                "JOIN automatic_cover_selections selection "
                 "ON selection.selection_id=current.selection_id "
-                "WHERE selection.kind='automatic' AND selection.decision_id=?",
+                "WHERE selection.decision_id=?",
                 (decision.decision_id,),
             ).fetchone()
         else:
@@ -575,133 +1618,27 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             ).fetchone()
         if row is None or row[0] != decision.to_json():
             raise FieldEffectError("authority_binding")
-        envelope = json.loads(self.get_review_case(decision.review_case_id))
-        if (
-            type(envelope) is not dict
-            or envelope.get("current") is not True
-            or type(envelope.get("case")) is not dict
-        ):
-            raise FieldEffectError("authority_binding")
-        case = ReviewCase.from_json(_canonical_json(envelope["case"]))
+        case = self._current_case(decision.review_case_id)
         # ``value`` carries either a human selection envelope or the projected
         # automatic envelope, so it is declared at the widest of the two.
         value: object
+        form: str | None = None
         if type(decision) is AuthoredDescriptionDecision:
-            value = self._description_authority_value(decision)
+            value, form = self._description_authority_value(decision)
         elif type(decision) is HumanDecision:
-            decision.validate_for(case)
+            # A choice of a level alternative stands in the stored offer its
+            # digest binds; the check validates, it never decides (#1355).
+            decision.validate_for(
+                case,
+                stored_level_offer_documents(self._connection, case.review_case_id),
+            )
             value = decision.selected_value
         else:
-            automatic = cast(AutomaticDecision | CoverAutomaticDecision, decision)
-            report_row = self._connection.execute(
-                "SELECT document FROM metadata_reports WHERE report_id=?",
-                (automatic.report_id,),
-            ).fetchone()
-            proposal_row = self._connection.execute(
-                "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
-                (automatic.proposal_set_id,),
-            ).fetchone()
-            if report_row is None or proposal_row is None:
-                raise FieldEffectError("authority_binding")
-            try:
-                if type(automatic) is CoverAutomaticDecision:
-                    consideration_row = self._connection.execute(
-                        "SELECT consideration.document,report.document,report.document_digest,consideration.document_digest,consideration.report_id FROM current_cover_considerations current "
-                        "JOIN cover_considerations consideration ON consideration.consideration_id=current.consideration_id "
-                        "LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id "
-                        "WHERE current.review_case_id=? AND current.consideration_id=?",
-                        (automatic.review_case_id, automatic.consideration_id),
-                    ).fetchone()
-                    if consideration_row is None:
-                        raise FieldEffectError("authority_binding")
-                    value = _cover_automatic_decision_value(
-                        self._connection,
-                        automatic,
-                        case,
-                        MetadataReport.from_json(report_row[0]),
-                        ProposalSet.from_json(proposal_row[0]),
-                        expand_cover_consideration(*consideration_row),
-                    )
-                else:
-                    # A decision authorizes a write only against its case's
-                    # newest outcome set. Leaving Automatic with the policy
-                    # unchanged projects the same case again under a new
-                    # generation (#1568), so an earlier generation's decision
-                    # fails its binding here whatever order rows are read in.
-                    outcome_row = self._connection.execute(
-                        "SELECT document FROM shadow_decision_outcomes WHERE review_case_id=? "
-                        "AND report_id=? AND proposal_set_id=? AND resolved_policy_id=? "
-                        "ORDER BY json_extract(document,'$.policy_generation') DESC,"
-                        "evaluated_at DESC,outcome_set_id DESC LIMIT 1",
-                        (
-                            automatic.review_case_id,
-                            automatic.report_id,
-                            automatic.proposal_set_id,
-                            automatic.resolved_policy_id,
-                        ),
-                    ).fetchone()
-                    if outcome_row is None:
-                        raise FieldEffectError("authority_binding")
-                    value = _automatic_decision_value(
-                        cast(AutomaticDecision, automatic),
-                        case,
-                        MetadataReport.from_json(report_row[0]),
-                        ProposalSet.from_json(proposal_row[0]),
-                        ShadowOutcomeSet.from_json(outcome_row[0]),
-                    )
-                    from mechanical_librarian.domain.automatic_decision import (
-                        audiobook_title_subtitle_bundle,
-                    )
-
-                    members = tuple(
-                        field
-                        for field in ShadowOutcomeSet.from_json(outcome_row[0]).outcomes
-                        if field.destination in {"title", "subtitle"}
-                    )
-                    if (
-                        decision.destination in {"title", "subtitle"}
-                        and audiobook_title_subtitle_bundle(members) is not None
-                    ):
-                        paired_bundle_id = automatic.bundle_id
-                        sibling_source = next(
-                            field
-                            for field in members
-                            if field.destination != decision.destination
-                        )
-                        sibling_row = self._connection.execute(
-                            # The sibling of the decision's own generation
-                            # (#1573).
-                            "SELECT document FROM automatic_decisions WHERE review_case_id=? AND destination=? AND policy_generation=?",
-                            (
-                                decision.review_case_id,
-                                sibling_source.destination,
-                                cast(AutomaticDecision, automatic).policy_generation,
-                            ),
-                        ).fetchone()
-                        if sibling_row is None:
-                            raise FieldEffectError("authority_binding")
-                        sibling = AutomaticDecision.from_json(sibling_row[0])
-                        if (
-                            sibling.bundle_id != paired_bundle_id
-                            or sibling.source_outcome_id != sibling_source.outcome_id
-                        ):
-                            raise FieldEffectError("authority_binding")
-                        _automatic_decision_value(
-                            sibling,
-                            case,
-                            MetadataReport.from_json(report_row[0]),
-                            ProposalSet.from_json(proposal_row[0]),
-                            ShadowOutcomeSet.from_json(outcome_row[0]),
-                        )
-                        paired_decision_id = sibling.decision_id
-            except (
-                MetadataReportError,
-                ReportValueError,
-                ProposalValueError,
-                RichMetadataPreviewError,
-                ShadowOutcomeError,
-            ) as error:
-                raise FieldEffectError("authority_binding") from error
+            value, paired_bundle_id, paired_decision_id = (
+                self._automatic_authority_value(
+                    cast(AutomaticDecision | CoverAutomaticDecision, decision), case
+                )
+            )
         lineage = self._connection.execute(
             "SELECT connection_name,library_name,item_id FROM current_review_case_lineages "
             "WHERE review_case_id=?",
@@ -709,97 +1646,31 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         ).fetchone()
         if lineage is None:
             raise FieldEffectError("authority_binding")
-        target_fields = case.target.get("fields")
-        if type(target_fields) is not list:
-            raise FieldEffectError("authority_binding")
-        target_field = next(
-            (
-                item
-                for item in target_fields
-                if type(item) is dict
-                and item.get("destination") == decision.destination
-            ),
-            None,
-        )
-        if type(target_field) is not dict or target_field.get("state") not in {
-            "value",
-            "null",
-            "empty",
-            "missing",
-        }:
-            raise FieldEffectError("authority_binding")
-        case_pre_value = (
-            target_field.get("value") if target_field["state"] == "value" else None
-        )
+        case_pre_value = self._case_target_pre_value(case, decision.destination)
         pre_value = case_pre_value
         predecessor = None
         if type(decision) is HumanDecision:
-            predecessor = self._connection.execute(
-                "SELECT effect.document FROM field_effects effect JOIN ("
-                "SELECT decision_id,ordinal FROM human_decisions earlier WHERE "
-                "earlier.review_case_id=? AND earlier.destination=? AND earlier.ordinal<("
-                "SELECT ordinal FROM human_decisions WHERE decision_id=?) UNION ALL "
-                "SELECT decision_id,-1 FROM automatic_decisions earlier WHERE "
-                "earlier.review_case_id=? AND earlier.destination=?"
-                ") recorded ON (recorded.decision_id=effect.decision_id OR recorded.decision_id="
-                + _FIELD_EFFECT_COMPANION_DECISION_SQL
-                + ") WHERE effect.state='verified' "
-                # A write planned before the case was admitted again is not
-                # what the library holds now: the work has left that content
-                # and returned to the case's own (#1358).
-                "AND +effect.rowid>COALESCE((SELECT effect_floor FROM "
-                "review_case_episodes WHERE review_case_id=?),0) "
-                "ORDER BY recorded.ordinal DESC,effect.rowid LIMIT 1",
-                (
-                    decision.review_case_id,
-                    decision.destination,
-                    decision.decision_id,
-                    decision.review_case_id,
-                    decision.destination,
-                    decision.review_case_id,
-                ),
-            ).fetchone()
-            if decision.destination == "description":
-                authored_predecessor = self._connection.execute(
-                    "SELECT effect.document FROM field_effects effect "
-                    "JOIN description_decisions authored ON authored.decision_id=effect.decision_id "
-                    "WHERE authored.review_case_id=? AND effect.state='verified' "
-                    "AND +effect.rowid>COALESCE((SELECT effect_floor FROM "
-                    "review_case_episodes WHERE review_case_id=?),0) "
-                    "ORDER BY effect.updated_at DESC,effect.rowid DESC LIMIT 1",
-                    (decision.review_case_id, decision.review_case_id),
-                ).fetchone()
-                if authored_predecessor is not None and (
-                    predecessor is None
-                    or FieldEffectOperation.from_json(
-                        authored_predecessor[0]
-                    ).updated_at
-                    > FieldEffectOperation.from_json(predecessor[0]).updated_at
-                ):
-                    predecessor = authored_predecessor
+            predecessor = self._human_predecessor(decision)
         if predecessor is not None:
-            try:
-                previous = FieldEffectOperation.from_json(predecessor[0])
-            except FieldEffectError as error:
-                raise FieldEffectError("authority_binding") from error
-            previous_plan = (
-                previous.plan.subtitle_plan()
-                if decision.destination == "subtitle"
-                and previous.plan.subtitle_companion is not None
-                else previous.plan
-            )
-            if (
-                previous_plan is None
-                or previous_plan.authority.review_case_id != decision.review_case_id
-                or previous_plan.destination != decision.destination
-            ):
-                raise FieldEffectError("authority_binding")
-            pre_value = previous_plan.desired_value
+            pre_value = _written_plan(
+                predecessor[0], decision.review_case_id, decision.destination
+            ).desired_value
         if type(decision) is HumanDecision and decision.outcome == "keep_current":
-            if predecessor is not None:
-                value = self._decision_value_for_target(
-                    decision.destination, case_pre_value
-                )
+            # A keep writes only after a write it goes back from. Without one
+            # it binds nothing, and the scheduler names and skips it rather
+            # than planning an empty value (#1523).
+            if predecessor is None:
+                raise FieldEffectError("authority_binding")
+            value = self._decision_value_for_target(
+                decision.destination, case_pre_value
+            )
+        if decision.destination == "description" and type(decision) in {
+            HumanDecision,
+            AutomaticDecision,
+        }:
+            form = self._description_form(
+                cast(HumanDecision | AutomaticDecision, decision), case, value
+            )
         dependency_digests: tuple[str, ...] = (decision.target_fingerprint,)
         if type(decision) is CoverAutomaticDecision:
             dependency_digests = (
@@ -807,62 +1678,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 decision.consideration_digest,
             )
         if type(decision) is HumanDecision and decision.destination == "cover":
-            consideration_row = self._connection.execute(
-                "SELECT consideration.document,report.document,report.document_digest,consideration.document_digest,consideration.report_id FROM current_cover_considerations current "
-                "JOIN cover_considerations consideration ON consideration.consideration_id=current.consideration_id "
-                "LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id "
-                "JOIN cover_consideration_events event ON event.consideration_id=consideration.consideration_id "
-                "WHERE current.review_case_id=? AND event.kind='selected' AND event.decision_id=?",
-                (decision.review_case_id, decision.decision_id),
-            ).fetchone()
-            if consideration_row is None:
-                raise FieldEffectError("authority_binding")
-            try:
-                expanded_document = expand_cover_consideration(*consideration_row)
-            except MetadataReportError as error:
-                raise FieldEffectError("authority_binding") from error
-            consideration = json.loads(expanded_document)
-            selected_artifact = value.get("value") if type(value) is dict else None
-            selected_authority = self._connection.execute(
-                "SELECT 1 FROM current_cover_selection_authorities current JOIN cover_selection_authorities selection ON selection.selection_id=current.selection_id WHERE selection.decision_id=? AND selection.kind='owner'",
-                (decision.decision_id,),
-            ).fetchone()
-            if selected_authority != (1,):
-                raise FieldEffectError("authority_binding")
-            try:
-                self._require_owner_cover(expanded_document, selected_artifact)
-            except (ValueError, RuntimeError) as error:
-                raise FieldEffectError("authority_binding") from error
-            selected_candidate = next(
-                (
-                    candidate
-                    for candidate in consideration.get("candidates", ())
-                    if type(candidate) is dict
-                    and candidate.get("artifact_id") == selected_artifact
-                    and manual_cover_eligible(candidate)
-                    and candidate.get("incumbent") is False
-                ),
-                None,
-            )
-            incumbent_digest = consideration.get("incumbent_digest")
-            if (
-                selected_candidate is None
-                or consideration.get("target_fingerprint")
-                != decision.target_fingerprint
-                or consideration.get("policy_reference")
-                != self._current_cover_policy_reference
-                or consideration.get("replay_reference")
-                != self._current_cover_replay_reference
-                or (
-                    predecessor is None
-                    and incumbent_digest is not None
-                    and pre_value != "cover_" + str(incumbent_digest)
-                )
-            ):
-                raise FieldEffectError("authority_binding")
-            dependency_digests = (
-                decision.target_fingerprint,
-                hashlib.sha256(expanded_document.encode("utf-8")).hexdigest(),
+            dependency_digests = self._owner_cover_dependencies(
+                decision, value, pre_value, predecessor is None
             )
         return {
             "paired_bundle_id": paired_bundle_id,
@@ -878,7 +1695,886 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             "source": "persisted_review_case",
             "pre_value": pre_value,
             "dependency_digests": dependency_digests,
+            "decision_form": form,
         }
+
+    def _description_form(
+        self,
+        decision: HumanDecision | AutomaticDecision,
+        case: ReviewCase,
+        value: object,
+    ) -> str | None:
+        """The formatted copy a description decision writes (#1995, ADR-0107).
+
+        A keep writes back the case's own description's copy, only where
+        restoring it loses nothing. An accepted or automatic value writes the
+        one copy its cited claims agree on; anything else writes plain text.
+        """
+        if type(decision) is HumanDecision and decision.outcome == "keep_current":
+            field = self._case_target_field(case, decision.destination)
+            formatted = field.get("formatted")
+            return (
+                formatted
+                if field.get("restorable") is True and type(formatted) is str
+                else None
+            )
+        if type(decision) is HumanDecision and decision.outcome == "accept":
+            references = self._accepted_references(decision, case)
+        elif type(decision) is AutomaticDecision:
+            references = self._automatic_references(decision)
+        else:
+            return None
+        return alternative_formatted(
+            self._plan_report(case.report_id),
+            references,
+            value.get("value") if type(value) is dict else None,
+        )
+
+    def _accepted_references(
+        self, decision: HumanDecision, case: ReviewCase
+    ) -> tuple[str, ...]:
+        """The evidence of the alternative an owner accepted, in its bound offer."""
+        return next(
+            (
+                tuple(cast("list[str]", alternative.get("evidence_references", [])))
+                for proposal in decision.bound_offer(
+                    DecisionScope.of(
+                        case,
+                        stored_level_offer_documents(
+                            self._connection, case.review_case_id
+                        ),
+                    )
+                )
+                if proposal.get("proposal_id") == decision.proposal_id
+                for alternative in cast(
+                    "list[dict[str, object]]",
+                    cast("dict[str, object]", proposal["result"]).get(
+                        "alternatives", []
+                    ),
+                )
+                if alternative.get("value") == decision.selected_value
+            ),
+            (),
+        )
+
+    def _automatic_references(self, decision: AutomaticDecision) -> tuple[str, ...]:
+        """The citations of the newest outcome an automatic decision came from."""
+        row = self._connection.execute(
+            "SELECT document FROM shadow_decision_outcomes WHERE review_case_id=? "
+            "AND report_id=? AND proposal_set_id=? AND resolved_policy_id=? "
+            "ORDER BY json_extract(document,'$.policy_generation') DESC,"
+            "evaluated_at DESC,outcome_set_id DESC LIMIT 1",
+            (
+                decision.review_case_id,
+                decision.report_id,
+                decision.proposal_set_id,
+                decision.resolved_policy_id,
+            ),
+        ).fetchone()
+        if row is None:
+            return ()
+        return next(
+            (
+                outcome.citation_ids
+                for outcome in self._parsed_outcome(row[0]).outcomes
+                if outcome.outcome_id == decision.source_outcome_id
+            ),
+            (),
+        )
+
+    @local_operation
+    def field_effect_plan_row(
+        self,
+        decision: HumanDecision
+        | AutomaticDecision
+        | CoverAutomaticDecision
+        | AuthoredDescriptionDecision,
+    ) -> dict[str, object]:
+        """Name a resolved decision's work, authors and evidence sources.
+
+        Called after the decision resolved in the same snapshot, so its case is
+        current. Sources are provider names only: an owner's accepted value
+        names its alternative's evidence in the offer the choice bound (the
+        live proposals or a stored level offer), an automatic one its outcome's
+        citations, a cover its candidate's citations. An entered or restored
+        value and description advice, which keeps digests only, name none.
+        """
+        try:
+            case = self._current_case(decision.review_case_id)
+            work, authors = report_work_labels(self._plan_report(case.report_id))
+            references: tuple[str, ...] = ()
+            report_id = case.report_id
+            if type(decision) is HumanDecision and decision.outcome == "accept":
+                references = self._accepted_references(decision, case)
+            elif type(decision) is CoverAutomaticDecision:
+                references = decision.citation_ids
+                row = self._connection.execute(
+                    "SELECT report_id FROM cover_considerations WHERE consideration_id=?",
+                    (decision.consideration_id,),
+                ).fetchone()
+                report_id = report_id if row is None else row[0]
+            elif type(decision) is AutomaticDecision:
+                references = self._automatic_references(decision)
+            return {
+                "work": work,
+                "authors": authors,
+                "sources": self._plan_source_labels(report_id, references),
+            }
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+
+    def _plan_source_labels(
+        self, report_id: str, references: tuple[str, ...]
+    ) -> list[str]:
+        if not references:
+            return []
+        report = self._plan_report(report_id)
+        cited = set(references)
+        labels = set(provider_source_labels(report, list(references)))
+        # A level alternative cites a refused answer's claims (#1355).
+        labels.update(
+            provider_label(provider.authority)
+            for provider in report.providers
+            for candidate in provider.identity_refused_candidates
+            if any(claim.reference in cited for claim in candidate.claims)
+        )
+        for source in report.cover_sources:
+            # An owner's cover choice cites the source itself; an automatic one
+            # cites its packet reference.
+            if (
+                source.source_id in cited
+                or cover_source_reference(report.report_id, source.source_id) in cited
+            ):
+                labels.add(
+                    LOCAL_LIBRARY_RECORD
+                    if source.kind in LOCAL_COVER_SOURCE_KINDS
+                    else provider_label(source.kind.value)
+                )
+        if any(claim.reference in cited for claim in report.local_claims):
+            labels.add(LOCAL_LIBRARY_RECORD)
+        return sorted(labels)
+
+    def _plan_report(self, report_id: str) -> MetadataReport:
+        """Read and parse one report; reused inside a plan read."""
+        cached = self._plan_reuse
+        return (
+            self._read_plan_report(report_id)
+            if cached is None
+            else cached.report(report_id)
+        )
+
+    def _read_plan_report(self, report_id: str) -> MetadataReport:
+        row = self._connection.execute(
+            "SELECT document FROM metadata_reports WHERE report_id=?", (report_id,)
+        ).fetchone()
+        if row is None:
+            raise FieldEffectError("authority_binding")
+        return self._parsed_report(row[0])
+
+    def _parsed_report(self, document: str) -> MetadataReport:
+        cached = self._plan_reuse
+        return (
+            self._documents.report(document)
+            if cached is None
+            else cached.parse_report(document)
+        )
+
+    def _parsed_proposal(self, document: str) -> ProposalSet:
+        cached = self._plan_reuse
+        return (
+            self._documents.proposal(document)
+            if cached is None
+            else cached.parse_proposal(document)
+        )
+
+    def _parsed_outcome(self, document: str) -> ShadowOutcomeSet:
+        cached = self._plan_reuse
+        return (
+            self._documents.outcome(document)
+            if cached is None
+            else cached.parse_outcome(document)
+        )
+
+    @contextmanager
+    def _plan_documents(self) -> Iterator[None]:
+        """Reuse what one write-plan snapshot validates, for that snapshot only.
+
+        Each cache is bounded and keyed by an exact identity or document, so a
+        work's rows, which a plan file lists together, read its case, report,
+        proposal set and outcome set once. Safe because the caches live inside
+        one fixed snapshot: a file's next snapshot starts empty, so a value
+        another connection committed in between is read fresh. Nothing is
+        shared with a writer.
+        """
+        self._plan_reuse = _PlanReuse(
+            case=lru_cache(maxsize=_PLAN_REUSE)(self._read_current_case),
+            report=lru_cache(maxsize=_PLAN_REUSE)(self._read_plan_report),
+            parse_report=lru_cache(maxsize=_PLAN_REUSE)(self._documents.report),
+            parse_proposal=lru_cache(maxsize=_PLAN_REUSE)(ProposalSet.from_json),
+            parse_outcome=lru_cache(maxsize=_PLAN_REUSE)(ShadowOutcomeSet.from_json),
+        )
+        try:
+            yield
+        finally:
+            self._plan_reuse = None
+
+    def _current_case(self, review_case_id: str) -> ReviewCase:
+        """Read one validated current case; reused inside a plan read."""
+        cached = self._plan_reuse
+        return (
+            self._read_current_case(review_case_id)
+            if cached is None
+            else cached.case(review_case_id)
+        )
+
+    def _recorded_case(self, review_case_id: str) -> ReviewCase:
+        """Read one validated case by its id, current or not."""
+        row = self._connection.execute(
+            "SELECT document FROM review_cases WHERE review_case_id=?",
+            (review_case_id,),
+        ).fetchone()
+        if row is None:
+            raise FieldEffectError("authority_binding")
+        try:
+            return ReviewCase.from_json(row[0])
+        except ValueError as error:
+            raise FieldEffectError("authority_binding") from error
+
+    def _copied_target_field(self, decision_id: str) -> dict[str, object] | None:
+        """An owner decision's copy of its case's target field, which it reads
+        in place of the case once a regeneration took it (ADR-0108); None
+        where the case read no such field."""
+        row = self._connection.execute(
+            "SELECT target_field_document FROM human_decisions WHERE decision_id=?",
+            (decision_id,),
+        ).fetchone()
+        field = None if row is None else json.loads(row[0])
+        return cast("dict[str, object]", field) if type(field) is dict else None
+
+    def _read_current_case(self, review_case_id: str) -> ReviewCase:
+        envelope = json.loads(self.get_review_case(review_case_id))
+        if (
+            type(envelope) is not dict
+            or envelope.get("current") is not True
+            or type(envelope.get("case")) is not dict
+        ):
+            raise FieldEffectError("authority_binding")
+        return self._documents.case(_canonical_json(envelope["case"]))
+
+    def _automatic_authority_value(
+        self,
+        automatic: AutomaticDecision | CoverAutomaticDecision,
+        case: ReviewCase,
+    ) -> tuple[object, str | None, str | None]:
+        """Bind the automatic value to its newest outcome set and title/subtitle sibling."""
+        paired_bundle_id: str | None = None
+        paired_decision_id: str | None = None
+        value: object
+        report_row = self._connection.execute(
+            "SELECT document FROM metadata_reports WHERE report_id=?",
+            (automatic.report_id,),
+        ).fetchone()
+        proposal_row = self._connection.execute(
+            "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
+            (automatic.proposal_set_id,),
+        ).fetchone()
+        if report_row is None or proposal_row is None:
+            raise FieldEffectError("authority_binding")
+        try:
+            if type(automatic) is CoverAutomaticDecision:
+                consideration_row = self._connection.execute(
+                    "SELECT consideration.document,report.document,report.document_digest,consideration.document_digest,consideration.report_id FROM current_cover_considerations current "
+                    "JOIN cover_considerations consideration ON consideration.consideration_id=current.consideration_id "
+                    "LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id "
+                    "WHERE current.review_case_id=? AND current.consideration_id=?",
+                    (automatic.review_case_id, automatic.consideration_id),
+                ).fetchone()
+                if consideration_row is None:
+                    raise FieldEffectError("authority_binding")
+                value = _cover_automatic_decision_value(
+                    self._connection,
+                    automatic,
+                    case,
+                    self._parsed_report(report_row[0]),
+                    self._parsed_proposal(proposal_row[0]),
+                    expand_cover_consideration(
+                        *consideration_row, parse_report=self._documents.report
+                    ),
+                )
+            else:
+                # A decision authorizes a write only against its case's
+                # newest outcome set. Leaving Automatic with the policy
+                # unchanged projects the same case again under a new
+                # generation (#1568), so an earlier generation's decision
+                # fails its binding here whatever order rows are read in.
+                outcome_row = self._connection.execute(
+                    "SELECT document FROM shadow_decision_outcomes WHERE review_case_id=? "
+                    "AND report_id=? AND proposal_set_id=? AND resolved_policy_id=? "
+                    "ORDER BY json_extract(document,'$.policy_generation') DESC,"
+                    "evaluated_at DESC,outcome_set_id DESC LIMIT 1",
+                    (
+                        automatic.review_case_id,
+                        automatic.report_id,
+                        automatic.proposal_set_id,
+                        automatic.resolved_policy_id,
+                    ),
+                ).fetchone()
+                if outcome_row is None:
+                    raise FieldEffectError("authority_binding")
+                value = _automatic_decision_value(
+                    cast(AutomaticDecision, automatic),
+                    case,
+                    self._parsed_report(report_row[0]),
+                    self._parsed_proposal(proposal_row[0]),
+                    self._parsed_outcome(outcome_row[0]),
+                )
+                from mechanical_librarian.domain.automatic_decision import (
+                    audiobook_title_subtitle_bundle,
+                )
+
+                members = tuple(
+                    field
+                    for field in self._parsed_outcome(outcome_row[0]).outcomes
+                    if field.destination in {"title", "subtitle"}
+                )
+                if (
+                    automatic.destination in {"title", "subtitle"}
+                    and audiobook_title_subtitle_bundle(members) is not None
+                ):
+                    paired_bundle_id = automatic.bundle_id
+                    sibling_source = next(
+                        field
+                        for field in members
+                        if field.destination != automatic.destination
+                    )
+                    sibling_row = self._connection.execute(
+                        # The sibling of the decision's own generation
+                        # (#1573).
+                        "SELECT document FROM automatic_decisions WHERE review_case_id=? AND destination=? AND policy_generation=?",
+                        (
+                            automatic.review_case_id,
+                            sibling_source.destination,
+                            cast(AutomaticDecision, automatic).policy_generation,
+                        ),
+                    ).fetchone()
+                    if sibling_row is None:
+                        raise FieldEffectError("authority_binding")
+                    sibling = AutomaticDecision.from_json(sibling_row[0])
+                    if (
+                        sibling.bundle_id != paired_bundle_id
+                        or sibling.source_outcome_id != sibling_source.outcome_id
+                    ):
+                        raise FieldEffectError("authority_binding")
+                    _automatic_decision_value(
+                        sibling,
+                        case,
+                        self._parsed_report(report_row[0]),
+                        self._parsed_proposal(proposal_row[0]),
+                        self._parsed_outcome(outcome_row[0]),
+                    )
+                    paired_decision_id = sibling.decision_id
+        except (
+            MetadataReportError,
+            ReportValueError,
+            ProposalValueError,
+            RichMetadataPreviewError,
+            ShadowOutcomeError,
+        ) as error:
+            raise FieldEffectError("authority_binding") from error
+        return value, paired_bundle_id, paired_decision_id
+
+    def _case_target_field(
+        self, case: ReviewCase, destination: str
+    ) -> dict[str, object]:
+        """The case's own target field for the destination, if it read one."""
+        target_fields = case.target.get("fields")
+        if type(target_fields) is not list:
+            raise FieldEffectError("authority_binding")
+        target_field = next(
+            (
+                item
+                for item in target_fields
+                if type(item) is dict and item.get("destination") == destination
+            ),
+            None,
+        )
+        if type(target_field) is not dict or target_field.get("state") not in {
+            "value",
+            "null",
+            "empty",
+            "missing",
+        }:
+            raise FieldEffectError("authority_binding")
+        return target_field
+
+    def _case_target_pre_value(self, case: ReviewCase, destination: str) -> object:
+        """Read the case's own pre-value for the destination, with the cover override."""
+        target_field = self._case_target_field(case, destination)
+        case_pre_value = (
+            target_field.get("value") if target_field["state"] == "value" else None
+        )
+        if destination == "cover":
+            case_pre_value = self._cover_pre_value(case)
+        return case_pre_value
+
+    def _episode_write(
+        self, review_case_id: str, destination: str, before: str | None
+    ) -> sqlite3.Row | tuple[str, ...] | None:
+        """The case's verified write to a field that landed last in its
+        episode, or the last of its decisions before ``before``. A write is in
+        the episode when it landed after the case was last admitted, whichever
+        episode planned it (#1973).
+
+        One read for both of its uses: the write an owner decision follows,
+        whose desired value is its plan's pre-value, and the value a case that
+        wrote a field treats as current for owner entry (#1523, S5). It orders
+        by when the write landed, not by the decision or its plan's row: an
+        automatic decision returned to after the owner's writes writes after
+        them, even through a plan revived in its old row. Its automatic arm
+        needs no bound by ``before``: when a decision is recorded nothing is
+        after it, and when it is planned it is pending, which a return rules
+        out, so no automatic write follows it.
+        """
+        row: sqlite3.Row | tuple[str, ...] | None = self._connection.execute(
+            "SELECT effect.document FROM field_effects effect JOIN ("
+            "SELECT decision_id,ordinal FROM human_decisions earlier WHERE "
+            "earlier.review_case_id=? AND earlier.destination=? AND earlier.ordinal<"
+            "COALESCE((SELECT ordinal FROM human_decisions WHERE decision_id=?),"
+            "9223372036854775807) UNION ALL "
+            "SELECT decision_id,-1 FROM automatic_decisions earlier WHERE "
+            "earlier.review_case_id=? AND earlier.destination=?"
+            ") recorded ON (recorded.decision_id=effect.decision_id OR recorded.decision_id="
+            + _FIELD_EFFECT_COMPANION_DECISION_SQL
+            + ") WHERE effect.state='verified' AND "
+            # A write that landed before the case was admitted again is not
+            # what the library holds now: the work has left that content
+            # and returned to the case's own (#1358). One that lands after
+            # is, whichever episode planned it (#1973).
+            + _LANDED_IN_EPISODE_SQL
+            + _LANDED_LAST_SQL,
+            (
+                review_case_id,
+                destination,
+                before,
+                review_case_id,
+                destination,
+                review_case_id,
+            ),
+        ).fetchone()
+        return row
+
+    @local_operation
+    def written_field_values(
+        self, review_case_id: str
+    ) -> tuple[tuple[str, object], ...]:
+        return self._written_field_values(review_case_id)
+
+    def _written_field_values(
+        self, review_case_id: str
+    ) -> tuple[tuple[str, object], ...]:
+        """What the case's own write that landed last in its episode put in
+        each field but the cover, whichever episode planned it, where that is
+        not the value the case read: a field back at that value after a keep,
+        a clear or an entry reads as unwritten. ``None`` is a write that
+        emptied it (#1523, S5, #1973).
+
+        Owner entry on the case that wrote a field compares with this value
+        rather than the target its report read before the write, so the
+        written value is the one refused as unchanged and the value it
+        replaced can be chosen at once. The case detail also says which
+        fields the case wrote, so it offers no keep of what it replaced.
+        """
+        try:
+            case: ReviewCase | None = None
+            values: list[tuple[str, object]] = []
+            for destination in _WRITTEN_DESTINATIONS:
+                row = self._case_write(review_case_id, destination, None)
+                if row is None:
+                    continue
+                written = _written_plan(
+                    row[0], review_case_id, destination
+                ).desired_value
+                case = case or self._recorded_case(review_case_id)
+                if field_value_version(destination, written) == field_value_version(
+                    destination, self._case_target_pre_value(case, destination)
+                ):
+                    continue
+                values.append((destination, written))
+            return tuple(values)
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+
+    def _human_predecessor(
+        self, decision: HumanDecision
+    ) -> sqlite3.Row | tuple[str, ...] | None:
+        """Find the verified effect an owner decision follows: the case's
+        write to the field that landed last in its episode before it."""
+        return self._case_write(
+            decision.review_case_id, decision.destination, decision.decision_id
+        )
+
+    def _case_write(
+        self, review_case_id: str, destination: str, before: str | None
+    ) -> sqlite3.Row | tuple[str, ...] | None:
+        """The case's verified write to a field that landed last in its
+        episode, before the decision ``before`` when one is named. A
+        description follows the case's advice write instead when that landed
+        later, by landing order, never by a clock in whole seconds (#1523,
+        #1973)."""
+        predecessor = self._episode_write(review_case_id, destination, before)
+        if destination == "description":
+            authored_predecessor = self._connection.execute(
+                "SELECT effect.document FROM field_effects effect "
+                "WHERE effect.decision_id IN ("
+                + _authored_description_sql(
+                    "SELECT authored.decision_id FROM {table} authored "
+                    "WHERE authored.review_case_id=?"
+                )
+                + ") AND effect.state='verified' AND "
+                + _LANDED_IN_EPISODE_SQL
+                + "AND "
+                + _LANDED_SQL
+                + ">COALESCE((SELECT MAX(rowid) FROM field_effect_events "
+                "WHERE plan_id=? AND kind='verified'),0) " + _LANDED_LAST_SQL,
+                (
+                    review_case_id,
+                    review_case_id,
+                    review_case_id,
+                    None
+                    if predecessor is None
+                    else FieldEffectOperation.from_json(predecessor[0]).plan.plan_id,
+                ),
+            ).fetchone()
+            if authored_predecessor is not None:
+                predecessor = authored_predecessor
+        return predecessor
+
+    def _recorded_follows(self, decision: HumanDecision) -> tuple[str | None, bool]:
+        """The decision whose write an owner decision follows, frozen with it
+        when the store records it (#1523, #1973): its predecessor's, on
+        every outcome, and whether the decision has nothing to write. The
+        record holds the write lock, so this is exactly the write that landed
+        last in its episode before it, which History's From reads and a keep
+        goes back on.
+
+        A keep whose predecessor already holds the value the case read names
+        none: going back would change nothing, so it is a plain keep, as owner
+        entry calls an entry of the written value unchanged. An accept of the
+        value that write holds, while the owner decision that made it, or an
+        accept of that value with nothing to write, is still the field's
+        answer, is refused as `owner_value_unchanged` before anything is
+        recorded. Any other such accept, except of a cover, is the owner's
+        answer with nothing to write: planning would write nothing, so the
+        store records it as settled. `field_value_version` normalises both
+        values as planning does, so they are equal exactly when planning
+        would write nothing."""
+        predecessor = self._human_predecessor(decision)
+        if predecessor is None:
+            return None, False
+        nothing_to_write = False
+        if decision.outcome in {"accept", "keep_current"}:
+            written = field_value_version(
+                decision.destination,
+                _written_plan(
+                    predecessor[0], decision.review_case_id, decision.destination
+                ).desired_value,
+            )
+            if decision.outcome == "accept":
+                if written == field_value_version(
+                    decision.destination,
+                    project_decision_value(
+                        decision.destination, decision.selected_value
+                    ),
+                ):
+                    if self._written_answer_stands(decision, predecessor[0], written):
+                        raise HumanDecisionError("owner_value_unchanged")
+                    nothing_to_write = decision.destination != "cover"
+            elif written == field_value_version(
+                decision.destination,
+                self._case_target_pre_value(
+                    self._recorded_case(decision.review_case_id),
+                    decision.destination,
+                ),
+            ):
+                return None, False
+        return (
+            FieldEffectOperation.from_json(predecessor[0]).plan.authority.decision_id,
+            nothing_to_write,
+        )
+
+    def _written_answer_stands(
+        self, decision: HumanDecision, write: str, written: str
+    ) -> bool:
+        """Whether the owner's answer that holds the written value still
+        stands: the field's latest owner decision in the case's episode, pins
+        and unpins aside (ADR-0085, Amendment 2), is the write's own decision
+        or an accept of that value recorded with nothing to write, and its
+        the record still names it with no Resume open (ADR-0108).
+
+        A later owner decision still unwritten (a keep, an entry, a clear) is
+        the field's answer instead, and an accept recorded now replaces it;
+        an automatic write is no owner answer (#1980). An answer Resume
+        automatic handling took back, or was asked to take back, no longer
+        holds the field, so choosing its value again holds it anew, as
+        `field_change_waiting_sql` reads the same record for a pin."""
+        standing = self._connection.execute(
+            "SELECT decision_id,EXISTS(SELECT 1 FROM field_effect_no_changes "
+            "no_change WHERE no_change.decision_id=human_decisions.decision_id "
+            "AND no_change.origin='human' AND no_change.target_version=?),"
+            "EXISTS(SELECT 1 FROM owner_field_answers record "
+            "WHERE record.answer_id=human_decisions.decision_id "
+            "AND record.open_resume_id IS NULL) "
+            "FROM human_decisions WHERE review_case_id=? "
+            "AND destination=? AND outcome NOT IN ('pin','unpin') AND "
+            + _episode_decision_sql("human_decisions")
+            + " ORDER BY ordinal DESC LIMIT 1",
+            (written, decision.review_case_id, decision.destination),
+        ).fetchone()
+        return (
+            standing is not None
+            and standing[2] == 1
+            and (
+                standing[1] == 1
+                or standing[0]
+                == FieldEffectOperation.from_json(write).plan.authority.decision_id
+            )
+        )
+
+    def _followed_write(
+        self, decision: HumanDecision
+    ) -> sqlite3.Row | tuple[str, ...] | None:
+        """The verified write a decision follows, by the reference frozen
+        when it was recorded (#1523, #1973): never read again from episodes."""
+        if decision.follows is None:
+            return None
+        row: sqlite3.Row | tuple[str, ...] | None = self._connection.execute(
+            "SELECT document FROM field_effects WHERE decision_id=? "
+            "AND state='verified' ORDER BY rowid LIMIT 1",
+            (decision.follows,),
+        ).fetchone()
+        return row
+
+    def _unplanned_keep_values(
+        self, decision: HumanDecision
+    ) -> dict[str, object] | None:
+        """What a keep with no plan yet will write back, as planning would
+        bind it: from the write it follows to the case's own value (#1523).
+
+        A keep that follows no write of the case is a plain keep: ``None``.
+        Both come from immutable records, the write its document names and
+        its own case, so no later return or write changes them.
+        """
+        followed = self._followed_write(decision)
+        if followed is None:
+            return None
+        try:
+            written = _written_plan(
+                followed[0], decision.review_case_id, decision.destination
+            ).desired_value
+            try:
+                case = self._recorded_case(decision.review_case_id)
+            except FieldEffectError as error:
+                # Its case gone, the decision's copy of the field reads as
+                # the case's own value did; a cover's bytes are the report's.
+                copied = self._copied_target_field(decision.decision_id)
+                if error.code != "authority_binding" or (
+                    copied is None or decision.destination == "cover"
+                ):
+                    raise
+                before = copied.get("value") if copied.get("state") == "value" else None
+            else:
+                before = self._case_target_pre_value(case, decision.destination)
+        except FieldEffectError:
+            return None
+        return {
+            "written": written,
+            "before": before,
+            "state": None,
+            "failure": None,
+        }
+
+    def _replaced_form(
+        self, review_case_id: str, decision: HumanDecision | None, value: object
+    ) -> str | None:
+        """The copy of a description value a write replaced or kept (#2003).
+
+        A value is shown with a copy only from its own pair: the write an
+        owner decision follows, then the case's own description, whichever
+        reads as exactly this value. A binding that can't be read, or no pair
+        that matches, leaves the value plain.
+        """
+        try:
+            pairs: list[tuple[object, object]] = []
+            followed = None if decision is None else self._followed_write(decision)
+            if followed is not None:
+                plan = _written_plan(followed[0], review_case_id, "description")
+                pairs.append((plan.desired_value, plan.desired_form))
+            try:
+                target = self._case_target_field(
+                    self._recorded_case(review_case_id), "description"
+                )
+            except FieldEffectError as error:
+                # An owner decision whose case is gone reads its copy of the
+                # case's field (ADR-0108).
+                copied = (
+                    None
+                    if decision is None
+                    else self._copied_target_field(decision.decision_id)
+                )
+                if error.code != "authority_binding" or copied is None:
+                    raise
+                target = copied
+            if target["state"] == "value":
+                pairs.append((target.get("value"), target.get("formatted")))
+        except FieldEffectError as error:
+            if error.code != "authority_binding":
+                raise
+            return None
+        return next(
+            (form for plain, form in pairs if plain == value and type(form) is str),
+            None,
+        )
+
+    def _owner_decision(self, decision_id: object) -> HumanDecision | None:
+        """The owner decision behind a description row, when an owner made it."""
+        row = self._connection.execute(
+            "SELECT document FROM human_decisions WHERE decision_id=?", (decision_id,)
+        ).fetchone()
+        return None if row is None else HumanDecision.from_json(row[0])
+
+    def _write_forms(self, raw: dict[str, Any], plan_id: str) -> dict[str, object]:
+        """A description write's copies: what it writes, from its own plan,
+        and what it replaced, by the pair rule (#2003)."""
+        row = self._connection.execute(
+            "SELECT document FROM field_effects WHERE plan_id=?", (plan_id,)
+        ).fetchone()
+        if row is None:
+            return {}
+        plan = FieldEffectOperation.from_json(row[0]).plan
+        forms: dict[str, object] = {}
+        if plan.desired_form is not None and plan.desired_value == raw["desired_value"]:
+            forms["desired_form"] = plan.desired_form
+        pre_form = self._replaced_form(
+            plan.authority.review_case_id,
+            self._owner_decision(raw["decision_id"]),
+            raw["pre_value"],
+        )
+        if pre_form is not None:
+            forms["pre_form"] = pre_form
+        return forms
+
+    def _owner_forms(self, decision: HumanDecision, durable: dict[str, object]) -> None:
+        """An owner description decision's copies, beside each value its row
+        names: what it replaced, chose, or went back between (#2003)."""
+        review_case_id = decision.review_case_id
+        if "pre_value" in durable:
+            pre_form = self._replaced_form(
+                review_case_id, decision, durable["pre_value"]
+            )
+            if pre_form is not None:
+                durable["pre_form"] = pre_form
+        if decision.outcome == "accept":
+            try:
+                selected_form = self._description_form(
+                    decision,
+                    self._recorded_case(review_case_id),
+                    decision.selected_value,
+                )
+            except FieldEffectError as error:
+                if error.code != "authority_binding":
+                    raise
+                selected_form = None
+            if selected_form is not None:
+                durable["selected_form"] = selected_form
+        went_back = durable.get("went_back")
+        if type(went_back) is dict:
+            for key, pair in (("written", decision), ("before", None)):
+                form = self._replaced_form(review_case_id, pair, went_back[key])
+                if form is not None:
+                    went_back[f"{key}_form"] = form
+
+    def _cover_pre_value(self, case: ReviewCase) -> str | None:
+        """Bind a cover write to the bytes its case's report read (#1362)."""
+        row = self._connection.execute(
+            "SELECT document FROM metadata_reports WHERE report_id=?",
+            (case.report_id,),
+        ).fetchone()
+        if row is None:
+            raise FieldEffectError("authority_binding")
+        try:
+            return cover_pre_value(MetadataReport.from_json(row[0]))
+        except (MetadataReportError, ReportValueError) as error:
+            raise FieldEffectError("authority_binding") from error
+
+    def _owner_cover_dependencies(
+        self,
+        decision: HumanDecision,
+        value: object,
+        pre_value: object,
+        unwritten: bool,
+    ) -> tuple[str, ...]:
+        """Bind an owner cover choice to its exact current consideration.
+
+        ``unwritten`` means no earlier verified write changed the cover since
+        the report, so the report's current cover must still be the one the
+        consideration compared.
+        """
+        consideration_row = self._connection.execute(
+            "SELECT consideration.document,report.document,report.document_digest,consideration.document_digest,consideration.report_id FROM current_cover_considerations current "
+            "JOIN cover_considerations consideration ON consideration.consideration_id=current.consideration_id "
+            "LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id "
+            "JOIN cover_consideration_events event ON event.consideration_id=consideration.consideration_id "
+            "WHERE current.review_case_id=? AND event.kind='selected' AND event.decision_id=?",
+            (decision.review_case_id, decision.decision_id),
+        ).fetchone()
+        if consideration_row is None:
+            raise FieldEffectError("authority_binding")
+        try:
+            expanded_document = expand_cover_consideration(*consideration_row)
+        except MetadataReportError as error:
+            raise FieldEffectError("authority_binding") from error
+        consideration = json.loads(expanded_document)
+        selected_artifact = value.get("value") if type(value) is dict else None
+        selected_authority = self._connection.execute(
+            "SELECT 1 FROM owner_cover_pointers current JOIN owner_cover_selections selection ON selection.selection_id=current.selection_id WHERE selection.decision_id=?",
+            (decision.decision_id,),
+        ).fetchone()
+        if selected_authority != (1,):
+            raise FieldEffectError("authority_binding")
+        try:
+            self._require_owner_cover(expanded_document, selected_artifact)
+        except (ValueError, RuntimeError) as error:
+            raise FieldEffectError("authority_binding") from error
+        selected_candidate = next(
+            (
+                candidate
+                for candidate in consideration.get("candidates", ())
+                if type(candidate) is dict
+                and candidate.get("artifact_id") == selected_artifact
+                and manual_cover_eligible(candidate)
+                and candidate.get("incumbent") is False
+            ),
+            None,
+        )
+        incumbent_digest = consideration.get("incumbent_digest")
+        if (
+            selected_candidate is None
+            or consideration.get("target_fingerprint") != decision.target_fingerprint
+            or consideration.get("policy_reference")
+            != self._current_cover_policy_reference
+            or consideration.get("replay_reference")
+            != self._current_cover_replay_reference
+            or (
+                unwritten
+                and incumbent_digest is not None
+                and pre_value != "cover_" + str(incumbent_digest)
+            )
+        ):
+            raise FieldEffectError("authority_binding")
+        return (
+            decision.target_fingerprint,
+            hashlib.sha256(expanded_document.encode("utf-8")).hexdigest(),
+        )
 
     @local_operation
     def previous_field_values(
@@ -887,7 +2583,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         return self._previous_field_values(connection, library, work_id)
 
     def _previous_field_values(
-        self, connection: str, library: str, work_id: str
+        self,
+        connection: str,
+        library: str,
+        work_id: str,
+        reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]:
         """What each owner-entry field held before the work's latest verified write.
 
@@ -898,6 +2598,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         a title plan wrote as its companion is that destination's latest write
         too, and offers nothing. A pre-image the plan and its verified audit
         disagree about is a corruption signal and is never offered (ADR-0085).
+
+        An empty pre-image offers nothing: emptying the input is that choice
+        (#1523, amendment 1). ``reading`` is what a case reads in each field
+        for owner entry; given, a pre-image is offered only while its field
+        still reads the value the write left (#1523, S6).
         """
         try:
             rows = self._connection.execute(
@@ -932,10 +2637,14 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             for destination, (_, plan_id, _, document, _) in sorted(latest.items()):
                 plan = FieldEffectOperation.from_json(document).plan
                 if (
-                    destination
-                    not in (*OWNER_TEXT_DESTINATIONS, OWNER_SUBSET_DESTINATION)
+                    destination not in OWNER_ENTRY_DESTINATIONS
                     or plan.destination != destination
                     or plan.pre_value is None
+                    or (
+                        reading is not None
+                        and _canonical_json(reading.get(destination))
+                        != _canonical_json(plan.desired_value)
+                    )
                 ):
                     continue
                 verified = self._connection.execute(
@@ -960,7 +2669,14 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     def _decision_value_for_target(
         destination: str, value: object
     ) -> dict[str, object]:
+        """The value a keep on a written case writes back: the case's own.
+
+        A clearable field the case read empty goes back to empty, as an
+        owner's clear does (#1523).
+        """
         if value is None:
+            if destination in CLEARABLE_DESTINATIONS:
+                return {"kind": EMPTY_DECISION_KIND, "value": None}
             raise FieldEffectError("authority_binding")
         return {"kind": decision_value_kind(destination), "value": value}
 
@@ -977,6 +2693,59 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # `False` below stays what it always was: scoped to policy
             # resolution, which is a decision, not an outage.
             raise FieldEffectError("persistence") from error
+
+    def _cover_authority_is_current(self, authority: EffectAuthority) -> bool | None:
+        """Whether an automatic cover authority is still current; None when
+        the authority is not an automatic cover selection.
+
+        Split from ``_authority_is_current`` to keep it under 200 lines
+        (AGENTS.md) when #1372 PR 5 added the taste checks.
+        """
+        cover_selection = self._connection.execute(
+            "SELECT selection.decision_id FROM automatic_cover_pointers current "
+            "JOIN automatic_cover_selections selection "
+            "ON selection.selection_id=current.selection_id "
+            "WHERE selection.decision_id=?",
+            (authority.decision_id,),
+        ).fetchone()
+        cover_history = self._connection.execute(
+            "SELECT json_extract(document,'$.decision_document') FROM automatic_cover_selections WHERE decision_id=?",
+            (authority.decision_id,),
+        ).fetchone()
+        if cover_history is None:
+            return None
+        if cover_selection != (authority.decision_id,):
+            return False
+        try:
+            cover = CoverAutomaticDecision.from_json(cover_history[0])
+        except AutomaticDecisionError:
+            return False
+        # Current covers is in the cover policy, so a changed setting
+        # moves the live reference and stales the switch before it writes;
+        # its next preparation decides again under the new setting (#1363).
+        if cover.policy_reference != self._current_cover_policy_reference:
+            return False
+        # Each recorded identity parses only under its own record, so its
+        # authority need only carry that record (#1363, #1362, #1372).
+        if cover.qualification_identity is not None and not (
+            authority.qualification_identity == cover.qualification_manifest_sha256
+            if cover.qualification_identity in RECORDED_IDENTITIES
+            else qualification_manifest_is_current(
+                cover.policy_category,
+                cover.policy_option,
+                authority.qualification_identity,
+            )
+        ):
+            return False
+        # A taste switch writes only while Switching is Automatic and its
+        # verdict's version is the profile's newest (#1372 PR 5, K6).
+        return cover.qualification_identity != TASTE_REPLACEMENT_IDENTITY or (
+            self._taste_switching()
+            and self._connection.execute(
+                "SELECT max(version) FROM cover_taste_profile_versions"
+            ).fetchone()
+            == (cover.taste_version,)
+        )
 
     def _authority_is_current(self, authority: EffectAuthority) -> bool:
         current = (
@@ -1006,17 +2775,17 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _AUTOMATIC_POSTURE_SQL
                 + " AND (EXISTS (SELECT 1 FROM automatic_decisions "
                 "WHERE decision_id=?) OR EXISTS (SELECT 1 FROM "
-                "cover_selection_authorities WHERE decision_id=? AND "
-                "kind='automatic') OR EXISTS (SELECT 1 FROM description_decisions "
-                "WHERE decision_id=? AND CASE WHEN json_valid(document) THEN "
-                "json_extract(document,'$.origin') END IS NOT 'human'))",
+                "automatic_cover_selections WHERE decision_id=?) OR EXISTS (SELECT 1 FROM "
+                "automatic_description_decisions WHERE decision_id=?))",
                 (authority.decision_id,) * 3,
             ).fetchone()
             is None
         )
         description = self._connection.execute(
-            "SELECT document FROM description_decisions WHERE decision_id=?",
-            (authority.decision_id,),
+            _authored_description_sql(
+                "SELECT document FROM {table} WHERE decision_id=?"
+            ),
+            (authority.decision_id,) * 2,
         ).fetchone()
         if description is not None:
             if not current:
@@ -1036,12 +2805,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             except (ValueError, FieldEffectError):
                 return False
         owner_cover = self._connection.execute(
-            "SELECT consideration.document,json_extract(selection.document,'$.candidate_artifact_id'),report.document,report.document_digest,consideration.document_digest,consideration.report_id FROM cover_selection_authorities selection JOIN cover_considerations consideration ON consideration.consideration_id=selection.consideration_id LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id WHERE selection.decision_id=? AND selection.kind='owner'",
+            "SELECT consideration.document,json_extract(selection.document,'$.candidate_artifact_id'),report.document,report.document_digest,consideration.document_digest,consideration.report_id FROM owner_cover_selections selection JOIN cover_considerations consideration ON consideration.consideration_id=selection.consideration_id LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id WHERE selection.decision_id=?",
             (authority.decision_id,),
         ).fetchone()
         if owner_cover is not None:
             if not current or self._connection.execute(
-                "SELECT 1 FROM current_cover_selection_authorities current JOIN cover_selection_authorities selection ON selection.selection_id=current.selection_id JOIN current_cover_considerations consideration ON consideration.consideration_id=selection.consideration_id AND consideration.review_case_id=? WHERE selection.decision_id=? AND NOT EXISTS (SELECT 1 FROM cover_consideration_events event WHERE event.consideration_id=selection.consideration_id AND event.kind='stale')",
+                "SELECT 1 FROM owner_cover_pointers current JOIN owner_cover_selections selection ON selection.selection_id=current.selection_id JOIN current_cover_considerations consideration ON consideration.consideration_id=selection.consideration_id AND consideration.review_case_id=? WHERE selection.decision_id=? AND NOT EXISTS (SELECT 1 FROM cover_consideration_events event WHERE event.consideration_id=selection.consideration_id AND event.kind='stale')",
                 (authority.review_case_id, authority.decision_id),
             ).fetchone() != (1,):
                 return False
@@ -1054,35 +2823,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 return False
         if not current or authority.origin != "automatic_policy":
             return current
-        cover_selection = self._connection.execute(
-            "SELECT selection.decision_id FROM current_cover_selection_authorities current "
-            "JOIN cover_selection_authorities selection "
-            "ON selection.selection_id=current.selection_id "
-            "WHERE selection.decision_id=? AND selection.kind='automatic'",
-            (authority.decision_id,),
-        ).fetchone()
-        cover_history = self._connection.execute(
-            "SELECT json_extract(document,'$.decision_document') FROM cover_selection_authorities WHERE decision_id=? "
-            "AND kind='automatic'",
-            (authority.decision_id,),
-        ).fetchone()
-        if cover_history is not None and cover_selection != (authority.decision_id,):
+        cover_current = self._cover_authority_is_current(authority)
+        if cover_current is False:
             return False
-        if cover_history is not None:
-            try:
-                cover = CoverAutomaticDecision.from_json(cover_history[0])
-            except AutomaticDecisionError:
-                return False
-            if (
-                cover.qualification_identity is not None
-                and not qualification_manifest_is_current(
-                    cover.policy_category,
-                    cover.policy_option,
-                    authority.qualification_identity,
-                )
-            ):
-                return False
-        if cover_history is None:
+        if cover_current is None:
             automatic_row = self._connection.execute(
                 "SELECT document FROM automatic_decisions WHERE decision_id=?",
                 (authority.decision_id,),
@@ -1128,10 +2872,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     self._authority_source(decision)
                 except (ValueError, FieldEffectError):
                     return False
+                # The record's answer for either half holds the bundle.
                 if (
                     self._connection.execute(
-                        "SELECT 1 FROM field_effect_manual_holds WHERE review_case_id=? AND destination IN ('title','subtitle') AND active=1",
-                        (decision.review_case_id,),
+                        BUNDLE_ANSWERED_SQL, (decision.review_case_id,) * 2
                     ).fetchone()
                     is not None
                 ):
@@ -1149,16 +2893,24 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         ).fetchone()
         if lineage is None:
             return False
+        # The record's answer for the field of the case's book refuses an
+        # automatic write, a cover switch's included (ADR-0108).
         if self._connection.execute(
-            "SELECT 1 FROM field_effect_manual_holds hold "
-            "WHERE hold.review_case_id=? AND hold.destination='cover' "
-            "AND hold.active=1 AND EXISTS(SELECT 1 FROM cover_selection_authorities "
-            "WHERE decision_id=? AND kind='automatic') "
-            "UNION ALL SELECT 1 FROM automatic_decisions automatic "
-            "JOIN field_effect_manual_holds hold ON hold.review_case_id=automatic.review_case_id "
-            "AND hold.destination=automatic.destination AND hold.active=1 "
-            "WHERE automatic.decision_id=? LIMIT 1",
-            (authority.review_case_id, authority.decision_id, authority.decision_id),
+            case_record_sql("?", "'cover'")
+            + " AND EXISTS(SELECT 1 FROM automatic_cover_selections "
+            "WHERE decision_id=?) UNION ALL "
+            + case_record_sql(
+                "?",
+                "(SELECT automatic.destination FROM automatic_decisions automatic "
+                "WHERE automatic.decision_id=?)",
+            )
+            + " LIMIT 1",
+            (
+                authority.review_case_id,
+                authority.decision_id,
+                authority.review_case_id,
+                authority.decision_id,
+            ),
         ).fetchone() == (1,):
             return False
         try:
@@ -1188,7 +2940,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 "destinations": sorted(SUPPORTED_DESTINATIONS),
                 "library": library,
                 "resolved_policy_id": resolved_policy_id,
-                "schema_version": "field-effect-consent-envelope-v1",
+                "schema_version": FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
             }
         )
         return hashlib.sha256(document.encode("utf-8")).hexdigest()
@@ -1239,19 +2991,26 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         limit: int,
         after: tuple[int, str] | None = None,
     ) -> tuple[str, ...]:
-        return self._pending_field_effect_decision_documents(limit, after, ordered=True)
+        return self._pending_field_effect_decision_documents(limit, after)
 
     @local_operation
-    def pending_field_effect_activity_example_document(self) -> str | None:
-        """Select one exact-current pending decision for illustration."""
+    def pending_field_effect_case_decision_documents(
+        self, review_case_id: str
+    ) -> tuple[str, ...]:
+        """The pending documents of one case, as the whole read lists them.
 
-        def example() -> str | None:
-            documents = self._pending_field_effect_decision_documents(
-                1, None, ordered=False
-            )
-            return documents[0] if documents else None
+        A full page of 100 may not be the whole case, so the caller walks the
+        library instead (#2115).
+        """
+        if not _REVIEW_CASE_ID(review_case_id):
+            raise FieldEffectError("invalid_limit")
+        return self._pending_field_effect_decision_documents(
+            100, None, review_case_id=review_case_id
+        )
 
-        return self._pending_read("example", example)
+    def field_effect_revision(self) -> tuple[int, int]:
+        """The database revision, which moves with any committed change."""
+        return self._activity_projection_revision()
 
     def _pending_read(
         self, kind: str, read: Callable[[], _ActivityRead]
@@ -1293,7 +3052,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         limit: int,
         after: tuple[int, str] | None,
         *,
-        ordered: bool,
+        review_case_id: str | None = None,
     ) -> tuple[str, ...]:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise FieldEffectError("invalid_limit")
@@ -1315,13 +3074,36 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     "(pending.occurred_at=? AND pending.decision_id>?)) "
                 )
                 parameters = (after[0], after[0], after[1])
+            # A case-scoped read adds one leading predicate to each arm, so
+            # each arm reaches the case by its case index; without a case
+            # every fragment is empty and the whole read's text is unchanged.
+            # The automatic arm finds the case's rows by rowid: searched by its
+            # case index, the arm would test the published list on the index
+            # entry before reading the row, so an unpublished case's malformed
+            # outcome would no longer be refused. The cover arm names the item
+            # its pointer is keyed by, which the selection's writer keeps equal
+            # to its consideration's lineage.
+            human = automatic = cover = described = ""
+            if review_case_id is not None:
+                human = "human.review_case_id=? AND "
+                automatic = (
+                    "automatic.rowid IN (SELECT rowid FROM automatic_decisions "
+                    "WHERE review_case_id=?) AND "
+                )
+                cover = (
+                    "lineage.review_case_id=? AND consideration.review_case_id=? "
+                    "AND current.connection_name=lineage.connection_name "
+                    "AND current.library_name=lineage.library_name "
+                    "AND current.item_id=lineage.item_id AND "
+                )
+                described = "d.review_case_id=? AND "
+                parameters = (review_case_id,) * 6 + parameters
             # A decision's case must hold a current lineage. As a correlated
             # EXISTS that test scanned every lineage once per decision (#1205);
             # as an uncorrelated IN the lineage list is built once per
             # statement. A caseless lineage makes the IN NULL rather than false
             # for a case it lacks, which this never-negated WHERE treats alike.
-            # The unary plus keeps the automatic arm a scan in rowid order,
-            # which the unordered example's answer depends on. It also decides
+            # The unary plus keeps the automatic arm a scan, which decides
             # which rows reach the JSON functions: driven from the list, the
             # arm would never extract the outcome of a decision without a
             # current lineage, so a malformed one would no longer be refused.
@@ -1330,11 +3112,14 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             rows = self._connection.execute(
                 "SELECT pending.document FROM ("
                 "SELECT human.decision_id,human.occurred_at,human.document "
-                "FROM human_decisions human WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
+                "FROM human_decisions human WHERE "
+                + human
+                + "NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
                 "WHERE authored.review_case_id=human.review_case_id AND human.destination='description') AND (human.outcome IN ('accept','owner_entered') OR ("
                 + _CORRECTIVE_KEEP_CURRENT_SQL
                 + ")) AND "
                 + _RECORDED_ONLY_EXCLUDED_SQL
+                + _CARRIED_PUBLISHED_SQL
                 + "(human.review_case_id IN (SELECT review_case_id FROM current_review_case_lineages) OR ("
                 "human.destination='cover' AND EXISTS (SELECT 1 FROM "
                 "cover_consideration_events selected JOIN current_cover_considerations current "
@@ -1345,39 +3130,34 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 "stale.decision_id=human.decision_id AND stale.kind='stale'))) AND "
                 "human.ordinal=(SELECT MAX(current.ordinal) FROM human_decisions current "
                 "WHERE current.review_case_id=human.review_case_id AND "
-                "current.destination=human.destination) AND "
+                "current.destination=human.destination "
+                # A pin or unpin row is never the latest decision (ADR-0085,
+                # Amendment 2).
+                "AND current.outcome NOT IN ('pin','unpin')) AND "
                 # An earlier episode's decision of a case admitted again is
                 # history, never pending work (#1358).
-                 + _episode_decision_sql("human") + " AND NOT EXISTS ("
-                "SELECT 1 FROM field_effect_manual_holds returned WHERE "
-                "returned.review_case_id=human.review_case_id AND "
-                "returned.destination=human.destination AND returned.active=0) UNION ALL "
+                + _episode_decision_sql("human")
+                + " AND "
+                + _RECORD_NAMES_HUMAN_SQL
+                + " UNION ALL "
                 "SELECT automatic.decision_id,automatic.occurred_at,automatic.document "
-                "FROM automatic_decisions automatic WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
+                "FROM automatic_decisions automatic WHERE "
+                + automatic
+                + "NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
                 "json_extract(automatic.document,'$.outcome') IN ('candidate','keep_current') AND "
-                "+automatic.review_case_id IN (SELECT lineage.review_case_id FROM current_review_case_lineages lineage JOIN "
-                "current_review_packages package ON package.connection_name=lineage.connection_name "
-                "AND package.library_name=lineage.library_name AND package.item_id=lineage.item_id "
-                "AND package.proposal_set_id=lineage.proposal_set_id AND package.report_id=lineage.report_id "
-                "AND package.review_case_id=lineage.review_case_id AND package.checkpoint=lineage.checkpoint)"
-                " AND NOT EXISTS ("
-                "SELECT 1 FROM human_decisions human WHERE "
-                "human.review_case_id=automatic.review_case_id AND "
-                "human.destination=automatic.destination AND NOT EXISTS ("
-                "SELECT 1 FROM field_effect_manual_holds returned WHERE "
-                "returned.review_case_id=automatic.review_case_id AND "
-                "returned.destination=automatic.destination AND returned.active=0)) AND NOT EXISTS ("
-                "SELECT 1 FROM field_effect_manual_holds hold WHERE "
-                "hold.review_case_id=automatic.review_case_id AND "
-                "hold.destination=automatic.destination AND hold.active=1) AND "
+                "+automatic.review_case_id IN ("
+                + _PUBLISHED_CASES_SQL
+                + ") AND "
+                + _AUTOMATIC_UNANSWERED_SQL
+                + " AND "
                 # Only the active generation's decision is pending (#1573).
                 + _active_generation_automatic_sql("automatic")
                 + " AND "
                 + _AUTOMATIC_POSTURE_SQL
                 + " UNION ALL SELECT selection.decision_id,selection.occurred_at,"
                 "json_extract(selection.document,'$.decision_document') "
-                "FROM current_cover_selection_authorities current "
-                "JOIN cover_selection_authorities selection "
+                "FROM automatic_cover_pointers current "
+                "JOIN automatic_cover_selections selection "
                 "ON selection.selection_id=current.selection_id "
                 "JOIN cover_considerations consideration "
                 "ON consideration.consideration_id=selection.consideration_id "
@@ -1385,20 +3165,29 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 "ON current_consideration.consideration_id=consideration.consideration_id "
                 "JOIN current_review_case_lineages lineage "
                 "ON lineage.review_case_id=consideration.review_case_id "
-                "WHERE selection.kind='automatic' AND "
+                "WHERE "
+                + cover
+                + _COVER_UNANSWERED_SQL
+                + " AND "
                 + _AUTOMATIC_POSTURE_SQL
-                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN description_decisions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
-                # An owner's description is the decision its own hold keeps; an
-                # automatic one under a hold waits for Resume (ADR-0085), and
-                # outside the Automatic posture waits for Automatic again.
-                " WHERE (json_extract(d.document,'$.origin')='human' OR (NOT EXISTS ("
-                "SELECT 1 FROM field_effect_manual_holds hold WHERE "
-                "hold.review_case_id=d.review_case_id AND "
-                "hold.destination='description' AND hold.active=1) AND "
+                # An owner's description plans while the record names it; an
+                # automatic one under the record's answer waits for Resume
+                # (ADR-0085, ADR-0108), and outside the Automatic posture waits
+                # for Automatic again.
+                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
+                " WHERE "
+                + described
+                + _CARRIED_DESCRIPTION_PUBLISHED_SQL
+                + _DESCRIPTION_NOT_SETTLED_SQL
+                + _RECORD_NAMES_AUTHORED_SQL
+                + " UNION ALL SELECT d.decision_id,json_extract(d.document,'$.occurred_at'),d.document FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id JOIN current_review_case_lineages l ON l.review_case_id=d.review_case_id"
+                " WHERE "
+                + described
+                + _DESCRIPTION_UNANSWERED_SQL
+                + " AND "
                 + _AUTOMATIC_POSTURE_SQL
                 + _ACTIVE_GENERATION_DESCRIPTION_SQL
-                + "))"
-                ") AS pending WHERE NOT EXISTS (SELECT 1 FROM field_effects WHERE decision_id=pending.decision_id "
+                + ") AS pending WHERE NOT EXISTS (SELECT 1 FROM field_effects WHERE decision_id=pending.decision_id "
                 "AND "
                 + _FIELD_EFFECT_HOLDS_DECISION_SQL
                 + ") AND NOT EXISTS (SELECT 1 FROM field_effects WHERE "
@@ -1407,12 +3196,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _FIELD_EFFECT_HOLDS_DECISION_SQL
                 + ") AND NOT EXISTS (SELECT 1 FROM field_effect_no_changes no_change WHERE no_change.decision_id=pending.decision_id) "
                 + cursor
-                + (
-                    "ORDER BY pending.occurred_at,pending.decision_id "
-                    if ordered
-                    else ""
-                )
-                + "LIMIT ?",
+                + "ORDER BY pending.occurred_at,pending.decision_id LIMIT ?",
                 (*parameters, limit),
             ).fetchall()
             return tuple(row[0] for row in rows)
@@ -1442,82 +3226,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # after that test, before the ordinal, and only as a test, never as
             # the arm's access path. NULL and false reject a row alike.
             statement = (
-                "WITH pending AS ("
-                "SELECT human.decision_id,human.review_case_id,human.destination,'human' origin "
-                "FROM human_decisions human WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
-                "WHERE authored.review_case_id=human.review_case_id AND human.destination='description') AND (human.outcome IN ('accept','owner_entered') OR ("
-                + _CORRECTIVE_KEEP_CURRENT_SQL
-                + ")) AND "
-                + _RECORDED_ONLY_EXCLUDED_SQL
-                + "CASE WHEN human.review_case_id IN (SELECT review_case_id FROM current_review_case_lineages) "
-                "THEN human.ordinal=(SELECT MAX(current.ordinal) FROM human_decisions current "
-                "WHERE current.review_case_id=human.review_case_id AND "
-                "current.destination=human.destination) END AND "
-                + _episode_decision_sql("human")
-                + " AND NOT EXISTS ("
-                "SELECT 1 FROM field_effect_manual_holds returned WHERE "
-                "returned.review_case_id=human.review_case_id AND "
-                "returned.destination=human.destination AND returned.active=0) UNION ALL "
-                "SELECT automatic.decision_id,automatic.review_case_id,automatic.destination,'automatic' origin "
-                "FROM automatic_decisions automatic WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
-                "json_extract(automatic.document,'$.outcome')='candidate' AND "
-                "+automatic.review_case_id IN (SELECT lineage.review_case_id FROM current_review_case_lineages lineage JOIN "
-                "current_review_packages package ON package.connection_name=lineage.connection_name "
-                "AND package.library_name=lineage.library_name AND package.item_id=lineage.item_id "
-                "AND package.proposal_set_id=lineage.proposal_set_id AND package.report_id=lineage.report_id "
-                "AND package.review_case_id=lineage.review_case_id AND package.checkpoint=lineage.checkpoint)"
-                " AND NOT EXISTS ("
-                "SELECT 1 FROM human_decisions human WHERE "
-                "human.review_case_id=automatic.review_case_id AND "
-                "human.destination=automatic.destination AND NOT EXISTS ("
-                "SELECT 1 FROM field_effect_manual_holds returned WHERE "
-                "returned.review_case_id=automatic.review_case_id AND "
-                "returned.destination=automatic.destination AND returned.active=0)) AND NOT EXISTS ("
-                "SELECT 1 FROM field_effect_manual_holds hold WHERE "
-                "hold.review_case_id=automatic.review_case_id AND "
-                "hold.destination=automatic.destination AND hold.active=1) AND "
-                # Only the active generation's decision is pending (#1573).
-                + _active_generation_automatic_sql("automatic")
-                + " AND "
-                + _AUTOMATIC_POSTURE_SQL
-                + " UNION ALL "
-                "SELECT selection.decision_id,consideration.review_case_id,'cover','automatic' "
-                "FROM current_cover_selection_authorities current "
-                "JOIN cover_selection_authorities selection "
-                "ON selection.selection_id=current.selection_id "
-                "JOIN cover_considerations consideration "
-                "ON consideration.consideration_id=selection.consideration_id "
-                "JOIN current_cover_considerations current_consideration "
-                "ON current_consideration.consideration_id=consideration.consideration_id "
-                "JOIN current_review_case_lineages lineage "
-                "ON lineage.review_case_id=consideration.review_case_id "
-                "WHERE selection.kind='automatic' AND "
-                + _AUTOMATIC_POSTURE_SQL
-                + " UNION ALL SELECT d.decision_id,d.review_case_id,'description',CASE json_extract(d.document,'$.origin') WHEN 'human' THEN 'human' ELSE 'automatic' END FROM current_description_decisions p JOIN description_decisions d ON d.decision_id=p.decision_id"
-                " WHERE (json_extract(d.document,'$.origin')='human' OR (NOT EXISTS ("
-                "SELECT 1 FROM field_effect_manual_holds hold WHERE "
-                "hold.review_case_id=d.review_case_id AND "
-                "hold.destination='description' AND hold.active=1) AND "
-                + _AUTOMATIC_POSTURE_SQL
-                + _ACTIVE_GENERATION_DESCRIPTION_SQL
-                + "))) "
-                "SELECT lineage.connection_name,lineage.library_name,pending.origin,"
+                _PENDING_PREPARED_SQL
+                + "SELECT lineage.connection_name,lineage.library_name,pending.origin,"
                 "pending.destination,count(*) "
-                "FROM pending JOIN current_review_case_lineages lineage "
-                "ON lineage.review_case_id=pending.review_case_id JOIN current_review_packages package "
-                "ON package.connection_name=lineage.connection_name AND package.library_name=lineage.library_name "
-                "AND package.item_id=lineage.item_id AND package.proposal_set_id=lineage.proposal_set_id "
-                "AND package.report_id=lineage.report_id AND package.review_case_id=lineage.review_case_id "
-                "AND package.checkpoint=lineage.checkpoint "
-                "WHERE NOT EXISTS (SELECT 1 FROM field_effects WHERE decision_id=pending.decision_id "
-                "AND "
-                + _FIELD_EFFECT_HOLDS_DECISION_SQL
-                + ") AND NOT EXISTS (SELECT 1 FROM field_effects WHERE "
-                + _FIELD_EFFECT_COMPANION_DECISION_SQL
-                + "=pending.decision_id AND "
-                + _FIELD_EFFECT_HOLDS_DECISION_SQL
-                + ") AND NOT EXISTS (SELECT 1 FROM field_effect_no_changes no_change WHERE no_change.decision_id=pending.decision_id) "
-                "GROUP BY lineage.connection_name,lineage.library_name,pending.origin,"
+                + _PENDING_PREPARED_FROM_SQL
+                + "GROUP BY lineage.connection_name,lineage.library_name,pending.origin,"
                 "pending.destination ORDER BY lineage.connection_name,"
                 "lineage.library_name,pending.origin,pending.destination"
             )
@@ -1539,11 +3252,142 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             raise FieldEffectError("persistence") from error
 
     @local_operation
-    def pending_field_effect_manual_returns(
+    def pending_field_effect_plan_entries(
+        self, per_group: int | None, limit: int, library_order: tuple[str, ...]
+    ) -> tuple[tuple[str, str, str, str, str, str], ...]:
+        """Return prepared decisions as the counts statement groups them.
+
+        Each row is (connection, library, origin, destination, decision id,
+        work id), in plan file order: libraries in ``library_order`` (any other
+        after them), then work, field in canonical order, and an owner's
+        choice before an automatic one. The relation and its filters are the
+        counts statement's own, so a group lists exactly the decisions its
+        count counts; ``per_group`` keeps the first of each group by decision id.
+        """
+        if (
+            (
+                per_group is not None
+                and (type(per_group) is not int or not 1 <= per_group <= 100)
+            )
+            or type(limit) is not int
+            or not 1 <= limit <= 100_000
+            or type(library_order) is not tuple
+            or any(type(library) is not str for library in library_order)
+        ):
+            raise FieldEffectError("invalid_limit")
+        statement = (
+            _PENDING_PREPARED_SQL
+            + ",ranked AS (SELECT lineage.connection_name,lineage.library_name,"
+            "pending.origin,pending.destination,pending.decision_id,lineage.item_id,"
+            "ROW_NUMBER() OVER (PARTITION BY lineage.connection_name,"
+            "lineage.library_name,pending.origin,pending.destination "
+            "ORDER BY pending.decision_id) ordinal "
+            + _PENDING_PREPARED_FROM_SQL
+            + ") SELECT connection_name,library_name,origin,destination,decision_id,"
+            "item_id FROM ranked WHERE ordinal<=? ORDER BY "
+            "coalesce((SELECT key FROM json_each(?) WHERE value=library_name),"
+            "1000000),library_name,connection_name,item_id,"
+            "coalesce((SELECT key FROM json_each(?) WHERE value=destination),"
+            "1000000),destination,origin DESC,decision_id LIMIT ?"
+        )
+        parameters = (
+            # Without ``per_group`` every group is whole; only ``limit`` bounds.
+            1_000_000 if per_group is None else per_group,
+            json.dumps(list(library_order)),
+            _PLAN_DESTINATION_ORDER,
+            limit,
+        )
+
+        def read() -> tuple[tuple[str, str, str, str, str, str], ...]:
+            return tuple(self._connection.execute(statement, parameters).fetchall())
+
+        try:
+            # Only a bounded inline plan is kept per stamp (#1223); a file's
+            # rows are read once and never held.
+            return (
+                self._pending_read(f"plan:{per_group}:{limit}:{parameters[1]}", read)
+                if limit <= 100
+                else read()
+            )
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+
+    @local_operation
+    def field_effect_plan_documents(
+        self, decision_ids: tuple[str, ...]
+    ) -> dict[str, str]:
+        """Read the exact documents of up to 100 prepared decisions by id.
+
+        A cover's is its current automatic selection's decision document, as
+        the pending documents statement reads it.
+        """
+        if (
+            type(decision_ids) is not tuple
+            or len(decision_ids) > 100
+            or any(type(value) is not str for value in decision_ids)
+        ):
+            raise FieldEffectError("invalid_limit")
+        if not decision_ids:
+            return {}
+        marks = ",".join("?" * len(decision_ids))
+        try:
+            return dict(
+                self._connection.execute(
+                    f"SELECT decision_id,document FROM human_decisions WHERE decision_id IN ({marks}) "
+                    f"UNION ALL SELECT decision_id,document FROM automatic_decisions WHERE decision_id IN ({marks}) "
+                    f"UNION ALL SELECT decision_id,document FROM owner_authored_descriptions WHERE decision_id IN ({marks}) "
+                    f"UNION ALL SELECT decision_id,document FROM automatic_description_decisions WHERE decision_id IN ({marks}) "
+                    "UNION ALL SELECT selection.decision_id,json_extract(selection.document,"
+                    "'$.decision_document') FROM automatic_cover_pointers current "
+                    "JOIN automatic_cover_selections selection "
+                    "ON selection.selection_id=current.selection_id "
+                    f"WHERE selection.decision_id IN ({marks})",
+                    decision_ids * 5,
+                ).fetchall()
+            )
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+
+    @local_operation
+    def prepared_field_effect_decisions(
+        self, decision_ids: tuple[str, ...]
+    ) -> frozenset[str]:
+        """Return which of up to 100 decisions are prepared changes now.
+
+        The relation and its filters are the counts statement's own, so a plan
+        file lists a row only while the snapshot that reads it still counts it.
+        """
+        if (
+            type(decision_ids) is not tuple
+            or len(decision_ids) > 100
+            or any(type(value) is not str for value in decision_ids)
+        ):
+            raise FieldEffectError("invalid_limit")
+        if not decision_ids:
+            return frozenset()
+        try:
+            return frozenset(
+                row[0]
+                for row in self._connection.execute(
+                    _PENDING_PREPARED_SQL
+                    + "SELECT pending.decision_id "
+                    + _PENDING_PREPARED_FROM_SQL
+                    + f"AND pending.decision_id IN ({','.join('?' * len(decision_ids))})",
+                    decision_ids,
+                )
+            )
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+
+    @local_operation
+    def pending_owner_field_resumes(
         self,
         limit: int,
-        after: tuple[int, str, str] | None = None,
-    ) -> tuple[tuple[str, str, str, str, str, str, int, int], ...]:
+        after: tuple[int, str] | None = None,
+    ) -> tuple[tuple[str, str, str, str, str, str, int], ...]:
+        """The open Resume requests, keyed by item, oldest first: each field
+        whose record names an open request, as (connection, library, item,
+        destination, request, scan, requested at) (ADR-0108)."""
         if (
             type(limit) is not int
             or not 1 <= limit <= 100
@@ -1551,10 +3395,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 after is not None
                 and (
                     type(after) is not tuple
-                    or len(after) != 3
+                    or len(after) != 2
                     or type(after[0]) is not int
                     or after[0] < 0
-                    or any(type(value) is not str or not value for value in after[1:])
+                    or type(after[1]) is not str
+                    or not after[1]
                 )
             )
         ):
@@ -1564,58 +3409,34 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             parameters: tuple[object, ...] = ()
             if after is not None:
                 cursor_clause = (
-                    "AND (hold.updated_at>? OR "
-                    "(hold.updated_at=? AND hold.review_case_id>?) OR "
-                    "(hold.updated_at=? AND hold.review_case_id=? "
-                    "AND hold.destination>?)) "
+                    "AND (request.occurred_at>? OR "
+                    "(request.occurred_at=? AND request.event_id>?)) "
                 )
-                parameters = (
-                    after[0],
-                    after[0],
-                    after[1],
-                    after[0],
-                    after[1],
-                    after[2],
-                )
-            # NOT INDEXED keeps the lineage-first plan this statement always had, so
-            # json_type still sees only holds whose case has a lineage (#1211).
+                parameters = (after[0], after[0], after[1])
             rows = self._connection.execute(
-                "SELECT hold.review_case_id,hold.destination,lineage.connection_name,"
-                "lineage.library_name,hold.document,hold.updated_at "
-                "FROM field_effect_manual_holds hold "
-                "JOIN current_review_case_lineages lineage NOT INDEXED "
-                "ON lineage.review_case_id=hold.review_case_id "
-                "WHERE hold.active=1 AND "
-                "json_type(hold.document,'$.pending_return')='object' "
+                "SELECT record.connection_name,record.library_name,record.item_id,"
+                "record.destination,request.event_id,request.scan_id,"
+                "request.occurred_at FROM owner_field_answers record "
+                "JOIN owner_field_events request "
+                "ON request.event_id=record.open_resume_id "
+                "WHERE record.open_resume_id IS NOT NULL "
                 + cursor_clause
-                + "ORDER BY hold.updated_at,hold.review_case_id,hold.destination LIMIT ?",
+                + "ORDER BY request.occurred_at,request.event_id LIMIT ?",
                 (*parameters, limit),
             ).fetchall()
-            pending = []
-            for (
-                review_case_id,
-                destination,
-                connection,
-                library,
-                document,
-                updated_at,
-            ) in rows:
-                raw = json.loads(document)
-                request = raw["pending_return"]
-                pending.append(
-                    (
-                        review_case_id,
-                        destination,
-                        connection,
-                        library,
-                        raw["decision_id"],
-                        request["scan_id"],
-                        request["requested_at"],
-                        updated_at,
-                    )
+            return tuple(
+                (
+                    str(connection),
+                    str(library),
+                    str(item),
+                    str(destination),
+                    str(request_id),
+                    str(scan_id),
+                    int(requested_at),
                 )
-            return tuple(pending)
-        except (json.JSONDecodeError, KeyError, sqlite3.Error, TypeError) as error:
+                for connection, library, item, destination, request_id, scan_id, requested_at in rows
+            )
+        except (sqlite3.Error, TypeError, ValueError) as error:
             raise FieldEffectError("persistence") from error
 
     @local_operation
@@ -1625,7 +3446,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         A corrective keep-current writes the case's admitted text. Where
         Audiobookshelf stored that text with formatting the admission rendered
         away, writing it would replace the formatting with its visible text, so
-        the restore is refused before any request (#1424).
+        the restore is refused before any request (#1424). The store now
+        refuses such a keep when it is recorded; this catches one recorded
+        before that.
         """
         if plan.destination != "description" or plan.authority.origin != "human":
             return False
@@ -1637,12 +3460,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         if outcome != ("keep_current",):
             return False
         case = json.loads(self.get_review_case(plan.authority.review_case_id))["case"]
-        field = next(
-            item
-            for item in case["target"]["fields"]
-            if item["destination"] == "description"
-        )
-        return field["state"] == "value" and field["restorable"] is not True
+        return description_unrestorable(ReviewCase.from_json(_canonical_json(case)))
 
     @local_operation
     def field_effect_dependencies_current(self, digests: tuple[str, ...]) -> bool:
@@ -1687,6 +3505,34 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             )
         except sqlite3.Error:
             return False
+
+    def field_effect_matching_changed(
+        self, digests: tuple[str, ...], work_identity_level: str
+    ) -> bool:
+        """Whether a cover effect's consideration has another Book matching level.
+
+        A cover effect binds the expanded consideration it was chosen from.
+        When that consideration's identity was classified under a level other
+        than the configured one, the effect is stale because Book matching
+        changed, and Activity says so (#1355).
+        """
+        try:
+            for digest in digests:
+                row = self._connection.execute(
+                    "SELECT json_extract(document,'$.work_identity_level') "
+                    "FROM cover_considerations "
+                    "WHERE document_digest=? LIMIT 1",
+                    (digest,),
+                ).fetchone()
+                if (
+                    row is not None
+                    and type(row[0]) is str
+                    and row[0] != work_identity_level
+                ):
+                    return True
+        except sqlite3.Error:
+            return False
+        return False
 
     def _fresh_database_quick_check(self) -> tuple[object, ...] | None:
         database = self._connection.execute("PRAGMA database_list").fetchone()
@@ -1978,7 +3824,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         This substantial single-caller extraction is intentional: it gives the
         cursor search a directly testable memory-safety and type-validation
         boundary, so immutable report, policy, and authority maps cannot grow
-        beyond the batch that names them.
+        beyond the batch that names them. Each source kind's own checks and
+        record live in its ``_project_<source>`` builder below.
         """
         # Search hands this boundary 64 rows; the established no-search page
         # still has a 100-row public maximum and invokes it once.
@@ -1996,6 +3843,53 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         except FieldEffectError as error:
             raise FieldEffectError("persistence") from error
         dependency_limit = 64 if searched else 100
+        report_documents, reports = self._activity_reports(
+            rows, dependency_limit, document_limit
+        )
+        policy_profiles = self._activity_policy_profiles(rows, dependency_limit)
+        automatic_decisions = _activity_automatic_decisions(rows, document_limit)
+        replaced, went_back = self._activity_replaced_values(rows)
+        dependencies = _ActivityDependencies(
+            report_documents=report_documents,
+            reports=reports,
+            policy_profiles=policy_profiles,
+            automatic_decisions=automatic_decisions,
+            automatic_authority=self._activity_automatic_authority(
+                automatic_decisions, dependency_limit, document_limit
+            ),
+            authored_records=self._activity_authored_records(rows),
+            replaced=replaced,
+            went_back=went_back,
+        )
+        builders: dict[
+            str,
+            Callable[[_ActivityRow, _ActivityDependencies], dict[str, object]],
+        ] = {
+            "field_effect": self._project_field_effect,
+            "field_effect_no_change": self._project_field_effect_no_change,
+            "human_decision": self._project_human_decision,
+            "description_decision": self._project_description_decision,
+            "description_preparation": self._project_description_preparation,
+            "automatic_decision": self._project_automatic_decision,
+            "isbn_refusal": self._project_isbn_refusal,
+            "cover_safeguard": self._project_cover_safeguard,
+            "policy_transition": self._project_policy_transition,
+            "owner_link": self._project_owner_link,
+            "identifier_import": self._project_identifier_import,
+        }
+        projected_events: list[dict[str, object]] = []
+        for values in rows:
+            row = _activity_row(values, document_limit)
+            projected_events.append(builders[row.source_kind](row, dependencies))
+        return projected_events, report_documents, reports
+
+    def _activity_reports(
+        self,
+        rows: list[tuple[Any, ...]],
+        dependency_limit: int,
+        document_limit: int,
+    ) -> tuple[dict[str, str], dict[str, MetadataReport]]:
+        """Read and validate every report the batch joins, and nothing else."""
         report_ids = sorted({row[6] for row in rows if row[6] is not None})
         report_rows = (
             []
@@ -2020,7 +3914,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 ):
                     raise MetadataReportError("persisted report is invalid")
                 reports[report_row[0]] = _validated_report_row(
-                    report_row, self._reused_report
+                    report_row, self._documents.report
                 )
                 report_documents[report_row[0]] = report_row[8]
         except MetadataReportError as error:
@@ -2031,6 +3925,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         # a bounded poll proportional to unrelated history.
         if set(report_documents) != set(report_ids):
             raise FieldEffectError("persistence")
+        return report_documents, reports
+
+    def _activity_policy_profiles(
+        self, rows: list[tuple[Any, ...]], dependency_limit: int
+    ) -> dict[str, MetadataPolicyProfile]:
+        """Read the immutable policy profiles the batch's transitions name."""
         # A Policy row's exact From/To comes from the two immutable
         # profiles its own transition names, not from whatever policy is
         # active now. At most two per row on a closed page, each capped at
@@ -2060,33 +3960,18 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 raise FieldEffectError("persistence") from error
             if set(policy_profiles) != set(policy_ids):
                 raise FieldEffectError("persistence")
-        # An automatic Activity row needs the value the policy selected,
-        # not only the policy's name. Reconstruct it from the immutable
-        # authority documents the decision names. Several decisions can
-        # share one review aggregate, so retrieve and parse each aggregate
-        # once rather than duplicating its bounded private documents for
-        # every field on the page.
-        automatic_decisions: dict[str, AutomaticDecision | CoverAutomaticDecision] = {}
-        try:
-            for row in rows:
-                if row[13] != "automatic_decision":
-                    continue
-                document = row[9]
-                if (
-                    row[20] != 1
-                    or type(document) is not str
-                    or not 2 <= len(document.encode("utf-8")) <= document_limit
-                ):
-                    raise FieldEffectError("persistence")
-                automatic_decision = parse_automatic_authority(document)
-                if (
-                    automatic_decision.decision_id != row[17]
-                    or automatic_decision.decision_id in automatic_decisions
-                ):
-                    raise FieldEffectError("persistence")
-                automatic_decisions[automatic_decision.decision_id] = automatic_decision
-        except (AutomaticDecisionError, TypeError, ValueError) as error:
-            raise FieldEffectError("persistence") from error
+        return policy_profiles
+
+    def _activity_automatic_authority(
+        self,
+        automatic_decisions: dict[str, AutomaticDecision | CoverAutomaticDecision],
+        dependency_limit: int,
+        document_limit: int,
+    ) -> dict[
+        tuple[str, str, str, str, int],
+        tuple[ReviewCase, ProposalSet, ShadowOutcomeSet],
+    ]:
+        """Read each review aggregate the batch's automatic decisions name once."""
         automatic_identities = sorted(
             {
                 (
@@ -2189,25 +4074,43 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # the page and let the per-event projection below emit the
             # bounded degraded row; do not turn it into a whole-ledger
             # storage failure (#786).
+        return automatic_authority
+
+    def _activity_authored_records(
+        self, rows: list[tuple[Any, ...]]
+    ) -> dict[str, tuple[AuthoredDescriptionDecision, DescriptionAdviceCandidate]]:
+        """Read the authored description decisions the batch names."""
         authored_ids = sorted({row[17] for row in rows if type(row[17]) is str})
         authored_records: dict[
             str, tuple[AuthoredDescriptionDecision, DescriptionAdviceCandidate]
         ] = {}
         if authored_ids:
+            # The owner's keep their chosen candidate verbatim, so they read
+            # without its derived row (ADR-0108).
+            marks = ",".join("?" for _ in authored_ids)
             for document, candidate_document in self._connection.execute(
-                "SELECT d.document,c.document FROM description_decisions d JOIN description_advice_candidates c ON c.candidate_id=d.candidate_id WHERE d.decision_id IN ("
-                + ",".join("?" for _ in authored_ids)
-                + ")",
-                authored_ids,
+                "SELECT document,candidate_document FROM owner_authored_descriptions "
+                "WHERE decision_id IN (" + marks + ") UNION ALL "
+                "SELECT d.document,c.document FROM automatic_description_decisions d "
+                "JOIN description_advice_candidates c ON c.candidate_id=d.candidate_id "
+                "WHERE d.decision_id IN (" + marks + ")",
+                authored_ids * 2,
             ):
                 authored = AuthoredDescriptionDecision.from_json(document)
                 candidate = DescriptionAdviceCandidate.from_json(candidate_document)
                 if candidate.candidate_id != authored.candidate_id:
                     raise FieldEffectError("persistence")
                 authored_records[authored.decision_id] = authored, candidate
-        # What each owner decision's own first plan replaced: an earlier write
-        # on the same case can leave it different from the pinned report, and
-        # the decision's row names the same value its Verified row does (#1286).
+        return authored_records
+
+    def _activity_replaced_values(
+        self, rows: list[tuple[Any, ...]]
+    ) -> tuple[dict[str, object], dict[str, dict[str, object]]]:
+        """Return what each owner decision's own first plan replaced, and
+        where each owner decision's latest write stands (#1523)."""
+        # An earlier write on the same case can leave it different from the
+        # pinned report, and the decision's row names the same value its
+        # Verified row does (#1286).
         human_ids = sorted(
             {
                 row[17]
@@ -2216,6 +4119,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             }
         )
         replaced: dict[str, object] = {}
+        # A keep plans a write only to go back on the case's own write, so its
+        # first plan names the written value and the value before it (#1523).
+        went_back: dict[str, dict[str, object]] = {}
         if human_ids:
             for decision_id, effect_document in self._connection.execute(
                 "SELECT decision_id,document FROM field_effects WHERE decision_id IN ("
@@ -2223,674 +4129,740 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + ") ORDER BY rowid DESC",
                 human_ids,
             ):
-                replaced[decision_id] = FieldEffectOperation.from_json(
-                    effect_document
-                ).plan.pre_value
-        projected_events: list[dict[str, object]] = []
-        decision: (
-            HumanDecision
-            | AutomaticDecision
-            | CoverAutomaticDecision
-            | AuthoredDescriptionDecision
-        )
-        for (
-            event_id,
-            connection,
-            destination,
-            library,
-            occurred_at,
-            origin,
-            report_id,
-            state,
-            work_id,
-            document,
-            projected_type,
-            title,
-            detail,
-            source_kind,
-            source_document,
-            source_parent_id,
-            source_sequence,
-            source_identity,
-            policy_from,
-            policy_to,
-            source_valid,
-        ) in rows:
-            if (
-                source_valid != 1
-                or type(document) is not str
-                or not 2 <= len(document.encode("utf-8")) <= document_limit
-            ):
-                raise FieldEffectError("persistence")
-            raw = json.loads(document)
-            if type(raw) is not dict:
-                raise FieldEffectError("persistence")
-
-            def scalar(
-                value: object, maximum: int = 512, *, nullable: bool = False
-            ) -> str | None:
-                if value is None and nullable:
-                    return None
-                if type(value) is not str or not value or len(value) > maximum:
-                    raise FieldEffectError("persistence")
-                return value
-
-            event_id = scalar(event_id, 128)
-            scalar(connection, nullable=True)
-            destination = scalar(destination)
-            library = scalar(library)
-            origin = scalar(origin)
-            state = scalar(state)
-            work_id = scalar(work_id)
-            projected_type = scalar(projected_type, 32)
-            if projected_type not in {
-                "review",
-                "policy",
-                "metadata",
-                "safety",
-                "unknown",
-            }:
-                raise FieldEffectError("persistence")
-            source_kind = scalar(source_kind)
-            if source_kind not in {
-                "field_effect",
-                "field_effect_no_change",
-                "human_decision",
-                "description_decision",
-                "description_preparation",
-                "automatic_decision",
-                "isbn_refusal",
-                "cover_safeguard",
-                "policy_transition",
-            }:
-                raise FieldEffectError("persistence")
-            change_id = source_parent_id if source_kind == "field_effect" else event_id
-            if type(change_id) is not str or not change_id or len(change_id) > 128:
-                raise FieldEffectError("persistence")
-            if source_document is not None and (
-                type(source_document) is not str
-                or not 2 <= len(source_document.encode("utf-8")) <= document_limit
-            ):
-                raise FieldEffectError("persistence")
-            try:
-                if source_kind == "field_effect":
-                    event_keys = {
-                        "attempt",
-                        "decision_id",
-                        "desired_value",
-                        "destination",
-                        "event_id",
-                        "failure",
-                        "kind",
-                        "occurred_at",
-                        "origin",
-                        "plan_id",
-                        "pre_value",
-                        "schema_version",
-                        "sequence",
-                        "state",
-                    }
-                    paired_event = (
-                        raw.get("schema_version")
-                        == "field-effect-title-subtitle-event-v1"
-                    )
-                    if paired_event:
-                        event_keys.add("subtitle_companion")
-                        operation_row = self._connection.execute(
-                            "SELECT document FROM field_effects WHERE plan_id=?",
-                            (source_parent_id,),
-                        ).fetchone()
-                        operation = (
-                            None
-                            if operation_row is None
-                            else FieldEffectOperation.from_json(operation_row[0])
-                        )
-                        if (
-                            operation is None
-                            or operation.plan.subtitle_companion is None
-                            or raw.get("subtitle_companion")
-                            != operation.plan.subtitle_companion.to_data()
-                        ):
-                            raise FieldEffectError("persistence")
-                    if (
-                        set(raw) != event_keys
-                        or raw.get("schema_version")
-                        != (
-                            "field-effect-title-subtitle-event-v1"
-                            if paired_event
-                            else "field-effect-event-v1"
-                        )
-                        or raw.get("event_id") != event_id
-                        or raw.get("plan_id") != source_parent_id
-                        or raw.get("decision_id") != source_identity
-                        or raw.get("sequence") != source_sequence
-                        or type(raw.get("sequence")) is not int
-                        or raw["sequence"] < 1
-                        or type(raw.get("attempt")) is not int
-                        or not 0 <= raw["attempt"] <= 3
-                        or raw.get("failure") not in FIELD_EFFECT_FAILURES
-                        or raw.get("destination") != destination
-                        or raw.get("kind") != state
-                        or raw.get("state") != state
-                        or raw.get("occurred_at") != occurred_at
-                        or raw.get("origin") != origin
-                        or canonical_effect_json(raw) != document
-                        or event_id
-                        != "effect_event_"
-                        + hashlib.sha256(
-                            canonical_effect_json(
-                                {
-                                    key: value
-                                    for key, value in raw.items()
-                                    if key != "event_id"
-                                }
-                            ).encode()
-                        ).hexdigest()
-                    ):
-                        raise FieldEffectError("persistence")
-                elif source_kind == "field_effect_no_change":
-                    if raw or document != "{}" or source_document is not None:
-                        raise FieldEffectError("persistence")
-                    record = FieldEffectNoChange.create(
-                        decision_id=source_identity,
-                        review_case_id=source_parent_id,
-                        # scalar() without nullable=True raises rather than
-                        # returning None, so these are always str here.
-                        report_id=report_id,
-                        connection=connection,
-                        library=cast(str, library),
-                        work_id=cast(str, work_id),
-                        destination=cast(str, destination),
-                        target_fingerprint=self._connection.execute(
-                            "SELECT target_fingerprint FROM field_effect_no_changes WHERE decision_id=?",
-                            (source_identity,),
-                        ).fetchone()[0],
-                        target_version=self._connection.execute(
-                            "SELECT target_version FROM field_effect_no_changes WHERE decision_id=?",
-                            (source_identity,),
-                        ).fetchone()[0],
-                        occurred_at=occurred_at,
-                        origin=cast("Literal['human', 'automatic_policy']", origin),
-                    )
-                    if (
-                        state != "no_change_required"
-                        or origin != record.origin
-                        or event_id != record.event_id
-                    ):
-                        raise FieldEffectError("persistence")
-                elif source_kind == "description_preparation":
-                    if (
-                        set(raw)
-                        != {
-                            "attempt_id",
-                            "engine",
-                            "model",
-                            "state",
-                            "failure",
-                            "updated_at",
-                        }
-                        or raw["attempt_id"] != event_id
-                        or raw["state"] != state
-                        or raw["updated_at"] != occurred_at
-                        or raw["engine"] not in {"codex", "openrouter"}
-                        or state
-                        not in {
-                            "requested",
-                            "running",
-                            "succeeded",
-                            "failed",
-                            "interrupted",
-                        }
-                        or raw["failure"]
-                        not in {None, "unavailable", "invalid_output", "interrupted"}
-                        or destination != "description"
-                        or origin != "adviser"
-                    ):
-                        raise FieldEffectError("persistence")
-                    scalar(raw["model"], 256)
-                    if source_document is not None:
-                        candidate = DescriptionAdviceCandidate.from_json(
-                            source_document
-                        )
-                        if (
-                            candidate.attempt_id != event_id
-                            or candidate.engine != raw["engine"]
-                            or candidate.model != raw["model"]
-                        ):
-                            raise FieldEffectError("persistence")
-                elif source_kind == "description_decision":
-                    authored_record = authored_records.get(source_identity)
-                    if authored_record is None:
-                        raise FieldEffectError("persistence")
-                    authored, candidate = authored_record
-                    if (
-                        authored.to_json() != document
-                        or authored.decision_id != event_id
-                        or authored.review_case_id != source_parent_id
-                        or authored.report_id != report_id
-                        or authored.origin != origin
-                        or authored.occurred_at != occurred_at
-                        or destination != "description"
-                        or state != "recorded"
-                        or candidate.to_json() != source_document
-                    ):
-                        raise FieldEffectError("persistence")
-                elif source_kind == "human_decision":
-                    if source_document is None:
-                        raise FieldEffectError("persistence")
-                    decision = HumanDecision.from_json(source_document)
-                    event_keys = {
-                        "actor",
-                        "decision_id",
-                        "destination",
-                        "event_id",
-                        "kind",
-                        "occurred_at",
-                        "outcome",
-                        "review_case_id",
-                        "schema_version",
-                    }
-                    if (
-                        set(raw) != event_keys
-                        or raw.get("schema_version") != "human-decision-event-v1"
-                        or raw.get("kind") != "human_decision_recorded"
-                        or raw.get("event_id") != event_id
-                        or raw.get("decision_id") != decision.decision_id
-                        or raw.get("decision_id") != source_identity
-                        or raw.get("destination") != destination
-                        or raw.get("actor") != decision.actor
-                        or raw.get("outcome") != state
-                        or raw.get("outcome") != decision.outcome
-                        or raw.get("occurred_at") != occurred_at
-                        or raw.get("occurred_at") != decision.occurred_at
-                        or raw.get("review_case_id") != decision.review_case_id
-                        or raw.get("review_case_id") != source_parent_id
-                        or decision.destination != destination
-                        or decision.to_json() != source_document
-                        or _canonical_json(raw) != document
-                        or event_id
-                        != "human_decision_event_"
-                        + hashlib.sha256(
-                            ("human-decision-event-v1:" + decision.decision_id).encode(
-                                "utf-8"
-                            )
-                        ).hexdigest()
-                    ):
-                        raise FieldEffectError("persistence")
-                elif source_kind == "automatic_decision":
-                    projected_automatic = automatic_decisions.get(
-                        cast(str, source_identity)
-                    )
-                    if (
-                        projected_automatic is None
-                        or projected_automatic.decision_id != event_id
-                        or projected_automatic.decision_id != source_identity
-                        or projected_automatic.destination != destination
-                        or projected_automatic.occurred_at != occurred_at
-                        or origin != "automatic_policy"
-                        or projected_automatic.review_case_id != source_parent_id
-                        or projected_automatic.report_id != report_id
-                        or projected_automatic.to_json() != document
-                    ):
-                        raise FieldEffectError("persistence")
-                elif source_kind == "isbn_refusal":
-                    outcome_row = self._connection.execute(
-                        "SELECT outcome_set_id,review_case_id,report_id,proposal_set_id,"
-                        "resolved_policy_id,source_decision_set_id,evaluated_at,document "
-                        "FROM shadow_decision_outcomes WHERE outcome_set_id=?",
-                        (source_identity,),
-                    ).fetchone()
-                    if outcome_row is None:
-                        raise FieldEffectError("persistence")
-                    checked_document, checked_at = self._validate_shadow_outcome_row(
-                        outcome_row
-                    )
-                    outcome = (self._reused_outcome or ShadowOutcomeSet.from_json)(
-                        checked_document
-                    )
-                    isbn = next(
-                        (
-                            field
-                            for field in outcome.outcomes
-                            if field.destination == "isbn"
-                        ),
-                        None,
-                    )
-                    if (
-                        checked_document != document
-                        or checked_at != occurred_at
-                        or event_id != outcome.outcome_set_id + ":isbn"
-                        or outcome.review_case_id != source_parent_id
-                        or outcome.report_id != report_id
-                        or destination != "isbn"
-                        or state != "unchanged"
-                        or origin != "automatic_policy"
-                        or projected_type != "metadata"
-                        or isbn is None
-                        or isbn.candidate_id is not None
-                        or isbn.reason_code not in ISBN_REFUSAL_REASONS
-                    ):
-                        raise FieldEffectError("persistence")
-                elif source_kind == "cover_safeguard":
-                    if source_document is None:
-                        raise FieldEffectError("persistence")
-                    consideration = json.loads(source_document)
-                    if type(consideration) is not dict:
-                        raise FieldEffectError("persistence")
-                    reviewer_status = consideration.get("reviewer_status")
-                    event_keys = {
-                        "consideration_id",
-                        "decision_id",
-                        "kind",
-                        "occurred_at",
-                        "review_case_id",
-                        "schema_version",
-                    }
-                    if (
-                        set(raw) != event_keys
-                        or raw.get("schema_version") != "cover-consideration-event-v1"
-                        or raw.get("consideration_id") != source_identity
-                        or raw.get("kind")
-                        not in {
-                            "automatic_prepared",
-                            "owner_retry_prepared",
-                            "superseded",
-                            "selected",
-                            "kept_incumbent",
-                            "no_action",
-                            "stale",
-                        }
-                        or (
-                            raw.get("kind")
-                            in {"automatic_prepared", "owner_retry_prepared"}
-                            and reviewer_status
-                            not in {"completed", "unavailable", "failed"}
-                        )
-                        or state
-                        != (
-                            reviewer_status
-                            if raw.get("kind")
-                            in {"automatic_prepared", "owner_retry_prepared"}
-                            else raw.get("kind")
-                        )
-                        or (
-                            raw.get("kind") == "automatic_prepared"
-                            and (origin, projected_type)
-                            != ("automatic_pipeline", "metadata")
-                        )
-                        or (
-                            raw.get("kind") == "owner_retry_prepared"
-                            and (origin, projected_type) != ("owner_retry", "review")
-                        )
-                        or (
-                            raw.get("kind")
-                            in {"selected", "kept_incumbent", "no_action"}
-                            and (origin, projected_type) != ("human", "review")
-                        )
-                        or (
-                            raw.get("kind") in {"stale", "superseded"}
-                            and (origin, projected_type) != ("unknown", "safety")
-                        )
-                        or raw.get("occurred_at") != occurred_at
-                        or raw.get("review_case_id") != source_parent_id
-                        or _canonical_json(raw) != document
-                        or event_id
-                        != "cover_consideration_event_"
-                        + hashlib.sha256(document.encode("utf-8")).hexdigest()
-                    ):
-                        raise FieldEffectError("persistence")
-                elif raw or document != "{}" or source_document is not None:
-                    raise FieldEffectError("persistence")
-            except (
-                AutomaticDecisionError,
-                HumanDecisionError,
-                TypeError,
-                ValueError,
-            ) as error:
-                raise FieldEffectError("persistence") from error
-            event_title = scalar(title, nullable=True)
-            failure = scalar(raw.get("failure"), nullable=True)
-            if report_id is not None:
-                scalar(report_id)
-            if source_kind == "field_effect" and report_id is None:
-                # An older field-effect event may not have a persisted
-                # decision-to-report lineage. Keep that canonical event
-                # value-free rather than substituting a later current report.
-                connection = None
-            # Every fact below leaves this loop from the document that
-            # was just checked against its own identity above, or, for an
-            # owner decision that chose a value, from that decision's own
-            # first plan (the value its write replaced), so an Activity row
-            # is a function of immutable records -- a later catalogue
-            # change cannot move it.
-            # The owner-facing words are composed one layer out, where the
-            # pinned report is already parsed; ``record`` is the closed
-            # private carrier the application consumes and removes, the
-            # same way ``connection`` and ``report_id`` are consumed there.
-            durable: dict[str, object] = {"source_kind": source_kind}
-            if source_kind == "description_preparation":
-                durable.update(advised=True, engine=raw["engine"], model=raw["model"])
-            if source_identity in authored_records:
-                authored, candidate = authored_records[source_identity]
-                durable["advised"] = True
-                durable["engine"] = candidate.engine
-                durable["model"] = candidate.model
-                durable["target_fingerprint"] = authored.target_fingerprint
-                if source_kind == "description_decision":
-                    durable["selected_value"] = {
-                        "kind": "text",
-                        "value": candidate.output.description,
-                    }
-            if source_kind == "field_effect":
-                durable["pre_value"] = raw["pre_value"]
-                durable["desired_value"] = raw["desired_value"]
-                if "subtitle_companion" in raw:
-                    durable["subtitle_companion"] = raw["subtitle_companion"]
-                if raw["kind"] == "stale" and failure == "connection":
-                    # The decision's connection stales up to this one, from
-                    # its immutable ledger: earlier seconds, or earlier in this
-                    # plan, so a row never counts a later event (#1402).
-                    durable["connection_stales"] = self._connection.execute(
-                        "SELECT count(*) FROM field_effect_events event "
-                        "JOIN field_effects effect ON effect.plan_id=event.plan_id "
-                        "WHERE effect.decision_id=? AND event.kind='stale' AND "
-                        "json_extract(event.document,'$.failure')='connection' AND "
-                        "(event.occurred_at<? OR (event.plan_id=? AND event.sequence<=?))",
-                        (
-                            raw["decision_id"],
-                            raw["occurred_at"],
-                            source_parent_id,
-                            source_sequence,
-                        ),
-                    ).fetchone()[0]
-                if raw["kind"] == "superseded":
-                    # A withdrawn plan sent nothing when no attempt of it ever
-                    # reached the applying step before this event (#1402).
-                    durable["unsent"] = (
-                        self._connection.execute(
-                            "SELECT 1 FROM field_effect_events WHERE plan_id=? "
-                            "AND kind='applying' AND sequence<? LIMIT 1",
-                            (source_parent_id, source_sequence),
-                        ).fetchone()
-                        is None
-                    )
-            elif source_kind == "human_decision":
-                if type(decision) is not HumanDecision:
-                    raise FieldEffectError("persistence")
-                durable["selected_value"] = decision.selected_value
-                durable["target_fingerprint"] = decision.target_fingerprint
-                # Only a decision that chose a new value names what its write
-                # replaced; a keep-current restore states the value it kept,
-                # not the one its corrective write overwrote (#1286).
-                if (
-                    decision.outcome in VALUE_OUTCOMES
-                    and decision.decision_id in replaced
-                ):
-                    durable["pre_value"] = replaced[decision.decision_id]
-            elif source_kind == "isbn_refusal":
-                if isbn is None:
-                    raise FieldEffectError("persistence")
-                durable["reason_code"] = isbn.reason_code
-                durable["target_fingerprint"] = outcome.target_fingerprint
-            elif source_kind == "automatic_decision":
-                if projected_automatic is None:
-                    raise FieldEffectError("persistence")
-                automatic_report_document = report_documents.get(
-                    projected_automatic.report_id
-                )
-                if automatic_report_document is None:
-                    raise FieldEffectError("persistence")
-                try:
-                    if type(projected_automatic) is CoverAutomaticDecision:
-                        cover_rows = self._connection.execute(
-                            "SELECT review.document,proposal.document,consideration.document,report.document,report.document_digest,consideration.document_digest,consideration.report_id "
-                            "FROM review_cases review JOIN proposal_sets proposal "
-                            "ON proposal.proposal_set_id=review.proposal_set_id "
-                            "JOIN current_cover_considerations current ON current.review_case_id=review.review_case_id "
-                            "JOIN cover_considerations consideration ON consideration.consideration_id=current.consideration_id "
-                            "LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id "
-                            "WHERE review.review_case_id=? AND consideration.consideration_id=?",
-                            (
-                                projected_automatic.review_case_id,
-                                projected_automatic.consideration_id,
-                            ),
-                        ).fetchone()
-                        if cover_rows is None:
-                            raise FieldEffectError("authority_binding")
-                        cover_case = (self._reused_case or ReviewCase.from_json)(
-                            cover_rows[0]
-                        )
-                        selected_value = _cover_automatic_decision_value(
-                            self._connection,
-                            projected_automatic,
-                            cover_case,
-                            reports[projected_automatic.report_id],
-                            cover_case.proposal_set
-                            if cover_rows[1] == cover_case.proposal_document
-                            else ProposalSet.from_json(cover_rows[1]),
-                            expand_cover_consideration(
-                                *cover_rows[2:], parse_report=self._reused_report
-                            ),
-                        )
-                    else:
-                        authority = automatic_authority.get(
-                            (
-                                projected_automatic.review_case_id,
-                                projected_automatic.report_id,
-                                projected_automatic.proposal_set_id,
-                                projected_automatic.resolved_policy_id,
-                                cast(
-                                    AutomaticDecision, projected_automatic
-                                ).policy_generation,
-                            )
-                        )
-                        if authority is None:
-                            raise FieldEffectError("authority_binding")
-                        case, proposal, outcome = authority
-                        report = reports[projected_automatic.report_id]
-                        if projected_automatic.outcome in {"candidate", "keep_current"}:
-                            selected_value = _automatic_decision_value(
-                                cast(AutomaticDecision, projected_automatic),
-                                case,
-                                report,
-                                proposal,
-                                outcome,
-                            )
-                        else:
-                            _validate_automatic_decision_authority(
-                                cast(AutomaticDecision, projected_automatic),
-                                case,
-                                report,
-                                proposal,
-                                outcome,
-                            )
-                            selected_value = None
-                except FieldEffectError as error:
-                    # A retained decision can outlive the exact authority
-                    # aggregate it names. That is an event-local inability
-                    # to disclose its selected value, not a reason to hide
-                    # unrelated audit truth. Only the closed authority
-                    # binding refusal degrades; corrupt persistence still
-                    # reaches the outer fail-closed boundary.
-                    if error.code != "authority_binding":
-                        raise
-                    durable["source_kind"] = "degraded"
-                    durable["degraded_reason"] = AUTOMATIC_AUTHORITY_UNAVAILABLE
-                    projected_events.append(
-                        {
-                            "change_id": change_id,
-                            "connection": connection,
-                            "destination": destination,
-                            "event_id": event_id,
-                            "event_type": projected_type,
-                            "failure": None,
-                            "library": library,
-                            "occurred_at": occurred_at,
-                            "origin": origin,
-                            "report_id": report_id,
-                            "state": state,
-                            "work_id": work_id,
-                            **({"work_label": event_title} if event_title else {}),
-                            "record": durable,
-                        }
-                    )
-                    continue
-                except (
-                    MetadataReportError,
-                    ReportValueError,
-                    ProposalValueError,
-                    RichMetadataPreviewError,
-                    ShadowOutcomeError,
-                    TypeError,
-                    ValueError,
-                ) as error:
-                    raise FieldEffectError("persistence") from error
-                durable["policy_category"] = projected_automatic.policy_category
-                durable["policy_option"] = projected_automatic.policy_option
-                durable["policy_generation"] = projected_automatic.policy_generation
-                durable["outcome"] = projected_automatic.outcome
-                durable["selected_value"] = selected_value
-                durable["target_fingerprint"] = projected_automatic.target_fingerprint
-            elif source_kind == "field_effect_no_change":
-                durable["target_fingerprint"] = self._connection.execute(
-                    "SELECT target_fingerprint FROM field_effect_no_changes WHERE decision_id=?",
-                    (source_identity,),
-                ).fetchone()[0]
-            elif source_kind == "cover_safeguard":
-                durable["kind"] = raw["kind"]
-            elif source_kind == "policy_transition":
-                durable["generation"] = scalar(detail)
-                durable["policy_changes"] = _policy_changes(
-                    policy_profiles, policy_from, policy_to
-                )
-            if failure is not None:
-                durable["failure"] = failure
-            if type(occurred_at) is not int or not 0 <= occurred_at <= 253_402_300_799:
-                raise FieldEffectError("persistence")
-            projected_events.append(
-                {
-                    "change_id": change_id,
-                    **(
-                        {"transition_id": change_id}
-                        if source_kind == "field_effect"
-                        else {}
-                    ),
-                    "connection": connection,
-                    "destination": destination,
-                    "event_id": event_id,
-                    "event_type": projected_type,
-                    "failure": failure,
-                    "library": library,
-                    "occurred_at": occurred_at,
-                    "origin": origin,
-                    "report_id": report_id,
-                    "state": state,
-                    "work_id": work_id,
-                    **({"work_label": event_title} if event_title else {}),
-                    "record": durable,
+                effect = FieldEffectOperation.from_json(effect_document)
+                plan = effect.plan
+                replaced[decision_id] = plan.pre_value
+                # Rows come newest first: the first seen is where the
+                # decision's write stands now (#1523).
+                latest = went_back.get(decision_id, {})
+                went_back[decision_id] = {
+                    "destination": plan.destination,
+                    "written": plan.pre_value,
+                    "before": plan.desired_value,
+                    "state": latest.get("state", effect.state),
+                    "failure": latest.get("failure", effect.failure),
                 }
+        return replaced, went_back
+
+    def _project_field_effect(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        raw = row.raw
+        with _persisted_source_checks():
+            event_keys = {
+                "attempt",
+                "decision_id",
+                "desired_value",
+                "destination",
+                "event_id",
+                "failure",
+                "kind",
+                "occurred_at",
+                "origin",
+                "plan_id",
+                "pre_value",
+                "schema_version",
+                "sequence",
+                "state",
+            }
+            paired_event = (
+                raw.get("schema_version") == "field-effect-title-subtitle-event-v1"
             )
-        return projected_events, report_documents, reports
+            if paired_event:
+                event_keys.add("subtitle_companion")
+                operation_row = self._connection.execute(
+                    "SELECT document FROM field_effects WHERE plan_id=?",
+                    (row.source_parent_id,),
+                ).fetchone()
+                operation = (
+                    None
+                    if operation_row is None
+                    else FieldEffectOperation.from_json(operation_row[0])
+                )
+                if (
+                    operation is None
+                    or operation.plan.subtitle_companion is None
+                    or raw.get("subtitle_companion")
+                    != operation.plan.subtitle_companion.to_data()
+                ):
+                    raise FieldEffectError("persistence")
+            if (
+                set(raw) != event_keys
+                or raw.get("schema_version")
+                != (
+                    "field-effect-title-subtitle-event-v1"
+                    if paired_event
+                    else FIELD_EFFECT_EVENT_SCHEMA
+                )
+                or raw.get("event_id") != row.event_id
+                or raw.get("plan_id") != row.source_parent_id
+                or raw.get("decision_id") != row.source_identity
+                or raw.get("sequence") != row.source_sequence
+                or type(raw.get("sequence")) is not int
+                or raw["sequence"] < 1
+                or type(raw.get("attempt")) is not int
+                or not 0 <= raw["attempt"] <= 3
+                or raw.get("failure") not in FIELD_EFFECT_FAILURES
+                or raw.get("destination") != row.destination
+                or raw.get("kind") != row.state
+                or raw.get("state") != row.state
+                or raw.get("occurred_at") != row.occurred_at
+                or raw.get("origin") != row.origin
+                or canonical_effect_json(raw) != row.document
+                or row.event_id
+                != "effect_event_"
+                + hashlib.sha256(
+                    canonical_effect_json(
+                        {key: value for key, value in raw.items() if key != "event_id"}
+                    ).encode()
+                ).hexdigest()
+            ):
+                raise FieldEffectError("persistence")
+        durable = _shared_activity_record(row, dependencies.authored_records)
+        durable["pre_value"] = raw["pre_value"]
+        durable["desired_value"] = raw["desired_value"]
+        if row.destination == "description":
+            durable.update(self._write_forms(raw, row.source_parent_id))
+        if "subtitle_companion" in raw:
+            durable["subtitle_companion"] = raw["subtitle_companion"]
+        if raw["kind"] == "stale" and row.failure == "connection":
+            # The decision's connection stales up to this one, from
+            # its immutable ledger: earlier seconds, or earlier in this
+            # plan, so a row never counts a later event (#1402).
+            durable["connection_stales"] = self._connection.execute(
+                "SELECT count(*) FROM field_effect_events event "
+                "JOIN field_effects effect ON effect.plan_id=event.plan_id "
+                "WHERE effect.decision_id=? AND event.kind='stale' AND "
+                "json_extract(event.document,'$.failure')='connection' AND "
+                "(event.occurred_at<? OR (event.plan_id=? AND event.sequence<=?))",
+                (
+                    raw["decision_id"],
+                    raw["occurred_at"],
+                    row.source_parent_id,
+                    row.source_sequence,
+                ),
+            ).fetchone()[0]
+        if raw["kind"] == "superseded":
+            # A withdrawn plan sent nothing when no attempt of it ever
+            # reached the applying step before this event (#1402).
+            durable["unsent"] = (
+                self._connection.execute(
+                    "SELECT 1 FROM field_effect_events WHERE plan_id=? "
+                    "AND kind='applying' AND sequence<? LIMIT 1",
+                    (row.source_parent_id, row.source_sequence),
+                ).fetchone()
+                is None
+            )
+        return _finished_activity_event(row, durable)
+
+    def _project_field_effect_no_change(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        with _persisted_source_checks():
+            if row.raw or row.document != "{}" or row.source_document is not None:
+                raise FieldEffectError("persistence")
+            # The row's event id binds the report and connection it stored,
+            # which its row names only while that report is there (ADR-0108).
+            report_id, connection, target_fingerprint, target_version, kept = (
+                self._connection.execute(
+                    "SELECT report_id,connection_name,target_fingerprint,"
+                    "target_version,kept_value_document FROM field_effect_no_changes "
+                    "WHERE decision_id=?",
+                    (row.source_identity,),
+                ).fetchone()
+            )
+            if row.report_id is not None and (
+                row.report_id != report_id or row.connection != connection
+            ):
+                raise FieldEffectError("persistence")
+            record = FieldEffectNoChange.create(
+                decision_id=row.source_identity,
+                review_case_id=row.source_parent_id,
+                report_id=report_id,
+                connection=connection,
+                # _activity_scalar() without nullable=True raises rather than
+                # returning None, so these are always str here.
+                library=cast(str, row.library),
+                work_id=cast(str, row.work_id),
+                destination=cast(str, row.destination),
+                target_fingerprint=target_fingerprint,
+                target_version=target_version,
+                occurred_at=row.occurred_at,
+                origin=cast("Literal['human', 'automatic_policy']", row.origin),
+            )
+            if (
+                row.state != "no_change_required"
+                or row.origin != record.origin
+                or row.event_id != record.event_id
+            ):
+                raise FieldEffectError("persistence")
+        durable = _shared_activity_record(row, dependencies.authored_records)
+        durable["target_fingerprint"] = target_fingerprint
+        owner = self._connection.execute(
+            "SELECT selected_value_document,document FROM human_decisions "
+            "WHERE decision_id=?",
+            (row.source_identity,),
+        ).fetchone()
+        if owner is not None:
+            durable["kept_value"] = project_decision_value(
+                record.destination, json.loads(owner[0])
+            )
+            if record.destination == "description":
+                kept_form = self._replaced_form(
+                    record.review_case_id,
+                    HumanDecision.from_json(owner[1]),
+                    durable["kept_value"],
+                )
+                if kept_form is not None:
+                    durable["kept_form"] = kept_form
+        elif (
+            row.report_id is None
+            and record.origin == "human"
+            and row.source_identity in dependencies.authored_records
+        ):
+            # The owner's authored description kept the text it chose, which
+            # its report read as the field's value; once a regeneration took
+            # the report, the chosen candidate names it (ADR-0108).
+            _, candidate = dependencies.authored_records[row.source_identity]
+            advised = advised_description(candidate.output.description)
+            durable["kept_value"] = (
+                candidate.output.description if advised is None else advised[0]
+            )
+            if advised is not None and advised[1] is not None:
+                durable["kept_form"] = advised[1]
+        elif row.report_id is None and kept is not None:
+            # Automatic kept the value its report showed; once a regeneration
+            # took the report, the row's copy names it (ADR-0108).
+            durable["kept_value"] = json.loads(kept)
+        return _finished_activity_event(row, durable)
+
+    def _project_description_preparation(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        raw = row.raw
+        with _persisted_source_checks():
+            if (
+                set(raw)
+                != {
+                    "attempt_id",
+                    "engine",
+                    "model",
+                    "state",
+                    "failure",
+                    "updated_at",
+                }
+                or raw["attempt_id"] != row.event_id
+                or raw["state"] != row.state
+                or raw["updated_at"] != row.occurred_at
+                or raw["engine"] not in {"anthropic", "openai", "openrouter"}
+                or row.state
+                not in {
+                    "requested",
+                    "running",
+                    "succeeded",
+                    "failed",
+                    "interrupted",
+                }
+                or raw["failure"]
+                not in {None, "unavailable", "invalid_output", "interrupted"}
+                or row.destination != "description"
+                or row.origin != "adviser"
+            ):
+                raise FieldEffectError("persistence")
+            _activity_scalar(raw["model"], 256)
+            if row.source_document is not None:
+                candidate = DescriptionAdviceCandidate.from_json(row.source_document)
+                if (
+                    candidate.attempt_id != row.event_id
+                    or candidate.engine != raw["engine"]
+                    or candidate.model != raw["model"]
+                ):
+                    raise FieldEffectError("persistence")
+        return _finished_activity_event(
+            row, _shared_activity_record(row, dependencies.authored_records)
+        )
+
+    def _project_description_decision(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        with _persisted_source_checks():
+            authored_record = dependencies.authored_records.get(row.source_identity)
+            if authored_record is None:
+                raise FieldEffectError("persistence")
+            authored, candidate = authored_record
+            if (
+                authored.to_json() != row.document
+                or authored.decision_id != row.event_id
+                or authored.review_case_id != row.source_parent_id
+                # Once a regeneration took its report, the row names none.
+                or row.report_id not in {None, authored.report_id}
+                or authored.origin != row.origin
+                or authored.occurred_at != row.occurred_at
+                or row.destination != "description"
+                or row.state != "recorded"
+                or candidate.to_json() != row.source_document
+            ):
+                raise FieldEffectError("persistence")
+        return _finished_activity_event(
+            row, _shared_activity_record(row, dependencies.authored_records)
+        )
+
+    def _project_human_decision(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        raw = row.raw
+        with _persisted_source_checks():
+            if row.source_document is None:
+                raise FieldEffectError("persistence")
+            decision = HumanDecision.from_json(row.source_document)
+            event_keys = {
+                "actor",
+                "decision_id",
+                "destination",
+                "event_id",
+                "kind",
+                "occurred_at",
+                "outcome",
+                "review_case_id",
+                "schema_version",
+            }
+            if (
+                set(raw) != event_keys
+                or raw.get("schema_version") != HUMAN_DECISION_EVENT_SCHEMA
+                or raw.get("kind") not in HUMAN_DECISION_EVENT_KINDS
+                or raw.get("event_id") != row.event_id
+                or raw.get("decision_id") != decision.decision_id
+                or raw.get("decision_id") != row.source_identity
+                or raw.get("destination") != row.destination
+                or raw.get("actor") != decision.actor
+                or raw.get("outcome") != row.state
+                or raw.get("outcome") != decision.outcome
+                or raw.get("occurred_at") != row.occurred_at
+                or raw.get("occurred_at") != decision.occurred_at
+                or raw.get("review_case_id") != decision.review_case_id
+                or raw.get("review_case_id") != row.source_parent_id
+                or decision.destination != row.destination
+                or decision.to_json() != row.source_document
+                or _canonical_json(raw) != row.document
+                or row.event_id
+                != "human_decision_event_"
+                + hashlib.sha256(
+                    (HUMAN_DECISION_EVENT_SCHEMA + ":" + decision.decision_id).encode(
+                        "utf-8"
+                    )
+                ).hexdigest()
+            ):
+                raise FieldEffectError("persistence")
+        durable = _shared_activity_record(row, dependencies.authored_records)
+        if type(decision) is not HumanDecision:
+            raise FieldEffectError("persistence")
+        durable["selected_value"] = decision.selected_value
+        durable["target_fingerprint"] = decision.target_fingerprint
+        # Only a decision that chose a new value names what its write
+        # replaced as its pre-value (#1286); a keep-current restore
+        # reads below as the change its own plan made (#1523).
+        if (
+            decision.outcome in VALUE_OUTCOMES
+            and decision.decision_id in dependencies.replaced
+        ):
+            durable["pre_value"] = dependencies.replaced[decision.decision_id]
+        elif (
+            decision.outcome == "accept"
+            and self._connection.execute(
+                "SELECT 1 FROM field_effect_no_changes WHERE decision_id=? "
+                "AND origin='human'",
+                (decision.decision_id,),
+            ).fetchone()
+            is not None
+        ):
+            # An accept of the value the case's latest write holds replaced
+            # that value with itself, as History's From reads it (ADR-0105).
+            # Its no-change row commits with the decision and its event, so
+            # this row never reads without it.
+            durable["pre_value"] = project_decision_value(
+                decision.destination, decision.selected_value
+            )
+        if row.report_id is None:
+            self._copied_decision_values(decision, durable)
+        if decision.outcome == "keep_current":
+            planned = dependencies.went_back.get(decision.decision_id)
+            if planned is None:
+                # Not planned yet (writes off for the field, say):
+                # the write it follows names what it will undo.
+                unplanned = self._unplanned_keep_values(decision)
+                if unplanned is not None:
+                    durable["went_back"] = unplanned
+            elif planned["destination"] == decision.destination:
+                durable["went_back"] = {
+                    key: planned[key]
+                    for key in ("written", "before", "state", "failure")
+                }
+        if decision.destination == "description":
+            self._owner_forms(decision, durable)
+        return _finished_activity_event(row, durable)
+
+    def _copied_decision_values(
+        self, decision: HumanDecision, durable: dict[str, object]
+    ) -> None:
+        """What an owner decision's row reads from its case and report, read
+        from the decision's copies once a regeneration took them (ADR-0108):
+        the field's value and copy before it, where no plan named them, and an
+        accepted description's chosen copy."""
+        if "pre_value" not in durable:
+            copied = self._copied_target_field(decision.decision_id)
+            if copied is not None:
+                durable["pre_value"] = (
+                    copied.get("value") if copied.get("state") == "value" else None
+                )
+                formatted = copied.get("formatted")
+                if decision.destination == "description" and type(formatted) is str:
+                    durable["pre_form"] = formatted
+        if decision.destination == "description" and decision.outcome == "accept":
+            (selected_form,) = self._connection.execute(
+                "SELECT selected_form FROM human_decisions WHERE decision_id=?",
+                (decision.decision_id,),
+            ).fetchone()
+            if type(selected_form) is str:
+                durable["selected_form"] = selected_form
+
+    def _project_automatic_decision(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        with _persisted_source_checks():
+            projected_automatic = dependencies.automatic_decisions.get(
+                cast(str, row.source_identity)
+            )
+            if (
+                projected_automatic is None
+                or projected_automatic.decision_id != row.event_id
+                or projected_automatic.decision_id != row.source_identity
+                or projected_automatic.destination != row.destination
+                or projected_automatic.occurred_at != row.occurred_at
+                or row.origin != "automatic_policy"
+                or projected_automatic.review_case_id != row.source_parent_id
+                or projected_automatic.report_id != row.report_id
+                or projected_automatic.to_json() != row.document
+            ):
+                raise FieldEffectError("persistence")
+        durable = _shared_activity_record(row, dependencies.authored_records)
+        if projected_automatic is None:
+            raise FieldEffectError("persistence")
+        automatic_report_document = dependencies.report_documents.get(
+            projected_automatic.report_id
+        )
+        if automatic_report_document is None:
+            raise FieldEffectError("persistence")
+        try:
+            if type(projected_automatic) is CoverAutomaticDecision:
+                cover_rows = self._connection.execute(
+                    "SELECT review.document,proposal.document,consideration.document,report.document,report.document_digest,consideration.document_digest,consideration.report_id "
+                    "FROM review_cases review JOIN proposal_sets proposal "
+                    "ON proposal.proposal_set_id=review.proposal_set_id "
+                    "JOIN current_cover_considerations current ON current.review_case_id=review.review_case_id "
+                    "JOIN cover_considerations consideration ON consideration.consideration_id=current.consideration_id "
+                    "LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id "
+                    "WHERE review.review_case_id=? AND consideration.consideration_id=?",
+                    (
+                        projected_automatic.review_case_id,
+                        projected_automatic.consideration_id,
+                    ),
+                ).fetchone()
+                if cover_rows is None:
+                    raise FieldEffectError("authority_binding")
+                cover_case = (self._reused_case or ReviewCase.from_json)(cover_rows[0])
+                selected_value = _cover_automatic_decision_value(
+                    self._connection,
+                    projected_automatic,
+                    cover_case,
+                    dependencies.reports[projected_automatic.report_id],
+                    cover_case.proposal_set
+                    if cover_rows[1] == cover_case.proposal_document
+                    else ProposalSet.from_json(cover_rows[1]),
+                    expand_cover_consideration(
+                        *cover_rows[2:], parse_report=self._documents.report
+                    ),
+                )
+            else:
+                authority = dependencies.automatic_authority.get(
+                    (
+                        projected_automatic.review_case_id,
+                        projected_automatic.report_id,
+                        projected_automatic.proposal_set_id,
+                        projected_automatic.resolved_policy_id,
+                        cast(AutomaticDecision, projected_automatic).policy_generation,
+                    )
+                )
+                if authority is None:
+                    raise FieldEffectError("authority_binding")
+                case, proposal, outcome = authority
+                report = dependencies.reports[projected_automatic.report_id]
+                if projected_automatic.outcome in {"candidate", "keep_current"}:
+                    selected_value = _automatic_decision_value(
+                        cast(AutomaticDecision, projected_automatic),
+                        case,
+                        report,
+                        proposal,
+                        outcome,
+                    )
+                    if (
+                        projected_automatic.destination == "description"
+                        and projected_automatic.outcome == "candidate"
+                        and type(selected_value) is dict
+                    ):
+                        # The copy its own outcome's citations agree on, as
+                        # its write would carry (#2003).
+                        selected_form = alternative_formatted(
+                            report,
+                            next(
+                                (
+                                    source.citation_ids
+                                    for source in outcome.outcomes
+                                    if source.outcome_id
+                                    == projected_automatic.source_outcome_id
+                                ),
+                                (),
+                            ),
+                            selected_value.get("value"),
+                        )
+                        if selected_form is not None:
+                            durable["selected_form"] = selected_form
+                else:
+                    _validate_automatic_decision_authority(
+                        cast(AutomaticDecision, projected_automatic),
+                        case,
+                        report,
+                        proposal,
+                        outcome,
+                    )
+                    selected_value = None
+        except FieldEffectError as error:
+            # A retained decision can outlive the exact authority
+            # aggregate it names. That is an event-local inability
+            # to disclose its selected value, not a reason to hide
+            # unrelated audit truth. Only the closed authority
+            # binding refusal degrades; corrupt persistence still
+            # reaches the outer fail-closed boundary.
+            if error.code != "authority_binding":
+                raise
+            durable["source_kind"] = "degraded"
+            durable["degraded_reason"] = AUTOMATIC_AUTHORITY_UNAVAILABLE
+            return _activity_event(row, None, durable)
+        except (
+            MetadataReportError,
+            ReportValueError,
+            ProposalValueError,
+            RichMetadataPreviewError,
+            ShadowOutcomeError,
+            TypeError,
+            ValueError,
+        ) as error:
+            raise FieldEffectError("persistence") from error
+        durable["policy_category"] = projected_automatic.policy_category
+        durable["policy_option"] = projected_automatic.policy_option
+        durable["policy_generation"] = projected_automatic.policy_generation
+        durable["outcome"] = projected_automatic.outcome
+        durable["selected_value"] = selected_value
+        durable["target_fingerprint"] = projected_automatic.target_fingerprint
+        if (
+            type(projected_automatic) is CoverAutomaticDecision
+            and projected_automatic.taste_version is not None
+        ):
+            # A taste switch names its profile version, never a rule's text
+            # (#1372 PR 5, K10; ADR-0095).
+            durable["taste_version"] = projected_automatic.taste_version
+        return _finished_activity_event(row, durable)
+
+    def _project_isbn_refusal(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        with _persisted_source_checks():
+            outcome_row = self._connection.execute(
+                "SELECT outcome_set_id,review_case_id,report_id,proposal_set_id,"
+                "resolved_policy_id,source_decision_set_id,evaluated_at,document "
+                "FROM shadow_decision_outcomes WHERE outcome_set_id=?",
+                (row.source_identity,),
+            ).fetchone()
+            if outcome_row is None:
+                raise FieldEffectError("persistence")
+            checked_document, checked_at = self._validate_shadow_outcome_row(
+                outcome_row
+            )
+            outcome = (self._reused_outcome or ShadowOutcomeSet.from_json)(
+                checked_document
+            )
+            isbn = next(
+                (field for field in outcome.outcomes if field.destination == "isbn"),
+                None,
+            )
+            if (
+                checked_document != row.document
+                or checked_at != row.occurred_at
+                or row.event_id != outcome.outcome_set_id + ":isbn"
+                or outcome.review_case_id != row.source_parent_id
+                or outcome.report_id != row.report_id
+                or row.destination != "isbn"
+                or row.state != "unchanged"
+                or row.origin != "automatic_policy"
+                or row.projected_type != "metadata"
+                or isbn is None
+                or isbn.candidate_id is not None
+                or isbn.reason_code not in ISBN_REFUSAL_REASONS
+            ):
+                raise FieldEffectError("persistence")
+        durable = _shared_activity_record(row, dependencies.authored_records)
+        if isbn is None:
+            raise FieldEffectError("persistence")
+        durable["reason_code"] = isbn.reason_code
+        durable["target_fingerprint"] = outcome.target_fingerprint
+        return _finished_activity_event(row, durable)
+
+    def _project_cover_safeguard(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        raw = row.raw
+        with _persisted_source_checks():
+            if row.source_document is None:
+                raise FieldEffectError("persistence")
+            consideration = json.loads(row.source_document)
+            if type(consideration) is not dict:
+                raise FieldEffectError("persistence")
+            reviewer_status = consideration.get("reviewer_status")
+            event_keys = {
+                "consideration_id",
+                "decision_id",
+                "kind",
+                "occurred_at",
+                "review_case_id",
+                "schema_version",
+            }
+            origin_type = (row.origin, row.projected_type)
+            if (
+                set(raw) != event_keys
+                or raw.get("schema_version") != "cover-consideration-event-v1"
+                or raw.get("consideration_id") != row.source_identity
+                or raw.get("kind")
+                not in {
+                    "automatic_prepared",
+                    "owner_retry_prepared",
+                    "superseded",
+                    "selected",
+                    "kept_incumbent",
+                    "no_action",
+                    "stale",
+                }
+                or (
+                    raw.get("kind") in {"automatic_prepared", "owner_retry_prepared"}
+                    and reviewer_status not in {"completed", "unavailable", "failed"}
+                )
+                or row.state
+                != (
+                    reviewer_status
+                    if raw.get("kind") in {"automatic_prepared", "owner_retry_prepared"}
+                    else raw.get("kind")
+                )
+                or (
+                    raw.get("kind") == "automatic_prepared"
+                    and origin_type != ("automatic_pipeline", "metadata")
+                )
+                or (
+                    raw.get("kind") == "owner_retry_prepared"
+                    and origin_type != ("owner_retry", "review")
+                )
+                or (
+                    raw.get("kind") in {"selected", "kept_incumbent", "no_action"}
+                    and origin_type != ("human", "review")
+                )
+                or (
+                    raw.get("kind") in {"stale", "superseded"}
+                    and origin_type != ("unknown", "safety")
+                )
+                or raw.get("occurred_at") != row.occurred_at
+                or raw.get("review_case_id") != row.source_parent_id
+                or _canonical_json(raw) != row.document
+                or row.event_id
+                != "cover_consideration_event_"
+                + hashlib.sha256(row.document.encode("utf-8")).hexdigest()
+            ):
+                raise FieldEffectError("persistence")
+        durable = _shared_activity_record(row, dependencies.authored_records)
+        durable["kind"] = raw["kind"]
+        return _finished_activity_event(row, durable)
+
+    def _project_policy_transition(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        if row.raw or row.document != "{}" or row.source_document is not None:
+            raise FieldEffectError("persistence")
+        durable = _shared_activity_record(row, dependencies.authored_records)
+        durable["generation"] = _activity_scalar(row.detail)
+        durable["policy_changes"] = _policy_changes(
+            dependencies.policy_profiles, row.policy_from, row.policy_to
+        )
+        return _finished_activity_event(row, durable)
+
+    def _project_owner_link(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        """One book link row: what was linked, from which source, as what.
+
+        A file link (#1478) names no source or title, only its identity: an
+        ISBN-13 as an edition or an ASIN as a recording.
+        """
+        raw = row.raw
+        state = {
+            "link": "linked",
+            "replace": "link_changed",
+            "withdraw": "link_withdrawn",
+        }.get(str(raw.get("action")))
+        title = raw.get("title")
+        if (
+            set(raw) != {"action", "provider", "scope", "title", "source", "identity"}
+            or state is None
+            or state != row.state
+            or row.source_document is not None
+            or row.event_id != row.source_identity
+            or raw.get("scope") not in {"work", "edition", "recording"}
+            or not _owner_link_source_valid(raw)
+        ):
+            raise FieldEffectError("persistence")
+        durable = _shared_activity_record(row, dependencies.authored_records)
+        if raw["source"] == "file":
+            durable.update(source="file", scope=raw["scope"], identity=raw["identity"])
+        else:
+            durable.update(provider=raw["provider"], scope=raw["scope"], title=title)
+        return _finished_activity_event(row, durable)
+
+    def _project_identifier_import(
+        self, row: _ActivityRow, dependencies: _ActivityDependencies
+    ) -> dict[str, object]:
+        """One identifiers file import or its withdrawal: counts, no values."""
+        raw = row.raw
+        counts = [raw.get(name) for name in ("rows", "linked", "affected")]
+        if (
+            set(raw) != {"kind", "import_id", "rows", "linked", "affected"}
+            or (raw.get("kind"), row.state)
+            not in {("imported", "imported"), ("withdrawn", "withdraw")}
+            or row.source_document is not None
+            or row.event_id != row.source_identity
+            or row.connection is not None
+            or row.report_id is not None
+            or type(raw.get("import_id")) is not str
+            or _IDENTIFIER_IMPORT_ID.fullmatch(raw["import_id"]) is None
+            or any(
+                type(count) is not int or not 1 <= count <= 5_000 for count in counts
+            )
+            or not raw["affected"] <= raw["linked"] <= raw["rows"]
+        ):
+            raise FieldEffectError("persistence")
+        durable = _shared_activity_record(row, dependencies.authored_records)
+        durable.update(
+            kind=raw["kind"],
+            import_id=raw["import_id"],
+            rows=raw["rows"],
+            linked=raw["linked"],
+            affected=raw["affected"],
+        )
+        return _finished_activity_event(row, durable)
 
     @local_operation
     def _activity_projection_revision(self) -> tuple[int, int]:
@@ -2939,8 +4911,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
         ``readiness_window`` is shared with the generation's permission reader.
         ``documents`` may already hold what root schema validation parsed; this
-        reader keeps every report, case, proposal and outcome it validates
-        there (#1231).
+        reader keeps there the reports it validates, and the cases, proposal
+        sets and outcome sets a write-plan or authority read validates outside
+        one projection (#1231, #2115).
         """
 
         try:
@@ -2960,9 +4933,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self._pending_reads = {}
         if readiness_window is not None:
             self._readiness_window = readiness_window
-        self._reused_report = (
-            ActivityDocuments() if documents is None else documents
-        ).report
+        self._documents = ActivityDocuments() if documents is None else documents
 
     @staticmethod
     def _retryable_activity_page_busy(error: FieldEffectError) -> bool:
@@ -2972,15 +4943,27 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             and getattr(cause, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY
         )
 
-    def _retry_activity_busy(self, call: Callable[[], _ActivityRead]) -> _ActivityRead:
-        deadline = time.monotonic() + self._activity_page_busy_retry_seconds
+    def _retry_activity_busy(
+        self,
+        call: Callable[[], _ActivityRead],
+        seconds: float | None = None,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> _ActivityRead:
+        """Retry a busy ``call`` for this reader's window, or for ``seconds``.
+
+        ``cancelled`` is asked between attempts and ends the wait at once.
+        """
+        if seconds is None:
+            seconds = self._activity_page_busy_retry_seconds
+        deadline = time.monotonic() + seconds
         while True:
             try:
                 return call()
             except FieldEffectError as error:
                 if (
-                    self._activity_page_busy_retry_seconds == 0
+                    seconds == 0
                     or not self._retryable_activity_page_busy(error)
+                    or (cancelled is not None and cancelled())
                     or time.monotonic()
                     + _ACTIVITY_PAGE_BUSY_TIMEOUT_MILLISECONDS / 1_000
                     > deadline
@@ -3005,7 +4988,26 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # Readiness reads no Activity facts, so no catch-up widens the
             # window between the fresh check and this snapshot (#1225), and
             # no background step runs inside it (#1231).
-            return self._activity_snapshot(project)
+            with self._plan_documents():
+                return self._activity_snapshot(project)
+
+    def field_effect_write_plan_snapshot(
+        self, call: Callable[[], dict[str, object]], cancelled: Callable[[], bool]
+    ) -> dict[str, object]:
+        """Run one bounded write-plan file read in its own exact snapshot.
+
+        A file is read as a list snapshot and then one snapshot per chunk of
+        rows, each ended before its rows are sent: the store keeps a rollback
+        journal, so a read left open would refuse every other connection's
+        commit. A busy begin is retried for far longer than a request's, so a
+        writer that keeps committing delays the next chunk instead of failing
+        the file; ``cancelled`` ends that wait. Its inputs are canonical rows, as the consent read's
+        are (#1236), so it catches up no facts.
+        """
+        with self._activity_page_cache_lock, self._plan_documents():
+            return self._activity_snapshot(
+                call, _WRITE_PLAN_BUSY_RETRY_SECONDS, cancelled
+            )
 
     def field_effect_activity_snapshot(
         self, call: Callable[[], dict[str, object]]
@@ -3026,7 +5028,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             return self._activity_snapshot(call)
 
     def _activity_snapshot(
-        self, call: Callable[[], dict[str, object]]
+        self,
+        call: Callable[[], dict[str, object]],
+        busy_seconds: float | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> dict[str, object]:
         transaction = self._transaction("field_effect_activity_snapshot", deferred=True)
 
@@ -3041,7 +5046,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 transaction.rollback()
                 raise
 
-        self._retry_activity_busy(begin)
+        self._retry_activity_busy(begin, busy_seconds, cancelled)
         try:
             return call()
         finally:
@@ -3133,11 +5138,17 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         """Note the page's rows that current state makes read differently (#1711).
 
         An owner choice under its case's decision floor no longer counts, so
-        the field is asking again; a planned automatic write is held while
-        the posture is not Automatic. Neither changes the row's result.
+        the field is asking again; an owner choice Book matching asked again
+        no longer counts either; a planned automatic write is held while the
+        posture is not Automatic; a planned owner write waits while its case
+        waits for its Book matching check (#1355); an automatic choice an
+        owner hold keeps unwritten waits for Resume (ADR-0085). None changes
+        the row's result.
         """
         decisions: list[str] = []
         planned: list[str] = []
+        owner_planned: list[str] = []
+        automatic: list[str] = []
         for value in events:
             event = (
                 value.to_data()
@@ -3150,40 +5161,142 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             if event_id.startswith("human_decision_event_"):
                 decisions.append(event_id)
             elif (
+                event.get("origin") == "automatic_policy"
+                and event.get("state") == "recorded"
+                and event_id.startswith("automatic_decision_")
+            ):
+                automatic.append(event_id)
+            elif (
                 event.get("event_type") == "metadata"
                 and event.get("origin") == "automatic_policy"
                 and event.get("state") == "planned"
             ):
                 planned.append(event_id)
+            elif event.get("state") == "planned" and event_id.startswith(
+                ("effect_event_", "effect_plan_")
+            ):
+                owner_planned.append(event_id)
         try:
-            return self._activity_page_notes_once(decisions, planned)
+            return self._activity_page_notes_once(
+                decisions, planned, owner_planned, automatic
+            )
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
 
     def _activity_page_notes_once(
-        self, decisions: list[str], planned: list[str]
+        self,
+        decisions: list[str],
+        planned: list[str],
+        owner_planned: tuple[str, ...] | list[str] = (),
+        automatic: tuple[str, ...] | list[str] = (),
     ) -> dict[str, str]:
         notes: dict[str, str] = {}
         if decisions:
+            # The choice right before a valueless `matching_changed` row is
+            # the one Book matching asked again (#1355, amendment 3). The
+            # floor's note, below, wins over it.
+            # A choice already written and verified stays in Audiobookshelf,
+            # which its note says; the row's own state is the decision's
+            # outcome, so the store decides it (#1355, amendment A1.1).
             rows = self._connection.execute(
-                "SELECT event.event_id FROM human_decision_events event "
+                "SELECT event.event_id,EXISTS (SELECT 1 FROM field_effects effect "
+                "WHERE effect.decision_id=decision.decision_id "
+                "AND effect.state='verified') FROM human_decision_events event "
                 "JOIN human_decisions decision ON decision.decision_id=event.decision_id "
-                "JOIN review_case_episodes episode "
-                "ON episode.review_case_id=decision.review_case_id "
                 "JOIN current_review_packages current "
                 "ON current.review_case_id=decision.review_case_id "
-                "WHERE decision.ordinal<=episode.decision_floor AND event.event_id IN ("
+                "WHERE event.event_id IN ("
                 + ",".join("?" for _ in decisions)
-                + ")",
+                # A pin or unpin row is neither the choice asked again nor
+                # the row that asked (ADR-0085, Amendment 2).
+                + ") AND decision.outcome NOT IN ('pin','unpin') "
+                "AND (SELECT json_extract(later.document,'$.cause') "
+                "FROM human_decisions later "
+                "WHERE later.review_case_id=decision.review_case_id "
+                "AND later.destination=decision.destination "
+                "AND later.ordinal>decision.ordinal "
+                "AND later.outcome NOT IN ('pin','unpin') "
+                "ORDER BY later.ordinal LIMIT 1)='matching_changed'",
                 decisions,
             ).fetchall()
-            notes.update((row[0], "asked_again") for row in rows)
+            notes.update(
+                (
+                    row[0],
+                    "asked_again_matching_written"
+                    if row[1] == 1
+                    else "asked_again_matching",
+                )
+                for row in rows
+            )
+            # The record's answer the work's current case asks again (or its
+            # root, where it was carried) says why, as Attention and the case
+            # page do, and not while Automatic's decision settles the field
+            # (`asked_again_unsettled_sql`); it wins over Book matching's note
+            # above (contract #2039 3.3). A carried row has no row of its own
+            # (Q1). A cover asks only by the cover check's outcome (#2154).
+            rows = self._connection.execute(
+                "SELECT event.event_id,"
+                + asked_again_reason_sql("asked", "current.review_case_id")
+                + " FROM human_decision_events event "
+                "JOIN human_decisions decision ON decision.decision_id=event.decision_id "
+                "JOIN owner_field_answers asked "
+                "ON asked.connection_name=decision.connection_name "
+                "AND asked.library_name=decision.library_name "
+                "AND asked.item_id=decision.item_id "
+                "AND asked.destination=decision.destination "
+                "JOIN current_review_packages current "
+                "ON current.connection_name=asked.connection_name "
+                "AND current.library_name=asked.library_name "
+                "AND current.item_id=asked.item_id "
+                "JOIN review_case_field_facts asked_field "
+                "ON asked_field.review_case_id=current.review_case_id "
+                "AND asked_field.destination=asked.destination "
+                "AND asked_field.has_owner_decision_actions=1 "
+                "WHERE event.event_id IN ("
+                + ",".join("?" for _ in decisions)
+                + ") AND decision.decision_id="
+                "COALESCE((SELECT asked_decision.carried_from FROM human_decisions "
+                "asked_decision WHERE asked_decision.decision_id=asked.answer_id),"
+                "asked.answer_id) AND "
+                + asked_again_sql(
+                    "asked", "current.review_case_id", "asked.destination"
+                )
+                + " AND "
+                + asked_again_unsettled_sql(
+                    "asked", "current.review_case_id", "asked.destination"
+                ),
+                decisions,
+            ).fetchall()
+            notes.update(
+                (row[0], _ASKED_AGAIN_NOTES[row[1]])
+                for row in rows
+                if row[1] in _ASKED_AGAIN_NOTES
+            )
         if planned:
             posture = self._connection.execute(
                 "SELECT posture FROM metadata_policy_state WHERE singleton=1"
             ).fetchone()
-            if posture is not None and posture[0] != "automatic":
+            if posture is not None and posture[0] != AUTOMATIC_POSTURE:
                 notes.update((event_id, "held_back") for event_id in planned)
+        if owner_planned:
+            # A row names its plan or one of the plan's events; the note holds
+            # while the plan is ready and its case waits for the check.
+            rows = self._connection.execute(
+                "SELECT candidate.event_id FROM (SELECT value AS event_id "
+                "FROM json_each(?)) candidate JOIN field_effects effect "
+                "ON effect.plan_id=COALESCE((SELECT recorded.plan_id "
+                "FROM field_effect_events recorded "
+                "WHERE recorded.event_id=candidate.event_id),candidate.event_id) "
+                "WHERE effect.state IN ('planned','retryable') "
+                "AND json_valid(effect.document) AND " + _UNRECONCILED_OWNER_EFFECT_SQL,
+                (json.dumps(list(owner_planned)),),
+            ).fetchall()
+            notes.update((row[0], "waiting_for_check") for row in rows)
+        if automatic:
+            rows = self._connection.execute(
+                _HELD_AUTOMATIC_NOTE_SQL, (json.dumps(list(automatic)),) * 2
+            ).fetchall()
+            notes.update((row[0], "held") for row in rows)
         return notes
 
     def initialize_activity_facts(self) -> None:
@@ -3198,7 +5311,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 )
             )
 
-    def run_activity_fact_projector(self, stop: Event) -> None:
+    def run_activity_fact_projector(
+        self, stop: Event, admitted: Event | None = None
+    ) -> None:
         """Keep this reader's facts caught up off the request path (#1231).
 
         It takes the bounded step a request would take, and only while the
@@ -3207,6 +5322,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         for the one step in progress. A request takes the cache lock between
         steps and finishes any remainder itself. The work is derived, in memory,
         idempotent and query-only, so it is rebuilt rather than persisted.
+
+        Given ``admitted``, it takes no step, and holds no read, until its
+        generation is admitted: a long first read would otherwise hold the
+        database across the Book matching alignment that admission commits
+        first (#2122).
         """
         admission = self._admission
         code = "stopped"
@@ -3221,6 +5341,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             ):
                 while not stop.is_set():
                     pause = _ACTIVITY_PROJECTOR_POLL_SECONDS
+                    if admitted is not None and not admitted.is_set():
+                        stop.wait(pause)
+                        continue
                     try:
                         # Nothing is waited for: a request holding the cache
                         # lock or the reader's admission finishes its own
@@ -3598,25 +5721,14 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             raise
         # This is deliberately a read-only union over the existing immutable
         # ledgers.  It neither broadens write authority nor invents a second
-        # audit store just for presentation.
-        # ``events`` is deliberately rebound below from the union SQL text to
-        # the projected event list; both shapes are declared here.
-        # Only the selected non-search ledger page needs guarded report scalars.
-        # Search retains its streaming projection and validate-before-match order.
-        report_scalars = {
-            "connection": "CASE WHEN typeof(report.document)='text' AND length(CAST(report.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(report.document) THEN json_extract(report.document, '$.target.connection') END",
-            "library": "CASE WHEN typeof(report.document)='text' AND length(CAST(report.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(report.document) THEN json_extract(report.document, '$.target.library') END",
-            "work_id": "CASE WHEN typeof(report.document)='text' AND length(CAST(report.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(report.document) THEN json_extract(report.document, '$.target.item') END",
-            "title": "CASE WHEN typeof(report.document)='text' AND length(CAST(report.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(report.document) THEN json_extract(report.document, '$.target.fields[0].value') END",
-        }
-        isbn_title = "CASE WHEN json_valid(report.document) THEN json_extract(report.document, '$.target.fields[0].value') END"
+        # audit store just for presentation. Each arm is its own module-level
+        # builder; ``events`` is deliberately rebound below from the union SQL
+        # text to the projected event list; both shapes are declared here.
+        guarded = search is not None and _collect is None
         scalar = (
-            report_scalars
-            if search is not None and _collect is None
-            else dict.fromkeys(report_scalars, "NULL")
-        )
-        selected_isbn_title = (
-            isbn_title if search is not None and _collect is None else "NULL"
+            _ACTIVITY_REPORT_SCALARS
+            if guarded
+            else dict.fromkeys(_ACTIVITY_REPORT_SCALARS, "NULL")
         )
 
         # A candidate set names whole (source_kind, group identity) window
@@ -3628,120 +5740,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 return ""
             return f" {joiner} {identity} IN (SELECT identity FROM requested WHERE kind='{kind}')"
 
-        # Concatenation reads a BLOB identifier as text, so a BLOB row stays
-        # in the arm and the candidate predicate decides it.
-        isbn_scope = (
-            ""
-            if _candidates is None
-            else " AND (outcome.outcome_set_id IN (SELECT substr(identity,1,"
-            "length(identity)-5) FROM requested WHERE kind='isbn_refusal' AND "
-            "substr(identity,-5)=':isbn') OR outcome.outcome_set_id>=x'')"
+        events: str | list[dict[str, object]] = (
+            "\n            UNION ALL".join(arm(scope, scalar) for arm in _ACTIVITY_ARMS)
+            + "\n        "
         )
-        events: str | list[dict[str, object]] = f"""
-            SELECT event.event_id, effect.connection_name, effect.destination,
-                   effect.library_name, event.occurred_at,
-                   COALESCE(CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.origin') END, 'unknown'),
-                   COALESCE(human_review.report_id,automatic_review.report_id,cover_review.report_id,description_review.report_id), event.kind, effect.work_id, event.document,
-                   CASE WHEN event.kind IN ('retryable','stale','superseded','abandoned')
-                             OR CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.failure') END IS NOT NULL
-                        THEN 'safety'
-                        WHEN CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.origin') END='human' THEN 'review'
-                        WHEN CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN json_extract(event.document, '$.origin') END='automatic_policy' THEN 'metadata'
-                        ELSE 'unknown' END,
-                   {scalar["title"]}, NULL, 'field_effect', NULL, event.plan_id, event.sequence, effect.decision_id, NULL, NULL,
-                   CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN 1 ELSE 0 END, 0, 0
-              FROM field_effect_events event
-              JOIN field_effects effect ON effect.plan_id=event.plan_id
-         LEFT JOIN human_decisions human ON human.decision_id=effect.decision_id
-         LEFT JOIN review_cases human_review ON human_review.review_case_id=human.review_case_id
-         LEFT JOIN automatic_decisions automatic ON automatic.decision_id=effect.decision_id
-         LEFT JOIN review_cases automatic_review ON automatic_review.review_case_id=automatic.review_case_id
-         LEFT JOIN cover_selection_authorities cover_selection ON cover_selection.decision_id=effect.decision_id AND cover_selection.kind='automatic'
-         LEFT JOIN cover_considerations cover_consideration ON cover_consideration.consideration_id=cover_selection.consideration_id
-         LEFT JOIN review_cases cover_review ON cover_review.review_case_id=cover_consideration.review_case_id
-         LEFT JOIN description_decisions description_decision ON description_decision.decision_id=effect.decision_id
-         LEFT JOIN review_cases description_review ON description_review.review_case_id=description_decision.review_case_id
-         LEFT JOIN metadata_reports report ON report.report_id=COALESCE(human_review.report_id,automatic_review.report_id,cover_review.report_id,description_review.report_id){scope("field_effect", "event.plan_id", "WHERE")}
-            UNION ALL
-            SELECT event.event_id, {scalar["connection"]}, event.destination,
-                   {scalar["library"]}, event.occurred_at, 'human', review.report_id,
-                   decision.outcome, {scalar["work_id"]}, event.document, 'review', {scalar["title"]}, NULL, 'human_decision', decision.document, event.review_case_id, NULL, event.decision_id, NULL, NULL,
-                   CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) THEN 1 ELSE 0 END, 0, 0
-              FROM human_decision_events event
-              JOIN human_decisions decision ON decision.decision_id=event.decision_id
-              JOIN review_cases review ON review.review_case_id=event.review_case_id
-              JOIN metadata_reports report ON report.report_id=review.report_id{scope("human_decision", "event.event_id", "WHERE")}
-            UNION ALL
-            SELECT decision.decision_id, {scalar["connection"]}, decision.destination,
-                   {scalar["library"]}, decision.occurred_at, 'automatic_policy', review.report_id,
-                   'recorded', {scalar["work_id"]}, decision.document, 'metadata', {scalar["title"]}, NULL, 'automatic_decision', NULL, decision.review_case_id, NULL, decision.decision_id, NULL, NULL,
-                   CASE WHEN typeof(decision.document)='text' AND length(CAST(decision.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(decision.document) THEN 1 ELSE 0 END, 1, 1
-              FROM automatic_decisions decision
-              JOIN review_cases review ON review.review_case_id=decision.review_case_id
-              JOIN metadata_reports report ON report.report_id=review.report_id{scope("automatic_decision", "decision.decision_id", "WHERE")}
-            UNION ALL
-            SELECT attempt.attempt_id, json_extract(report.document,'$.target.connection'), 'description',
-                   json_extract(report.document,'$.target.library'), attempt.updated_at, 'adviser', review.report_id,
-                   attempt.state, json_extract(report.document,'$.target.item'),
-                   json_object('attempt_id',attempt.attempt_id,'engine',attempt.engine,'model',attempt.model,'state',attempt.state,'failure',attempt.failure,'updated_at',attempt.updated_at),
-                   'metadata', json_extract(report.document,'$.target.fields[0].value'), NULL,
-                   'description_preparation', candidate.document, review.review_case_id, NULL, attempt.attempt_id, NULL, NULL, 1, 0, candidate.candidate_id
-              FROM description_advice_attempts attempt
-              JOIN review_cases review ON review.review_case_id=json_extract(attempt.binding_document,'$.review_case_id')
-              JOIN metadata_reports report ON report.report_id=review.report_id
-              LEFT JOIN description_advice_candidates candidate ON candidate.attempt_id=attempt.attempt_id{scope("description_preparation", "attempt.attempt_id", "WHERE")}
-            UNION ALL
-            SELECT decision.decision_id, json_extract(report.document,'$.target.connection'), 'description',
-                   json_extract(report.document,'$.target.library'), json_extract(decision.document,'$.occurred_at'), json_extract(decision.document,'$.origin'), review.report_id,
-                   'recorded', json_extract(report.document,'$.target.item'), decision.document,
-                   CASE json_extract(decision.document,'$.origin') WHEN 'human' THEN 'review' ELSE 'metadata' END,
-                   json_extract(report.document,'$.target.fields[0].value'), NULL, 'description_decision', candidate.document, decision.review_case_id, NULL, decision.decision_id, NULL, NULL,
-                   CASE WHEN length(CAST(decision.document AS BLOB)) BETWEEN 2 AND 16384 AND json_valid(decision.document) THEN 1 ELSE 0 END, 0, 0
-              FROM description_decisions decision
-              JOIN description_advice_candidates candidate ON candidate.candidate_id=decision.candidate_id
-              JOIN review_cases review ON review.review_case_id=decision.review_case_id
-              JOIN metadata_reports report ON report.report_id=review.report_id{scope("description_decision", "decision.decision_id", "WHERE")}
-            UNION ALL
-            SELECT selection.decision_id, selection.connection_name, 'cover',
-                   selection.library_name, selection.occurred_at, 'automatic_policy', review.report_id,
-                   'recorded', selection.item_id, json_extract(selection.document,'$.decision_document'), 'metadata', {scalar["title"]}, NULL, 'automatic_decision', NULL, review.review_case_id, NULL, selection.decision_id, NULL, NULL,
-                   CASE WHEN typeof(selection.document)='text' AND length(CAST(selection.document AS BLOB)) BETWEEN 2 AND 131072 AND json_valid(selection.document) AND json_valid(json_extract(selection.document,'$.decision_document')) THEN 1 ELSE 0 END, 0, 0
-              FROM cover_selection_authorities selection
-              JOIN cover_considerations consideration ON consideration.consideration_id=selection.consideration_id
-              JOIN review_cases review ON review.review_case_id=consideration.review_case_id
-         LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id
-             WHERE selection.kind='automatic'{scope("automatic_decision", "selection.decision_id", "AND")}
-            UNION ALL
-            SELECT no_change.event_id, no_change.connection_name, no_change.destination,
-                   no_change.library_name, no_change.occurred_at, no_change.origin,
-                   no_change.report_id, 'no_change_required', no_change.work_id, '{{}}',
-                   'metadata', {scalar["title"]},
-                   NULL, 'field_effect_no_change', NULL, no_change.review_case_id,
-                   NULL, no_change.decision_id, NULL, NULL, 1, 0, 0
-              FROM field_effect_no_changes no_change
-              JOIN metadata_reports report ON report.report_id=no_change.report_id{scope("field_effect_no_change", "no_change.event_id", "WHERE")}
-            UNION ALL
-            SELECT event.event_id, {scalar["connection"]}, 'cover', {scalar["library"]},
-                   event.occurred_at, CASE event.kind WHEN 'automatic_prepared' THEN 'automatic_pipeline' WHEN 'owner_retry_prepared' THEN 'owner_retry' WHEN 'selected' THEN 'human' WHEN 'kept_incumbent' THEN 'human' WHEN 'no_action' THEN 'human' ELSE 'unknown' END, review.report_id,
-                   CASE WHEN event.kind IN ('automatic_prepared','owner_retry_prepared') THEN json_extract(consideration.document, '$.reviewer_status') ELSE event.kind END, {scalar["work_id"]},
-                   event.document,
-                   CASE WHEN event.kind IN ('stale','superseded') THEN 'safety' WHEN event.kind='automatic_prepared' THEN 'metadata' WHEN event.kind IN ('owner_retry_prepared','selected','kept_incumbent','no_action') THEN 'review' ELSE 'unknown' END,
-                   {scalar["title"]}, NULL, 'cover_safeguard', CASE WHEN json_extract(consideration.document, '$.reviewer_status') IN ('completed','unavailable','failed') THEN json_object('reviewer_status', json_extract(consideration.document, '$.reviewer_status')) ELSE '{{}}' END, event.review_case_id, NULL, event.consideration_id, NULL, NULL,
-                   CASE WHEN typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) AND typeof(consideration.document)='text' AND length(CAST(consideration.document AS BLOB)) BETWEEN 2 AND 12582912 AND json_valid(consideration.document) AND report.report_id=review.report_id AND report.document_digest=json_extract(consideration.document,'$.report_document_digest') THEN 1 ELSE 0 END, 0, 0
-              FROM cover_consideration_events event
-              JOIN cover_considerations consideration ON consideration.consideration_id=event.consideration_id
-              JOIN review_cases review ON review.review_case_id=event.review_case_id
-         LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id
-             WHERE (event.kind<>'selected' OR NOT EXISTS (
-                   SELECT 1 FROM cover_selection_authorities selection
-                    WHERE selection.decision_id=event.decision_id
-                      AND selection.kind='automatic')){scope("cover_safeguard", "event.event_id", "AND")}
-            UNION ALL
-            SELECT transition.transition_id, NULL, 'policy', 'Library policy', transition.updated_at,
-                   'policy', NULL, transition.state, 'Library policy', '{{}}', 'policy',
-                   'Library policy', 'Policy generation ' || transition.generation, 'policy_transition', NULL, NULL, NULL, NULL, transition.from_policy_id, transition.to_policy_id, 1, 0, 0
-              FROM metadata_policy_transitions transition{scope("policy_transition", "transition.transition_id", "WHERE")}
-        """
         where = ["occurred_at>=?"]
         parameters: list[object] = [occurred_after]
         requested = ""
@@ -3756,68 +5758,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         predicate = " WHERE " + " AND ".join(where)
         events = (
             cast(str, events)
-            + f"""
-            UNION ALL
-            SELECT outcome.outcome_set_id || ':isbn', report.connection_name, 'isbn',
-                   report.library_name, outcome.evaluated_at, 'automatic_policy', outcome.report_id,
-                   'unchanged', report.item_id, outcome.document, 'metadata',
-                   {selected_isbn_title},
-                   NULL, 'isbn_refusal', NULL, outcome.review_case_id, NULL,
-                   outcome.outcome_set_id, NULL, NULL, 1, 0, outcome.outcome_set_id
-              FROM shadow_decision_outcomes outcome
-              JOIN metadata_reports report ON report.report_id=outcome.report_id
-              JOIN json_each(CASE WHEN json_valid(outcome.document) THEN outcome.document ELSE '{{}}' END, '$.outcomes') field
-             WHERE json_extract(field.value, '$.destination')='isbn'
-               AND json_extract(field.value, '$.reason_code') IN (
-                   'source_value_absent','source_unavailable','source_value_malformed_or_incomplete',
-                   'source_values_conflict','source_value_insufficient_association'){isbn_scope}
-        """
-        )
-        columns = (
-            "event_id,connection,destination,library,occurred_at,origin,report_id,state,"
-            "work_id,document,event_type,title,detail,source_kind,source_document,"
-            "source_parent_id,source_sequence,source_identity,policy_from,policy_to,source_valid"
-        )
-        group_identity = (
-            "CASE WHEN source_kind='field_effect' THEN source_parent_id "
-            "ELSE event_id END"
-        )
-        # One total order everywhere: a ranked row is unique on its window
-        # partition, so the kind and group identity break any remaining tie
-        # explicitly rather than through sorter stability (#1218).
-        activity_order = (
-            " ORDER BY occurred_at DESC,event_id DESC,source_kind," + group_identity
-        )
-        ledger_columns = columns + ",report_target"
-        # Rows of one ranking partition tie on time and identifier only as
-        # out-of-band duplicates: candidates of one attempt, an ISBN outcome
-        # and its BLOB twin, or one automatic decision id in both decision
-        # ledgers. The lowest witnessed identifier ranks first, and a cover
-        # selection before an automatic decision, so the choice never depends
-        # on scan, storage or arm order (#1218).
-        projection = (
-            "WITH "
-            + requested
-            + "raw_activity_events("
-            + ledger_columns
-            + ",source_tiebreak) AS ("
-            + events
-            + "), ranked_activity_events AS (SELECT raw_activity_events.*, "
-            "row_number() OVER (PARTITION BY source_kind,"
-            + group_identity
-            + " ORDER BY CASE WHEN source_kind='field_effect' THEN source_sequence END DESC, "
-            "occurred_at DESC,event_id DESC,source_tiebreak) AS activity_rank, "
-            "min(source_valid) OVER (PARTITION BY source_kind,"
-            + group_identity
-            + ") AS group_valid FROM raw_activity_events), "
-            "activity_events("
-            + ledger_columns
-            + ") AS (SELECT "
-            + ledger_columns.replace(
-                "source_valid", "CASE WHEN group_valid=1 THEN source_valid ELSE 0 END"
+            + "\n            UNION ALL"
+            + _isbn_refusal_arm(
+                _candidates is not None, _ACTIVITY_ISBN_TITLE if guarded else "NULL"
             )
-            + " FROM ranked_activity_events WHERE activity_rank=1) "
+            + "\n        "
         )
+        projection = _activity_projection(requested, events)
 
         try:
             if _candidates is not None:
@@ -3826,131 +5773,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 if any("\x00" in identity for _, identity in _candidates):
                     raise FieldEffectError("persistence")
                 parameters.insert(0, json.dumps(sorted(_candidates)))
-            columns = (
-                "SELECT event_id,connection,destination,library,occurred_at,origin,"
-                "report_id,state,work_id,document,event_type,title,detail,source_kind,"
-                "source_document,source_parent_id,source_sequence,source_identity,"
-                "policy_from,policy_to,source_valid FROM activity_events"
-            )
-
-            # Materialization makes guarded report scalar extraction a page-bounded
-            # operation, after grouping, filtering, count and offset selection.
-            restored_columns = []
-            for name in ledger_columns.split(",")[:-1]:
-                if name in report_scalars:
-                    source_condition = (
-                        "event.source_kind IN ('field_effect','human_decision',"
-                        "'automatic_decision','field_effect_no_change','cover_safeguard')"
-                        if name == "title"
-                        else "(event.report_target=1 OR event.source_kind IN "
-                        "('human_decision','cover_safeguard'))"
-                    )
-                    isbn_case = (
-                        " WHEN event.source_kind='isbn_refusal' THEN " + isbn_title
-                        if name == "title"
-                        else ""
-                    )
-                    restored_columns.append(
-                        "CASE WHEN "
-                        + source_condition
-                        + " THEN "
-                        + report_scalars[name]
-                        + isbn_case
-                        + " ELSE event."
-                        + name
-                        + " END AS "
-                        + name
-                    )
-                else:
-                    restored_columns.append("event." + name)
-            selected_projection = ", selected_activity_events AS MATERIALIZED ("
-            restored_projection = (
-                " FROM selected_activity_events event LEFT JOIN metadata_reports report "
-                "ON report.report_id=event.report_id "
-                "ORDER BY event.occurred_at DESC,event.event_id DESC,event.source_kind,"
-                "CASE WHEN event.source_kind='field_effect' THEN event.source_parent_id "
-                "ELSE event.event_id END"
-            )
             if search is None:
-                # The page total is a window over the same immutable ledger
-                # projection as the selected rows.  The former count-then-page
-                # shape evaluated the expensive union twice for every ordinary
-                # Activity refresh.  An out-of-range page is deliberately a
-                # rare fallback: only then do we need its total before we know
-                # the clamped offset.
-                page_rows = self._connection.execute(
-                    projection
-                    + selected_projection
-                    + columns.replace(
-                        " FROM activity_events", ",report_target FROM activity_events"
-                    ).replace(
-                        " FROM activity_events",
-                        ",count(*) OVER () AS activity_total,"
-                        "min(occurred_at) OVER () AS oldest_included "
-                        "FROM activity_events",
+                rows, total, page_count, selected_page, oldest_included = (
+                    self._activity_ledger_page(
+                        projection, predicate, parameters, page, page_size
                     )
-                    + predicate
-                    + activity_order
-                    + " LIMIT ? OFFSET ?) SELECT "
-                    + ",".join(restored_columns)
-                    + ",event.activity_total,event.oldest_included"
-                    + restored_projection,
-                    (*parameters, page_size, (page - 1) * page_size),
-                ).fetchall()
-                if page_rows:
-                    total = int(page_rows[0][-2])
-                    oldest_included = page_rows[0][-1]
-                    if type(oldest_included) is not int:
-                        raise FieldEffectError("persistence")
-                    rows = [row[:-2] for row in page_rows]
-                    page_count = max(1, (total + page_size - 1) // page_size)
-                    selected_page = page
-                else:
-                    count_row = self._connection.execute(
-                        projection
-                        + "SELECT count(*),min(occurred_at) FROM activity_events"
-                        + predicate,
-                        parameters,
-                    ).fetchone()
-                    if (
-                        count_row is None
-                        or type(count_row[0]) is not int
-                        or count_row[0] < 0
-                        or (count_row[1] is not None and type(count_row[1]) is not int)
-                    ):
-                        raise FieldEffectError("persistence")
-                    total = count_row[0]
-                    oldest_included = count_row[1]
-                    page_count = max(1, (total + page_size - 1) // page_size)
-                    selected_page = min(page, page_count)
-                    rows = (
-                        []
-                        if total == 0
-                        else self._connection.execute(
-                            projection
-                            + selected_projection
-                            + columns.replace(
-                                " FROM activity_events",
-                                ",report_target FROM activity_events",
-                            )
-                            + predicate
-                            + activity_order
-                            + " LIMIT ? OFFSET ?) SELECT "
-                            + ",".join(restored_columns)
-                            + restored_projection,
-                            (*parameters, page_size, (selected_page - 1) * page_size),
-                        ).fetchall()
-                    )
-            else:
-                # Searching is allowed to scan the selected immutable corpus.
-                # It renders and validates each row below before deciding a
-                # match, rather than indexing raw JSON or consulting current
-                # library state.
-                total = 0
-                page_count = 1
-                selected_page = page
-                oldest_included = None
-            if search is None:
+                )
                 projected_events, report_documents, validated_reports = (
                     self._project_activity_rows(
                         rows,
@@ -3960,105 +5788,30 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     )
                 )
             else:
-                matched: list[tuple[dict[str, object], str | None]] = []
-                trailing: deque[tuple[dict[str, object], str | None]] = deque(
-                    maxlen=page_size
+                # Searching is allowed to scan the selected immutable corpus.
+                # It renders and validates each row below before deciding a
+                # match, rather than indexing raw JSON or consulting current
+                # library state.
+                (
+                    projected_events,
+                    report_documents,
+                    total,
+                    page_count,
+                    selected_page,
+                    oldest_included,
+                ) = self._activity_search_page(
+                    projection,
+                    predicate,
+                    parameters,
+                    search=search,
+                    page=page,
+                    page_size=page_size,
+                    document_limit=document_limit,
+                    scalar_limit=scalar_limit,
+                    collect=_collect,
+                    candidates=_candidates,
+                    collect_max_bytes=_collect_max_bytes,
                 )
-                matched_count = 0
-                collected_bytes = 0
-                if _candidates is not None:
-                    predicate += (
-                        " AND (source_kind,"
-                        + group_identity
-                        + ") IN (SELECT kind,identity FROM requested)"
-                    )
-                query = projection + columns + predicate + activity_order
-                if _collect is not None:
-                    query = (
-                        projection
-                        + selected_projection
-                        + columns.replace(
-                            " FROM activity_events",
-                            ",report_target FROM activity_events",
-                        )
-                        + predicate
-                        + ") SELECT "
-                        + ",".join(restored_columns)
-                        # Rows sharing a report reach the bounded parser
-                        # reuse together; the fact store orders the facts.
-                        + restored_projection.replace(
-                            "ORDER BY ", "ORDER BY event.report_id,"
-                        )
-                    )
-                cursor = self._connection.execute(query, parameters)
-                while batch := cursor.fetchmany(64):
-                    batch_events, batch_documents, reports = (
-                        self._project_activity_rows(
-                            batch,
-                            document_limit=document_limit,
-                            scalar_limit=scalar_limit,
-                            searched=True,
-                        )
-                    )
-                    for source_row, event in zip(batch, batch_events, strict=True):
-                        report_id = event.get("report_id")
-                        report = (
-                            reports.get(report_id) if type(report_id) is str else None
-                        )
-                        if _collect is not None:
-                            candidate = (
-                                source_row[13],
-                                source_row[15]
-                                if source_row[13] == "field_effect"
-                                else source_row[0],
-                            )
-                            fact = ActivityFact(
-                                ReadableActivityEvent.compose(event, report),
-                                activity_search_text(event, report),
-                                cast(int, event["occurred_at"]),
-                                cast(str, event["event_type"]),
-                                cast(str, event["event_id"]),
-                            )
-                            collected_bytes += activity_fact_bytes(candidate, fact)
-                            if collected_bytes > _collect_max_bytes:
-                                raise ActivityFactCapacity
-                            _collect[candidate] = fact
-                            continue
-                        if search not in activity_search_text(event, report):
-                            continue
-                        occurred_at = event.get("occurred_at")
-                        if type(occurred_at) is not int:
-                            raise FieldEffectError("persistence")
-                        oldest_included = (
-                            occurred_at
-                            if oldest_included is None
-                            else min(oldest_included, occurred_at)
-                        )
-                        report_document = (
-                            batch_documents.get(report_id)
-                            if type(report_id) is str
-                            else None
-                        )
-                        retained = (event, report_document)
-                        if (page - 1) * page_size <= matched_count < page * page_size:
-                            matched.append(retained)
-                        trailing.append(retained)
-                        matched_count += 1
-                total = matched_count
-                page_count = max(1, (total + page_size - 1) // page_size)
-                selected_page = min(page, page_count)
-                final_page_size = total % page_size or page_size
-                selected = (
-                    matched
-                    if selected_page == page
-                    else list(trailing)[-final_page_size:]
-                )
-                projected_events = [event for event, _ in selected]
-                report_documents = {
-                    cast(str, event["report_id"]): document
-                    for event, document in selected
-                    if type(event.get("report_id")) is str and document is not None
-                }
             waiting = self._activity_current_waiting()
             result = {
                 "events": projected_events,
@@ -4089,6 +5842,201 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             transaction.rollback()
             raise
 
+    def _activity_ledger_page(
+        self,
+        projection: str,
+        predicate: str,
+        parameters: list[object],
+        page: int,
+        page_size: int,
+    ) -> tuple[list[tuple[Any, ...]], int, int, int, int | None]:
+        """Select one non-search page with its total and oldest included time."""
+        restored_columns = _restored_activity_columns()
+        # The page total is a window over the same immutable ledger
+        # projection as the selected rows.  The former count-then-page
+        # shape evaluated the expensive union twice for every ordinary
+        # Activity refresh.  An out-of-range page is deliberately a
+        # rare fallback: only then do we need its total before we know
+        # the clamped offset.
+        page_rows = self._connection.execute(
+            projection
+            + _SELECTED_ACTIVITY_PROJECTION
+            + _ACTIVITY_SELECT.replace(
+                " FROM activity_events", ",report_target FROM activity_events"
+            ).replace(
+                " FROM activity_events",
+                ",count(*) OVER () AS activity_total,"
+                "min(occurred_at) OVER () AS oldest_included "
+                "FROM activity_events",
+            )
+            + predicate
+            + _ACTIVITY_ORDER
+            + " LIMIT ? OFFSET ?) SELECT "
+            + restored_columns
+            + ",event.activity_total,event.oldest_included"
+            + _RESTORED_ACTIVITY_PROJECTION,
+            (*parameters, page_size, (page - 1) * page_size),
+        ).fetchall()
+        if page_rows:
+            total = int(page_rows[0][-2])
+            oldest_included = page_rows[0][-1]
+            if type(oldest_included) is not int:
+                raise FieldEffectError("persistence")
+            rows = [row[:-2] for row in page_rows]
+            page_count = max(1, (total + page_size - 1) // page_size)
+            return rows, total, page_count, page, oldest_included
+        count_row = self._connection.execute(
+            projection
+            + "SELECT count(*),min(occurred_at) FROM activity_events"
+            + predicate,
+            parameters,
+        ).fetchone()
+        if (
+            count_row is None
+            or type(count_row[0]) is not int
+            or count_row[0] < 0
+            or (count_row[1] is not None and type(count_row[1]) is not int)
+        ):
+            raise FieldEffectError("persistence")
+        total = count_row[0]
+        oldest_included = count_row[1]
+        page_count = max(1, (total + page_size - 1) // page_size)
+        selected_page = min(page, page_count)
+        rows = (
+            []
+            if total == 0
+            else self._connection.execute(
+                projection
+                + _SELECTED_ACTIVITY_PROJECTION
+                + _ACTIVITY_SELECT.replace(
+                    " FROM activity_events",
+                    ",report_target FROM activity_events",
+                )
+                + predicate
+                + _ACTIVITY_ORDER
+                + " LIMIT ? OFFSET ?) SELECT "
+                + restored_columns
+                + _RESTORED_ACTIVITY_PROJECTION,
+                (*parameters, page_size, (selected_page - 1) * page_size),
+            ).fetchall()
+        )
+        return rows, total, page_count, selected_page, oldest_included
+
+    def _activity_search_page(
+        self,
+        projection: str,
+        predicate: str,
+        parameters: list[object],
+        *,
+        search: str,
+        page: int,
+        page_size: int,
+        document_limit: int,
+        scalar_limit: int,
+        collect: dict[Candidate, ActivityFact] | None,
+        candidates: set[Candidate] | None,
+        collect_max_bytes: int,
+    ) -> tuple[list[dict[str, object]], dict[str, str], int, int, int, int | None]:
+        """Stream, render and match the corpus, or collect its facts."""
+        oldest_included: int | None = None
+        matched: list[tuple[dict[str, object], str | None]] = []
+        trailing: deque[tuple[dict[str, object], str | None]] = deque(maxlen=page_size)
+        matched_count = 0
+        collected_bytes = 0
+        if candidates is not None:
+            predicate += (
+                " AND (source_kind,"
+                + _ACTIVITY_GROUP_IDENTITY
+                + ") IN (SELECT kind,identity FROM requested)"
+            )
+        query = projection + _ACTIVITY_SELECT + predicate + _ACTIVITY_ORDER
+        if collect is not None:
+            query = (
+                projection
+                + _SELECTED_ACTIVITY_PROJECTION
+                + _ACTIVITY_SELECT.replace(
+                    " FROM activity_events",
+                    ",report_target FROM activity_events",
+                )
+                + predicate
+                + ") SELECT "
+                + _restored_activity_columns()
+                # Rows sharing a report reach the bounded parser
+                # reuse together; the fact store orders the facts.
+                + _RESTORED_ACTIVITY_PROJECTION.replace(
+                    "ORDER BY ", "ORDER BY event.report_id,"
+                )
+            )
+        cursor = self._connection.execute(query, parameters)
+        while batch := cursor.fetchmany(64):
+            batch_events, batch_documents, reports = self._project_activity_rows(
+                batch,
+                document_limit=document_limit,
+                scalar_limit=scalar_limit,
+                searched=True,
+            )
+            for source_row, event in zip(batch, batch_events, strict=True):
+                report_id = event.get("report_id")
+                report = reports.get(report_id) if type(report_id) is str else None
+                if collect is not None:
+                    candidate = (
+                        source_row[13],
+                        source_row[15]
+                        if source_row[13] == "field_effect"
+                        else source_row[0],
+                    )
+                    fact = ActivityFact(
+                        ReadableActivityEvent.compose(event, report),
+                        activity_search_text(event, report),
+                        cast(int, event["occurred_at"]),
+                        cast(str, event["event_type"]),
+                        cast(str, event["event_id"]),
+                    )
+                    collected_bytes += activity_fact_bytes(candidate, fact)
+                    if collected_bytes > collect_max_bytes:
+                        raise ActivityFactCapacity
+                    collect[candidate] = fact
+                    continue
+                if search not in activity_search_text(event, report):
+                    continue
+                occurred_at = event.get("occurred_at")
+                if type(occurred_at) is not int:
+                    raise FieldEffectError("persistence")
+                oldest_included = (
+                    occurred_at
+                    if oldest_included is None
+                    else min(oldest_included, occurred_at)
+                )
+                report_document = (
+                    batch_documents.get(report_id) if type(report_id) is str else None
+                )
+                retained = (event, report_document)
+                if (page - 1) * page_size <= matched_count < page * page_size:
+                    matched.append(retained)
+                trailing.append(retained)
+                matched_count += 1
+        total = matched_count
+        page_count = max(1, (total + page_size - 1) // page_size)
+        selected_page = min(page, page_count)
+        final_page_size = total % page_size or page_size
+        selected = (
+            matched if selected_page == page else list(trailing)[-final_page_size:]
+        )
+        projected_events = [event for event, _ in selected]
+        report_documents = {
+            cast(str, event["report_id"]): document
+            for event, document in selected
+            if type(event.get("report_id")) is str and document is not None
+        }
+        return (
+            projected_events,
+            report_documents,
+            total,
+            page_count,
+            selected_page,
+            oldest_included,
+        )
+
     def _activity_current_waiting(self) -> dict[str, object] | None:
         document_limit = 12_582_912
         scalar_limit = 512
@@ -4107,11 +6055,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             "LEFT JOIN review_cases human_review ON human_review.review_case_id=human.review_case_id "
             "LEFT JOIN automatic_decisions automatic ON automatic.decision_id=effect.decision_id "
             "LEFT JOIN review_cases automatic_review ON automatic_review.review_case_id=automatic.review_case_id "
-            "LEFT JOIN cover_selection_authorities cover_selection ON cover_selection.decision_id=effect.decision_id AND cover_selection.kind='automatic' "
+            "LEFT JOIN automatic_cover_selections cover_selection ON cover_selection.decision_id=effect.decision_id "
             "LEFT JOIN cover_considerations cover_consideration ON cover_consideration.consideration_id=cover_selection.consideration_id "
             "LEFT JOIN review_cases cover_review ON cover_review.review_case_id=cover_consideration.review_case_id "
-            "LEFT JOIN description_decisions description_decision ON description_decision.decision_id=effect.decision_id "
-            "LEFT JOIN review_cases description_review ON description_review.review_case_id=description_decision.review_case_id "
+            "LEFT JOIN owner_authored_descriptions owner_description ON owner_description.decision_id=effect.decision_id "
+            "LEFT JOIN automatic_description_decisions automatic_description ON automatic_description.decision_id=effect.decision_id "
+            "LEFT JOIN review_cases description_review ON description_review.review_case_id=COALESCE(owner_description.review_case_id,automatic_description.review_case_id) "
             "WHERE effect.state IN "
             + _FIELD_EFFECT_WAITING_STATES_SQL
             + " AND "
@@ -4255,6 +6204,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             ).fetchone()
             if row is None or row[1] != expected_state:
                 raise FieldEffectError("claim_conflict")
+            # An owner write on a case still waiting for its Book matching
+            # check waits, unclaimed, even when the check began after the
+            # pre-claim guards ran (#1355, S10).
+            if self._connection.execute(
+                "SELECT 1 FROM field_effects effect WHERE plan_id=? "
+                "AND json_valid(effect.document) AND " + _UNRECONCILED_OWNER_EFFECT_SQL,
+                (plan_id,),
+            ).fetchone():
+                raise FieldEffectError("deferred")
             persisted = FieldEffectOperation.from_json(row[0])
             for member in (persisted.plan, persisted.plan.subtitle_plan()):
                 if member is None:
@@ -4282,122 +6240,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     raise FieldEffectError("consent")
                 authority = member.authority
                 if authority.source == "persisted_review_case":
-                    try:
-                        case_envelope = json.loads(
-                            self.get_review_case(authority.review_case_id)
-                        )
-                        case = case_envelope["case"]
-                        target = case["target"]
-                    except (
-                        MetadataReportError,
-                        KeyError,
-                        TypeError,
-                        json.JSONDecodeError,
-                    ) as error:
-                        raise FieldEffectError("authority") from error
-                    if (
-                        case_envelope.get("current") is not True
-                        or not self._review_case_accepts_authority(
-                            authority.review_case_id
-                        )
-                        or case.get("target_fingerprint")
-                        != authority.target_fingerprint
-                        or (
-                            target.get("connection"),
-                            target.get("library"),
-                            target.get("item"),
-                        )
-                        != (
-                            member.connection,
-                            member.library,
-                            member.work_id,
-                        )
-                    ):
-                        raise FieldEffectError("authority")
-                    authored_row = self._connection.execute(
-                        "SELECT document FROM description_decisions WHERE decision_id=?",
-                        (authority.decision_id,),
-                    ).fetchone()
-                    if authored_row is not None:
-                        from mechanical_librarian.application.field_effects import (
-                            authority_from_decision,
-                        )
-
-                        authored = AuthoredDescriptionDecision.from_json(
-                            authored_row[0]
-                        )
-                        projected = authority_from_decision(authored)
-                        source = self._authority_source(authored)
-                        if (
-                            projected is None
-                            or source["source"] != "persisted_review_case"
-                            or replace(projected, source="persisted_review_case")
-                            != authority
-                        ):
-                            raise FieldEffectError("authority")
-                    else:
-                        if authority.origin == "human":
-                            decision = self._connection.execute(
-                                "SELECT document FROM human_decisions WHERE decision_id=? "
-                                "AND review_case_id=? AND destination=?",
-                                (
-                                    authority.decision_id,
-                                    authority.review_case_id,
-                                    member.destination,
-                                ),
-                            ).fetchone()
-                        else:
-                            decision = self._connection.execute(
-                                "SELECT document FROM automatic_decisions WHERE decision_id=? "
-                                "AND review_case_id=? AND destination=? UNION ALL "
-                                "SELECT json_extract(selection.document,'$.decision_document') "
-                                "FROM current_cover_selection_authorities current "
-                                "JOIN cover_selection_authorities selection "
-                                "ON selection.selection_id=current.selection_id "
-                                "WHERE selection.decision_id=? AND selection.kind='automatic' "
-                                "AND ?='cover'",
-                                (
-                                    authority.decision_id,
-                                    authority.review_case_id,
-                                    member.destination,
-                                    authority.decision_id,
-                                    member.destination,
-                                ),
-                            ).fetchone()
-                        if (
-                            decision is None
-                            or json.loads(decision[0]).get("target_fingerprint")
-                            != authority.target_fingerprint
-                        ):
-                            raise FieldEffectError("authority")
-                        if authority.origin == "automatic_policy":
-                            automatic = json.loads(decision[0])
-                            safety = self._connection.execute(
-                                "SELECT paused,global_suspension,category_suspensions_document "
-                                "FROM automatic_safety_state WHERE singleton=1"
-                            ).fetchone()
-                            suspended = (
-                                {} if safety is None else dict(json.loads(safety[2]))
-                            )
-                            if (
-                                safety is None
-                                or safety[0] != 0
-                                or safety[1] is not None
-                                or automatic_safety_category(
-                                    automatic["policy_category"],
-                                    automatic["policy_option"],
-                                )
-                                in suspended
-                                or (
-                                    member.destination != "cover"
-                                    and not qualification_manifest_is_current(
-                                        automatic["policy_category"],
-                                        automatic["policy_option"],
-                                        automatic["qualification_manifest_sha256"],
-                                    )
-                                )
-                            ):
-                                raise FieldEffectError("authority")
+                    self._require_review_case_authority(member, authority)
                 if (
                     member.destination == "cover"
                     and authority.source == "persisted_review_case"
@@ -4441,16 +6284,128 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
+
+    def _require_review_case_authority(
+        self, member: FieldEffectPlan, authority: EffectAuthority
+    ) -> None:
+        """Check one claimed member's persisted-review-case authority still holds."""
+        try:
+            case_envelope = json.loads(self.get_review_case(authority.review_case_id))
+            case = case_envelope["case"]
+            target = case["target"]
+        except (
+            MetadataReportError,
+            KeyError,
+            TypeError,
+            json.JSONDecodeError,
+        ) as error:
+            raise FieldEffectError("authority") from error
+        if (
+            case_envelope.get("current") is not True
+            or not self._review_case_accepts_authority(authority.review_case_id)
+            or case.get("target_fingerprint") != authority.target_fingerprint
+            or (
+                target.get("connection"),
+                target.get("library"),
+                target.get("item"),
+            )
+            != (
+                member.connection,
+                member.library,
+                member.work_id,
+            )
+        ):
+            raise FieldEffectError("authority")
+        authored_row = self._connection.execute(
+            _authored_description_sql(
+                "SELECT document FROM {table} WHERE decision_id=?"
+            ),
+            (authority.decision_id,) * 2,
+        ).fetchone()
+        if authored_row is not None:
+            from mechanical_librarian.application.field_effects import (
+                authority_from_decision,
+            )
+
+            authored = AuthoredDescriptionDecision.from_json(authored_row[0])
+            projected = authority_from_decision(authored)
+            source = self._authority_source(authored)
+            if (
+                projected is None
+                or source["source"] != "persisted_review_case"
+                or replace(projected, source="persisted_review_case") != authority
+            ):
+                raise FieldEffectError("authority")
+        else:
+            if authority.origin == "human":
+                decision = self._connection.execute(
+                    "SELECT document FROM human_decisions WHERE decision_id=? "
+                    "AND review_case_id=? AND destination=?",
+                    (
+                        authority.decision_id,
+                        authority.review_case_id,
+                        member.destination,
+                    ),
+                ).fetchone()
+            else:
+                decision = self._connection.execute(
+                    "SELECT document FROM automatic_decisions WHERE decision_id=? "
+                    "AND review_case_id=? AND destination=? UNION ALL "
+                    "SELECT json_extract(selection.document,'$.decision_document') "
+                    "FROM automatic_cover_pointers current "
+                    "JOIN automatic_cover_selections selection "
+                    "ON selection.selection_id=current.selection_id "
+                    "WHERE selection.decision_id=? "
+                    "AND ?='cover'",
+                    (
+                        authority.decision_id,
+                        authority.review_case_id,
+                        member.destination,
+                        authority.decision_id,
+                        member.destination,
+                    ),
+                ).fetchone()
+            if (
+                decision is None
+                or json.loads(decision[0]).get("target_fingerprint")
+                != authority.target_fingerprint
+            ):
+                raise FieldEffectError("authority")
+            if authority.origin == "automatic_policy":
+                automatic = json.loads(decision[0])
+                safety = self._connection.execute(_AUTOMATIC_SAFETY_ROW_SQL).fetchone()
+                # Parsed before paused is tested, so a malformed document
+                # raises even while paused, unlike the shared row predicate.
+                suspended = {} if safety is None else dict(json.loads(safety[2]))
+                if (
+                    safety is None
+                    or safety[0] != 0
+                    or safety[1] is not None
+                    or automatic_safety_category(
+                        automatic["policy_category"],
+                        automatic["policy_option"],
+                    )
+                    in suspended
+                    or (
+                        member.destination != "cover"
+                        and not qualification_manifest_is_current(
+                            automatic["policy_category"],
+                            automatic["policy_option"],
+                            automatic["qualification_manifest_sha256"],
+                        )
+                    )
+                ):
+                    raise FieldEffectError("authority")
 
     @local_operation
     def operational_snapshot(self) -> dict[str, object]:
         """Return only bounded codes and scopes; never persisted effect values."""
         try:
             signals: list[dict[str, object]] = []
-            safety = self._connection.execute(
-                "SELECT paused,global_suspension,category_suspensions_document "
-                "FROM automatic_safety_state WHERE singleton=1"
-            ).fetchone()
+            safety = self._connection.execute(_AUTOMATIC_SAFETY_ROW_SQL).fetchone()
             if safety is None:
                 raise FieldEffectError("persistence")
             if safety[0]:

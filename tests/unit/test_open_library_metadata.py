@@ -3692,7 +3692,19 @@ def test_malformed_optional_cover_ids_do_not_erase_metadata() -> None:
         ({"covers": [-1, -1]}, None, None),
         (
             {"covers": [-1, 7, 3]},
-            f"{OPEN_LIBRARY_COVERS_ORIGIN}/b/id/3-L.jpg?default=false",
+            f"{OPEN_LIBRARY_COVERS_ORIGIN}/b/id/7-L.jpg?default=false",
+            None,
+        ),
+        # The first listed id is the cover Open Library shows, whatever its
+        # size or age (#1757).
+        (
+            {"covers": [-1, 20_000_000, 100]},
+            f"{OPEN_LIBRARY_COVERS_ORIGIN}/b/id/20000000-L.jpg?default=false",
+            None,
+        ),
+        (
+            {"covers": [100, 20_000_000]},
+            f"{OPEN_LIBRARY_COVERS_ORIGIN}/b/id/100-L.jpg?default=false",
             None,
         ),
     ),
@@ -3704,6 +3716,8 @@ def test_malformed_optional_cover_ids_do_not_erase_metadata() -> None:
         "only_marker",
         "repeated_marker",
         "marker_beside_ids",
+        "first_listed_newer_than_the_rest",
+        "first_listed_older_than_the_rest",
     ),
 )
 def test_missing_and_empty_cover_ids_remain_absent_while_valid_ids_request(
@@ -3800,11 +3814,11 @@ def test_a_no_cover_marker_keeps_the_real_cover_ids_as_evidence() -> None:
         if value.kind
         in {ProviderEvidenceKind.EDITION_COVER_ID, ProviderEvidenceKind.WORK_COVER_ID}
     } == {
-        (ProviderEvidenceKind.EDITION_COVER_ID, "3"),
+        (ProviderEvidenceKind.EDITION_COVER_ID, "7"),
         (ProviderEvidenceKind.WORK_COVER_ID, "9"),
     }
     assert [value.url for value in provider_result.cover_descriptors] == [
-        f"{OPEN_LIBRARY_COVERS_ORIGIN}/b/id/3-L.jpg?default=false",
+        f"{OPEN_LIBRARY_COVERS_ORIGIN}/b/id/7-L.jpg?default=false",
         f"{OPEN_LIBRARY_COVERS_ORIGIN}/b/id/9-L.jpg?default=false",
     ]
 
@@ -3820,6 +3834,10 @@ def test_a_no_cover_marker_keeps_the_real_cover_ids_as_evidence() -> None:
         [-1, "1"],
         [2_147_483_648],
         [1, "not-an-id"],
+        [7, "not-an-id"],
+        [7, 7],
+        [7, 3, 7],
+        [-1, 7, -1, 7],
         {"not": "a list"},
     ),
     ids=(
@@ -3831,6 +3849,10 @@ def test_a_no_cover_marker_keeps_the_real_cover_ids_as_evidence() -> None:
         "marker_and_string",
         "above_int32",
         "valid_and_string",
+        "first_valid_then_string",
+        "repeated_id",
+        "repeated_first_id",
+        "repeated_id_beside_markers",
         "non_list",
     ),
 )

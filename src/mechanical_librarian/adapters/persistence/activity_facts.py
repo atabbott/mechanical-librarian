@@ -26,17 +26,22 @@ _TABLES = (
     "human_decision_events",
     "cover_considerations",
     "cover_consideration_events",
-    "cover_selection_authorities",
+    "owner_cover_selections",
+    "automatic_cover_selections",
     "field_effect_events",
     "field_effect_no_changes",
     "metadata_policy_drafts",
     "description_advice_candidates",
-    "description_decisions",
+    "owner_authored_descriptions",
+    "automatic_description_decisions",
     "field_effects",
     "description_advice_attempts",
     "metadata_policy_transitions",
     "metadata_policy_resolutions",
     "current_cover_considerations",
+    "owner_links",
+    "identifier_imports",
+    "identifier_import_events",
 )
 Key = tuple[str, bytes]
 Candidate = tuple[str, str]
@@ -298,7 +303,8 @@ def _bindings(
         "cover_considerations",
         "cover_consideration_events",
         "field_effect_no_changes",
-        "description_decisions",
+        "owner_authored_descriptions",
+        "automatic_description_decisions",
     }:
         dependency("review_cases", row.get("review_case_id"))
     if table == "shadow_decision_outcomes":
@@ -342,6 +348,19 @@ def _bindings(
         aliases.add(_key("human_identity", row["decision_id"]))
     elif table == "human_decision_events":
         dependency("human_identity", row["decision_id"])
+        # An owner decision's row reads its own write: what an accept replaced
+        # (#1286) and whether a keep's write-back has landed (#1523).
+        dependency("decision_effects", row["decision_id"])
+        # A keep not yet planned reads the write it goes back on, the one
+        # frozen in its decision when it was recorded (#1523). Only a keep's
+        # row reads it, though every decision names one (#1973).
+        followed = connection.execute(
+            "SELECT json_extract(document,'$.follows') FROM human_decisions "
+            "WHERE decision_id=? AND outcome='keep_current'",
+            (row["decision_id"],),
+        ).fetchone()
+        if followed is not None and type(followed[0]) is str:
+            dependency("decision_effects", followed[0])
         candidate("human_decision", row["event_id"])
     elif table == "automatic_decisions":
         document = json.loads(row["document"])
@@ -364,10 +383,10 @@ def _bindings(
         dependency("cover_considerations", row["consideration_id"])
         dependency("cover_identity", row["decision_id"])
         candidate("cover_safeguard", row["event_id"])
-    elif table == "cover_selection_authorities":
+    elif table in {"owner_cover_selections", "automatic_cover_selections"}:
         dependency("cover_considerations", row["consideration_id"])
         aliases.add(_key("cover_identity", row["decision_id"]))
-        if row["kind"] == "automatic":
+        if table == "automatic_cover_selections":
             document = json.loads(json.loads(row["document"])["decision_document"])
             for name, field in (
                 ("review_cases", "review_case_id"),
@@ -387,15 +406,19 @@ def _bindings(
         dependency("field_effects", row["plan_id"])
         candidate("field_effect", row["plan_id"])
     elif table == "field_effects":
+        aliases.add(_key("decision_effects", row["decision_id"]))
         for name in (
             "human_identity",
             "automatic_decisions",
             "cover_identity",
-            "description_decisions",
+            "owner_authored_descriptions",
+            "automatic_description_decisions",
         ):
             dependency(name, row["decision_id"])
         candidate("field_effect", row["plan_id"])
     elif table == "field_effect_no_changes":
+        # An owner's no-change row reads the value its accept chose.
+        dependency("human_identity", row["decision_id"])
         candidate("field_effect_no_change", row["event_id"])
     elif table == "description_advice_attempts":
         document = json.loads(row["binding_document"])
@@ -404,13 +427,33 @@ def _bindings(
         candidate("description_preparation", row["attempt_id"])
     elif table == "description_advice_candidates":
         aliases.add(_key("candidate_attempt", row["attempt_id"]))
-    elif table == "description_decisions":
+    elif table in {"owner_authored_descriptions", "automatic_description_decisions"}:
         dependency("description_advice_candidates", row["candidate_id"])
         candidate("description_decision", row["decision_id"])
     elif table == "metadata_policy_transitions":
         dependency("metadata_policy_drafts", row["from_policy_id"])
         dependency("metadata_policy_drafts", row["to_policy_id"])
         candidate("policy_transition", row["transition_id"])
+    elif table == "owner_links" and row["import_id"] is None:
+        # A link row names its work by the item's latest report, so a new
+        # report for the item projects it again (#1477, U5). A row an
+        # identifiers file import wrote is that import's, not its own (#1478).
+        dependency(
+            "item_report", row["connection_name"], row["library_name"], row["item_id"]
+        )
+        candidate("owner_link", row["link_row_id"])
+    elif table == "identifier_import_events":
+        dependency("identifier_imports", row["import_id"])
+        candidate("identifier_import", row["event_id"])
+    elif table == "metadata_reports":
+        aliases.add(
+            _key(
+                "item_report",
+                row["connection_name"],
+                row["library_name"],
+                row["item_id"],
+            )
+        )
     elif table == "metadata_policy_drafts":
         aliases.add(_key("isbn_fallback", row["policy_id"]))
     elif table == "metadata_policy_resolutions":

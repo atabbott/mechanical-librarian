@@ -17,8 +17,13 @@ from unittest import mock
 import pytest
 from PIL import Image, ImageCms
 
+from mechanical_librarian.application.cover_policy import (
+    SCHEMA_VERSION as COVER_POLICY_REPORT_SCHEMA,
+)
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
+    CoverContext,
+    CoverContextField,
     CoverDesignation,
     CoverFinalHost,
     CoverProvenance,
@@ -48,6 +53,8 @@ from mechanical_librarian.domain.metadata_report import (
     default_target_fields,
     provider_lane_candidate_reference,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from tests.support.audiobook_reports import asserted_asin_report
 from tests.support.cover_producers import _preview, _source
 
 ROOT = Path(__file__).parents[2]
@@ -55,17 +62,14 @@ sys.path.insert(0, str(ROOT / "workbench"))
 
 from mechanical_librarian_workbench import (  # type: ignore[import-not-found]  # noqa: E402  # reason: the workbench package is added to sys.path at import time above; the gate's mypy_path covers src/ only.
     CoverIdentityRequest,
-    CoverObservationRequest,
-    CoverPacketRequest,
-    IsolatedNetworkProfile,
     WorkbenchContext,
     WorkbenchFailure,
     WorkbenchOperations,
     execute,
 )
 
-from mechanical_librarian.adapters.reviewers import (  # noqa: E402
-    contained_reviewer as reviewer_adapter,
+from mechanical_librarian.application import (  # noqa: E402
+    cover_identity,
 )
 from mechanical_librarian.application import (  # noqa: E402
     cover_packets as packet_builder,
@@ -78,7 +82,6 @@ from mechanical_librarian.application.contained_reviewer_contract import (  # no
 from mechanical_librarian.application.cover_identity import (  # noqa: E402
     _CLASSIFIER_REFERENCE,
     SCHEMA_VERSION,
-    _classify_sources,
     _preview_reference,
     classify_cover_identity,
 )
@@ -113,9 +116,6 @@ from mechanical_librarian.application.cover_policy import (  # noqa: E402
     CoverPolicy,
     _observation_rows,
     adjudicate_cover_policy,
-)
-from mechanical_librarian.bootstrap import (  # noqa: E402
-    contained_reviewer as reviewer_binding,
 )
 
 
@@ -184,6 +184,7 @@ def _classify_identity(
         packet_document,
         images,
         read_preview=read_preview,
+        work_identity_level=WorkIdentityLevel.IDENTIFIER,
     )
 
 
@@ -506,6 +507,7 @@ def test_normalized_transport_rejects_binding_and_source_substitution() -> None:
             packet.document,
             images,
             read_preview=lambda *_: second_payload,
+            work_identity_level=WorkIdentityLevel.IDENTIFIER,
         )
 
 
@@ -537,81 +539,9 @@ def test_normalization_fails_closed_on_hostile_source_shapes(
         prepare_cover_packet(_report((source,)).to_json(), lambda *_: payload)
 
 
-def test_five_candidate_scenario_binds_packet_attempt_and_image_order() -> None:
-    payloads = [_preview(index) for index in range(5)]
-    sources = [_source(0, payloads[0], incumbent=True)]
-    sources.extend(_source(index, payloads[index]) for index in range(1, 5))
-    report = _report(tuple(sources))
-    by_artifact = {
-        source.artifact.artifact_id: payload
-        for source, payload in zip(sources, payloads, strict=True)
-        if source.artifact is not None
-    }
-    packet = prepare_cover_packet(
-        report.to_json(), lambda artifact, _variant: by_artifact[artifact]
-    )
-    observed: list[tuple[object, ...]] = []
-
-    def operation(*_args: object) -> str:
-        return '{"ok":true}'
-
-    operations = WorkbenchOperations(
-        *(operation for _ in WorkbenchOperations.__dataclass_fields__)
-    )
-    operations = replace(
-        operations,
-        reopen_metadata_report=lambda *_: report.to_json(),
-        reopen_cover_preview=lambda _db, _artifacts, _report, artifact, _variant: (
-            by_artifact[artifact]
-        ),
-        run_cover_packet_reviewer=lambda *args: (
-            observed.append(args) or '{"status":"completed"}'  # type: ignore[func-returns-value]  # reason: the `or` deliberately records the call and yields the document; append's None is discarded.
-        ),
-    )
-    with WorkbenchContext.temporary() as context:
-        files = {
-            "contained-reviewer-profile.json": b"{}",
-            "cover-reviewer-instruction.txt": b"Inspect the ordered covers.",
-            "cover-reviewer-output-schema.json": b'{"additionalProperties":false,"properties":{},"type":"object"}',
-        }
-        for name, payload in files.items():
-            path = context.path(name)
-            path.write_bytes(payload)
-            if name.endswith("profile.json"):
-                path.chmod(0o600)
-        context.network = IsolatedNetworkProfile(
-            "isolated-test",
-            True,
-            True,
-            tuple(
-                sorted(
-                    {
-                        *(
-                            hashlib.sha256(value).hexdigest()
-                            for value in files.values()
-                        ),
-                        packet.packet_digest,
-                    }
-                )
-            ),
-        )
-        result = execute(context, CoverPacketRequest(report.report_id), operations)
-        assert result.name == "cover-packet-review"
-        assert len(tuple(context.path("attempts").iterdir())) == 1
-    assert len(observed) == 1
-    assert observed[0][2] == packet.document.encode()
-    image_arguments = observed[0][4]
-    assert isinstance(image_arguments, tuple)
-    assert [(value[0], value[1]) for value in image_arguments] == [
-        (value.reference, value.digest) for value in packet.images
-    ]
-    assert len(image_arguments) == 5
-
-
 def test_only_cover_entry_accepts_exact_packet_bound_images() -> None:
     packet, exact = _packet_case()
 
-    assert not hasattr(reviewer_binding, "run_contained_reviewer")
     admitted = admit_cover_review_request(
         "Inspect.",
         packet.document,
@@ -646,100 +576,9 @@ def test_only_cover_entry_rejects_images_unbound_to_the_packet(mismatch) -> None
     packet, exact = _packet_case()
 
     with pytest.raises(Exception, match="response_format"):
-        reviewer_binding.run_cover_packet_reviewer(
-            b"", b"instruction", packet.document.encode(), b"{}", mismatch(exact)
+        admit_cover_review_request(
+            "instruction", packet.document, "{}", mismatch(exact)
         )
-
-
-def test_cover_retries_only_one_proven_local_cli_abort_with_bound_attempt_evidence() -> (
-    None
-):
-    packet, images = _packet_case()
-    schema = '{"additionalProperties":false,"properties":{"summary":{"type":"string"}},"required":["summary"],"type":"object"}'
-    request_digests: list[str] = []
-    instances: list[object] = []
-
-    class FakeReviewer:
-        def __init__(self, _profile: object) -> None:
-            instances.append(self)
-
-        def run_cover(self, request, dispatched):
-            request_digests.append(request.digest)
-            dispatched(100 + len(instances), 100 + len(instances), "synthetic")
-            document = '{"summary":"safe"}'
-            return SimpleNamespace(
-                document=document,
-                digest=hashlib.sha256(document.encode()).hexdigest(),
-                attempts=(),
-            )
-
-    with (
-        mock.patch.object(
-            reviewer_binding,
-            "load_contained_reviewer_profile_bytes",
-            return_value=object(),
-        ),
-        mock.patch.object(reviewer_binding, "ContainedReviewerAdapter", FakeReviewer),
-    ):
-        envelope = json.loads(
-            reviewer_binding.run_cover_packet_reviewer(
-                b"profile",
-                b"Inspect.",
-                packet.document.encode(),
-                schema.encode(),
-                images,
-            )
-        )
-    assert len(instances) == 1
-    assert request_digests == [request_digests[0]]
-    assert envelope["attempt_evidence"] == []
-
-
-@pytest.mark.parametrize(
-    "code",
-    (
-        "local_cli_abort",
-        "runtime",
-        "response_format",
-        "auth",
-        "setup",
-        "malformed_output",
-        "timeout",
-    ),
-)
-def test_cover_retry_is_hard_capped_and_rejects_other_failures(code: str) -> None:
-    packet, images = _packet_case()
-    schema = '{"additionalProperties":false,"properties":{"summary":{"type":"string"}},"required":["summary"],"type":"object"}'
-    instances: list[object] = []
-
-    class FailingReviewer:
-        def __init__(self, _profile: object) -> None:
-            instances.append(self)
-
-        def run_cover(self, _request, dispatched):
-            dispatched(100 + len(instances), 100 + len(instances), "synthetic")
-            raise reviewer_adapter.ContainedReviewerProcessError(
-                code, count=19, digest="b" * 64
-            )
-
-    with (
-        mock.patch.object(
-            reviewer_binding,
-            "load_contained_reviewer_profile_bytes",
-            return_value=object(),
-        ),
-        mock.patch.object(
-            reviewer_binding, "ContainedReviewerAdapter", FailingReviewer
-        ),
-        pytest.raises(reviewer_adapter.ContainedReviewerProcessError),
-    ):
-        reviewer_binding.run_cover_packet_reviewer(
-            b"profile", b"Inspect.", packet.document.encode(), schema.encode(), images
-        )
-    # The binding constructs exactly one adapter and never retries itself; the
-    # retry belongs to `ContainedReviewerAdapter`, which this test substitutes,
-    # and is proven in `tests/unit/test_contained_reviewer.py`.
-    assert len(instances) == 1
 
 
 @pytest.fixture(scope="module")
@@ -1330,9 +1169,7 @@ def test_cover_entry_rejects_images_bound_to_non_packet_input() -> None:
         sort_keys=True,
     ).encode()
     with pytest.raises(Exception, match="response_format"):
-        reviewer_binding.run_cover_packet_reviewer(
-            b"", b"instruction", forged, b"{}", binding
-        )
+        admit_cover_review_request("instruction", forged.decode(), "{}", binding)
 
 
 def test_packet_retains_incumbent_deduplicates_and_shortlists_deterministically() -> (
@@ -2226,71 +2063,6 @@ def test_observation_report_persists_only_bound_retry_evidence() -> None:
     ]
 
 
-def test_typed_scenario_uses_only_closed_inputs_and_redacts_failure() -> None:
-    payloads = tuple(_preview(index) for index in range(1, 3))
-    sources = tuple(
-        _source(index, payload) for index, payload in enumerate(payloads, start=1)
-    )
-    report = _report(sources)
-    by_artifact = {
-        source.artifact.artifact_id: payload
-        for source, payload in zip(sources, payloads, strict=True)
-        if source.artifact is not None
-    }
-    packet = prepare_cover_packet(
-        report.to_json(), lambda artifact, _variant: by_artifact[artifact]
-    )
-
-    def operation(*_args: object) -> str:
-        return '{"ok":true}'
-
-    operations = WorkbenchOperations(
-        *(operation for _ in WorkbenchOperations.__dataclass_fields__)
-    )
-    operations = replace(
-        operations,
-        reopen_metadata_report=lambda *_: report.to_json(),
-        reopen_cover_preview=(
-            lambda _db, _artifacts, _report, artifact, _variant: by_artifact[artifact]
-        ),
-        run_cover_packet_reviewer=_observer_result,
-    )
-    with WorkbenchContext.temporary() as context:
-        profile = context.path("contained-reviewer-profile.json")
-        profile.write_bytes(b"synthetic-profile")
-        profile.chmod(0o600)
-        context.network = IsolatedNetworkProfile(
-            "isolated-test",
-            True,
-            True,
-            tuple(
-                sorted(
-                    {
-                        hashlib.sha256(b"synthetic-profile").hexdigest(),
-                        packet.packet_digest,
-                    }
-                )
-            ),
-        )
-        result = execute(context, CoverObservationRequest(report.report_id), operations)
-        document = json.loads(
-            context.path("artifacts/" + result.artifacts[0]).read_text(encoding="utf-8")
-        )
-        assert result.name == "cover-observation-report"
-        assert len(document["observations"]) == 2
-
-        invalid = replace(
-            operations,
-            run_cover_packet_reviewer=(
-                lambda *_: '{"private":"/untrusted/private/value"}'
-            ),
-        )
-        with pytest.raises(WorkbenchFailure) as caught:
-            execute(context, CoverObservationRequest(report.report_id), invalid)
-        assert caught.value.category == "invalid"
-        assert "private" not in str(caught.value)
-
-
 def test_identity_reauthenticates_every_source_to_the_normalized_transport() -> None:
     profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
     plain = _preview(40, width=7, height=9)
@@ -2318,6 +2090,7 @@ def test_identity_reauthenticates_every_source_to_the_normalized_transport() -> 
             packet.document,
             images,
             read_preview=lambda artifact, _variant: payload_by_artifact[artifact],
+            work_identity_level=WorkIdentityLevel.IDENTIFIER,
         ).document
     )
     assert len(result["candidates"]) == 1
@@ -2406,6 +2179,7 @@ def test_identity_reauthenticates_every_source_to_the_normalized_transport() -> 
             _rebind_packet(separate_document),
             forged_images,
             read_preview=(lambda artifact, _variant: different_by_artifact[artifact]),
+            work_identity_level=WorkIdentityLevel.IDENTIFIER,
         )
 
 
@@ -2635,16 +2409,39 @@ def test_typed_lane_mapping_requires_the_matched_candidate_in_an_isbn_lane(
     assert value["candidates"][0]["outcome"] == expected
 
 
+def _classify_sources(
+    report: object, sources: tuple[CoverSource, ...]
+) -> tuple[str, list[str], list[str]]:
+    """The identifier classification alone, as these cases pin it.
+
+    The duck-typed reports here carry only what the identifier rules read; the
+    level facts #1355 appends (`_level_outcome`) are pinned in
+    `test_cover_identity_levels.py` and the listed-edition tests.
+    """
+    with mock.patch.object(
+        cover_identity,
+        "_level_outcome",
+        side_effect=lambda _report, _matches, identifier, _level, **_: identifier,
+    ):
+        return cover_identity._classify_sources(
+            cast(MetadataReport, report), sources, WorkIdentityLevel.IDENTIFIER
+        )
+
+
 def test_source_bound_epub_cover_is_verified_manifestation() -> None:
     source = _source(3, _preview(3), embedded=True)
     assert _classify_sources(
-        SimpleNamespace(providers=(), identifier_evidence=(), local_claims=()),
+        SimpleNamespace(
+            providers=(), identifier_evidence=(), local_claims=(), owner_link=None
+        ),
         (source,),
     ) == ("verified_manifestation_match", ["source_bound_epub_cover"], [])
 
     incumbent = _source(4, _preview(4), incumbent=True)
     assert _classify_sources(
-        SimpleNamespace(providers=(), identifier_evidence=(), local_claims=()),
+        SimpleNamespace(
+            providers=(), identifier_evidence=(), local_claims=(), owner_link=None
+        ),
         (incumbent,),
     ) == ("unknown", ["no_provider_identity"], [])
 
@@ -2681,6 +2478,7 @@ def test_title_supported_provider_discovery_is_plausible_despite_edition_noise()
             ),
         ),
         identifier_evidence=(),
+        owner_link=None,
         local_claims=(),
     )
     assert _classify_sources(report, (source,)) == (
@@ -2701,6 +2499,7 @@ def test_title_supported_provider_discovery_is_plausible_despite_edition_noise()
             ),
         ),
         identifier_evidence=(),
+        owner_link=None,
         local_claims=(),
     )
     assert _classify_sources(work_report, (source,)) == (
@@ -2740,6 +2539,7 @@ def test_explicit_creator_disagreement_vetoes_title_supported_plausible_match() 
             ),
         ),
         identifier_evidence=(),
+        owner_link=None,
         local_claims=(),
     )
     assert _classify_sources(report, (source,)) == (
@@ -2779,6 +2579,7 @@ def test_creator_or_contributor_evidence_agreement_defeats_disagreement_noise() 
             ),
         ),
         identifier_evidence=(),
+        owner_link=None,
         local_claims=(),
     )
     assert _classify_sources(report, (source,))[0] == "plausible_match"
@@ -2804,6 +2605,7 @@ def test_missing_creator_is_neutral_for_title_supported_plausible_match() -> Non
             ),
         ),
         identifier_evidence=(),
+        owner_link=None,
         local_claims=(),
     )
     assert _classify_sources(report, (source,))[0] == "plausible_match"
@@ -2834,6 +2636,7 @@ def test_every_outcome_is_closed_and_does_not_project_hostile_values() -> None:
             ),
         ),
         identifier_evidence=(accepted,),
+        owner_link=None,
         local_claims=(),
     )
     with mock.patch(
@@ -2856,6 +2659,7 @@ def test_every_outcome_is_closed_and_does_not_project_hostile_values() -> None:
                 audio=None,
                 providers=report.providers,
                 identifier_evidence=(associated,),
+                owner_link=None,
             ),
             (work_source,),
         )[0]
@@ -2874,6 +2678,7 @@ def test_every_outcome_is_closed_and_does_not_project_hostile_values() -> None:
                 audio=None,
                 providers=report.providers,
                 identifier_evidence=(associated,),
+                owner_link=None,
             ),
             (default_source,),
         )[0]
@@ -2882,7 +2687,10 @@ def test_every_outcome_is_closed_and_does_not_project_hostile_values() -> None:
     assert (
         _classify_sources(
             SimpleNamespace(
-                audio=None, providers=report.providers, identifier_evidence=()
+                audio=None,
+                providers=report.providers,
+                identifier_evidence=(),
+                owner_link=None,
             ),
             (source,),
         )[0]
@@ -2910,6 +2718,7 @@ def test_every_outcome_is_closed_and_does_not_project_hostile_values() -> None:
                     ),
                 ),
                 identifier_evidence=(),
+                owner_link=None,
             ),
             (source,),
         )[0]
@@ -2941,6 +2750,7 @@ def test_deterministic_contradictions_and_title_supported_discovery() -> None:
         audio=None,
         providers=(provider,),
         identifier_evidence=(identifier,),
+        owner_link=None,
         local_claims=(),
     )
     assert _classify_sources(report, (source,)) == (
@@ -2972,6 +2782,7 @@ def test_deterministic_contradictions_and_title_supported_discovery() -> None:
             ),
         ),
         identifier_evidence=(),
+        owner_link=None,
         local_claims=(),
     )
     assert _classify_sources(report, (source,)) == (
@@ -3013,6 +2824,7 @@ def test_deterministic_contradictions_and_title_supported_discovery() -> None:
             ),
         ),
         identifier_evidence=(),
+        owner_link=None,
         local_claims=(),
     )
     assert _classify_sources(report, (source,)) == (
@@ -3049,6 +2861,7 @@ def test_deterministic_contradictions_and_title_supported_discovery() -> None:
             ),
         ),
         identifier_evidence=(),
+        owner_link=None,
         local_claims=(),
     )
     assert _classify_sources(report, (source,)) == (
@@ -3067,6 +2880,7 @@ def test_deterministic_contradictions_and_title_supported_discovery() -> None:
         audio=None,
         providers=(provider,),
         identifier_evidence=(accepted,),
+        owner_link=None,
         local_claims=(),
     )
     with mock.patch(
@@ -3162,6 +2976,7 @@ def test_report_binds_exact_packet_candidates_and_emits_only_opaque_references()
             foreign_packet.document,
             foreign_images,
             read_preview=lambda *_: shared_payload,
+            work_identity_level=WorkIdentityLevel.IDENTIFIER,
         )
 
 
@@ -3247,6 +3062,7 @@ def _policy_documents(count: int = 3):
         "cover_packet_reference": packet_value["packet_reference"],
         "report_reference": "report_" + "a" * 64,
         "schema_version": SCHEMA_VERSION,
+        "work_identity_level": "identifier",
         "work_target_reference": "work_target_ref_" + "b" * 64,
     }
     references = tuple(candidate["reference"] for candidate in candidates)
@@ -3321,6 +3137,7 @@ def _adjudicate(
             policy,
             profile_payload=(profile_payload if observation_available else None),
             read_preview=read_preview,
+            work_identity_level=WorkIdentityLevel.IDENTIFIER,
             provider_fetching=provider_fetching,
         )
     return json.loads(result.document)
@@ -3334,13 +3151,169 @@ def test_closed_policy_is_content_bound_and_plain_policy_uses_packet_order() -> 
         == report["acceptable_candidate_references"][0]
     )
     assert report["reasons"] == ["deterministic_confirmed_order"]
-    assert report["schema_version"] == "cover-policy-report-v2"
+    assert report["schema_version"] == COVER_POLICY_REPORT_SCHEMA
     assert report["actual_target_state"] == "known_empty"
     assert report["owner_ready"] is True
     assert report["observation_taxonomy_reference"] == TAXONOMY_REFERENCE
     assert CoverPolicy().reference != CoverPolicy(avoid_promotional_text=True).reference
     with pytest.raises(ValueError):
         CoverPolicy(avoid_promotional_text=1)
+
+
+def test_the_report_stage_fills_an_empty_target_or_reports_why_it_did_not() -> None:
+    # An empty target with confirmed candidates is filled with the stage's choice.
+    filled = _adjudicate()
+    assert filled["reasons"] == ["deterministic_confirmed_order"]
+    assert (filled["stage"]["outcome"], filled["stage"]["reason"]) == ("fill", None)
+    assert filled["stage"]["choice"] == filled["recommended_candidate_reference"]
+    # While a provider is still fetching, the stage stands but recommends nothing.
+    fetching = _adjudicate(provider_fetching=True)
+    assert fetching["reasons"] == ["provider_fetching"]
+    assert fetching["recommended_candidate_reference"] is None
+    assert fetching["stage"]["outcome"] == "fill"
+
+    def _unconfirmed(identity: dict[str, Any]) -> None:
+        for candidate in identity["candidates"]:
+            candidate["outcome"] = "unknown"
+
+    # With no confirmed candidate there is nothing to fill from.
+    empty = _adjudicate(identity_mutation=_unconfirmed)
+    assert empty["reasons"] == ["no_confirmed_candidates"]
+    assert empty["recommended_candidate_reference"] is None
+    assert (empty["stage"]["outcome"], empty["stage"]["choice"]) == ("empty", None)
+
+
+def _language_source(
+    index: int,
+    original: bytes,
+    language: str | None,
+    *,
+    incumbent: bool = False,
+    preview: int | None = None,
+) -> tuple[CoverSource, bytes]:
+    payload = _preview(index if preview is None else preview)
+    kind = CoverSourceKind.ABS if incumbent else CoverSourceKind.HARDCOVER
+    return (
+        CoverSource(
+            cover_source_id(kind, f"source-{index}"),
+            kind,
+            CoverSourceState.RETRIEVED,
+            CoverArtifact.create(original, payload, "image/png", 900, 900),
+            provenance=None
+            if incumbent
+            else CoverProvenance(
+                kind.value,
+                CoverDesignation.EXACT_EDITION,
+                f"work-{index}",
+                f"edition-{index}",
+                context=()
+                if language is None
+                else (CoverContext(CoverContextField.LANGUAGE, language),),
+            ),
+        ),
+        payload,
+    )
+
+
+def _language_stage(library_languages: tuple[str, ...]) -> tuple[dict[str, Any], str]:
+    """Adjudicate a real audiobook report whose current cover and one candidate are French.
+
+    Only audiobook reports carry library languages. The current cover shares
+    its original with a French provider source; one other candidate is French
+    and one has no language label.
+    """
+    built = (
+        _language_source(1, b"original-current", None, incumbent=True),
+        _language_source(2, b"original-current", "fr", preview=1),
+        _language_source(3, b"original-french", "fr"),
+        _language_source(4, b"original-plain", None),
+    )
+    base = asserted_asin_report(provider_duration="58200.000")
+    report = MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=base.providers,
+        audio=base.audio,
+        cover_sources=tuple(
+            sorted((source for source, _ in built), key=lambda value: value.source_id)
+        ),
+        library_languages=library_languages,
+    )
+    by_artifact = {
+        cast("CoverArtifact", source.artifact).artifact_id: payload
+        for source, payload in built
+    }
+    packet = prepare_cover_packet(
+        report.to_json(), lambda artifact, _variant: by_artifact[artifact]
+    )
+    packet_value = json.loads(packet.document)
+    identity = {
+        "candidates": [
+            {
+                "candidate_reference": candidate["reference"],
+                "evidence_references": [],
+                "outcome": "verified_work_match",
+                "preview_reference": _preview_reference(
+                    packet_value["packet_reference"], candidate
+                ),
+                "reasons": ["work_identity_verified"],
+            }
+            for candidate in packet_value["candidates"]
+        ],
+        "classifier_reference": _CLASSIFIER_REFERENCE,
+        "cover_packet_reference": packet_value["packet_reference"],
+        "report_reference": "report_" + "a" * 64,
+        "schema_version": SCHEMA_VERSION,
+        "work_identity_level": WorkIdentityLevel.IDENTIFIER.value,
+        "work_target_reference": "work_target_ref_" + "b" * 64,
+    }
+    with mock.patch(
+        "mechanical_librarian.application.cover_policy.classify_cover_identity",
+        return_value=SimpleNamespace(document=canonical_json(identity)),
+    ):
+        result = adjudicate_cover_policy(
+            report.to_json(),
+            packet.document,
+            tuple(
+                (value.reference, value.digest, value.payload)
+                for value in packet.images
+            ),
+            None,
+            CoverPolicy(),
+            read_preview=lambda artifact, _variant: by_artifact[artifact],
+            work_identity_level=WorkIdentityLevel.IDENTIFIER,
+        )
+    french = cover_source_reference(report.report_id, built[2][0].source_id)
+    return json.loads(result.document)["stage"], french
+
+
+@pytest.mark.parametrize(
+    ("library_languages", "flagged"),
+    (
+        # Outside the library's languages: the French candidate is excluded,
+        # and the current cover, whose original a French source shows, has the
+        # edition-language fault with the language named.
+        (("en",), True),
+        # A compatible library language flags nothing.
+        (("fr",), False),
+        # With no library languages the rule does nothing (#1363 Q4).
+        ((), False),
+    ),
+)
+def test_the_edition_language_rule_reads_the_library_languages(
+    library_languages: tuple[str, ...], flagged: bool
+) -> None:
+    stage, french = _language_stage(library_languages)
+    excluded = {
+        item["reference"]
+        for item in stage["exclusions"]
+        if item["exclusion"] == "edition_language"
+    }
+    assert (french in excluded) is flagged
+    assert ("edition_language" in stage["issues"]) is flagged
+    assert stage["language"] == ("French" if flagged else None)
 
 
 @pytest.mark.parametrize(
@@ -3705,6 +3678,7 @@ def test_identity_is_recomputed_from_exact_report_evidence() -> None:
             CoverPolicy(),
             profile_payload=b'{"profile":"synthetic"}',
             read_preview=read_preview,
+            work_identity_level=WorkIdentityLevel.IDENTIFIER,
         ).document
     )
     assert report["status"] == "abstained"
@@ -3778,6 +3752,7 @@ def test_unknown_invented_duplicate_or_mismatched_inputs_fail_closed(mutation) -
                 CoverPolicy(),
                 profile_payload=b'{"profile":"synthetic"}',
                 read_preview=read_preview,
+                work_identity_level=WorkIdentityLevel.IDENTIFIER,
             )
 
 
@@ -3857,7 +3832,11 @@ def _audiobook_identity_reasons(
     )
     document = json.loads(
         classify_cover_identity(
-            report.to_json(), packet.document, images, read_preview=read_preview
+            report.to_json(),
+            packet.document,
+            images,
+            read_preview=read_preview,
+            work_identity_level=WorkIdentityLevel.IDENTIFIER,
         ).document
     )
     return {
@@ -4134,3 +4113,36 @@ def test_a_retained_original_a_listed_edition_also_shows_is_one_alternative(
     (alternative,) = offered
     assert listed.source_id in alternative.evidence_references
     assert (retained.source_id in alternative.evidence_references) is current
+
+
+def test_a_retained_original_the_decoder_refused_is_never_an_omission() -> None:
+    """The owner's way back is never reviewer input (#1362, S18)."""
+    payloads = (_preview(1), _preview(2))
+    sources = (_source(1, payloads[0]), _source(2, payloads[1]))
+    retained = CoverSource(
+        cover_source_id(CoverSourceKind.RETAINED, "effect_plan_" + "a" * 64),
+        CoverSourceKind.RETAINED,
+        CoverSourceState.DECODE_FAILED,
+        original_digest="9" * 64,
+    )
+    # Control: any other source the decoder refused is still named.
+    refused = CoverSource(
+        cover_source_id(CoverSourceKind.EPUB, "refused"),
+        CoverSourceKind.EPUB,
+        CoverSourceState.DECODE_FAILED,
+    )
+    report = _report((*sources, retained, refused))
+    by_artifact = {
+        source.artifact.artifact_id: payload
+        for source, payload in zip(sources, payloads, strict=True)
+        if source.artifact is not None
+    }
+
+    packet = prepare_cover_packet(
+        report.to_json(), lambda artifact, _variant: by_artifact[artifact]
+    )
+
+    named = {value["reference"] for value in json.loads(packet.document)["omissions"]}
+    assert cover_source_reference(report.report_id, refused.source_id) in named
+    assert cover_source_reference(report.report_id, retained.source_id) not in named
+    assert retained.source_id not in packet.document

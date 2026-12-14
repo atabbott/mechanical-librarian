@@ -14,6 +14,9 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from mechanical_librarian.adapters.providers.response_reuse import (
+    ProviderResponseReuse,
+)
 from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
@@ -23,17 +26,21 @@ from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
     ProviderClocks,
     ProviderResponseFacts,
+    SchemaRejections,
     decode_json,
+    observed_result,
+    owner_search_page,
     provider_bounds,
     provider_client_lifetime,
+    run_owner_search,
 )
 from mechanical_librarian.adapters.providers.visible_text import (
+    formatted_claim,
     projected_description,
 )
 from mechanical_librarian.application.metadata_report import (
     MetadataDiscoveryPlan,
     MetadataLookup,
-    ProviderFailureSnapshot,
     ProviderLaneResult,
     ProviderResult,
     QualifiedLaneObservation,
@@ -44,19 +51,9 @@ from mechanical_librarian.application.metadata_report import (
     provider_observation,
     qualify_provider_observation,
 )
-from mechanical_librarian.application.provider_evidence import (
-    ProviderOperationalEvidence,
-)
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
-)
-from mechanical_librarian.domain.failure_diagnostics import (
-    MAX_DIAGNOSTIC_COUNT,
-    FailureCategory,
-    FailureComponent,
-    FailureDiagnostic,
-    FailureStage,
 )
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
@@ -78,6 +75,12 @@ from mechanical_librarian.domain.metadata_report import (
     isbn_family,
     normalize_title,
     validate_observed_title,
+)
+from mechanical_librarian.domain.owner_link import (
+    OWNER_SEARCH_REQUEST_LIMIT,
+    OwnerSearchAnswer,
+    OwnerSearchQuery,
+    OwnerSearchRecord,
 )
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
@@ -105,7 +108,7 @@ _FIELDS = (
 )
 
 
-class GoogleBooksMetadataProvider:
+class GoogleBooksMetadataProvider(SchemaRejections):
     """Observe Google Books volume records without treating them as works."""
 
     def __init__(
@@ -117,6 +120,7 @@ class GoogleBooksMetadataProvider:
         *,
         api_key: str | None = None,
         pacer: ProviderRequestPacer | None = None,
+        responses: ProviderResponseReuse | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
@@ -147,6 +151,7 @@ class GoogleBooksMetadataProvider:
             _DiscoveryRequestLedger("google_books", "volumes-v1"),
             pacer=pacer,
             clocks=ProviderClocks(clock, wall_clock, sleep, jitter),
+            responses=responses,
         )
         self._called = False
         self._schema_rejections = 0
@@ -176,28 +181,8 @@ class GoogleBooksMetadataProvider:
         *,
         deadline: float | None = None,
     ) -> ProviderResult:
-        failure: BaseException | None = None
-        try:
-            observation = self._observe(plan, deadline=deadline)
-        except BaseException as error:
-            failure = error
-        try:
-            snapshot = ProviderFailureSnapshot(
-                (),
-                ProviderOperationalEvidence(
-                    self._session.accessed_at,
-                    self._session.attempt_records,
-                    self._session.incomplete_causes,
-                ),
-            )
-        except BaseException:
-            if failure is not None:
-                raise failure from None
-            raise
-        if failure is not None:
-            snapshot.raise_from(failure)
-        return ProviderResult(
-            observation, snapshot.cover_descriptors, snapshot.evidence
+        return observed_result(
+            lambda: self._observe(plan, deadline=deadline), self._session
         )
 
     def _observe(
@@ -276,6 +261,7 @@ class GoogleBooksMetadataProvider:
                     lane.title,
                     lane.authors,
                     lane.matched_family,
+                    owner_link=plan.owner_link,
                 )
                 lane_result, _ = ledger.resolve(
                     kind=lookup.kind.value,
@@ -296,6 +282,9 @@ class GoogleBooksMetadataProvider:
                         dispatch_lineage=observation.dispatch_lineage,
                         transformation_lineage=observation.transformation_lineage,
                         exhausted_dispatch=lane_result.exhausted_dispatch,
+                        identity_refused_candidates=(
+                            lane_result.identity_refused_candidates
+                        ),
                     )
                 )
         return provider_observation(
@@ -366,10 +355,11 @@ class GoogleBooksMetadataProvider:
                 if len(families) != 1:
                     return self._result(lookup, ProviderStatus.INSUFFICIENT_INPUT)
                 family = next(iter(families))
+            # An owner-link ISBN is asked on its own lane, never compared.
             references = tuple(
                 sorted(
                     claim.reference
-                    for claim in local_claims
+                    for claim in lookup.query_claims
                     if claim.kind is ClaimKind.ISBN
                     and claim.canonical is not None
                     and isbn_family(claim.canonical) == family
@@ -494,25 +484,40 @@ class GoogleBooksMetadataProvider:
             dispatch_lineage=WorkDispatchLineage.from_query(work_query),
         )
 
-    def _reject_schema_members(self, count: int = 1) -> None:
-        if count <= 0:
-            return
-        self._schema_rejections = min(
-            MAX_DIAGNOSTIC_COUNT,
-            self._schema_rejections + count,
+    def owner_search(
+        self, query: OwnerSearchQuery, *, deadline: float
+    ) -> OwnerSearchAnswer:
+        """One owner search of the volumes route, one attempt (#1477 S8).
+
+        The title search sends the first rung's `q`, as a WORK lane does; the
+        ISBN search sends `isbn:`. Only `maxResults` differs. A volume stating
+        no ISBN is a card that cannot be chosen; one an ISBN search returns
+        without that ISBN is dropped.
+        """
+        session = self._session.owner_search(
+            _DiscoveryRequestLedger("google_books", "owner-search-v1")
         )
 
-    def _schema_diagnostics(self) -> tuple[FailureDiagnostic, ...]:
-        if not self._schema_rejections:
-            return ()
-        return (
-            FailureDiagnostic(
-                FailureCategory.SCHEMA_CONSTRUCTION,
-                FailureComponent.PROVIDER,
-                FailureStage.SCHEMA,
-                count=self._schema_rejections,
-            ),
-        )
+        def search() -> OwnerSearchAnswer:
+            if query.lane == "title_authors":
+                ladder = work_query_ladder(query.title or "", query.authors)
+                if not ladder:
+                    return OwnerSearchAnswer()
+                q = _google_books_work_query(ladder[0])
+            else:
+                q = f"isbn:{query.isbn}"
+            payload = self._request(
+                q,
+                deadline=deadline,
+                session=session,
+                max_results=OWNER_SEARCH_REQUEST_LIMIT,
+            )
+            return owner_search_page(
+                payload.get("items", []),
+                lambda item: _owner_search_record(self._name, item, query.isbn),
+            )
+
+        return run_owner_search(session, search)
 
     def _result(
         self,
@@ -541,24 +546,29 @@ class GoogleBooksMetadataProvider:
         *,
         deadline: float | None,
         query_retry: bool = False,
+        session: BoundedProviderSession | None = None,
+        max_results: int = _MAX_RETURNED_RESULTS,
     ) -> dict[str, Any]:
         params = {
             "fields": _FIELDS,
-            "maxResults": str(_MAX_RETURNED_RESULTS),
+            "maxResults": str(max_results),
             "printType": "books",
             "projection": "full",
             "q": query,
             "startIndex": "0",
         }
+        headers = {
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+        }
+        # The key travels in Google's API-key header, never the URL, so no
+        # request line, proxy log or error that echoes a URL can carry it.
         if self._api_key is not None:
-            params["key"] = self._api_key
-        return self._session.request_json(
+            headers["X-Goog-Api-Key"] = self._api_key
+        return (session or self._session).request_json(
             GOOGLE_BOOKS_URL,
             params=params,
-            headers={
-                "Accept": "application/json",
-                "Accept-Encoding": "identity",
-            },
+            headers=headers,
             deadline=deadline,
             query_retry=query_retry,
             classify=self._classify,
@@ -569,6 +579,44 @@ class GoogleBooksMetadataProvider:
         if failure.category == "burst_throttled" and self._pacer is not None:
             self._pacer.hold_burst(_BURST_WINDOW_SECONDS)
         return failure
+
+
+def _owner_search_record(
+    provider: str, item: object, isbn: str | None
+) -> OwnerSearchRecord | None:
+    """One volume as an owner search card (#1477 S9).
+
+    Its identity is its first checksum-valid ISBN, which is the work and the
+    edition at once; a volume with none has no lookup identity.
+    """
+    if type(item) is not dict or set(item) != {"id", "volumeInfo"}:
+        raise ValueError("provider candidate is malformed")
+    volume_id, info = item["id"], item["volumeInfo"]
+    if (
+        type(volume_id) is not str
+        or _VOLUME_ID.fullmatch(volume_id) is None
+        or type(info) is not dict
+    ):
+        raise ValueError("provider volume is malformed")
+    candidate = _candidate(
+        provider,
+        volume_id,
+        info,
+        (),
+        requested_family=isbn,
+        schema_rejections=lambda _: None,
+    )
+    if candidate is None:
+        return None
+    families = [
+        family
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.ISBN
+        and claim.value is not None
+        and (family := isbn_family(claim.value)) is not None
+    ]
+    identity = isbn if isbn is not None else (families[0] if families else None)
+    return OwnerSearchRecord(candidate, identity, identity)
 
 
 def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
@@ -737,14 +785,53 @@ def _candidate(
     description = info.get("description")
     # Hostile markup is unprojectable rather than an apparent absence, and a
     # value that is not text stays what it is for the field to judge (#1424).
-    projected, description_transformed = (
+    projected, description_transformed, formatted = (
         projected_description(description)
         if type(description) is str
-        else (description, False)
+        else (description, False, None)
     )
     add(ClaimKind.DESCRIPTION, projected, ClaimScope.WORK)
+    claims[-1] = formatted_claim(claims[-1], projected, formatted)
     add(ClaimKind.LANGUAGE, info.get("language"), ClaimScope.EDITION)
 
+    evidence = _volume_evidence(info, description_transformed, schema_rejections)
+    # Keep each returned occurrence.  Source ordinals are allocated before
+    # canonical ordering so repeated provider values remain independently
+    # attributable to this candidate.
+    canonical_evidence = tuple(
+        sorted(
+            (
+                replace(value, source_ordinal=index)
+                for index, value in enumerate(evidence)
+            ),
+            key=lambda value: (
+                value.scope.value,
+                value.kind.value,
+                value.value,
+                value.role or "",
+            ),
+        )
+    )
+    if len(canonical_evidence) > MAX_PROVIDER_EVIDENCE:
+        raise ValueError("provider rich evidence exceeds its bound")
+    return finalize_candidate_comparisons(
+        ProviderCandidate(
+            identity,
+            "unresolved",
+            tuple(claims),
+            canonical_evidence,
+        ),
+        local_claims,
+        provider,
+    )
+
+
+def _volume_evidence(
+    info: dict[str, Any],
+    description_transformed: bool,
+    schema_rejections: Callable[[int], None],
+) -> list[ProviderEvidence]:
+    """A volume's rich evidence in the order Google states it."""
     evidence = [
         ProviderEvidence(
             ProviderEvidenceKind.EDITION_WORK_RELATION,
@@ -816,35 +903,7 @@ def _candidate(
                 ClaimScope.WORK,
             )
         )
-    # Keep each returned occurrence.  Source ordinals are allocated before
-    # canonical ordering so repeated provider values remain independently
-    # attributable to this candidate.
-    canonical_evidence = tuple(
-        sorted(
-            (
-                replace(value, source_ordinal=index)
-                for index, value in enumerate(evidence)
-            ),
-            key=lambda value: (
-                value.scope.value,
-                value.kind.value,
-                value.value,
-                value.role or "",
-            ),
-        )
-    )
-    if len(canonical_evidence) > MAX_PROVIDER_EVIDENCE:
-        raise ValueError("provider rich evidence exceeds its bound")
-    return finalize_candidate_comparisons(
-        ProviderCandidate(
-            identity,
-            "unresolved",
-            tuple(claims),
-            canonical_evidence,
-        ),
-        local_claims,
-        provider,
-    )
+    return evidence
 
 
 def _string_list(value: object, maximum: int) -> tuple[str, ...]:

@@ -37,6 +37,10 @@ from mechanical_librarian.adapters.persistence import field_effect_activity
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _ACTIVITY_PAGE_CACHE_MAX_BYTES,
 )
+from mechanical_librarian.adapters.persistence.field_effect_validation import (
+    FIELD_EFFECT_CONSENT_STATE_SCHEMA,
+    cover_pre_value,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     MetadataReportError,
     SQLiteMetadataReportRepository,
@@ -46,15 +50,25 @@ from mechanical_librarian.application.configuration import ReviewWebConfiguratio
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
+from mechanical_librarian.application.cover_consideration import (
+    SCHEMA_VERSION as COVER_CONSIDERATION_SCHEMA,
+)
 from mechanical_librarian.application.field_effects import (
     GuardedApplicationError,
     GuardedFieldApplication,
 )
 from mechanical_librarian.application.operations import StageTimer, aggregate_incidents
+from mechanical_librarian.application.write_plan import inline_row, plan_reason
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
+)
+from mechanical_librarian.domain.cover_evidence import (
+    CoverSource,
+    CoverSourceKind,
+    CoverSourceState,
+    cover_source_id,
 )
 from mechanical_librarian.domain.field_effect import (
     SUPPORTED_DESTINATIONS,
@@ -98,7 +112,10 @@ from mechanical_librarian.domain.readable_activity import (
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support import audiobookshelf_targets
-from tests.support.audiobook_covers import audiobook_cover_environment
+from tests.support.audiobook_covers import (
+    SYNTHETIC_MEASURED_RECORD,
+    audiobook_cover_environment,
+)
 from tests.support.audiobook_reports import (
     publish_audiobook_preview,
     synthetic_audiobook_bibliographic_report,
@@ -109,6 +126,8 @@ from tests.support.audiobookshelf_targets import (
 )
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.cover_images import synthetic_image
+from tests.support.cover_producers import _qualified_cover_report, adapter_cover_value
+from tests.support.cover_selections import ALL_COVER_POINTERS
 from tests.support.field_effects import (
     CAPABILITY,
     DEPENDENCY,
@@ -121,6 +140,17 @@ from tests.support.field_effects import (
 )
 from tests.support.field_effects import (
     effects as effects,
+)
+from tests.support.ledger_partition import (
+    copied_store,
+    opens,
+    reopen_without_derived_rows,
+    run_regeneration,
+)
+from tests.support.owner_field_record import (
+    complete_resume,
+    hold_context,
+    hold_token,
 )
 from tests.support.proposal_evidence import (
     _target_work_candidate,
@@ -298,7 +328,7 @@ def test_activation_carries_each_current_consent_to_the_new_policy(
                 "basis": {"kind": "owner_grant"},
                 "consent": prior.to_data(),
                 "current": False,
-                "schema_version": "field-effect-consent-state-v2",
+                "schema_version": FIELD_EFFECT_CONSENT_STATE_SCHEMA,
                 "updated_at": 5,
             },
         )
@@ -312,7 +342,7 @@ def test_activation_carries_each_current_consent_to_the_new_policy(
                 },
                 "consent": value.to_data(),
                 "current": True,
-                "schema_version": "field-effect-consent-state-v2",
+                "schema_version": FIELD_EFFECT_CONSENT_STATE_SCHEMA,
                 "updated_at": 5,
             },
         )
@@ -813,7 +843,12 @@ def test_activity_page_cache_keeps_only_an_exact_current_reader_projection(
             for entry in reader._field_effect_activity._activity_page_cache.values()
         )
         assert second == first
-        assert statements == ["PRAGMA data_version"]
+        # Notes read current state on every page and are never cached (#1711):
+        # the planned owner write is a candidate for Book matching's
+        # waiting-for-check note (#1355), so its one notes read follows.
+        assert statements[0] == "PRAGMA data_version"
+        assert len(statements) == 2
+        assert statements[1].startswith("SELECT candidate.event_id FROM (SELECT value")
         assert identity.call_count == 1
 
         # A caller receives a copy: its owner-readable shaping cannot corrupt
@@ -1193,20 +1228,382 @@ def test_activity_page_cache_declines_valid_reports_over_its_byte_budget(
     assert projection._activity_page_cache_bytes == first_bytes
 
 
-def test_activity_example_selector_returns_one_current_published_candidate(
+def test_plan_entries_list_the_current_published_candidate(
     effects: _EffectEnvironment,
 ) -> None:
     from tests.unit.test_activity_end_to_end import _automatic_candidate_decision
 
-    _automatic_candidate_decision(effects)
+    decision = _automatic_candidate_decision(effects)
 
-    document = effects.repository.pending_field_effect_activity_example_document()
-
-    assert document is not None
-    selected = AutomaticDecision.from_json(document)
+    entries = effects.repository.pending_field_effect_plan_entries(None, 100, ())
+    listed = [entry for entry in entries if entry[4] == decision.decision_id]
+    assert len(listed) == 1
+    assert listed[0][2:4] == ("automatic", "description")
+    documents = effects.repository.field_effect_plan_documents((decision.decision_id,))
+    selected = AutomaticDecision.from_json(documents[decision.decision_id])
     snapshot = PersistedFieldEffectAuthority(effects.repository).resolve(selected)
     assert snapshot.review_case_id == selected.review_case_id
     assert snapshot.destination == selected.destination
+    assert effects.repository.field_effect_plan_row(selected) == {
+        "work": "Real Tigers",
+        "authors": "Mick Herron",
+        "sources": ["Hardcover"],
+    }
+
+
+def _owner_accepted(effects: _EffectEnvironment) -> None:
+    from tests.unit.test_activity_end_to_end import _admitted_case
+
+    case, proposal = _admitted_case(effects)
+    effects.repository.record_human_decision(
+        HumanDecision.create(
+            case,
+            proposal_id=proposal["proposal_id"],
+            target_fingerprint=case.target_fingerprint,
+            destination=proposal["destination"],
+            actor="owner",
+            outcome="accept",
+            selected_value=proposal["result"]["alternatives"][0]["value"],
+            idempotency_key="activity-plan-reuse-0001",
+            occurred_at=1_000,
+        )
+    )
+
+
+def _automatic_prepared(effects: _EffectEnvironment) -> None:
+    from tests.unit.test_activity_end_to_end import _automatic_candidate_decision
+
+    _automatic_candidate_decision(effects)
+
+
+@pytest.mark.parametrize(
+    ("prepare", "origin"),
+    ((_owner_accepted, "human"), (_automatic_prepared, "automatic")),
+    ids=("owner", "automatic"),
+)
+def test_read_scoped_reuse_resolves_exactly_what_a_fresh_read_resolves(
+    effects: _EffectEnvironment,
+    prepare: Callable[[_EffectEnvironment], None],
+    origin: str,
+) -> None:
+    """Reuse inside one plan read changes nothing a resolve returns (#1336)."""
+    prepare(effects)
+    entries = effects.repository.pending_field_effect_plan_entries(None, 100, ())
+    assert {entry[2] for entry in entries} == {origin}
+    documents = effects.repository.field_effect_plan_documents(
+        tuple(entry[4] for entry in entries)
+    )
+    authority = PersistedFieldEffectAuthority(effects.repository)
+
+    def resolved() -> list[tuple[object, object]]:
+        values: list[tuple[object, object]] = []
+        for entry in entries:
+            source = ContinuousGuardedApplication._decision(documents[entry[4]])
+            values.append(
+                (
+                    authority.resolve(source),
+                    effects.repository.field_effect_plan_row(source),
+                )
+            )
+        return values
+
+    activity = effects.repository._field_effect_activity
+    fresh = resolved()
+    with activity._plan_documents():
+        assert activity._plan_reuse is not None
+        reused = resolved()
+        again = resolved()
+        # Every document parsed in the read is held, within its bound.
+        assert activity._plan_reuse.case.cache_info().currsize >= 1
+    assert activity._plan_reuse is None
+    assert fresh == reused == again
+    assert resolved() == fresh
+
+
+def _plan_application(repository: Any) -> ContinuousGuardedApplication:
+    return ContinuousGuardedApplication(
+        repository,
+        {},
+        {},
+        PersistedFieldEffectAuthority(repository),
+        (("primary", "ebooks"),),
+        lambda: 2_000_000_000,
+        lambda *_: None,
+        activity_only=True,
+    )
+
+
+def _resolved_with_and_without_reuse(repository: Any, decisions: list[Any]) -> None:
+    """A plan read's reuse changes nothing a resolve or a row returns (#1336)."""
+    authority = PersistedFieldEffectAuthority(repository)
+
+    def resolved() -> list[tuple[object, object]]:
+        return [
+            (authority.resolve(source), repository.field_effect_plan_row(source))
+            for source in decisions
+        ]
+
+    activity = repository._field_effect_activity
+    fresh = resolved()
+    with activity._plan_documents():
+        reused = resolved()
+        again = resolved()
+        assert activity._plan_reuse.report.cache_info().currsize >= 1
+    assert activity._plan_reuse is None
+    assert fresh == reused == again
+
+
+def _owner_choice(effects: _EffectEnvironment) -> HumanDecision:
+    _owner_accepted(effects)
+    repository = effects.repository
+    ((*_, decision_id, _),) = repository.pending_field_effect_plan_entries(
+        None, 100, ()
+    )
+    return HumanDecision.from_json(
+        repository.field_effect_plan_documents((decision_id,))[decision_id]
+    )
+
+
+def _report_again(effects: _EffectEnvironment) -> None:
+    """The work is reported again, so its earlier case is no longer current."""
+    report = metadata_report("Old title", "3", "4", item_id="book-1")
+    effects.repository.publish(report, lambda: True)
+    proposal_set = evaluate_report(report)
+    effects.repository.publish_proposal(proposal_set)
+    effects.repository.admit_review_case(proposal_set)
+
+
+def test_a_value_committed_between_two_plan_snapshots_is_read_fresh(
+    effects: _EffectEnvironment,
+) -> None:
+    """What one snapshot of a file validated is never served in the next (#1336)."""
+    decision = _owner_choice(effects)
+    repository = effects.repository
+    activity = repository._field_effect_activity
+    read: list[object] = []
+
+    def snapshot() -> dict[str, object]:
+        assert repository._connection.in_transaction
+        read.append(repository.prepared_field_effect_decisions((decision.decision_id,)))
+        for _ in range(2):
+            try:
+                read.append(repository.field_effect_plan_row(decision)["work"])
+            except FieldEffectError as error:
+                read.append(error.code)
+        # Inside a snapshot a validated case is reused; a refusal never is.
+        assert activity._plan_reuse is not None
+        read.append(activity._plan_reuse.case.cache_info().hits)
+        return {}
+
+    repository.field_effect_write_plan_snapshot(snapshot, lambda: False)
+    assert not repository._connection.in_transaction
+    assert activity._plan_reuse is None
+    _report_again(effects)
+    repository.field_effect_write_plan_snapshot(snapshot, lambda: False)
+
+    prepared = frozenset({decision.decision_id})
+    assert read == [
+        prepared,
+        "Old title",
+        "Old title",
+        1,
+        frozenset(),
+        "authority_binding",
+        "authority_binding",
+        0,
+    ]
+    with pytest.raises(FieldEffectError, match="invalid_limit"):
+        repository.prepared_field_effect_decisions(("x",) * 101)
+    assert repository.prepared_field_effect_decisions(()) == frozenset()
+
+
+@pytest.mark.parametrize("moved", (False, True), ids=("still-prepared", "moved"))
+def test_a_plan_file_holds_no_transaction_while_it_sends(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch, moved: bool
+) -> None:
+    """Each read of a file has ended before bytes are sent, and a change that
+    moved after it was listed is left out and counted (#1336)."""
+    from mechanical_librarian.application.write_plan import ProducedStream
+
+    _owner_choice(effects)
+    repository = effects.repository
+    open_at_emit: list[bool] = []
+    emit = ProducedStream._emit
+
+    def recording(stream: ProducedStream, chunk: bytes) -> None:
+        open_at_emit.append(repository._connection.in_transaction)
+        if moved and len(open_at_emit) == 1:
+            # Between the list read and the read of its rows.
+            _report_again(effects)
+        emit(stream, chunk)
+
+    monkeypatch.setattr(ProducedStream, "_emit", recording)
+    stream = _plan_application(repository).activity_write_plan_file(
+        "json", lambda: False, {}
+    )
+    chunks = []
+    try:
+        while (chunk := stream.next_chunk()) is not None:
+            chunks.append(chunk)
+    finally:
+        stream.close()
+
+    # The head, the chunk of rows unless its one row moved, and the summary.
+    assert open_at_emit == [False] * (2 if moved else 3)
+    assert not repository._connection.in_transaction
+    document = json.loads(b"".join(chunks))
+    assert len(document["changes"]) == document["listed"]
+    assert {key: document[key] for key in document if key != "changes"} == {
+        "changed": int(moved),
+        "listed": int(not moved),
+        "made_at": 2_000_000_000,
+        "total": 1,
+        "truncated": False,
+        "unreadable": 0,
+    }
+
+
+def test_an_automatic_decision_is_planned_under_its_policy_setting(
+    effects: _EffectEnvironment,
+) -> None:
+    from tests.unit.test_activity_end_to_end import _automatic_candidate_decision
+
+    decision = _automatic_candidate_decision(effects)
+
+    assert plan_reason(decision) == (
+        f"{policy_setting_label(decision.policy_category)}: "
+        f"{policy_option_label(decision.policy_option, decision.policy_category)}"
+    )
+    assert plan_reason(decision).startswith("Description: ")
+    row = _plan_application(effects.repository)._plan_row(decision.to_json())
+    assert row is not None
+    assert (row.kind, row.reason, row.sources) == (
+        "automatic",
+        plan_reason(decision),
+        ("Hardcover",),
+    )
+
+
+def test_a_cover_decision_names_its_cited_cover_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D4: a cover names its candidate's sources; a local one is the library record."""
+    from mechanical_librarian.application.cover_packets import cover_source_reference
+    from mechanical_librarian.domain import cover_qualification_policy
+
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with audiobook_cover_environment(
+        tmp_path / "cover",
+        [(200, 200), (600, 600)],
+        measured_record=SYNTHETIC_MEASURED_RECORD,
+    ) as state:
+        (decision,) = state.decisions
+        assert decision.policy_category == "cover_order"
+        assert plan_reason(decision).startswith("Cover: ")
+        assert state.repo.field_effect_plan_row(decision) == {
+            "work": "Ember Tide Protocol",
+            "authors": "Corin Halloway",
+            "sources": ["Audible"],
+        }
+        row = _plan_application(state.repo)._plan_row(decision.to_json())
+        assert row is not None
+        assert (row.kind, row.destination, row.sources) == (
+            "automatic",
+            "cover",
+            ("Audible",),
+        )
+        # The owner reads words for a cover, never its identity.
+        assert inline_row(row)["new"] == "Selected cover"
+        # A citation of the library's own cover is named as the local record.
+        incumbent = next(
+            source
+            for source in state.report.cover_sources
+            if source.kind is CoverSourceKind.ABS
+        )
+        local = cover_source_reference(state.report.report_id, incumbent.source_id)
+        activity = state.repo._field_effect_activity
+        assert activity._plan_source_labels(state.report.report_id, (local,)) == [
+            "Local library record"
+        ]
+        assert activity._plan_source_labels(
+            state.report.report_id, (*decision.citation_ids, local)
+        ) == ["Audible", "Local library record"]
+        # A cover the owner chooses cites its source itself, and names it too.
+        proposal = next(
+            row for row in state.case.proposals if row["destination"] == "cover"
+        )
+        replacement = next(
+            alternative
+            for alternative in proposal["result"]["alternatives"]
+            if alternative["assessment"] == "replaces_target"
+        )
+        chosen = HumanDecision.create(
+            state.case,
+            proposal_id=proposal["proposal_id"],
+            target_fingerprint=state.case.target_fingerprint,
+            destination="cover",
+            actor="owner",
+            outcome="accept",
+            selected_value=replacement["value"],
+            idempotency_key="owner-cover-0001",
+            occurred_at=20,
+        )
+        assert state.repo.field_effect_plan_row(chosen)["sources"] == ["Audible"]
+        assert activity._plan_source_labels(
+            state.report.report_id, (incumbent.source_id,)
+        ) == ["Local library record"]
+        assert activity._plan_source_labels(state.report.report_id, ()) == []
+        _resolved_with_and_without_reuse(state.repo, [decision])
+
+
+@pytest.mark.parametrize(
+    ("origin", "kind", "reason"),
+    (
+        ("automatic_policy", "automatic", "Description advice"),
+        ("human", "human", "You chose this value"),
+    ),
+    ids=("automatic", "human"),
+)
+def test_description_advice_is_planned_naming_no_sources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    origin: str,
+    kind: str,
+    reason: str,
+) -> None:
+    """D4: description advice keeps digests only, so it names no sources."""
+    from tests.support.description_advice import (
+        _prepared,
+        qualify_description_advice,
+    )
+
+    # Automatic advice is admitted only once a record names its adviser (#1901).
+    qualify_description_advice(monkeypatch)
+
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
+    try:
+        decision = store.admit(candidate.candidate_id, binding, origin, "a" * 64, 11)
+        assert plan_reason(decision) == reason
+        assert repository.field_effect_plan_row(decision) == {
+            "work": "Real Tigers",
+            "authors": "Mick Herron",
+            "sources": [],
+        }
+        row = _plan_application(repository)._plan_row(decision.to_json())
+        assert row is not None
+        assert (row.kind, row.destination, row.reason, row.sources) == (
+            kind,
+            "description",
+            reason,
+            (),
+        )
+        _resolved_with_and_without_reuse(repository, [decision])
+    finally:
+        repository.close()
 
 
 def test_activity_backup_readiness_rechecks_each_exact_database_revision(
@@ -2024,7 +2421,7 @@ def test_manual_hold_requires_explicit_return_and_later_human_wins(
             ).fetchone()[0],
             "replay_digest": "8" * 64,
             "review_case_id": case.review_case_id,
-            "schema_version": "cover-consideration-v6",
+            "schema_version": COVER_CONSIDERATION_SCHEMA,
             "supersedes_id": None,
         },
         separators=(",", ":"),
@@ -2098,9 +2495,7 @@ def test_manual_hold_requires_explicit_return_and_later_human_wins(
         "CREATE TRIGGER cover_consideration_events_no_delete BEFORE DELETE ON cover_consideration_events BEGIN SELECT RAISE(ABORT, 'cover consideration events are append-only'); END"
     )
     effects.repository._connection.commit()
-    stale_hold_token = effects.repository.field_effect_manual_hold_token(
-        case_id, proposal["destination"]
-    )
+    stale_hold_token = hold_token(effects.repository, case_id, proposal["destination"])
     assert stale_hold_token is not None
     assert stale_hold_token is not None
     return_scan = effects.repository.request_review_scan(
@@ -2112,7 +2507,13 @@ def test_manual_hold_requires_explicit_return_and_later_human_wins(
         (return_scan.scan_id,),
     )
     effects.repository._connection.commit()
-    assert effects.repository.request_field_effect_manual_return(
+    # Resume is offered on the description only while Automatic description
+    # advice is on (C2b-13).
+    advice = effects.repository._description_advice
+    advice.bind_settings(
+        advice.current_settings().model_copy(update={"automatic_application": True})
+    )
+    assert effects.repository.request_owner_field_resume(
         case_id,
         proposal["destination"],
         stale_hold_token,
@@ -2120,21 +2521,22 @@ def test_manual_hold_requires_explicit_return_and_later_human_wins(
         11,
         11,
     )
+    item_id, request_id = effects.repository._connection.execute(
+        "SELECT item_id,open_resume_id FROM owner_field_answers WHERE destination=?",
+        (proposal["destination"],),
+    ).fetchone()
     expected_pending = (
         (
-            case_id,
-            proposal["destination"],
             "primary",
             "ebooks",
-            stale_hold_token,
+            item_id,
+            proposal["destination"],
+            request_id,
             return_scan.scan_id,
-            11,
             11,
         ),
     )
-    assert (
-        effects.repository.pending_field_effect_manual_returns(100) == expected_pending
-    )
+    assert effects.repository.pending_owner_field_resumes(100) == expected_pending
     requeued = effects.repository.review_pipeline_progress("primary", "ebooks")
     assert requeued is not None
     assert requeued.state == "queued"
@@ -2147,24 +2549,16 @@ def test_manual_hold_requires_explicit_return_and_later_human_wins(
     effects.repository = open_repository(
         effects.database_path, create=False, cross_thread=True
     )
-    assert (
-        effects.repository.pending_field_effect_manual_returns(100) == expected_pending
-    )
+    assert effects.repository.pending_owner_field_resumes(100) == expected_pending
 
     assert effects.repository.get_field_effect(plan.plan_id).state == "superseded"
-    assert effects.repository.field_effect_manual_hold_context(
-        case_id, proposal["destination"]
-    ) == ("primary", "ebooks")
-    assert len(effects.repository.pending_field_effect_decision_documents(10)) == 1
-    assert effects.repository.clear_field_effect_manual_hold(
-        case_id, proposal["destination"], 12
-    ) == ("primary", "ebooks")
-    assert (
-        effects.repository.field_effect_manual_hold_context(
-            case_id, proposal["destination"]
-        )
-        is None
+    assert hold_context(effects.repository, case_id, proposal["destination"]) == (
+        "primary",
+        "ebooks",
     )
+    assert len(effects.repository.pending_field_effect_decision_documents(10)) == 1
+    assert complete_resume(effects.repository, request_id, 12)
+    assert hold_context(effects.repository, case_id, proposal["destination"]) is None
     pending = effects.repository.pending_field_effect_decision_documents(10)
     assert len(pending) == 1
     assert automatic.decision_id in pending[0]
@@ -2184,11 +2578,7 @@ def test_manual_hold_requires_explicit_return_and_later_human_wins(
     def complete_old_scan() -> None:
         old_scan_waiting.set()
         assert release_old_scan.wait(2)
-        stale_release_result.append(
-            effects.repository.clear_field_effect_manual_hold(
-                case_id, proposal["destination"], 13, stale_hold_token
-            )
-        )
+        stale_release_result.append(complete_resume(effects.repository, request_id, 13))
 
     old_scan = threading.Thread(target=complete_old_scan)
     old_scan.start()
@@ -2207,31 +2597,31 @@ def test_manual_hold_requires_explicit_return_and_later_human_wins(
     )
     effects.repository.record_human_decision(later_human)
     assert effects.repository.get_field_effect(plan.plan_id).state == "superseded"
-    assert effects.repository.field_effect_manual_hold_context(
-        case_id, proposal["destination"]
-    ) == ("primary", "ebooks")
-    current_hold_token = effects.repository.field_effect_manual_hold_token(
-        case_id, proposal["destination"]
+    assert hold_context(effects.repository, case_id, proposal["destination"]) == (
+        "primary",
+        "ebooks",
+    )
+    current_hold_token = hold_token(
+        effects.repository, case_id, proposal["destination"]
     )
     assert current_hold_token is not None
     assert stale_hold_token != current_hold_token
     release_old_scan.set()
     old_scan.join(2)
     assert not old_scan.is_alive()
-    assert stale_release_result == [None]
+    assert stale_release_result == [False]
     effects.repository.close()
     effects.repository = open_repository(
         effects.database_path, create=False, cross_thread=True
     )
     assert (
-        effects.repository.field_effect_manual_hold_token(
-            case_id, proposal["destination"]
-        )
+        hold_token(effects.repository, case_id, proposal["destination"])
         == current_hold_token
     )
-    assert effects.repository.field_effect_manual_hold_context(
-        case_id, proposal["destination"]
-    ) == ("primary", "ebooks")
+    assert hold_context(effects.repository, case_id, proposal["destination"]) == (
+        "primary",
+        "ebooks",
+    )
 
     replacement = metadata_report(
         "Replacement title", "3", "4", item_id="item-1", library="ebooks"
@@ -2999,6 +3389,38 @@ def test_fake_target_serializes_compare_and_write_for_direct_callers(
     assert outcomes["second"].outcome == "conflict"
 
 
+def test_a_cover_chosen_under_another_book_matching_level_closes_as_matching_changed(
+    effects: _EffectEnvironment,
+) -> None:
+    """A level change closes a cover effect bound to the old level (#1355)."""
+    cover = _plan(effects, "cover", None, "cover_" + "4" * 64, "a")
+    title = _plan(effects, destination="subtitle", suffix="b")
+    effects.dependencies.current_value = False
+    effects.dependencies.matching_changed_value = True
+    assert effects.service.apply(cover.plan.plan_id).failure == "matching_changed"
+    # Only a cover names Book matching; another moved dependency stays unnamed.
+    assert effects.service.apply(title.plan.plan_id).failure == "dependency"
+    unrelated = _plan(effects, "cover", None, "cover_" + "5" * 64, "c")
+    effects.dependencies.matching_changed_value = False
+    assert effects.service.apply(unrelated.plan.plan_id).failure == "dependency"
+
+
+def test_a_reclassified_cover_effect_closes_as_matching_changed_not_authority(
+    effects: _EffectEnvironment,
+) -> None:
+    """Reclassifying under another level retires the old consideration's
+    authority too; the effect still says Book matching changed (Codex r5, 2)."""
+    cover = _plan(effects, "cover", None, "cover_" + "6" * 64, "d")
+    effects.authority.revoked.add(cover.plan.authority.decision_id)
+    effects.dependencies.current_value = False
+    effects.dependencies.matching_changed_value = True
+    assert effects.service.apply(cover.plan.plan_id).failure == "matching_changed"
+    other = _plan(effects, "cover", None, "cover_" + "7" * 64, "e")
+    effects.authority.revoked.add(other.plan.authority.decision_id)
+    effects.dependencies.matching_changed_value = False
+    assert effects.service.apply(other.plan.plan_id).failure == "authority"
+
+
 def test_preclaim_failures_are_field_local_and_pause_is_atomic(
     effects: _EffectEnvironment,
 ) -> None:
@@ -3690,6 +4112,117 @@ def test_newer_report_wins_claim_before_case_retirement(
         effects.service.apply(operation.plan.plan_id)
     assert effects.service.status(operation.plan.plan_id).state == "planned"
     assert effects.target.read(operation.plan).value == "Old title"
+
+
+def test_claim_releases_its_scope_when_a_stored_decision_fails_to_decode(
+    effects: _EffectEnvironment,
+) -> None:
+    from mechanical_librarian.application.operation_admission import (
+        OperationAdmission,
+    )
+
+    report = metadata_report("Old title", "1", "2")
+    effects.repository.publish(report, lambda: True)
+    proposal = evaluate_report(report)
+    effects.repository.publish_proposal(proposal)
+    case_id = json.loads(effects.repository.admit_review_case(proposal))[
+        "review_case_id"
+    ]
+    case = ReviewCase.create_from_data(
+        json.loads(effects.repository.get_review_case(case_id))["case"]
+    )
+    candidate = next(
+        item
+        for item in case.proposals
+        if item["result"]["outcome"] == "unresolved_choice"
+    )
+    selected = candidate["result"]["alternatives"][0]["value"]
+    source = HumanDecision.create(
+        case,
+        proposal_id=candidate["proposal_id"],
+        target_fingerprint=case.target_fingerprint,
+        destination=candidate["destination"],
+        actor="owner",
+        outcome="accept",
+        selected_value=selected,
+        idempotency_key="field-effect-claim-undecodable-decision",
+        occurred_at=1,
+    )
+    effects.repository.record_human_decision(source)
+    effects.authority.bind(
+        source,
+        connection="primary",
+        library="books",
+        work_id=report.target.item,
+        target_version=case.target_fingerprint,
+        source="persisted_review_case",
+    )
+    effects.consent.allow(
+        connection="primary", library="books", destination=source.destination
+    )
+    operation = effects.service.plan(
+        source,
+        connection="primary",
+        library="books",
+        work_id=report.target.item,
+        destination=source.destination,
+        pre_value="Old title",
+        desired_value=selected,
+        target_fingerprint=case.target_fingerprint,
+        target_version=case.target_fingerprint,
+        dependency_digests=(DEPENDENCY,),
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    # The authority check decodes the stored owner decision; a document that
+    # is not JSON escapes the claim's mapped errors as it is.
+    connection = effects.repository._connection
+    connection.execute("DROP TRIGGER human_decisions_no_update")
+    connection.execute(
+        "UPDATE human_decisions SET document=? WHERE decision_id=?",
+        ("{not json", source.decision_id),
+    )
+    connection.commit()
+    admission = OperationAdmission()
+    lock = threading.RLock()
+    effects.repository.bind_operation_admission(admission, lock)
+
+    with pytest.raises(json.JSONDecodeError):
+        effects.repository.claim_field_effect(
+            operation.plan.plan_id, "planned", "a" * 64, effects.clock()
+        )
+
+    # The scope unwound: no transaction, serialization lock or admission is
+    # left held, and the effect is still planned for a later claim.
+    assert not connection.in_transaction
+    assert not lock._is_owned()
+    assert not admission.held
+    assert effects.service.status(operation.plan.plan_id).state == "planned"
+
+
+def test_a_retry_claimed_again_still_recognises_its_earlier_write(
+    effects: _EffectEnvironment,
+) -> None:
+    """A write whose answer was lost, claimed again for its retry when the
+    server stopped, keeps the earlier request's unknown outcome instead of
+    `not_sent`, so its retry reads the target and records a value already
+    there as written, not as changed by someone else (#2162 review)."""
+    operation = _plan(effects, suffix="7")
+    plan_id = operation.plan.plan_id
+
+    def lost_answer(_plan: object) -> None:
+        raise RuntimeError("synthetic lost answer")
+
+    effects.target.after_apply = lost_answer
+    retried = effects.service.apply(plan_id)
+    assert (retried.state, retried.failure) == ("retryable", "target_failure")
+    effects.target.after_apply = None
+    effects.repository.claim_field_effect(
+        plan_id, "retryable", "e" * 64, effects.clock()
+    )
+    recovered = effects.service.apply(plan_id)
+    assert (recovered.state, recovered.failure) == ("retryable", "target_failure")
+    assert effects.service.apply(plan_id).state == "verified"
 
 
 def test_accepted_readback_mismatch_schedules_durable_targeted_read(
@@ -4464,11 +4997,18 @@ def test_web_field_effect_and_review_reads_share_one_repository_lock(
             return repository.get_field_effect(plan_id)
 
         def read_review_library(
-            self, search, limit, offset, attention, library_labels=(), validated=None
+            self,
+            search,
+            limit,
+            offset,
+            attention,
+            library_labels=(),
+            validated=None,
+            now=0,
         ):
             library_entered.set()
             return repository.read_review_library(
-                search, limit, offset, attention, library_labels, validated
+                search, limit, offset, attention, library_labels, validated, now
             )
 
     blocking = BlockingRepository()
@@ -5533,6 +6073,123 @@ def test_audiobook_pair_happy_pair_scheduler_reopen_and_activity(audiobook_pair)
     )
 
 
+def test_audiobook_pair_live_plan_closes_with_its_companion_in_a_regeneration(
+    audiobook_pair, tmp_path
+):
+    """A pair still to write no longer stops `regenerate-derived` (#2162):
+    the run closes the title plan with its subtitle companion as
+    `authority_superseded` from ledger rows only, without the decisions it
+    was planned from, and the store opens. The store the copy came from
+    still writes the pair, and once verified the pair stands without them
+    (ADR-0108)."""
+    lane = ContinuousGuardedApplication(
+        audiobook_pair.repo,
+        {("primary", "audio"): audiobook_pair.service},
+        {("primary", "audio"): audiobook_pair.env.capabilities},
+        audiobook_pair.authority,
+        (("primary", "audio"),),
+        audiobook_pair.env.clock,
+        lambda *_: None,
+    )
+    assert lane.schedule() == 1
+    (plan_id,) = audiobook_pair.repo._connection.execute(
+        "SELECT plan_id FROM field_effects"
+    ).fetchone()
+    copy = copied_store(audiobook_pair.repo, tmp_path / "planned")
+    outcome = run_regeneration(copy)
+    assert outcome.kind == "regenerated"
+    connection = sqlite3.connect(copy)
+    try:
+        assert connection.execute(
+            "SELECT state,json_extract(document,'$.failure') FROM field_effects"
+        ).fetchall() == [("superseded", "authority_superseded")]
+    finally:
+        connection.close()
+    assert opens(copy)
+    assert audiobook_pair.service.apply(plan_id).state == "verified"
+    decoded = reopen_without_derived_rows(audiobook_pair.repo, tmp_path / "verified")
+    assert decoded["field_effects"] == 1
+
+
+def test_audiobook_pair_keep_on_the_companion_subtitle_writes_it_back(
+    audiobook_pair,
+):
+    """A keep on a subtitle the title's plan wrote as its companion goes back
+    on that write: it is pending, plans a single-field subtitle write from the
+    written value to the empty one the case read, and verifies (#1523)."""
+    pair = audiobook_pair
+    assert pair.service.apply(pair.plan().plan.plan_id).state == "verified"
+    case = ReviewCase.create_from_data(
+        json.loads(pair.repo.get_review_case(pair.case_id))["case"]
+    )
+    proposal = next(p for p in case.proposals if p["destination"] == "subtitle")
+    keep = HumanDecision.from_json(
+        pair.repo.record_human_decision(
+            HumanDecision.create(
+                case,
+                proposal_id=str(proposal["proposal_id"]),
+                target_fingerprint=case.target_fingerprint,
+                destination="subtitle",
+                actor="owner",
+                outcome="keep_current",
+                selected_value=None,
+                idempotency_key="owner-command-00000001",
+                occurred_at=pair.env.clock(),
+            )
+        )
+    )
+    assert keep.follows == pair.decisions["title"].decision_id
+    page = pair.repo.field_effect_activity_page(
+        search=None, event_type="all", occurred_after=0, page=1, page_size=50
+    )
+    (row,) = (
+        event
+        for event in page["events"]
+        if event["origin"] == "human" and event["destination"] == "subtitle"
+    )
+    assert row["record"]["went_back"]["written"] == "A Tale of Courage"
+    assert [
+        json.loads(raw)["decision_id"]
+        for raw in pair.repo.pending_field_effect_decision_documents(50)
+    ] == [keep.decision_id]
+    pair.repo.grant_field_effect_consents(
+        "primary", ("audio",), ("subtitle",), pair.env.clock()
+    )
+    lane = ContinuousGuardedApplication(
+        pair.repo,
+        {("primary", "audio"): pair.service},
+        {("primary", "audio"): pair.env.capabilities},
+        pair.authority,
+        (("primary", "audio"),),
+        pair.env.clock,
+        lambda *_: None,
+    )
+    assert lane.schedule() == 1
+    plan_id, document = pair.repo._connection.execute(
+        "SELECT plan_id,document FROM field_effects WHERE decision_id=?",
+        (keep.decision_id,),
+    ).fetchone()
+    plan = FieldEffectOperation.from_json(document).plan
+    assert (
+        plan.destination,
+        plan.pre_value,
+        plan.desired_value,
+        plan.subtitle_companion,
+    ) == ("subtitle", "A Tale of Courage", None, None)
+    assert pair.service.apply(plan_id).state == "verified"
+    assert pair.patches()[-1] == {"metadata": {"subtitle": None}}
+    (entry,) = (
+        event
+        for event in pair.repo.get_review_case_history(pair.case_id, 50)
+        if event.get("decision_id") == keep.decision_id
+    )
+    assert (entry["previous_value"], entry["selected_value"]) == (
+        {"kind": "text", "value": "A Tale of Courage"},
+        None,
+    )
+    assert pair.repo.pending_field_effect_decision_documents(50) == ()
+
+
 @pytest.mark.parametrize("field", ["title", "subtitle"])
 def test_audiobook_pair_scalar_path_refuses_pair(audiobook_pair, field):
     d = audiobook_pair.decisions[field]
@@ -6189,9 +6846,22 @@ def test_pair_admission_boundaries(tmp_path, field, mode):
         "consent",
     ),
 )
-def test_guarded_audiobook_cover_materiality_boundaries(tmp_path, effects, negative):
+def test_guarded_audiobook_cover_replacement_boundaries(
+    tmp_path, effects, negative, monkeypatch
+):
+    # An undersized square cover is the measured rules' replacement, admitted
+    # under a synthetic qualification record (#1363).
+    from mechanical_librarian.domain import cover_qualification_policy
+
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
     with audiobook_cover_environment(
-        tmp_path / "cover", [(80, 120), (640, 960)]
+        tmp_path / "cover",
+        [(200, 200), (600, 600)],
+        measured_record=SYNTHETIC_MEASURED_RECORD,
     ) as state:
         assert len(state.decisions) == 1
         target_case = audiobookshelf_targets.FieldEffectTargetCase()
@@ -6219,6 +6889,12 @@ def test_guarded_audiobook_cover_materiality_boundaries(tmp_path, effects, negat
                 capability_digest=CAPABILITY,
             )
             assert operation is not None
+            # The report states the adapter's path digest as the target value;
+            # the write binds the bytes Audiobookshelf served (#1853).
+            assert operation.plan.pre_value == (
+                "cover_" + hashlib.sha256(state.originals[0]).hexdigest()
+            )
+            assert operation.plan.pre_value != "cover_" + adapter_cover_value()
             if negative == "changed_dimensions":
                 target_case.cover_bytes = synthetic_image("PNG", (300, 450))
             elif negative == "changed_digest":
@@ -6269,7 +6945,7 @@ def test_guarded_audiobook_cover_materiality_boundaries(tmp_path, effects, negat
                     cover_consideration_id=state.consideration["consideration_id"],
                     cover_confirmation={
                         "expected_selection_id": state.repo._connection.execute(
-                            "SELECT selection_id FROM current_cover_selection_authorities"
+                            "SELECT selection_id FROM " + ALL_COVER_POINTERS
                         ).fetchone()[0],
                         "confirm_unverified_match": False,
                     },
@@ -6297,6 +6973,9 @@ def test_guarded_audiobook_cover_materiality_boundaries(tmp_path, effects, negat
                 assert target_case.cover_bytes == state.originals[1]
             else:
                 assert result.state in ("stale", "superseded", "verified")
+            if negative == "changed_dimensions":
+                # Other bytes than the bound ones: refused, nothing sent.
+                assert (result.state, result.failure) == ("stale", "target_changed")
         finally:
             target_case.close()
     with closing(open_repository(tmp_path / "cover" / "state.sqlite")) as reopened:
@@ -6537,15 +7216,22 @@ def test_audiobook_selected_sources_survive_reopen_and_refuse_resealed_authority
                 "/api/v1/metadata-policy/preview-mode/outcomes?limit=20"
             )
             assert sample.status_code == 200
-            assert sample.json() == app.state.review_application.policy.shadow_sample(
-                20
-            )
+            # The browser reads each stored outcome set without its storage
+            # version (#1847).
+            browser_sample = app.state.review_application.policy.shadow_sample(20)
+            browser_sample["items"] = [
+                {key: value for key, value in item.items() if key != "schema_version"}
+                for item in browser_sample["items"]
+            ]
+            assert sample.json() == browser_sample
+            stored = json.loads(outcome.to_json())
+            del stored["schema_version"]
             assert next(
                 item
                 for item in sample.json()["items"]
                 if item["outcome_set_id"] == outcome.outcome_set_id
             ) == {
-                **json.loads(outcome.to_json()),
+                **stored,
                 "evaluated_at": dict(repository.list_shadow_outcomes(20))[
                     outcome.to_json()
                 ],
@@ -7804,6 +8490,7 @@ def test_retained_audiobook_cover_plan_reopens_but_cannot_apply(tmp_path, effect
     from mechanical_librarian.domain.cover_automatic_decision import (
         CoverAutomaticDecision,
     )
+    from mechanical_librarian.domain.field_effect import FIELD_EFFECT_PLAN_SCHEMA
     from tests.support.metadata_report_schemas import retained_report_as_current
 
     fixture = json.loads(
@@ -7812,9 +8499,15 @@ def test_retained_audiobook_cover_plan_reopens_but_cannot_apply(tmp_path, effect
             / "support/retained_qualification_predecessors/cover.json"
         ).read_text()
     )
+    # The retained bytes stay frozen. Plan v2 added only a description's
+    # `desired_form` (#1995), outside a cover plan's identity, so an in-memory
+    # copy relabelled as current keeps its plan id; nothing is written back.
+    retained = dict(fixture["operation"])
+    retained["plan"] = {**retained["plan"], "schema_version": FIELD_EFFECT_PLAN_SCHEMA}
     operation = FieldEffectOperation.from_json(
-        json.dumps(fixture["operation"], sort_keys=True, separators=(",", ":"))
+        json.dumps(retained, sort_keys=True, separators=(",", ":"))
     )
+    assert operation.plan.plan_id == fixture["operation"]["plan"]["plan_id"]
     path = tmp_path / "state.sqlite"
     with closing(open_repository(path)) as source:
         report = retained_report_as_current(fixture["report"])
@@ -7822,7 +8515,8 @@ def test_retained_audiobook_cover_plan_reopens_but_cannot_apply(tmp_path, effect
             source,
             report,
             ("cover_order",),
-            selected_options={"cover_order": "replace_if_strictly_better"},
+            # The retained plan's replacement option is retired (#1363 Q11).
+            selected_options={"cover_order": "fixed_source_order"},
         )
         assert case_id != fixture["consideration"]["review_case_id"]
         # The retained decision's earlier F46 digest no longer decodes.
@@ -8048,3 +8742,162 @@ def test_owner_accepted_language_respelling_writes_the_display_name(
         effects.target._values[("primary", report.target.library, "item-1", "language")]
         == "English"
     )
+
+
+def _current_cover_report(
+    root: Path,
+    target: TargetField,
+    current: CoverSource | None,
+) -> MetadataReport:
+    """The qualified cover report with its target cover and ABS read replaced."""
+    report, _ = _qualified_cover_report(root)
+    return MetadataReport.create(
+        target=replace(
+            report.target,
+            fields=tuple(
+                target if field.destination is TargetDestination.COVER else field
+                for field in report.target.fields
+            ),
+        ),
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        cover_sources=tuple(
+            sorted(
+                (
+                    *(
+                        source
+                        for source in report.cover_sources
+                        if source.kind is not CoverSourceKind.ABS
+                    ),
+                    *((current,) if current is not None else ()),
+                ),
+                key=lambda source: source.source_id,
+            )
+        ),
+    )
+
+
+_DECLARED_COVER = TargetField(
+    TargetDestination.COVER, TargetFieldState.VALUE, adapter_cover_value()
+)
+_REFUSED_DIGEST = "e" * 64
+
+
+def _abs_read(state: CoverSourceState, **values: Any) -> CoverSource:
+    return CoverSource(
+        cover_source_id(CoverSourceKind.ABS, "descriptor"),
+        CoverSourceKind.ABS,
+        state,
+        **values,
+    )
+
+
+def test_a_cover_write_binds_the_bytes_audiobookshelf_served(tmp_path) -> None:
+    # The target value is the adapter's path digest; the binding is the bytes'
+    # (#1853).
+    report, _ = _qualified_cover_report(tmp_path / "retrieved")
+    (current,) = (
+        source for source in report.cover_sources if source.kind is CoverSourceKind.ABS
+    )
+    assert current.artifact is not None
+    assert cover_pre_value(report) == "cover_" + current.artifact.original_digest
+    assert cover_pre_value(report) != "cover_" + adapter_cover_value()
+    refused = _current_cover_report(
+        tmp_path / "refused",
+        _DECLARED_COVER,
+        _abs_read(CoverSourceState.DECODE_FAILED, original_digest=_REFUSED_DIGEST),
+    )
+    assert cover_pre_value(refused) == "cover_" + _REFUSED_DIGEST
+
+
+@pytest.mark.parametrize(
+    ("target", "current"),
+    (
+        (_DECLARED_COVER, _abs_read(CoverSourceState.ABSENT)),
+        (
+            TargetField(TargetDestination.COVER, TargetFieldState.MISSING),
+            CoverSource(
+                cover_source_id(CoverSourceKind.ABS, "absent"),
+                CoverSourceKind.ABS,
+                CoverSourceState.ABSENT,
+            ),
+        ),
+        (TargetField(TargetDestination.COVER, TargetFieldState.NULL), None),
+        (TargetField(TargetDestination.COVER, TargetFieldState.EMPTY), None),
+    ),
+    ids=("declared_404", "missing", "null", "empty"),
+)
+def test_a_cover_with_nothing_to_replace_is_written_as_empty(
+    tmp_path, target: TargetField, current: CoverSource | None
+) -> None:
+    assert cover_pre_value(_current_cover_report(tmp_path, target, current)) is None
+
+
+@pytest.mark.parametrize(
+    ("target", "current"),
+    (
+        (
+            _DECLARED_COVER,
+            _abs_read(CoverSourceState.TIMEOUT, timeout_scope="attempted"),
+        ),
+        (_DECLARED_COVER, _abs_read(CoverSourceState.UNAVAILABLE)),
+        (_DECLARED_COVER, _abs_read(CoverSourceState.SOURCE_CHANGED)),
+        (_DECLARED_COVER, _abs_read(CoverSourceState.DECODE_FAILED)),
+        (_DECLARED_COVER, _abs_read(CoverSourceState.OVERSIZED)),
+        (_DECLARED_COVER, None),
+        (
+            TargetField(TargetDestination.COVER, TargetFieldState.MALFORMED),
+            _abs_read(CoverSourceState.ABSENT),
+        ),
+    ),
+    ids=(
+        "timeout",
+        "unavailable",
+        "source_changed",
+        "refused_without_digest",
+        "reader_oversized",
+        "no_read",
+        "malformed_target",
+    ),
+)
+def test_a_cover_read_holding_no_bytes_binds_no_write(
+    tmp_path, target: TargetField, current: CoverSource | None
+) -> None:
+    with pytest.raises(FieldEffectError, match="^authority_binding$"):
+        cover_pre_value(_current_cover_report(tmp_path, target, current))
+
+
+def test_two_audiobookshelf_reads_bind_no_write(tmp_path) -> None:
+    # The binding names one read; two current reads cannot say which bytes the
+    # write replaces, even when each holds a digest.
+    report, _ = _qualified_cover_report(tmp_path)
+    second = CoverSource(
+        cover_source_id(CoverSourceKind.ABS, "second"),
+        CoverSourceKind.ABS,
+        CoverSourceState.DECODE_FAILED,
+        original_digest=_REFUSED_DIGEST,
+    )
+    doubled = MetadataReport.create(
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        cover_sources=tuple(
+            sorted(
+                (
+                    *(
+                        source
+                        for source in report.cover_sources
+                        if source.kind is not CoverSourceKind.EPUB
+                    ),
+                    second,
+                ),
+                key=lambda source: source.source_id,
+            )
+        ),
+    )
+    with pytest.raises(FieldEffectError, match="^authority_binding$"):
+        cover_pre_value(doubled)

@@ -13,16 +13,23 @@ import type {
 } from '../api/http'
 import { BookMark } from '../components/BookMark'
 import { MediaHealth } from '../components/MediaHealth'
+import { SettingsPathText } from '../components/SettingsPathText'
 import { StaleBuildRead } from '../components/StaleBuildRead'
+import { linkTone, rowLinkPhrase } from '../findThisBook'
 import { retryInPlace } from '../focusAfterRetry'
 import { StatusPill } from '../components/StatusPill'
+import { ValueFlags } from '../components/ValueFlags'
 import { mediaKindLabels, sourceStatusLabels } from '../labels'
 import type { PreparationPresentation } from '../libraryPreparation'
 import { authorLine, RESTART_SENTENCE, reportEvidenceUrl, workCount } from '../libraryWork'
 import { PreparationSummary } from './PreparationDetail'
+import { givenUpCopy, useBookMatchingRetry } from '../bookMatchingRetry'
+import { useReviewContext } from '../router'
 
 const lensLabels = {
   all: 'All',
+  new: 'New',
+  flagged: 'Looks wrong',
   needs_attention: 'Needs attention',
   no_attention_needed: 'No attention needed',
   not_matched: 'Not matched',
@@ -37,6 +44,8 @@ const LensLink = createLink((props: ComponentPropsWithRef<'a'>) => (
 // lens link names it visually and the status names it to screen readers (#1425).
 const lensMatching = {
   all: ['all', undefined],
+  new: ['new', 'new since your last visit'],
+  flagged: ['flagged', 'looking wrong'],
   needs_attention: ['attention', 'needing attention'],
   no_attention_needed: ['clear', 'needing no attention'],
   not_matched: ['notMatched', 'not matched'],
@@ -63,9 +72,12 @@ const notMatchedReasons: Partial<Record<WorkSummaryState, string>> = {
   not_matched_no_match: 'No source matched',
 }
 // A failed preparation's group shares its lens's name, so a "needs attention"
-// heading never sits outside the Needs attention lens (#1413).
+// heading never sits outside the Needs attention lens (#1413). The lens reads
+// a work with an open decision as needing attention ahead of a later failure,
+// so such a work is grouped there too, as a given-up Book matching check's
+// work is (#1355); its row still says what failed.
 const providerGroup = (work: LibraryWorkView) =>
-  work.preparation
+  work.preparation && work.attentionCount === 0
     ? 'Could not finish'
     : work.attention === 'not_matched'
       ? 'Not matched'
@@ -92,17 +104,23 @@ const providerSummary = (outcomes: readonly ProviderOutcomeView[]) => {
 // The lens links, in one row that scrolls sideways.
 const LibraryLenses = ({
   search,
+  newCount,
   lensIntent,
 }: {
   search: LibrarySearch
+  /** Works new since the owner's last visit, across the whole library. */
+  newCount: number
   lensIntent: (lens: LibrarySearch['lens']) => void
 }) => {
   const lensRow = useRef<HTMLElement>(null)
+  // New is a lens only while something is new, or while it is the one open.
+  const newShown = newCount > 0 || search.lens === 'new'
   // The lenses scroll sideways in one row. An edge with more lenses beyond it
   // fades, so a row that happens to end between two lenses still shows it
   // continues. The current lens is brought into the row's view, clear of the
   // fade, without moving the page: on load, on a lens change, and when the row
-  // or its lenses change size, as with enlarged text.
+  // or its lenses change size, as with enlarged text. New arrives and leaves
+  // with the works it counts, so the row is read again when it does.
   useLayoutEffect(() => {
     const row = lensRow.current
     if (!row) return
@@ -113,7 +131,9 @@ const LibraryLenses = ({
       else delete row.dataset.more
     }
     // The first and last lenses scroll the row to its end, so no fade covers
-    // them; any other lens is brought clear of both fades.
+    // them; any other lens is brought clear of both fades. A lens with less
+    // than its own padding under a fade stays where it is: its label is clear,
+    // and scrolling would fade the lens at the other end.
     const reveal = (lens: Element | null) => {
       if (lens instanceof HTMLElement) {
         let left = row.scrollLeft
@@ -121,8 +141,11 @@ const LibraryLenses = ({
         else if (lens === row.lastElementChild) left = row.scrollWidth - row.clientWidth
         else {
           const fade = parseFloat(getComputedStyle(row).scrollPaddingInlineStart) || 0
+          const padding = getComputedStyle(lens)
           const rowBox = row.getBoundingClientRect()
           const box = lens.getBoundingClientRect()
+          const underStart = rowBox.left + fade - box.left
+          const underEnd = box.right - (rowBox.right - fade)
           // A lens too wide to clear both fades is centred, or starts at the
           // row's edge when even the row is narrower, so its label's start shows.
           if (box.width > rowBox.width - 2 * fade)
@@ -130,8 +153,10 @@ const LibraryLenses = ({
               box.width > rowBox.width
                 ? box.left - rowBox.left
                 : box.left - rowBox.left - (rowBox.width - box.width) / 2
-          else if (box.left < rowBox.left + fade) left -= rowBox.left + fade - box.left
-          else if (box.right > rowBox.right - fade) left += box.right - (rowBox.right - fade)
+          else if (underStart >= (parseFloat(padding.paddingInlineStart) || 0) && underStart > 0)
+            left -= underStart
+          else if (underEnd >= (parseFloat(padding.paddingInlineEnd) || 0) && underEnd > 0)
+            left += underEnd
         }
         if (Math.abs(left - row.scrollLeft) > 0.5) row.scrollLeft = left
       }
@@ -150,12 +175,14 @@ const LibraryLenses = ({
       row.removeEventListener('focusin', revealFocused)
       resized?.disconnect()
     }
-  }, [search.lens])
+  }, [search.lens, newShown])
   return (
     <nav className="lenses" aria-label="Library lenses" ref={lensRow}>
       {(
         [
           'all',
+          ...(newShown ? (['new'] as const) : []),
+          'flagged',
           'needs_attention',
           'no_attention_needed',
           'not_matched',
@@ -177,8 +204,12 @@ const LibraryLenses = ({
           onPointerEnter={() => lensIntent(lens)}
           onFocus={() => lensIntent(lens)}
           activeProps={{ 'aria-current': 'page' }}
+          aria-label={lens === 'new' && newCount > 0 ? `New, ${workCount(newCount)}` : undefined}
         >
           {lensLabels[lens]}
+          {lens === 'new' && newCount > 0 ? (
+            <span className="lens-count">{newCount.toLocaleString('en-US')}</span>
+          ) : null}
         </LensLink>
       ))}
     </nav>
@@ -212,9 +243,13 @@ const WorksCount = ({
           <>
             {lensTotal === undefined
               ? `Found ${workCount(data.counts[lensCount])}`
-              : `Found ${String(data.counts[lensCount])} of ${workCount(lensTotal)}`}
+              : `Found ${data.counts[lensCount].toLocaleString('en-US')} of ${workCount(lensTotal)}`}
             {lensWords === undefined ? null : <span className="sr-only">{` ${lensWords}`}</span>}
           </>
+        ) : search.lens === 'new' && data.counts.new > 0 ? (
+          `${data.counts.new.toLocaleString('en-US')} new ${
+            data.counts.new === 1 ? 'work' : 'works'
+          } since your last visit`
         ) : (
           workCount(data.counts.all) +
           // The works outside both decision lenses, named beside the
@@ -224,14 +259,20 @@ const WorksCount = ({
           (summaryNotMatched === undefined || summaryFailed === undefined
             ? summaryUnavailable
               ? ''
-              : ' · …'
+              : '\u00a0· …'
             : (
                 [
                   [summaryNotMatched, 'not matched'],
                   [summaryFailed, 'could not finish'],
+                  [
+                    summaryCounts?.flagged ?? 0,
+                    summaryCounts?.flagged === 1 ? 'looks wrong' : 'look wrong',
+                  ],
                 ] as const
               )
-                .map(([count, words]) => (count === 0 ? '' : ` · ${String(count)} ${words}`))
+                .map(([count, words]) =>
+                  count === 0 ? '' : `\u00a0· ${count.toLocaleString('en-US')} ${words}`,
+                )
                 .join(''))
         )
       ) : failed ? (
@@ -244,6 +285,14 @@ const WorksCount = ({
 }
 
 // One work in the list, under its provider group's heading when it starts one.
+// A work whose Book matching check gave up says what its case line says, once
+// the settings read answers how to retry (#1355).
+const GivenUpCopy = () => {
+  const { http } = useReviewContext()
+  const retry = useBookMatchingRetry(http)
+  return retry.answered ? <>{[givenUpCopy, retry.retry].filter(Boolean).join(' ')}</> : null
+}
+
 const LibraryWorkRow = ({
   work,
   previousWork,
@@ -280,13 +329,20 @@ const LibraryWorkRow = ({
     (work.summary && !work.preparation ? notMatchedReasons[work.summary.state] : undefined) ??
     (recorded
       ? 'Recorded evidence available'
-      : work.preparation
-        ? 'Could not finish'
-        : needsAttention
-          ? work.attentionCount === 1
-            ? '1 field needs attention'
-            : `${String(work.attentionCount)} fields need attention`
-          : 'No attention needed')
+      : work.preparation?.checkGivenUp
+        ? 'Not checked'
+        : work.preparation
+          ? 'Could not finish'
+          : needsAttention
+            ? work.attentionCount === 1
+              ? '1 field needs attention'
+              : `${String(work.attentionCount)} fields need attention`
+            : 'No attention needed')
+  // The fields an owner pin holds on this work, in words (#1346).
+  const pinned =
+    work.pinnedCount > 0
+      ? `${String(work.pinnedCount)} ${work.pinnedCount === 1 ? 'field' : 'fields'} pinned`
+      : null
   const terminalFailure = work.preparation !== null && !work.reviewCaseId && !evidence
   const group = providerGroup(work)
   // Grouping follows the lens these rows were read for, not a retained URL's.
@@ -297,6 +353,7 @@ const LibraryWorkRow = ({
     (!previousWork || providerGroup(previousWork) !== group)
   const summary = providerSummary(work.preparationOutcomes)
   const summaryId = summary ? `provider-summary-${work.id}` : undefined
+  const flagsId = work.valueFlags.length ? `value-flags-${work.id}` : undefined
   const preparation = work.preparation
   const preparationId = preparation ? `preparation-${work.id}` : undefined
   const row = (
@@ -311,18 +368,38 @@ const LibraryWorkRow = ({
         {summary ? (
           <span id={summaryId} className="library-provider-summary">
             {summary}
+            <span className="sr-only">.</span>
           </span>
         ) : null}
+        <ValueFlags id={`value-flags-${work.id}`} flags={work.valueFlags} />
         <span className="library-work-status">
           <StatusPill
             tone={!recorded && (needsAttention || work.preparation) ? 'notice' : 'accent'}
           >
             {status}
           </StatusPill>
+          {pinned ? <StatusPill>{pinned}</StatusPill> : null}
+          {work.link ? (
+            <StatusPill tone={linkTone(work.link.state)}>
+              {rowLinkPhrase(work.link.state, work.link.provider)}
+            </StatusPill>
+          ) : null}
           {preparation ? (
             <span id={preparationId} className="terminal-preparation-copy">
-              {preparation.reason} {preparation.recovery} Reference:{' '}
-              <code>{preparation.diagnosticReference}</code>
+              {preparation.checkGivenUp ? (
+                <GivenUpCopy />
+              ) : (
+                <>
+                  {preparation.reason}{' '}
+                  {/* A link may sit in an inert row, never inside the row's button. */}
+                  {terminalFailure ? (
+                    <SettingsPathText text={preparation.recovery} />
+                  ) : (
+                    preparation.recovery
+                  )}
+                </>
+              )}{' '}
+              Reference: <code>{preparation.diagnosticReference}</code>
             </span>
           ) : null}
         </span>
@@ -355,8 +432,10 @@ const LibraryWorkRow = ({
             className={`library-work-row${selectedWorkRow ? ' active' : ''}`}
             aria-current={selectedWorkRow ? 'true' : undefined}
             aria-disabled={retained || undefined}
-            aria-label={`${work.title}. ${authorLine(work)}. ${status}`}
-            aria-describedby={[preparationId, summaryId].filter(Boolean).join(' ') || undefined}
+            aria-label={`${work.title}. ${authorLine(work)}. ${status}${pinned ? `. ${pinned}` : ''}`}
+            aria-describedby={
+              [preparationId, summaryId, flagsId].filter(Boolean).join(' ') || undefined
+            }
             onClick={() => void select(work)}
             onPointerEnter={() => workIntent(work)}
             onFocus={() => workIntent(work)}
@@ -555,7 +634,7 @@ export const LibraryWorks = ({
           summaryUnavailable={summaryUnavailable}
         />
       </div>
-      <LibraryLenses search={search} lensIntent={lensIntent} />
+      <LibraryLenses search={search} newCount={summaryCounts?.new ?? 0} lensIntent={lensIntent} />
       <form className="search library-search" role="search" onSubmit={submitSearch}>
         <label className="sr-only" htmlFor="library-query">
           Search title, author, identifier, library, or format
@@ -593,6 +672,8 @@ export const LibraryWorks = ({
             <p>
               {search.q ? (
                 'No works match this search.'
+              ) : data.lens === 'new' ? (
+                'Nothing new since your last visit.'
               ) : data.lens !== 'all' ? (
                 'No works here.'
               ) : noLibraryConnected ? (

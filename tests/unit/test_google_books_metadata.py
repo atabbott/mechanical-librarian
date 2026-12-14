@@ -65,43 +65,18 @@ from tests.support.ebook_ladder import (
     reloaded,
     series_titled_ebook_plan,
 )
-
-
-def _isbn(value: str = "9780306406157") -> LocalClaim:
-    return LocalClaim.create(
-        kind=ClaimKind.ISBN,
-        observed=value,
-        canonical=value,
-        excerpt=f"ISBN {value}",
-        applicability="ebook",
-        basis="opening_matter",
-        checksum="valid_isbn_13",
-        applicability_basis="ebook",
-        scope=ClaimScope.EDITION,
-    )
-
-
-def _volume(volume_id: str = "volume_1") -> dict[str, object]:
-    return {
-        "id": volume_id,
-        "volumeInfo": {
-            "title": "Example Book",
-            "subtitle": "A Test",
-            "authors": ["Ada Example"],
-            "publisher": "Example Press",
-            "publishedDate": "2026-Spring",
-            "description": "Synthetic description",
-            "industryIdentifiers": [
-                {"type": "ISBN_10", "identifier": "0306406152"},
-                {"type": "ISBN_13", "identifier": "9780306406157"},
-            ],
-            "pageCount": 321,
-            "printType": "BOOK",
-            "categories": ["Synthetic fiction"],
-            "language": "en",
-            "contentVersion": "1.2.3.0.preview.0",
-        },
-    }
+from tests.support.google_books import (
+    discovery_plan as _discovery_plan,
+)
+from tests.support.google_books import (
+    identifier_first_plan as _identifier_first_plan,
+)
+from tests.support.google_books import (
+    isbn as _isbn,
+)
+from tests.support.google_books import (
+    volume as _volume,
+)
 
 
 def _lookup() -> MetadataLookup:
@@ -110,63 +85,6 @@ def _lookup() -> MetadataLookup:
         ProviderQueryKind.ISBN,
         (claim,),
         matched_family="9780306406157",
-    )
-
-
-def _discovery_plan() -> MetadataDiscoveryPlan:
-    values = (
-        "9780306406157",
-        "9780140328721",
-        "9780439023528",
-        "9780061120084",
-        "9780743273565",
-        "9780316769488",
-        "9780451524935",
-        "9780547928227",
-    )
-    claims = tuple(_isbn(value) for value in values)
-    lanes = [
-        MetadataDiscoveryLane(
-            f"lane_{index:064x}",
-            ProviderQueryKind.ISBN,
-            (claim.reference,),
-            matched_family=value,
-            canonical_isbns=(value,),
-        )
-        for index, (claim, value) in enumerate(zip(claims, values, strict=False))
-    ]
-    lanes.append(
-        MetadataDiscoveryLane(
-            f"lane_{len(lanes):064x}",
-            ProviderQueryKind.WORK,
-            (claims[0].reference,),
-            title="Example Book",
-            authors=("Ada Example",),
-        )
-    )
-    return MetadataDiscoveryPlan(claims, tuple(lanes))
-
-
-def _identifier_first_plan(claim: LocalClaim | None = None) -> MetadataDiscoveryPlan:
-    claim = _isbn() if claim is None else claim
-    return MetadataDiscoveryPlan(
-        (claim,),
-        (
-            MetadataDiscoveryLane(
-                "lane_" + "1" * 64,
-                ProviderQueryKind.WORK,
-                (claim.reference,),
-                title="Example Book",
-                authors=("Ada Example",),
-            ),
-            MetadataDiscoveryLane(
-                "lane_" + "2" * 64,
-                ProviderQueryKind.ISBN,
-                (claim.reference,),
-                matched_family="9780306406157",
-                canonical_isbns=("9780306406157",),
-            ),
-        ),
     )
 
 
@@ -432,6 +350,10 @@ def test_html_description_is_rendered_and_bound_to_versioned_evidence() -> None:
     candidate = observation.candidates[0]
     assert "One & two • Three • 2 < 3" == next(
         c.value for c in candidate.claims if c.kind is ClaimKind.DESCRIPTION
+    )
+    # The same reading's formatted copy: ours, from the closed set (#1995).
+    assert "<p>One &amp; <em>two</em></p><br>Three<br>2 &lt; 3" == next(
+        c.formatted for c in candidate.claims if c.kind is ClaimKind.DESCRIPTION
     )
     assert (
         ProviderEvidenceKind.DESCRIPTION_TRANSFORMATION,
@@ -1016,7 +938,10 @@ def test_keyless_and_keyed_requests_are_fixed_and_credentials_never_persist() ->
         assert GOOGLE_BOOKS_URL == str(requests[0].url.copy_with(query=None))
         assert "isbn:9780306406157" == requests[0].url.params["q"]
         assert "6" == requests[0].url.params["maxResults"]
-        assert api_key == requests[0].url.params.get("key")
+        assert "key" not in requests[0].url.params
+        assert api_key == requests[0].headers.get("x-goog-api-key")
+        if api_key is not None:
+            assert api_key not in str(requests[0].url)
         candidate = observation.candidates[0]
         assert "google-books-volume-volume_1" == candidate.identity
         assert "unresolved" == candidate.work_identity
@@ -2003,7 +1928,11 @@ def test_rejection_provenance_preserves_safe_sibling_bytes(key: str) -> None:
             if claim.kind is kind:
                 assert claim.reference != old["reference"]
             continue
-        assert claim.to_data() == old
+        data = claim.to_data()
+        # The formatted copy joined description claims after v46 (#1995).
+        if claim.kind is ClaimKind.DESCRIPTION:
+            assert data.pop("formatted") is None
+        assert data == old
 
 
 def test_shared_google_burst_stops_later_lanes_and_work_until_expiry() -> None:

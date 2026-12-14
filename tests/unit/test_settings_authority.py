@@ -16,10 +16,7 @@ from mechanical_librarian.application.cover_consideration import (
     _UNNAMED_COVER_EVIDENCE_STATEMENT,
 )
 from mechanical_librarian.application.owner_settings import file_settings_projection
-from mechanical_librarian.application.review_web import (
-    _choice_source_label,
-    _provider_label,
-)
+from mechanical_librarian.application.review_web import _choice_source_label
 from mechanical_librarian.domain.field_outcomes import (
     _ISO_639_ALIASES,
     MAX_LIBRARY_LANGUAGES,
@@ -27,6 +24,7 @@ from mechanical_librarian.domain.field_outcomes import (
 )
 from mechanical_librarian.domain.metadata_report import AUDIOBOOK_MARKETPLACES
 from mechanical_librarian.domain.owner_settings import (
+    OWNER_SETTINGS_SCHEMA,
     PROVIDER_LABELS,
     AudibleCatalogProviderSettings,
     Marketplace,
@@ -34,9 +32,11 @@ from mechanical_librarian.domain.owner_settings import (
     ProviderAdapter,
     SettingsView,
     provider_capabilities,
+    provider_label,
 )
 from mechanical_librarian.domain.validation import OWNER_PASSWORD_MINIMUM_CHARACTERS
 from mechanical_librarian.infrastructure.settings_authority import (
+    REVIEW_BOOTSTRAP_SCHEMA,
     ReviewBootstrap,
     load_review_bootstrap,
     resolve_startup_configuration,
@@ -63,7 +63,7 @@ def test_bootstrap_is_strict_private_and_closed(tmp_path: Path) -> None:
     path.write_text(
         json.dumps(
             {
-                "schema_version": "review-bootstrap-v2",
+                "schema_version": REVIEW_BOOTSTRAP_SCHEMA,
                 "canonical_origin": "https://review.example.invalid",
                 "tls_certificate_file": "/run/secrets/tls.crt",
                 "tls_private_key_file": "/run/secrets/tls.key",
@@ -80,7 +80,7 @@ def test_bootstrap_is_strict_private_and_closed(tmp_path: Path) -> None:
 def test_store_projection_combines_only_deploy_bootstrap_and_store_authority() -> None:
     document = OwnerSettingsDocument.model_validate(
         {
-            "schema_version": "owner-settings-v4",
+            "schema_version": OWNER_SETTINGS_SCHEMA,
             "revision": 1,
             "connections": [
                 {"name": "primary", "endpoint": "https://library.example.invalid"}
@@ -108,6 +108,11 @@ def test_store_projection_combines_only_deploy_bootstrap_and_store_authority() -
                     "languages": ["de", "en"],
                 }
             ],
+            "cover_preferences": {
+                "current_protection": "proposals_only",
+                "prefer_edition": True,
+                "taste_switching": "automatic",
+            },
         }
     )
     settings = SettingsView(
@@ -118,7 +123,7 @@ def test_store_projection_combines_only_deploy_bootstrap_and_store_authority() -
     )
     bootstrap = ReviewBootstrap.model_validate(
         {
-            "schema_version": "review-bootstrap-v2",
+            "schema_version": REVIEW_BOOTSTRAP_SCHEMA,
             "canonical_origin": "https://review.example.invalid",
             "tls_certificate_file": "/run/secrets/tls.crt",
             "tls_private_key_file": "/run/secrets/tls.key",
@@ -135,16 +140,16 @@ def test_store_projection_combines_only_deploy_bootstrap_and_store_authority() -
 
     configuration = store_runtime_configuration(settings, bootstrap)
     assert configuration.review is not None
-    assert (
-        configuration.review.cover_reviewer_profile_file
-        == "/opt/mechanical-librarian/reviewer/profile.json"
+    # An earlier bootstrap may still name the Codex profile: it is accepted
+    # and has no effect (#2056).
+    legacy = ReviewBootstrap.model_validate(
+        {
+            **bootstrap.model_dump(),
+            "cover_reviewer_profile_file": "/deployment/override.json",
+        }
     )
-    override = bootstrap.model_copy(
-        update={"cover_reviewer_profile_file": "/deployment/override.json"}
-    )
-    explicit = store_runtime_configuration(settings, override)
-    assert explicit.review is not None
-    assert explicit.review.cover_reviewer_profile_file == "/deployment/override.json"
+    assert store_runtime_configuration(settings, legacy) == configuration
+    assert not hasattr(configuration.review, "cover_reviewer_profile_file")
 
     assert configuration.connections[0].endpoint == "https://library.example.invalid"
     assert configuration.connections[0].secret_file is None
@@ -160,12 +165,22 @@ def test_store_projection_combines_only_deploy_bootstrap_and_store_authority() -
         "de",
         "en",
     ]
+    # Current covers reach the runtime from the store, and a file-managed
+    # deployment shows them back read-only (#1363).
+    assert (
+        configuration.review.cover_current_protection,
+        configuration.review.cover_prefer_edition,
+        configuration.review.cover_taste_switching,
+    ) == ("proposals_only", True, "automatic")
+    projected = file_settings_projection(configuration)
+    assert projected.authority == "file"
+    assert projected.document.cover_preferences == document.cover_preferences
 
 
 def test_settings_projects_absent_fixed_provider_capabilities() -> None:
     document = OwnerSettingsDocument.model_validate(
         {
-            "schema_version": "owner-settings-v4",
+            "schema_version": OWNER_SETTINGS_SCHEMA,
             "revision": 1,
             "connections": [{"name": "primary", "endpoint": "https://library.invalid"}],
             "libraries": [
@@ -222,7 +237,7 @@ def _audiobook_document(**overrides: object) -> OwnerSettingsDocument:
     )
     return OwnerSettingsDocument.model_validate(
         {
-            "schema_version": "owner-settings-v4",
+            "schema_version": OWNER_SETTINGS_SCHEMA,
             "revision": 1,
             "connections": [{"name": "primary", "endpoint": "https://library.invalid"}],
             "providers": providers,
@@ -337,31 +352,60 @@ def _settings_vocabulary() -> dict[str, Any]:
     )
 
 
-def test_only_audible_and_itunes_may_carry_a_cover_switch_in_the_browser() -> None:
-    """The browser list is a subset of what the contract accepts, never more.
+def _cover_provider(adapter: str, *, cover_enabled: bool) -> dict[str, object]:
+    provider: dict[str, object] = {
+        "name": "source",
+        "adapter": adapter,
+        "enabled": True,
+        "cover_enabled": cover_enabled,
+    }
+    if adapter == "open_library":
+        provider["contact_email"] = "owner@example.invalid"
+    return provider
+
+
+def _contract_accepts_cover_evidence(adapter: str) -> bool:
+    # The same provider with covers off is always valid, so a refusal of the
+    # covers-on form is the contract refusing the field, not anything else.
+    _audiobook_document(providers=[_cover_provider(adapter, cover_enabled=False)])
+    try:
+        document = _audiobook_document(
+            providers=[_cover_provider(adapter, cover_enabled=True)]
+        )
+    except ValueError:
+        return False
+    assert document.providers[0].cover_enabled is True
+    return True
+
+
+def test_the_browser_offers_a_cover_switch_on_every_source_that_can_supply_a_cover() -> (
+    None
+):
+    """The browser list is exactly what the contract accepts, both ways.
 
     Settings renders the switch from this list alone, so an adapter that
     reaches it without the contract accepting `cover_enabled=True` would offer
-    the owner a control whose save is refused (#967).
+    the owner a control whose save is refused (#967). The same list is the
+    one guided setup and Settings use to turn cover evidence on (#2014), so
+    an adapter the contract accepts but the list misses would start with its
+    covers off and offer the owner no way to turn them on.
     """
     offered = _settings_vocabulary()["cover_switch_provider_adapters"]
-    assert offered == ["audible_catalog", "itunes_search"]
+    accepted = sorted(
+        adapter
+        for adapter in get_args(ProviderAdapter)
+        if _contract_accepts_cover_evidence(adapter)
+    )
 
-    for adapter in offered:
-        document = _audiobook_document(
-            providers=[
-                {
-                    "name": "audio",
-                    "adapter": adapter,
-                    "enabled": True,
-                    "cover_enabled": True,
-                }
-            ]
-        )
-        assert document.providers[0].cover_enabled is True
-    # The converse is deliberately not asserted: Hardcover, Open Library and
-    # Inventaire accept the field and are still offered no control here.
-    assert not set(offered) & {"hardcover", "open_library", "inventaire"}
+    assert offered == accepted
+    assert offered == [
+        "audible_catalog",
+        "hardcover",
+        "inventaire",
+        "itunes_search",
+        "open_library",
+    ]
+    assert not set(offered) & {"google_books", "audnexus", "audiosilo"}
 
 
 @pytest.mark.parametrize("adapter", ["audible_catalog", "itunes_search"])
@@ -438,12 +482,12 @@ def test_every_surface_states_one_canonical_provider_label() -> None:
         adapter: adapter for adapter in PROVIDER_LABELS
     }
     for adapter, label in PROVIDER_LABELS.items():
-        assert _provider_label(adapter) == label
+        assert provider_label(adapter) == label
         assert (
             _choice_source_label({"provider": adapter, "source": "provider"}) == label
         )
-    assert _provider_label(None) == "Provider (name unavailable)"
-    assert _provider_label("unknown_adapter") == "Provider (name unavailable)"
+    assert provider_label(None) == "Provider (name unavailable)"
+    assert provider_label("unknown_adapter") == "Provider (name unavailable)"
     assert _choice_source_label({"provider": None, "source": "local"}) == (
         "Local library record"
     )
@@ -464,7 +508,7 @@ def test_every_surface_states_one_canonical_provider_label() -> None:
 def test_store_authority_carries_the_order_only_while_audible_is_enabled() -> None:
     bootstrap = ReviewBootstrap.model_validate(
         {
-            "schema_version": "review-bootstrap-v2",
+            "schema_version": REVIEW_BOOTSTRAP_SCHEMA,
             "canonical_origin": "https://review.example.invalid",
             "tls_certificate_file": "/run/secrets/tls.crt",
             "tls_private_key_file": "/run/secrets/tls.key",
@@ -582,7 +626,7 @@ def test_the_first_run_vocabulary_states_owner_rules_and_every_contribution() ->
 @pytest.mark.parametrize("mode", ["http", "direct", "proxy"])
 def test_bootstrap_accepts_exact_browser_modes(tmp_path: Path, mode: str) -> None:
     source = {
-        "schema_version": "review-bootstrap-v2",
+        "schema_version": REVIEW_BOOTSTRAP_SCHEMA,
         "canonical_origin": "http://review.test"
         if mode == "http"
         else "https://review.test",
@@ -620,7 +664,7 @@ def test_bootstrap_predecessor_and_invalid_modes_fail_closed(
     )
     document = json.loads(source.read_bytes())
     if amendment:
-        document.update({"schema_version": "review-bootstrap-v2", **amendment})
+        document.update({"schema_version": REVIEW_BOOTSTRAP_SCHEMA, **amendment})
     path = tmp_path / "bootstrap.json"
     payload = json.dumps(document).encode()
     path.write_bytes(payload)

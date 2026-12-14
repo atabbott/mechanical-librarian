@@ -9,6 +9,7 @@ from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 
+from mechanical_librarian.application.metadata_report import PersistedStateRefusal
 from mechanical_librarian.infrastructure.setup_claim_token import (
     SETUP_CLAIM_TOKEN_NAME,
 )
@@ -67,7 +68,7 @@ def _reviewer_setup_entries(data_path: Path) -> bool:
         os.close(descriptor)
 
 
-def _private_token_file(path: Path) -> bool:
+def _private_file(path: Path) -> bool:
     try:
         information = path.lstat()
     except OSError:
@@ -76,6 +77,68 @@ def _private_token_file(path: Path) -> bool:
         stat.S_ISREG(information.st_mode)
         and stat.S_IMODE(information.st_mode) == 0o600
         and information.st_uid == os.geteuid()
+    )
+
+
+# `regenerate-derived` keeps its restore point in this directory of the volume
+# (ADR-0108). First-boot detection ignores it when it is the private directory
+# the command makes; anything else under that name keeps failing closed.
+_REGENERATION_BACKUP = "regeneration-backup"
+
+
+def _private_directory(path: Path) -> bool:
+    try:
+        information = path.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(information.st_mode)
+        and stat.S_IMODE(information.st_mode) == 0o700
+        and information.st_uid == os.geteuid()
+    )
+
+
+# The stores an owner may carry across a clean rebuild: the providers' answers
+# (ADR-0101), the reviewer's (ADR-0112) and the downloaded covers (ADR-0113).
+# Each is `journal_mode=DELETE`, so only a rollback journal can sit beside it.
+_KEPT_STORES = frozenset(
+    {
+        "provider-responses.sqlite",
+        "reviewer-answers.sqlite",
+        "cover-downloads.sqlite",
+    }
+)
+_KEPT_NAMES = _KEPT_STORES | {name + "-journal" for name in _KEPT_STORES}
+
+
+def _kept_stores(private: Path, names: set[str]) -> bool:
+    """Whether the kept stores among `names` are the owner's files, each
+    journal beside its own store.
+
+    First boot never opens a store. Its own admission at the first
+    preparation refuses a damaged or foreign file without changing it and asks
+    live, so a bad kept file cannot stop setup.
+    """
+    kept = names & _KEPT_NAMES
+    return all(name.removesuffix("-journal") in kept for name in kept) and all(
+        _private_file(private / name) for name in kept
+    )
+
+
+def _only_kept_stores(private: Path) -> bool:
+    """Whether `private/` is the owner's directory holding only kept stores."""
+    try:
+        information = private.lstat()
+        names = {entry.name for entry in private.iterdir()}
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(information.st_mode)
+        and stat.S_IMODE(information.st_mode) == 0o700
+        and information.st_uid == os.geteuid()
+        and bool(names & _KEPT_STORES)
+        and names <= _KEPT_NAMES
+        and _kept_stores(private, names)
     )
 
 
@@ -105,6 +168,14 @@ def select_first_boot_mode(
             raise FirstBootError("first boot state is unavailable") from error
     if not entries or (entries == {"reviewer"} and reviewer_empty):
         return FirstBootMode.INITIALIZE_SETUP
+    # A clean rebuild may keep the provider and reviewer answers and the
+    # downloaded covers, and nothing else.
+    if (
+        entries in ({"private"}, {"private", "reviewer"})
+        and ("reviewer" not in entries or reviewer_empty)
+        and _only_kept_stores(data_path / "private")
+    ):
+        return FirstBootMode.INITIALIZE_SETUP
     if database_name not in entries:
         raise FirstBootError("first boot state is unavailable")
     try:
@@ -113,14 +184,21 @@ def select_first_boot_mode(
         # Root admission may remove verified retained aliases. Inspect what
         # actually remains; never subtract filenames presumed to be recovered.
         entries = {entry.name for entry in data_path.iterdir()}
+    except PersistedStateRefusal:
+        raise
     except Exception as error:
         raise FirstBootError("first boot state is unavailable") from error
     # The private directory holds the dedicated session database (#912), which
     # setup's first sign-in legitimately creates before setup completes; it is
-    # not evidence of a completed runtime. Any other private content is
-    # runtime state and keeps the volume failing closed as before.
+    # not evidence of a completed runtime. Any other private content, apart
+    # from kept stores, is runtime state and keeps the volume
+    # failing closed as before.
     setup_entries = set(entries)
     setup_entries.discard("reviewer")
+    if _REGENERATION_BACKUP in entries and _private_directory(
+        data_path / _REGENERATION_BACKUP
+    ):
+        setup_entries.discard(_REGENERATION_BACKUP)
     if "private" in entries:
         try:
             private_entries = {
@@ -134,19 +212,23 @@ def select_first_boot_mode(
         # during setup into a boot that will not resume. Only `-journal` is
         # admitted, because this store is `journal_mode=DELETE` and no WAL is
         # adopted anywhere (ADR-0060).
-        # The setup claim token (ADR-0086) is admitted only as the owner's
-        # regular 0600 file; a link, directory or wider mode is not one.
+        # The setup claim token (ADR-0086) and the stores kept across a
+        # clean rebuild (ADR-0101, ADR-0112, ADR-0113) are admitted only as
+        # the owner's regular 0600 files; a link, directory or wider mode is
+        # not one.
         if private_entries <= {
             "review-sessions.sqlite",
             "review-sessions.sqlite-journal",
             SETUP_CLAIM_TOKEN_NAME,
+            *_KEPT_NAMES,
         } and (
             "review-sessions.sqlite-journal" not in private_entries
             or "review-sessions.sqlite" in private_entries
         ):
-            if SETUP_CLAIM_TOKEN_NAME not in private_entries or _private_token_file(
-                data_path / "private" / SETUP_CLAIM_TOKEN_NAME
-            ):
+            if (
+                SETUP_CLAIM_TOKEN_NAME not in private_entries
+                or _private_file(data_path / "private" / SETUP_CLAIM_TOKEN_NAME)
+            ) and _kept_stores(data_path / "private", private_entries):
                 setup_entries.discard("private")
     try:
         if (
@@ -157,6 +239,8 @@ def select_first_boot_mode(
             return FirstBootMode.INITIALIZE_SETUP
         if setup_entries == {database_name} and resumable_setup():
             return FirstBootMode.RESUME_SETUP
+    except PersistedStateRefusal:
+        raise
     except Exception as error:
         raise FirstBootError("first boot state is unavailable") from error
     raise FirstBootError("first boot state is unavailable")

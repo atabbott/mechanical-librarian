@@ -1,0 +1,157 @@
+"""The upgrade waiting page composes nothing but its page (#2163, AC5).
+
+While a container start waits, its listener answers without a session. These
+checks pin that surface to five routes, the page module to the few imports
+that build it, and the composition root's server for it to the listener and
+the page; the composition root names no regeneration at all, so the server
+process never drops, migrates or regenerates.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+from starlette.routing import Route
+
+from mechanical_librarian.interfaces.web.upgrade_waiting import (
+    Waiting,
+    create_upgrade_waiting_app,
+)
+
+PACKAGE_ROOT = Path(__file__).parents[2] / "src" / "mechanical_librarian"
+PAGE = PACKAGE_ROOT / "interfaces" / "web" / "upgrade_waiting.py"
+COMPOSITION = PACKAGE_ROOT / "bootstrap" / "composition.py"
+_READ = {"GET", "HEAD"}
+
+
+def _tree(path: Path) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+
+def test_the_page_app_has_exactly_five_read_only_routes() -> None:
+    application = create_upgrade_waiting_app(
+        Waiting.MAY_HAVE_RECEIVED,
+        canonical_origin="https://library.example",
+        trusted_proxy_ips=(),
+        require_forwarding=False,
+    )
+    routes = application.routes
+    assert all(type(route) is Route for route in routes)
+    assert [
+        (route.path, route.methods) for route in routes if type(route) is Route
+    ] == [
+        ("/health/live", _READ),
+        ("/health/ready", _READ),
+        ("/assets/waiting.css", _READ),
+        ("/assets/theme.js", _READ),
+        ("/{path:path}", _READ),
+    ]
+
+
+# Module -> the names the page may take from it; None allows the module whole.
+_PAGE_IMPORTS: dict[str, frozenset[str] | None] = {
+    "__future__": frozenset({"annotations"}),
+    "html": None,
+    "collections.abc": frozenset({"Awaitable", "Callable"}),
+    "mechanical_librarian.interfaces.web": frozenset({"review_frontend"}),
+    "mechanical_librarian.interfaces.web.app": frozenset(
+        {"_request_matches_origin", "_secured_error", "_set_security_headers"}
+    ),
+    "mechanical_librarian.application.regenerate_derived": frozenset({"Waiting"}),
+    "mechanical_librarian.application.metadata_report": frozenset(
+        {"LedgerFromNewerBuild"}
+    ),
+}
+
+
+def test_the_page_module_imports_only_what_builds_the_page() -> None:
+    refused: list[str] = []
+    for node in ast.walk(_tree(PAGE)):
+        if isinstance(node, ast.Import):
+            refused.extend(
+                alias.name for alias in node.names if alias.name not in _PAGE_IMPORTS
+            )
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module.split(".")[0] in {"starlette", "fastapi"}:
+                continue
+            allowed = _PAGE_IMPORTS.get(module, frozenset())
+            refused.extend(
+                f"{module}.{alias.name}"
+                for alias in node.names
+                if allowed is not None and alias.name not in allowed
+            )
+    assert refused == []
+
+
+def _called(node: ast.AST) -> set[str]:
+    names: set[str] = set()
+    for call in ast.walk(node):
+        if isinstance(call, ast.Call):
+            target = call.func
+            if isinstance(target, ast.Name):
+                names.add(target.id)
+            elif isinstance(target, ast.Attribute):
+                names.add(target.attr)
+    return names
+
+
+def _function(name: str) -> ast.FunctionDef:
+    (function,) = (
+        node
+        for node in _tree(COMPOSITION).body
+        if isinstance(node, ast.FunctionDef) and node.name == name
+    )
+    return function
+
+
+def test_the_waiting_server_composes_only_the_listener_and_the_page() -> None:
+    """Both levels the waiting process runs: the server, and the listener
+    loading it shares with the review server."""
+    assert _called(_function("_review_listener")) <= {
+        "load_configuration_file",
+        "ReviewCaseError",
+        "load_review_bootstrap",
+        "Path",
+        "open_review_tls_identity",
+        "nullcontext",
+    }
+    assert _called(_function("serve_upgrade_waiting")) <= {
+        "_review_listener",
+        "_serve_runtime_dispatcher",
+        "MutableRuntimeDispatcher",
+        "RuntimeGeneration",
+        "create_upgrade_waiting_app",
+        "tuple",
+        "sorted",
+        # The review app's own test of the canonical scheme.
+        "startswith",
+    }
+
+
+_REGENERATION = {
+    "SQLiteRegenerationStore",
+    "regenerate_derived",
+    "upgrade_on_start",
+    "update_indexes",
+    "regeneration",
+}
+
+
+def test_the_composition_root_names_no_regeneration() -> None:
+    """The negative control for "the server process never regenerates": the
+    only place the server is built never reaches the regeneration store."""
+    named: set[str] = set()
+    for node in ast.walk(_tree(COMPOSITION)):
+        if isinstance(node, ast.Name):
+            named.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            named.add(node.attr)
+        elif isinstance(node, ast.ImportFrom):
+            named.update((node.module or "").split("."))
+            named.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                named.update(alias.name.split("."))
+    assert named & _REGENERATION == set()

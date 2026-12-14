@@ -4,9 +4,8 @@ A metadata report is the immutable, single-item record of what is known about
 one book before anyone proposes a change: the current Audiobookshelf metadata,
 the evidence read from the book's own files, and what each provider said.
 Review preparation builds one per item through the `GenerateMetadataReport`
-application operation. The report decides nothing; the
-[ProposalSet](proposal-set.md) evaluates it. The report schema version is
-listed under
+operation. The report decides nothing; the
+[ProposalSet](proposal-set.md) evaluates it. Its schema version is under
 [current versions](../reference/compatibility.md#current-versions).
 
 ## Running and reopening a report
@@ -26,7 +25,7 @@ one fixed, bounded diagnostic with no paths, credentials, target values,
 provider bodies or EPUB text. A report's cover evidence is a source outcome
 and a private artifact reference. The cover preview is a private
 digest-addressed artifact that contacts nothing and cannot fetch originals.
-Each decoded artifact also records `measures`: perceptual, difference, colour
+Each decoded artifact records `measures`: perceptual, difference, colour
 and layout measures computed inside the constrained decoder from the oriented
 320×480 preview, never from stated sizes or embedded metadata (#1363).
 
@@ -82,8 +81,12 @@ all feed the target fingerprint and the final currentness check.
 - A description is admitted as Audiobookshelf shows it. Markup is rendered,
   with paragraphs and lines joined by ` • `; plain text keeps its exact text,
   with character references decoded. Text that is markup only once decoded, or
-  would decode again, is kept as stored. `restorable` records whether writing
-  it back would store it unchanged.
+  would decode again, is kept as stored. Rendered markup, here and in
+  provider claims, keeps `formatted`: Mechanical Librarian's own copy from a
+  closed set of tags, or `null`
+  ([ADR-0107](../architecture/decisions/0107-write-description-formatting.md)).
+  `restorable` records whether writing its text, or that copy, back would
+  lose nothing.
 - Tags come from `media.tags`, falling back to metadata tags only when that
   field is absent.
 - The selected file resolves to an opaque identity, so reordering the file
@@ -123,6 +126,9 @@ become claims.
 - `und`, `mul`, `mis`, `zxx` and `xxx` are not language claims; undetermined
   language never supports recording identity.
 - The MP4 `prID` atom is not an ASIN.
+- A digitless value such as `[UNABRIDGED]` is not an ASIN.
+- A producer suffix on an author (` - Graphic Audio`), or a drama genre, is a
+  `dramatized` performance claim.
 
 A multi-file item is one unit
 ([ADR-0066](../architecture/decisions/0066-multi-file-audiobook-composition.md)).
@@ -135,11 +141,10 @@ tracks keep both values; disagreeing ASINs each get a discovery lane.
 
 - The item is bounded by file count, summed bytes (`audio_source_bytes`) and a
   600-second reading wall. Exceeding one is `multi_file_budget_exceeded`.
-  Revalidation has the same wall; outside preparation an overrun just means the
-  report is not current and the item is prepared again.
+  Revalidation has the same wall, where an overrun leaves the report stale.
 - One unreadable or hostile track ends the item, recorded as `track_<ordinal>`
   in the owner's reason. A zero-byte file ends it as `unreadable_media`.
-  Missing, empty and unreadable files are not distinguished to the owner.
+  The owner sees missing, empty and unreadable files alike.
 - File names are safe projections: refused characters become U+FFFD, names are
   cut at 255 characters, and an empty result becomes `track-<ordinal>`. Nothing
   is decided from a name.
@@ -208,9 +213,10 @@ not an all-clear.
 Only enabled, referenced providers are contacted. A disabled reference records
 one `disabled` observation with no client, credential access or traffic.
 Results are neutral: zero rows is `no_match`, any valid bounded set is
-`candidates`, and every candidate is kept. There is no winner, score, merge,
-fuzzy search or cache. Lanes converging on one provider work count as one
-source.
+`candidates`, and every candidate is kept. There is no winner, score, merge or
+fuzzy search. An answer already held for the same request is reused instead of
+asking again ([held provider answers](#held-provider-answers)). Lanes
+converging on one provider work count as one source.
 
 ### Ebook lanes
 
@@ -231,9 +237,9 @@ contradiction but never admits.
 Audiobooks go to the Audible catalog, Audnexus, AudioSilo, Hardcover, iTunes
 Search and Open Library, never to Google Books or Inventaire
 ([ADR-0061](../architecture/decisions/0061-audiobook-provider-posture.md)).
-iTunes Search is asked for a cover only, and only while its `cover_enabled` is
-on: nothing else it states is read for an audiobook. Its answer never matches an audiobook and its failure never limits
-one, so an audiobook only iTunes found stays Not matched.
+iTunes Search is asked only for a cover, while its `cover_enabled` is on. Its
+answer never matches an audiobook and its failure never limits one, so an
+audiobook only iTunes found stays Not matched.
 Discovery has two phases:
 
 1. **The item's own plan.** One lane per ASIN in the tags, associated sidecars
@@ -241,6 +247,8 @@ Discovery has two phases:
    ASIN whose previous report for the same tracks admitted an edition carries
    that ASIN as a `prior_admission` claim, which Audible looks up first
    ([ADR-0088](../architecture/decisions/0088-carried-recording-admission.md)).
+   Audible alone also asks the title-and-author search, when no own-ASIN
+   lookup kept a recording and the budget has room.
 2. **The ASIN feed.** Only for an item with no ASIN of its own: providers
    that answered no lane are fed unnamed ASINs in order — carried, promoted
    from search by the runtime band, asserted by Audiobookshelf, Hardcover
@@ -249,8 +257,7 @@ Discovery has two phases:
    audio edition, fed only when the editions challenge the match or no
    recording was put forward
    ([ADR-0090](../architecture/decisions/0090-hardcover-audio-edition-witness.md)).
-   The fed observation replaces the first one, so each provider still states
-   one observation.
+   The fed observation replaces the first, so each provider states one.
 
 At most four ASIN lanes run per item. Hardcover and Open Library have no ASIN
 lookup and record `insufficient_input` for an ASIN-only plan.
@@ -259,7 +266,7 @@ AudioSilo runs last in each phase. When the plan has an ASIN lane and the
 Audible catalog or Audnexus already admitted a recording by stated runtime
 (in the feed, phase one's Audible answer counts too), AudioSilo records
 `not_needed`, with its lanes `not_dispatched` and no request; a title-only
-plan still records `insufficient_input`. Open Library asks an audiobook
+plan records `insufficient_input`. Open Library asks an audiobook
 title-and-author lane one search and no narrowing retry (#1309).
 
 An ASIN from the item's own tags, associated sidecar or path is this
@@ -269,23 +276,42 @@ but never settles identity by itself: it admits only through the runtime gate
 below, and an answer naming another work keeps only its ASIN and leaves no
 proposal.
 
-A carried edition stays while any authority verifies it or any lookup failed,
-and is dropped only once a lookup answered, none verified it and none failed. A
-verified carried ASIN is the one proposed. The owner's current ASIN is never
+A carried edition is dropped only once a lookup answered, none verified it and
+none failed. A verified carried ASIN is the one proposed. The owner's current ASIN is never
 withheld. Regional ASINs for one recording count once.
 
 The audio section records up to two `discovery_titles` (folder leaf, then a
 single-file title tag), dropping any equal to the title, an author, a series
-name or each other. With no local ASIN, the first can drive one alternative
-work lane, which Audible alone asks after the asserted lane ends `no_match`. It
-gives recording authority only.
+name or each other. With no local ASIN, or in Audible's fallback search, the
+first can drive one alternative work lane, which Audible alone asks after the
+asserted lane ends `no_match`. It gives recording authority only.
+
+### Owner links
+
+A work its owner linked to a record is read through the link first, on its
+own `link` lane ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)):
+a work link by its key, an edition link as its ISBN and a recording link as
+its ASIN. Edition links are re-checked against the stated format and
+recording links against the variant, a stated runtime inside the band and
+the narrators; a record that fails is dropped. The report's `owner_link` records the outcome:
+`admitted`, `contradicted` with its reason, `unavailable`, `merged`,
+`missing`, `source_disabled` or `medium_changed`.
+
+An admitted link's record supplies the anchor, its work title and creators.
+The other sources get one anchored work lane instead of the local title and
+author lanes, and every title and creator comparison reads the anchor, so a
+record matching only the local values is not admitted. While the link
+stands with no anchor read, no work lane runs and nothing is admitted on the
+local values, and any standing audiobook link replaces the carried ASIN. A failed link lane is retried by provider recovery
+alone and first. Evidence only the link or its anchor admitted reaches review
+but decides nothing automatically.
 
 ### Work search ladder
 
 A work lane asks at most three rungs — normalized, subtitle-stripped,
 punctuation-folded — and stops on `candidates`. `candidate_limit_exceeded`
 triggers one narrowing retry and ends the ladder; Hardcover skips that retry
-when it would send the author list it has just sent. On an audiobook plan a fully
+when it would send the author list it just sent. On an audiobook plan a fully
 refused rung moves on, and an exhausted lane records each rung as
 `exhausted_dispatch`; Open Library and iTunes ask an audiobook only the first
 rung, with no narrowing retry. An ebook plan stops at the first rung with products; when
@@ -320,6 +346,31 @@ An admitted production records its `production` and its `applications`
 (family, field, ordinal and side) beside the dispatch lineage. Replay
 recomputes admission and refuses lineage that is not a production.
 
+### Refused work answers
+
+A work answer that set admission refuses keeps its products whole in the
+provider's `identity_refused_candidates`, for the Book matching levels alone
+([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)):
+the union over the rungs and lanes that refused, de-duplicated in rung order,
+at most five per provider. `identity_refused_truncated` counts the records
+dropped, and each work lane's `identity_refused_new` names the identities it
+added that no earlier lane had. Any lane that admits anything leaves both
+empty; an overflowing, malformed or failed answer keeps nothing. They are
+answers already received: no request is added and no cover fetched.
+
+The records add at most 524,288 bytes to a report and never take it past its
+2,097,152-byte limit. Report construction drops them first, last provider and
+record first, and only then the byte-order-mark readings an audio section
+keeps. One-file audiobooks shed last-read facts, sidecars' first, unrecorded,
+before and after providers.
+A set the closed title-and-author comparison would admit is kept only
+as a count. No live reader uses them: the provider stays `no_match`, and
+identifier evidence and proposals ignore them. Only the level seam and the
+[level derivation](#book-matching-levels-for-other-fields) read them, and a provider whose set lost any record admits none of it. They live and are
+removed with their report, superseded reports included, and never reach a
+support bundle or a diagnostic. Readback refuses a record set admission would
+admit and any count the lanes do not account for.
+
 ### Recording admission
 
 The runtime corroboration gate is a tight band of 90 seconds; the loose band
@@ -331,14 +382,16 @@ where the exact band found nothing.
 - A promoted, asserted or carried candidate keeps edition-scope claims only
   when the recording's running time corroborates it; otherwise it is demoted to
   work scope. On the carried lane, a product whose narrators share nobody with
-  the recording's own credits is also refused. A recording or product with no
+  the recording's own credits is refused. A recording or product with no
   narrator credits is never disjoint.
 - Band productions admit only on an audiobook plan's asserted work lane, inside
   the tight band of a single runtime, with no language or format conflict. The
   band-first and corroborated rules below apply on Audible's asserted lane
   only. A title production needs the product's own series to state what the
-  rung stripped. A local title with a variant or format term (dramatised,
-  abridged, unabridged, full cast, radio and similar) never admits.
+  rung stripped. A local title with a variant or format term (abridged,
+  dramatised, full cast and similar) never admits.
+- A dramatised recording conflicts with an `unabridged` or `abridged`
+  product, and the reverse.
 - **Band-first:** if several products admit, one is in the tight band and the
   rest are outside the loose band, the tight one is kept unless it conflicts.
 - **Corroborated:** if nothing admits on any lane, one product may admit when
@@ -376,7 +429,7 @@ Further audiobook records grant nothing by themselves:
   narrator tags rule out. Only their narrators may be offered, for an empty
   narrator field
   ([ADR-0090](../architecture/decisions/0090-hardcover-audio-edition-witness.md)).
-  The audio-edition read also states each edition's image and language. They
+  The audio-edition read states each edition's image and language. They
   feed only the square covers Hardcover offers for the audiobook, never a
   kept edition or a witness outcome.
 - **`dispatch`**: each lane's `outcome` (`admitted`, `empty`, `refused`,
@@ -389,7 +442,7 @@ Report validation re-derives all of these from the report's own claims.
 ### Provider limits
 
 Each provider's lanes share one client and byte envelope, and retries, ladder
-rungs and narrowing count inside each provider's ceilings. The per-item
+rungs and narrowing count inside its ceilings. The per-item
 deadline is in [time limits](provider-recovery.md#time-limits); request pacing
 and rate-limit holds are in
 [the retry schedule](provider-recovery.md#retry-schedule).
@@ -408,7 +461,7 @@ and rate-limit holds are in
   `ContentWarning` to tag. An unlabelled creator is never author evidence
   alone.
 - **Hardcover work lanes.** On both media a work lane asks for books, not
-  editions, by exact title and author, so a widely published book is no longer
+  editions, by exact title and author, so a widely published book is not
   over the limit for its editions. Each rung sends the title, its capitalised,
   title-case and lower-case forms, and the stored authors followed by up to two
   inverted or initials forms of each. These spellings are query-only and never
@@ -433,6 +486,32 @@ retryability and a saturating count — never values, bodies or credentials.
 Failed, throttled or deadline-stopped dispatches write value-free `provider_*`
 stderr lines ([observability](observability.md)).
 
+### Held provider answers
+
+Every provider asks the
+[provider-response store](../architecture/sqlite-topology.md#provider-response-database)
+before it sends a request
+([ADR-0101](../architecture/decisions/0101-reuse-stored-provider-answers.md)).
+An answer held for the same request is read exactly as a live one: it counts
+against the same attempt, retry and byte ceilings and passes the same decoder
+and parser. Only the pacing wait and the request are skipped. A miss asks the
+provider. The provider's `accessed_at` is set by its first request:
+the fetch time of the held answer that served it, or now when that request
+goes live.
+
+- An answer is kept only when the provider's observation and every lane of it
+  ended `candidates`, `no_match` or `insufficient_input`, and only a 200 body
+  the session read and the adapter did not refuse. A failed, incomplete,
+  malformed, oversized or limit-exceeded lane keeps nothing from that
+  observation, and a request that succeeded only on a retry is not kept.
+- A held answer is reused until its book is
+  [searched again](#after-the-report); that search and every
+  [provider recovery](provider-recovery.md) retry ask live and replace what
+  is held.
+- A held answer the decoder or the adapter refuses when it is reused is
+  removed, and that request next goes live.
+- Losing or refusing the store costs only requests: every request goes live.
+
 ### Dates, titles and creators
 
 - Dates keep their exact lexical, precision, event and scope; precision is
@@ -451,8 +530,9 @@ stderr lines ([observability](observability.md)).
 - A provider title or subtitle with a control or format character (such as
   U+200B) is a value-free `malformed` claim; over-long text is `oversized`.
   Safe Unicode is kept exactly and never stripped into agreement.
-- Creator agreement needs the complete ordered same-role set. Fuzzy matching,
-  token subsets, rank and repeated queries never create agreement.
+- Creator agreement needs the complete ordered same-role set; a producer
+  suffix is ignored. Fuzzy matching, token subsets, rank and repeated queries
+  never create agreement.
 
 ### Covers
 
@@ -476,15 +556,23 @@ API marks an offered cover from the matched book with `match_reason`
 changes only the wording. A work cover still pending keeps the gallery
 incomplete.
 
-Open Library serves its older covers from the Internet Archive. Its cover
-request follows only that fixed two-redirect route (the boundary is in
-[security](../architecture/security.md#provider-cover-admission)), and an
+An Open Library cover request follows only the fixed two-redirect route to
+the Internet Archive, which serves its older covers (the boundary is in
+[security](../architecture/provider-egress.md#provider-cover-admission)); an
 off-route redirect is `unsafe_remote`. Every cover source carries
 `final_host`: for a retrieved Open Library cover, the closed host family that
-served it (`covers.openlibrary.org`, `archive.org` or `us.archive.org`), and
-null for every other source. A `-1` in an Open Library cover list is its "no
-cover" marker and is ignored. Any other entry that is not a cover id still
-makes the list `rejected`.
+served it (`covers.openlibrary.org`, `archive.org` or `us.archive.org`),
+otherwise null. An Open Library cover list ignores `-1` "no cover" markers and
+takes the first id, the cover Open Library shows (#1757); any other non-id
+entry, or a repeated id, makes it `rejected`.
+
+An Audiobookshelf cover source whose bytes the decoder refused carries
+`original_digest`, the SHA-256 of those bytes, and so does a `retained` source
+whose kept original the decoder refused, which has no artifact (#1362); every
+other source's is null. A
+cover write binds the current cover's bytes: the retrieved artifact's digest,
+or this one. A declared cover Audiobookshelf answers 404 for is written as
+empty, and any other unread cover is not written over.
 
 An EPUB whose cover declaration is malformed keeps an `absent` cover source.
 When it declares a cover another way, `local.cover_recovery` records the
@@ -498,18 +586,68 @@ image, and no cover comparison, packet or decision reads it. It is null on
 every other EPUB report and on audiobooks; the boundary is in
 [security](../architecture/security.md#parsers-and-hostile-input).
 
+## Book matching levels for other fields
+
+At a wider Book matching level a review case keeps its live proposals, its
+live decision set and every automatic decision exactly as at `identifier`.
+Beside them, from the same stored report and with no request, a level set is
+derived in which the level's admissions count as describing the work for the
+title, subtitle, authors, description, genres, tags, series and cover.
+Narrators, dates, publisher, identifiers, language and the explicit flag
+never read the level.
+
+Where a field is left to the owner and the level would offer other
+alternatives, review shows the level's alternatives under the
+live proposal, each naming the rule that admitted it
+(`work_identity:<level>`). Title, subtitle and series are offered together or
+not at all. A field decided automatically keeps its live proposal. Where the
+level would have decided a field the live set leaves to the owner, a
+would-admit note records the rule and the alternative beside the live
+decision set, with the decision engine and proposal policy that wrote it; a
+note from another engine is refused on readback.
+
+A case is written with its level set, notes, offer and the level it was
+reconciled at, in one transaction. Level storage is read by no automatic
+decision, consent, planning or write path.
+
+A saved level change re-derives every current case from its stored report,
+with no request. Until a case is reconciled at the saved level,
+owner choices on it are refused and its owner work-scope effects wait. A
+choice whose field offer changed gets a valueless `matching_changed` decision,
+so the field asks again. A case whose check fails stays unreconciled and is
+counted on Policy; saving again, or in file mode a restart, retries it
+([configuration](../reference/configuration.md#book-matching)).
+
 ## After the report
 
 An ebook, or an audiobook whose report admitted a recording, goes on to a
 [ProposalSet](proposal-set.md) and a [review case](review-case.md).
 
 An audiobook with no admitted recording completes as `evidence_only`. It stays
-browsable, and its library row links to a read-only evidence view. This is not
-a failure and does not fail its scan. Its work is searched again seven days
-after publication
+browsable, and its library row links to a read-only evidence view. It is not
+a failure and fails no scan. Its work is searched again seven days
+after publication, or sooner when its 90-day time below comes first
 ([ADR-0089](../architecture/decisions/0089-unmatched-audiobook-research.md)).
-If that still admits nothing, an open case is unchanged; if it admits a
-recording, the case is replaced.
+If that weekly search still admits nothing, an open case is unchanged; if it
+admits a recording, the case is replaced. Once its 90-day time has
+passed, its search follows the rules for every other book.
+
+Every other finished book is searched again every 90 days, at a time fixed
+per book so about a ninetieth of the library comes due daily, never within
+seven days of being prepared
+([ADR-0102](../architecture/decisions/0102-search-every-finished-book-again.md)).
+A search whose proposals equal the current ones leaves the case, its answers
+and its report as they were; one whose proposals differ is prepared again.
+A search in which a provider could not answer, as
+[provider recovery](provider-recovery.md) counts it, never replaces a report
+in which every provider answered, or its case, and is tried again within the
+week. A search that now identifies nothing never takes a case away.
+Hardcover, Open Library and Inventaire read a matched record their search
+dropped on a `record` lane, kept only if it still matches exactly
+([ADR-0111](../architecture/decisions/0111-look-a-matched-record-up-before-letting-it-go.md)).
+A changed file, a requested refresh, a library-settings reset or any other
+fresh start prepares the book again and sets its next time anew. Each search's report is kept as
+history, about four per book a year.
 
 For an evidence-only item, a work match or an unavailable provider does not
 mean no recording exists. Check the provider statuses and the title, author and
@@ -522,10 +660,12 @@ If settlement cannot commit, preparation stops; see
 ## Replay and identity
 
 The report ID is derived from the complete canonical document, including each
-provider's `accessed_at`, captured at its first real request (`null` if none
-was sent). Reopening returns the same bytes and contacts nothing. A new
-observation creates a new immutable report even when the facts are unchanged;
-only the current pointer moves. Replay rechecks every invariant above from the
+provider's `accessed_at`, captured at its first request (`null` if none was
+sent), or the fetch time of a [held answer](#held-provider-answers) that
+served it. Reopening returns the same bytes and contacts nothing. A new
+observation creates a new immutable report even when the facts are unchanged,
+unless every provider's first answer and the rest it used were held, which
+yields the same report again; only the current pointer moves. Replay rechecks every invariant above from the
 stored report. Reports from earlier schemas cannot be replayed; do not relabel
 or rewrite them.
 

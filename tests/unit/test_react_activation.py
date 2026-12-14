@@ -177,6 +177,23 @@ def test_authenticated_routes_share_shell_and_rotate_csrf(case: _Case) -> None:
     assert login["csrf_token"] not in tokens
 
 
+def test_only_an_authenticated_shell_names_the_live_update_position(
+    case: _Case,
+) -> None:
+    """The first subscribe presents it, so a first connect is answered exactly."""
+    unauthenticated = case.client.get("/library", follow_redirects=False)
+    assert unauthenticated.status_code == 303
+    assert "data-live-position" not in unauthenticated.text
+    assert "data-live-position" not in case.client.get("/login").text
+
+    _login(case)
+    channel = case.client.app.state.review_application.updates
+    channel.publish("library")
+    shell = case.client.get("/library")
+    assert shell.status_code == 200, shell.text
+    assert f'data-live-position="{channel.epoch}-{channel.sequence}"' in shell.text
+
+
 def test_root_and_unknown_review_entry_preserve_client_recovery(case: _Case) -> None:
     root = case.client.get("/", follow_redirects=False)
     assert root.status_code == 303

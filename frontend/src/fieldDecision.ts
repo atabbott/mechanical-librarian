@@ -4,9 +4,16 @@ import type {
   DecisionCommand,
   TargetDestination,
 } from './api/http'
-import { displayValue } from './api/http'
-import { coverSourceLabels, destinationPhrase, languageName, writeHoldReasons } from './labels'
+import { CLEARED_TEXT, displayValue, isClear } from './api/http'
+import {
+  coverSourceLabels,
+  destinationIsPlural,
+  destinationPhrase,
+  languageName,
+  writeHoldReasons,
+} from './labels'
 import { automaticChoiceSelected, humanChoiceSelected } from './reviewAutomaticSelection'
+import { isFormatted } from './descriptionFormatting'
 
 export type ReviewField = CaseDetailView['fields'][number]
 // A carried hold pauses an automatic authored choice as it pauses a title's
@@ -54,6 +61,11 @@ export const coverNames = (
   )
 }
 export const effectSummary = (field: ReviewField) => {
+  if (field.noChangeRequired)
+    return {
+      state: 'No change needed',
+      detail: 'Activity lists it.',
+    }
   const advice = field.destination === 'description' ? shownAdvice(field) : null
   if (advice?.selection) {
     if (advice.application_outcome === 'verified')
@@ -126,7 +138,7 @@ export const commandSelected = (
 // is the recorded answer has to be readable. The owner's own decision is the
 // answer whenever there is one; an automatic decision only speaks for a field
 // they have not decided themselves.
-const recordedSelected = (
+export const recordedSelected = (
   field: ReviewField,
   outcome: 'accept' | 'keep_current',
   selectedValue: DecisionCommand['selectedValue'] = null,
@@ -159,8 +171,95 @@ export const choiceSelected = (
     commandSelected(progress?.command ?? null, field.destination, outcome, selectedValue)) ||
   ((progress === null || progress.phase === 'failed') &&
     recordedSelected(field, outcome, selectedValue))
+// Fields an owner may leave empty (ADR-0105); the store's own list.
+const CLEARABLE: readonly TargetDestination[] = ['subtitle', 'publisher', 'genres', 'narrators']
+const emptyRaw = (value: unknown) =>
+  value === null ||
+  value === undefined ||
+  value === '' ||
+  (Array.isArray(value) && value.length === 0)
+const sameInOrder = (left: readonly string[], right: unknown) =>
+  Array.isArray(right) &&
+  left.length === right.length &&
+  left.every((name, index) => name === right[index])
+const sameGenres = (left: readonly string[], right: unknown) =>
+  Array.isArray(right) &&
+  left.length === right.length &&
+  left.every((genre) => right.includes(genre))
+// Whether owner entry already offers the way back to the value the case read
+// before its write: Clear for an empty one, or that value as the previous
+// value, names or genres (#1523).
+const wayBackInEntry = (field: ReviewField) => {
+  const control = field.ownerControl
+  const before = field.currentRaw
+  if (!control) return false
+  if (emptyRaw(before)) return control.clear
+  if (control.entry?.suggestions.some(({ rule, value }) => rule === 'previous' && value === before))
+    return true
+  if (control.names?.previous && sameInOrder(control.names.previous, before)) return true
+  const previousGenres =
+    control.subset?.options.filter((option) => option.previous).map((option) => option.value) ?? []
+  return previousGenres.length > 0 && sameGenres(previousGenres, before)
+}
+// Whether a field this case wrote had nothing before the write and can't be
+// emptied, so there is no way back to that value (#1523).
+export const noWayBack = (field: ReviewField) =>
+  field.writtenByCase === true &&
+  field.decisionActions.includes('keep_current') &&
+  emptyRaw(field.currentRaw) &&
+  !CLEARABLE.includes(field.destination)
+// Whether the field's recorded owner entry or clear holds the value the case
+// read: the field is back at it, and the recorded outcome already says so.
+// Lists compare in order, as the store does, so genres back in another order
+// still count as written (#1523).
+const enteredBack = (field: ReviewField) => {
+  const decision = field.humanDecision
+  const selected = decision?.outcome === 'owner_entered' ? decision.selected_value : null
+  if (!selected) return false
+  const before = field.currentRaw
+  if (selected.kind === 'empty') return emptyRaw(before)
+  return Array.isArray(selected.value)
+    ? sameInOrder(selected.value, before)
+    : selected.value === before
+}
+// The card that keeps the value the case read. Elsewhere it is Keep current
+// value. On the case that wrote the field that value is no longer the
+// library's, so it reads Before your change, and pressing it writes that value
+// back. It is left out where owner entry already offers the same way back, and
+// where there is none: nothing to restore and a field that can't be emptied,
+// or a description whose formatting a restore would lose. It is left out too
+// where the owner's recorded entry or clear already holds that value (#1523,
+// ADR-0105, #1424).
+export const keepCard = (field: ReviewField): 'keep' | 'before' | null =>
+  !field.decisionActions.includes('keep_current') || enteredBack(field)
+    ? null
+    : field.writtenByCase !== true
+      ? 'keep'
+      : wayBackInEntry(field) || noWayBack(field) || formattedNoWayBack(field)
+        ? null
+        : 'before'
+// Whether the description this case wrote over has a link or formatting a
+// restore from here would lose, so there is no way back to it here (#1424,
+// #1995).
+export const formattedNoWayBack = (field: ReviewField) =>
+  field.writtenByCase === true &&
+  field.decisionActions.includes('keep_current') &&
+  field.restoreUnavailable === true
+// Said under the question, and when the store refuses a keep of it (#1424).
+export const formattedNoWayBackSentence =
+  'The earlier description has a link or formatting Mechanical Librarian can’t write, so restore it in Audiobookshelf.'
+// Why a field this case wrote offers no way back to the value it read, said
+// under the question (#1523, #1424).
+export const noWayBackSentence = (field: ReviewField) =>
+  noWayBack(field)
+    ? `The ${destinationPhrase(field.destination)} ${destinationIsPlural(field.destination) ? 'were' : 'was'} empty before your change, and ${destinationIsPlural(field.destination) ? 'they' : 'it'} can’t be emptied.`
+    : formattedNoWayBack(field)
+      ? formattedNoWayBackSentence
+      : null
+export const keepOffered = (field: ReviewField) => keepCard(field) !== null
+// A description that carries formatting reads as body text, as a long one does.
 export const isLongDescription = (destination: string, value: string) =>
-  destination === 'description' && value.length > 280
+  destination === 'description' && (value.length > 280 || isFormatted(value))
 export const decisionQuestion = (destination: TargetDestination) =>
   `Which ${destinationPhrase(destination)} should this work use?`
 export const audioFileFormat = (format: string) => ['m4b', 'm4a', 'mp3'].includes(format)
@@ -175,7 +274,10 @@ export const valueText = (destination: TargetDestination, value: string) =>
   destination === 'language' ? languageName(value) : value
 export const decisionValue = (field: ReviewField) => {
   if (authoredOwnerRecorded(field) && field.descriptionAdvice?.selected_advice)
-    return field.descriptionAdvice.selected_advice.candidate.output.description
+    return (
+      field.descriptionAdvice.selected_advice.visible_text ??
+      field.descriptionAdvice.selected_advice.candidate.output.description
+    )
   // A hold carried from an earlier case keeps the library's value (ADR-0085).
   const selected = (field.humanDecision ?? (field.manualHold ? null : field.automaticDecision))
     ?.selected_value
@@ -190,7 +292,11 @@ export const decisionValue = (field: ReviewField) => {
   }
   return valueText(
     field.destination,
-    selected === null || selected === undefined ? field.currentValue : displayValue(selected.value),
+    selected === null || selected === undefined
+      ? field.currentValue
+      : isClear(selected)
+        ? CLEARED_TEXT
+        : displayValue(selected.value),
   )
 }
 export const completionOutcome = (field: ReviewField) =>

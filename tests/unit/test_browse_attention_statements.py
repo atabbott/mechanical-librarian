@@ -34,13 +34,14 @@ from mechanical_librarian.adapters.persistence import review_cases, review_sql
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
 )
+from mechanical_librarian.adapters.persistence.owner_field_answers import next_ordinal
 from mechanical_librarian.adapters.persistence.review_sql import (
+    _ASKED_BESIDE_PROPOSAL_SQL,
     _AUTOMATIC_SAFETY_ATTENTION_SQL,
     _CURRENT_COVER_ATTENTION_AUTHORITY_SQL,
     _CURRENT_LIBRARY_FROM_SQL,
     _CURRENT_REVIEW_FROM_SQL,
     _EPUB_INAPPLICABLE_ATTENTION_SQL,
-    _POLICY_ASK_ATTENTION_SQL,
     _REPORT_BROWSE_FACTS_JOIN_SQL,
     _REVIEW_FIELD_ATTENTION_SQL,
     _REVIEW_SEARCH_SQL,
@@ -51,10 +52,15 @@ from mechanical_librarian.application.review_web import (
     CoverReadObservation,
     LibraryLensFilter,
 )
+from mechanical_librarian.domain.cover_automatic_decision import (
+    SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
+)
+from mechanical_librarian.domain.human_decision import COVER_SELECTION_AUTHORITY_SCHEMA
 from mechanical_librarian.domain.shadow_decision import (
     DECISION_POLICY_SHA256,
     DECISION_POLICY_VERSION,
 )
+from mechanical_librarian.domain.shadow_outcome import SHADOW_OUTCOME_SCHEMA
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 from tests.unit.test_report_browse_facts import _resolve_policies
 
@@ -120,7 +126,9 @@ _PRE_1202_ATTENTION_SQL = (
     "(CASE WHEN "
     + _AUTOMATIC_SAFETY_ATTENTION_SQL
     + " THEN 'automatic_safety_suspended' ELSE NULL END) AS cause,"
-    "CASE WHEN " + _POLICY_ASK_ATTENTION_SQL + " THEN 1 ELSE 0 END AS policy_attention,"
+    "CASE WHEN "
+    + _ASKED_BESIDE_PROPOSAL_SQL
+    + " THEN 1 ELSE 0 END AS policy_attention,"
     "COALESCE(page.present,0),totals.total FROM totals LEFT JOIN page ON 1 "
     "LEFT JOIN review_cases rc ON rc.review_case_id=page.review_case_id "
     "LEFT JOIN metadata_reports mr ON mr.report_id=page.report_id "
@@ -189,9 +197,17 @@ def _oracle_attention(
             offset,
         ),
     ).fetchall()
+    # The oracle predates pins (#1346), so it holds only for a store without
+    # one; a pin's own attention is compared in test_review_attention_facts.
+    assert (
+        repository._connection.execute(
+            "SELECT 1 FROM owner_field_answers WHERE pin_fingerprint IS NOT NULL"
+        ).fetchone()
+        is None
+    )
     return (
         tuple(
-            (row[0], row[1], row[3], row[4], row[5], row[6], bool(row[7]))
+            (row[0], row[1], row[3], row[4], row[5], row[6], bool(row[7]), False, None)
             for row in rows
             if row[8] == 1
         ),
@@ -289,11 +305,14 @@ def _human_decision(
 ) -> None:
     key = _hex(f"human:{case_id}:{destination}")
     repository._connection.execute(
-        "INSERT INTO human_decisions(decision_id,review_case_id,proposal_id,"
+        "INSERT INTO human_decisions(ordinal,decision_id,review_case_id,proposal_id,"
         "target_fingerprint,destination,actor,outcome,selected_value_document,"
-        "idempotency_digest,request_digest,occurred_at,document) "
-        "VALUES(?,?,?,?,?,'owner','accept','null',?,?,1,'{}')",
+        "idempotency_digest,request_digest,occurred_at,document,"
+        "connection_name,library_name,item_id,target_field_document) "
+        "VALUES(?,?,?,?,?,?,'owner','accept','null',?,?,1,'{}',"
+        "'primary','books','work','null')",
         (
+            next_ordinal(repository._connection),
             f"human_decision_{key}",
             case_id,
             f"review_proposal_{key}",
@@ -335,18 +354,21 @@ def _cover_selection(
     case_id: str,
     kind: str,
     consideration_case_id: str,
-) -> None:
-    """Select a cover for the case's work, bound to another case's consideration."""
+    *,
+    point: bool = True,
+) -> str:
+    """Select a cover for the case's work, bound to another case's
+    consideration, and point the work at it unless `point` is false."""
     consideration_id, _ = _consideration(repository, consideration_case_id)
     _, target = _consideration(repository, case_id)
     key = _hex(f"selection:{case_id}:{kind}")
     document = (
-        json.dumps({"schema_version": "cover-selection-authority-v3"})
+        json.dumps({"schema_version": COVER_SELECTION_AUTHORITY_SCHEMA})
         if kind == "owner"
         else json.dumps(
             {
                 "decision_document": json.dumps(
-                    {"schema_version": "cover-automatic-decision-v3"}
+                    {"schema_version": COVER_AUTOMATIC_DECISION_SCHEMA}
                 )
             }
         )
@@ -355,25 +377,39 @@ def _cover_selection(
         f"human_decision_{key}" if kind == "owner" else f"automatic_decision_{key}"
     )
     target_key = (target["connection"], target["library"], target["item"])
-    repository._connection.execute(
-        "INSERT INTO cover_selection_authorities(selection_id,connection_name,"
-        "library_name,item_id,kind,decision_id,consideration_id,"
-        "supersedes_selection_id,occurred_at,document) "
-        "VALUES(?,?,?,?,?,?,?,NULL,1,?)",
-        (
-            f"cover_selection_{key}",
-            *target_key,
-            kind,
-            decision,
-            consideration_id,
-            document,
-        ),
-    )
-    repository._connection.execute(
-        "INSERT INTO current_cover_selection_authorities"
-        "(connection_name,library_name,item_id,selection_id) VALUES(?,?,?,?)",
-        (*target_key, f"cover_selection_{key}"),
-    )
+    # The owner's selection names a decision this seed does not record, so
+    # its foreign key is not enforced on these statements.
+    connection = repository._connection
+    connection.commit()
+    connection.execute("PRAGMA foreign_keys=OFF")
+    try:
+        connection.execute(
+            f"INSERT INTO {kind}_cover_selections(selection_id,connection_name,"
+            "library_name,item_id,decision_id,consideration_id,"
+            "supersedes_selection_id,occurred_at,document"
+            + (
+                ",cover_took_over) VALUES(?,?,?,?,?,?,NULL,1,?,0)"
+                if kind == "owner"
+                else ") VALUES(?,?,?,?,?,?,NULL,1,?)"
+            ),
+            (
+                f"cover_selection_{key}",
+                *target_key,
+                decision,
+                consideration_id,
+                document,
+            ),
+        )
+        if point:
+            connection.execute(
+                f"INSERT INTO {kind}_cover_pointers"
+                "(connection_name,library_name,item_id,selection_id) VALUES(?,?,?,?)",
+                (*target_key, f"cover_selection_{key}"),
+            )
+        connection.commit()
+    finally:
+        connection.execute("PRAGMA foreign_keys=ON")
+    return f"cover_selection_{key}"
 
 
 def _shadow_outcome(
@@ -399,7 +435,7 @@ def _shadow_outcome(
             f"resolved_policy_{key}",
             json.dumps(
                 {
-                    "schema_version": "shadow-outcome-set-v11",
+                    "schema_version": SHADOW_OUTCOME_SCHEMA,
                     "decision_policy_version": DECISION_POLICY_VERSION,
                     "decision_policy_sha256": DECISION_POLICY_SHA256,
                     "outcomes": [
@@ -574,6 +610,11 @@ def test_package_and_case_reports_are_read_as_before_when_they_differ(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Library reads a package's own report and Attention its case's (#1232)."""
+    # Held covers ask; suggested ones would not be attention (#1363 S9).
+    from mechanical_librarian.application import cover_policy
+    from tests.support.cover_producers import held_measured_stage
+
+    monkeypatch.setattr(cover_policy, "elect_measured_covers", held_measured_stage)
     fixture = OwnerResponsivenessFixture(tmp_path, 30, mixed=True)
     try:
         repository = fixture.repository
@@ -660,3 +701,27 @@ def test_package_and_case_reports_are_read_as_before_when_they_differ(
                             ), case
     finally:
         fixture.close()
+
+
+def test_a_kept_case_reads_alike_in_every_statement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A case kept for a recent write is a current case with nothing new to
+    decide: every Library page, lens and count agrees with the pre-#1202
+    statements (#1523, S18). The answer it was kept for came from the case
+    before it and nothing carried it; with no decision offered it settles
+    that field, so none asks it (C2b-15, C2b-18)."""
+    from tests.support.owner_values import OwnerStore
+    from tests.support.review_cases import _report
+
+    store = OwnerStore(tmp_path, _report())
+    written = "Exact evaluator candidate"
+    store.write(store.decide("owner_entered", {"kind": "text", "value": written}))
+    (verified_at,) = store.repository._connection.execute(
+        "SELECT MAX(occurred_at) FROM field_effect_events WHERE kind='verified'"
+    ).fetchone()
+    store.publish(_report(written, competing=False), now=verified_at + 1)
+    assert store.repository.review_case_kept(store.case.review_case_id)
+    assert _assert_equal_to_oracle(store.repository, monkeypatch) == (0, 0)
+    assert store.repository.count_current_review_cases(None, _LABELS) == (1, 0)
+    store.close()

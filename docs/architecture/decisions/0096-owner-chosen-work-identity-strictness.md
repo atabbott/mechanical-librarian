@@ -1,6 +1,6 @@
 # ADR-0096: Let the owner choose how strictly title and creator agreement establishes work identity
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-11-15)
 - Date: 2026-11-07
 - Owners: project maintainers
 - Issues: #1355
@@ -8,7 +8,11 @@
   `review.work_identity`, work-scope fields may also admit by a level's
   predicate), ADR-0059 (which candidates are identity-confirmed for covers),
   ADR-0093 (the eligible set and its order)
-- Adopts: ADR-0092's would-admit note, unchanged
+- Adopts: ADR-0092, placement amended (see the activation amendment)
+- Amended by: [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26: a
+  carried owner answer keeps its cause and stays supersedable by a later
+  `matching_changed` row, which ends its carry; terminal decisions are not
+  re-checked against level offers a regeneration dropped)
 - Supersedes: none
 - Superseded by: none
 
@@ -256,3 +260,249 @@ title rule relies on.
   would change value.
 - The owner-run qualification held by #1418, whose owner-labelled sample
   counts omnibus and volume confusions separately.
+
+## Amendment (activation, #1355 and #1780)
+
+Activation A (#1355) puts the setting and covers live; activation B (#1355,
+#1780) carries the other work-scope fields and the retained refused answers.
+The bullets below are A's; "Activation B" extends them.
+
+- **The report is level-free; consumers bind the level.** A metadata report
+  records no level. The cover identity document records the level it was
+  classified under (`work_identity_level`), the cover policy report embeds
+  that document, and the cover consideration's replay reference includes the
+  level, so a consideration of another level is not current. Changing the
+  level re-adjudicates each current comparison from retained evidence. It
+  makes no new reviewer or provider request: the observer's earlier output is
+  reused, because the image and the reviewer's answer do not depend on the
+  level.
+- **One seam.** `provider_candidate_level_admission` is the only provider
+  record consumer of the levels. It is silent at `identifier`. At a wider
+  level it compares the report's stored title and AUTHORS, never a query
+  spelling, with the record's single valid work title and its valid work
+  author creators. Covers evaluate every bound record the report represents,
+  including one the live rule already admits.
+- **Set rule and contradictions.** The seam runs over every retained set that
+  holds the record, never one record at a time. A work identity with a vetoed
+  sibling is refused, and when records of more than one work identity meet
+  the level in one set, none is admitted (`ambiguous`). Any contradiction
+  refuses at every level: an unrelated identifier, an edition-work
+  contradiction, an accepted identifier whose publication is contradicted (an
+  ISBN that merely differs or is absent is not a contradiction), an audiobook
+  recording variant conflict, a creator disagreement with no agreement, or
+  the classifier's explicit contradiction. On the level path only, the
+  classifier and the creator agreement read the dotted-initials fold; every
+  live caller keeps the default.
+- **Scope.** Covers read the level from this activation. Language stays a
+  manifestation fact. Description advice and sidecar belonging (ADR-0061) do
+  not read the level.
+- **Cover reasons and outcome.** Every unverified provider-bound cover
+  candidate carries the level facts at every configured level:
+  `work_identity_level_met` with the rule `work_identity:<strictest level
+  met>` (and `creator_initials_folded` when only the fold made it), or
+  `work_identity_level_refused`, or `work_identity_level_ambiguous`. The
+  one-work rule counts only the records meeting each level, so a record that
+  is one work at the exact level but ambiguous at the wide one is met at the
+  exact level, and ambiguous only where the wide level is configured. These
+  replace #1778's listed-edition shadow reasons and rule, so every designation
+  uses one vocabulary. When the configured level is at or wider than the rule,
+  the outcome is `title_creator_work_match`, and a creator disagreement the
+  fold resolves is no longer a reason; otherwise the outcome and reasons are
+  the identifier ones, plus the level facts. At `identifier` every outcome is
+  unchanged. In ADR-0093's order the outcome ranks after every verified
+  outcome.
+- **Cover policy and card.** The cover policy admits the outcome as a row but
+  never elects it. A level-matched cover keeps `match_not_confirmed` with the
+  display-only reason `title_and_author`; it is manual-eligible, not
+  selectable, has no rank key, and still needs the unverified-match flag on
+  the owner's choice until #1418 qualifies it. Live election, ADR-0093's
+  switches and fills, and ADR-0095's automatic mode never see it.
+- **Would-admit placement (amends ADR-0092 decision 4).** For covers the note
+  is the consideration's closed `would_admit` member, `{rule,
+  candidate_reference}`, set when the shadow election with level matches as a
+  third tier recommends a level match the live election does not. It is
+  stored and shown nowhere until #1418. A note stored beside an unchanged
+  live decision set needs no decision-policy version, hash or decision-set
+  schema move, because the live set's bytes and `_RULE_TABLE` (hashed into
+  `DECISION_POLICY_SHA256`) do not change. A note placed inside the set would
+  still need them, as decision 4 says. B's `level_decision_notes` follows the
+  same rule.
+- **The setting.** `matching.work_identity` is a group of the owner settings
+  document (`owner-settings-v5`); `review.work_identity` (`config-v10`) is its
+  file-managed equivalent. Saving it writes no Activity row. It asks review
+  preparation to project again every current-case work whose cover
+  comparison was classified under another level (trigger
+  `matching_changed`), and the settings view counts the works checked,
+  being checked and given up; saving again retries those that gave up. A
+  pending cover effect chosen under another level closes stale with
+  `matching_changed`. Each comparison records its level as the top-level
+  `work_identity_level`, so one with no classified preview is counted and
+  re-checked too. The re-check reads stored data only: it never sends a work
+  back to extraction, so no file, Audiobookshelf or provider read follows a
+  save, and no case is replaced. A work that failed at a stored-data stage
+  (provider, proposal or admission) is retried there; any other current
+  work that is neither queued nor running is bound back to its current case
+  and projected again, which prepares the comparison from the stored report
+  and observer output. Description advice does not depend on the level, so
+  on such a projection it reuses an earlier attempt and starts none: the
+  check makes no model request. A case whose report is no longer current for
+  its item, or for its item's file, is counted as neither being checked nor
+  given up: only the next scan, which replaces it, can bring it up to date.
+- **Lineage.** A cover row records the rule `work_identity:<level>` for the
+  strictest level met, plus the reason `creator_initials_folded` only when
+  the dotted-initials fold was needed to meet it, as ADR-0067 and ADR-0068 do
+  for theirs. A record met without the fold carries no comparison reason.
+- **No authority rotation.** Live decisions are unchanged at every level, so
+  no qualified authority rotates (ADR-0087). The cover classifier reference
+  rotates, and the identity, policy and consideration documents move to
+  `cover-identity-report-v2`, `cover-policy-report-v3` and
+  `cover-consideration-v7`: a clean rebuild under ADR-0013.
+- **Evidence.** On the #744 and #1294 snapshot copies, a replay at
+  `identifier` reproduces every persisted cover identity (4,449 and 274
+  candidates). At `title_and_creator`, 704 and 23 unverified cover candidates
+  become level matches, 9 and 0 of them newly choosable because the fold
+  resolves a respelled initial, and 10 and 0 depend on the fold. No automatic
+  decision changes.
+
+### Activation B
+
+- **Retained refused WORK answers.** A WORK answer that set admission refuses
+  keeps its products in the provider's `identity_refused_candidates`: at most
+  five per provider and 524,288 bytes per report, dropped first when a report
+  would pass its byte limit. Each WORK lane names the identities it added, at
+  most twenty (`identity_refused_new`), and
+  `identity_refused_truncated` counts the ones dropped. Any admitting lane
+  empties the set. They are answers already received: no request is added and
+  no cover of theirs is fetched. They live and are removed with their report.
+  Only this seam reads them; the provider stays `no_match` and no live reader,
+  support bundle or diagnostic sees them. The seam runs the same identifier
+  classification for them on the level path alone, so the unrelated-identifier
+  and manifestation refusals apply, and a set that lost any record admits none
+  of it (`truncated`, counted by the ledger and never stored).
+- **Live at `identifier`; the level set beside it.** At every level the live
+  ProposalSet, live decision set and every automatic decision are derived at
+  `identifier`, byte for byte as with no level. At a wider level a level set is
+  derived from the same report, in which the level's admissions count as
+  representing the work for S7's destinations only, and stored in
+  `level_proposal_sets` (`level-proposal-set-v1`) with its lineage
+  (`work_identity:<level>` and `creator_comparison`), so the ProposalSet schema
+  does not move.
+- **Notes and substitution.** Where the level set's decision would choose for
+  a field the live decision leaves to the owner (the live `ShadowOutcomeSet`
+  disposition, whatever the posture), a would-admit note is stored in
+  `level_decision_notes`, beside the live set, with the decision engine and
+  proposal policy that formed it. A live manual field whose level alternatives
+  differ is substituted in `review_case_level_offers`
+  (`review-case-level-offer-v1`), keyed by case id, under the field's live
+  proposal id. Title, subtitle and series are substituted together or not at
+  all, and a field decided automatically keeps its live proposal. Notes are
+  shown nowhere until #1418.
+- **Offer digest and the valueless row.** An owner decision binds the digest
+  of the field offer it was made in (`human-decision-v4`,
+  `offered_alternatives_digest`). Retained validation accepts a selection from
+  the live offer, or from a stored level offer whose digest equals the bound
+  one. When reconciliation changes a field's offer under a current decision, a
+  valueless `withdraw` row with `cause: matching_changed` is appended. It adds
+  no Activity row, revokes the decision's unclaimed authority, closes its
+  pending effect stale, and History says the field asked again because Book
+  matching changed what it offers.
+- **The level gate.** `review_case_level_reconciliation` records the level
+  each case was last reconciled at; no row reads as `identifier`.
+  `review_preparation_control.work_identity_level` holds the configured level
+  in both modes; a store save and, when they differ, startup request the check.
+  Until a case is reconciled at that level, every owner decision command on it
+  is refused with `offer_changed` (`unreconciled_case`), which also asks for
+  that case's check, and owner work-scope effects wait. A non-cover choice
+  whose bound digest no longer matches is refused with `offer_changed`
+  (`digest_mismatch`). Description advice selection is not level-gated; its effect
+  waits. The check has no ordering promise, because every unreconciled case is
+  gated. A field that gains level alternatives where live had none counts as
+  needing the owner in the works list and Attention.
+- **Readers.** Only the retained-decision validator and its readers, the
+  executor's authority check and the review API read the stored offers; no
+  automatic decision, consent, planning or write path reads level storage.
+
+## Amendment: partial author lists at `title_and_creator` (2026-11-15, #1355)
+
+The owner accepted this ADR on 2026-11-15 and decided that at
+`title_and_creator` a record counts when one author list contains the other,
+in either direction, while two lists that each name a co-author the other
+lacks do not. `identifier` and `title_and_creator_exact` are unchanged, the
+label "Same title and any author" stays, and nothing a wider level admits is
+chosen automatically until #1418.
+
+- **Nested lists.** At `title_and_creator` only, a record whose author list
+  contains the target's stored AUTHORS, or is contained in them, is compared
+  against its own author list, so its title, provider work identity and
+  variant checks still run. The classifier then returns only an explicit
+  contradiction or an unavailable verdict, never "not contradicted".
+- **Overlapping lists.** Two lists that share a creator while each names one
+  the other lacks are a level-path contradiction at `title_and_creator`,
+  whatever claim set the record states, including a record with no complete
+  claim set that the classifier cannot read.
+- **Creator by creator.** Lists are compared creator by creator under the
+  comparisons the classifier already accepts for equal lists (the closed
+  creator key and comparison, and a middle name or initial stated on one side
+  only), with the initials fold and its collapse guard, by a one-to-one
+  matching. The Decision table's "shares at least one creator" therefore
+  reads, for provider records, "one author list contains the other", and the
+  activation amendment's "Set rule and contradictions" holds per level.
+- **Covers.** Cover level facts gate each level by that level's own
+  contradictions. A cover bound to a nested record is met at
+  `title_and_creator` at every configured level, and its outcome changes only
+  where `title_and_creator` is configured. A record met at the exact level
+  beside one the exact level refuses is met only at `title_and_creator`, so a
+  configured exact level keeps the identifier outcome. A cover bound to an
+  overlapping record is refused at `title_and_creator`, and where
+  `title_and_creator` is configured that refusal stands even beside another
+  bound record met at the exact level.
+- **Unchanged.** The `title_and_creator` predicate still asks for one shared
+  creator, and sidecar belonging (ADR-0061) does not change. At
+  `title_and_creator` the authors field may offer a subset record's shorter
+  author list, or a superset record's longer one; it is only offered.
+- **Evidence.** On the #744 and #1294 snapshot copies a replay of the
+  composition admits 15 and 1 more records at `title_and_creator` (6 distinct
+  provider records over 4 books, and 1 record of 1 book), loses none and adds
+  no one-work ambiguity. The 2 overlapping translator credits on #1294 stay
+  refused.
+- **Versions.** `level-proposal-set-v2` and `review-case-level-offer-v2`
+  replace v1, and the cover classifier reference rotates: a clean rebuild
+  under ADR-0013. Live decisions are unchanged at every level, so the
+  metadata report, proposal policy, shadow decision policy and decision-set
+  versions do not move.
+
+## Amendment: the write plan names a level choice's source (2026-11-15, #1336)
+
+- Status: accepted (accepted by the owner on 2026-11-15)
+
+The write plan (#1336) lists each prepared change with the sources that gave
+its new value. A value the owner chose from a stored level offer is in no live
+proposal, and the record it cites may be a retained refused answer, so its row
+named no source. The plan row joins the activation amendment's "Readers": for
+a recorded owner choice it finds the alternative in the offer that choice
+bound, and from a retained refused answer it reads the provider's name only.
+It reads no other part of the record and offers nothing. What is written, and
+whether it may be written, do not depend on it. The review page already names
+the same source for the same choice.
+
+## Amendment: the levels also group library items (2026-12-01, #1342)
+
+- Status: accepted (accepted by the owner on 2026-12-07).
+
+The Duplicates view groups copies of one work in the owner's library with the
+same two predicates. Two items of one kind (ebook or audiobook) are one work
+when the chosen level's predicate joins their catalogue titles and authors.
+At `title_and_creator` this amendment's earlier rule holds: one author list
+must contain the other, and two lists that each name an author the other
+lacks do not join. At both levels the omnibus-against-volume refusal and the
+variant-marker veto apply. No provider record, contradiction or identifier
+takes part, because both sides are the owner's own items.
+
+The view's level is its own, separate from Book matching
+(`matching.work_identity`), with its own default, `title_and_creator`. It is
+chosen in the view and held in the page address, never stored, so changing it
+prepares nothing again. `identifier` has no predicate and is not offered.
+Grouping is disjoint: a set of items the predicate does not join pairwise
+splits into its exact classes, so no item is in two groups. The tiers and the
+copy to keep are product rules, stated in
+[Duplicates](../../product/duplicates.md), not part of this decision.

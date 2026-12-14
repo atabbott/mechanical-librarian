@@ -1,0 +1,904 @@
+"""An owner's unwritten cover choice across an upgrade (#2154; ADR-0108
+upgrade-on-start amendment, decision 7).
+
+The owner chooses a cover through the real decision command and it is not
+written. The real `regenerate-derived` command runs over the store as an
+upgrade leaves it, with and without `--retire-pending` (the command and the
+run on start share the same service, S12). The work is then read again
+through the real publication and admission, and its cover compared through
+the real cover consideration service, so the cover check runs at the
+comparison's recording. Every proof ends with the record equal to the
+ledger's fold.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, cast
+from unittest.mock import patch
+
+import pytest
+
+from mechanical_librarian.adapters.field_effect_authority import (
+    PersistedFieldEffectAuthority,
+)
+from mechanical_librarian.adapters.field_effect_fakes import (
+    FakeBackupReadiness,
+    FakeCapabilityObserver,
+    FakeDependencyCurrentness,
+    FakeForwardReevaluation,
+    FakeTargetService,
+    PrivateCoverRecoveryStore,
+)
+from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
+from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
+from mechanical_librarian.adapters.persistence.cover_considerations import (
+    SQLiteCoverConsiderationRepository,
+)
+from mechanical_librarian.adapters.persistence.cover_question_check import (
+    check_cover_answer,
+    cover_answer_owed,
+)
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+    open_repository,
+)
+from mechanical_librarian.application.field_effects import GuardedFieldApplication
+from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.review_covers import cover_page
+from mechanical_librarian.application.review_web import (
+    BrowseReviewLibrary,
+    InspectCurrentReviewCase,
+)
+from mechanical_librarian.bootstrap import composition
+from mechanical_librarian.domain import cover_qualification_policy
+from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecisionError
+from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.interfaces.cli import regenerate as cli
+from tests.integration.test_cover_rules_activation import (
+    _Prepared,
+    _reprepare,
+    _selections,
+    _service,
+)
+from tests.integration.test_cover_rules_activation import (
+    _prepared as _cover_prepared,
+)
+from tests.integration.test_regenerate_derived_owner_state import (
+    _another_build,
+    _run,
+)
+from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+from tests.support.field_effects import CAPABILITY, Clock
+from tests.support.ledger_partition import rewrite
+from tests.support.owner_field_record import assert_record_recomputes
+from tests.support.prepared_library import current_proposal
+from tests.unit.test_review_attention_facts import _derived, _facts
+from tests.unit.test_shadow_outcome_persistence import (
+    _pipeline_configuration,
+    _run_qualified_cover_pipeline,
+    _test_reviewer_access,
+)
+
+_CHOSEN_AT = 11
+
+
+def _choose(
+    prepared: _Prepared, kind: str = "candidate", *, at: int = _CHOSEN_AT
+) -> tuple[HumanDecision, dict[str, Any]]:
+    """The owner chooses the comparison's first selectable cover of `kind`
+    over whatever the work's pointer names, through the real command."""
+    repository = prepared.repository
+    case = ReviewCase.create_from_data(
+        json.loads(repository.get_review_case(prepared.review_case_id))["case"]
+    )
+    document = repository.current_cover_consideration_document(prepared.review_case_id)
+    assert document is not None
+    chosen = next(
+        candidate
+        for candidate in json.loads(document)["candidates"]
+        if candidate["candidate_kind"] == kind
+        and not candidate["incumbent"]
+        and candidate["selectable"]
+    )
+    proposal = next(row for row in case.proposals if row["destination"] == "cover")
+    current = _selections(repository)
+    decision = HumanDecision.from_json(
+        repository.record_human_decision(
+            HumanDecision.create(
+                case,
+                proposal_id=str(proposal["proposal_id"]),
+                target_fingerprint=case.target_fingerprint,
+                destination="cover",
+                actor="owner",
+                outcome="accept",
+                selected_value={"kind": "cover", "value": chosen["artifact_id"]},
+                idempotency_key="synthetic-owner-carried-cover-0001",
+                occurred_at=at,
+            ),
+            cover_consideration_id=json.loads(document)["consideration_id"],
+            cover_confirmation={
+                "expected_selection_id": current[0]["selection_id"]
+                if current
+                else None,
+                "confirm_unverified_match": True,
+            },
+        )
+    )
+    return decision, chosen
+
+
+@dataclasses.dataclass
+class _Upgraded:
+    later: _Prepared
+    service: Any
+    root: HumanDecision
+    chosen: dict[str, Any]
+    root_selection: dict[str, Any]
+    lines: list[str]
+    pointer_after_run: list[tuple[Any, ...]]
+
+
+def _without(report: MetadataReport, artifact_id: str) -> MetadataReport:
+    """The report as a later reading makes it when the source of
+    `artifact_id` no longer offers it."""
+    return MetadataReport.create(
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        cover_sources=tuple(
+            source
+            for source in report.cover_sources
+            if source.artifact is None or source.artifact.artifact_id != artifact_id
+        ),
+    )
+
+
+def _read_again(
+    root: Path, repository: SQLiteMetadataReportRepository, report: MetadataReport
+) -> tuple[_Prepared, Any]:
+    """Read the work again as the first scan after the run does: publish its
+    report, propose, admit a new case and compare its cover."""
+    repository.publish(report, lambda: True, None)
+    proposal = current_proposal(repository, report)
+    repository.publish_proposal(proposal)
+    admitted = json.loads(repository.admit_review_case(proposal))
+    assert "review_case_id" in admitted, admitted
+    later = _Prepared(root, repository, report, admitted["review_case_id"], proposal)
+    service = _service(later)
+    _reprepare(service, later)
+    return later, service
+
+
+@contextmanager
+def _upgraded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    retire_pending: bool,
+    kind: str = "candidate",
+    gone: bool = False,
+    switching: bool = True,
+    candidate_size: tuple[int, int] = (3000, 4500),
+    epoch_never_increments: bool = False,
+    read_again: bool = True,
+) -> Iterator[_Upgraded]:
+    """Choose a cover of `kind` and leave it unwritten, upgrade, then read
+    the work again with the chosen picture still offered or (`gone`) not.
+    The work's EPUB holds a larger copy of its current cover, so its field
+    still offers a choice when the chosen picture is gone. With `switching`,
+    the stage would switch the cover throughout, so the owner's choice takes
+    it over from Automatic. `epoch_never_increments` is the epoch negative
+    control (contract S9): a test-side rewrite puts the epoch back after the
+    run, so every real reader addresses derived rows as before it. Without
+    `read_again` the work is not read after the run, and `later` is the
+    work as chosen, its repository the reopened one."""
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD if switching else None,
+    )
+    with _cover_prepared(
+        tmp_path, duplicate_size=(1200, 1800), candidate_size=candidate_size
+    ) as prepared:
+        _service(prepared)
+        decision, chosen = _choose(prepared, kind)
+        (selection,) = _selections(prepared.repository)
+        report = prepared.report
+        prepared.repository.close()
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    path = tmp_path / "reports.sqlite"
+    _another_build(path)
+    status, lines, outcome = _run(path, retire_pending=retire_pending)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    if epoch_never_increments:
+        assert (
+            rewrite(path, "UPDATE ledger_meta SET derived_epoch=derived_epoch-1") == 1
+        )
+    pointer = _rows(path, "SELECT selection_id FROM owner_cover_pointers")
+    # Cross-thread, so a served client can read it as the product does.
+    repository = open_repository(path, create=False, cross_thread=True)
+    try:
+        if read_again:
+            later, service = _read_again(
+                tmp_path,
+                repository,
+                _without(report, chosen["artifact_id"]) if gone else report,
+            )
+        else:
+            later = dataclasses.replace(prepared, repository=repository)
+            service = None
+        yield _Upgraded(later, service, decision, chosen, selection, lines, pointer)
+        assert_record_recomputes(repository._connection)
+    finally:
+        repository.close()
+
+
+def _rows(path: Path, sql: str) -> list[tuple[Any, ...]]:
+    connection = sqlite3.connect(path)
+    try:
+        return connection.execute(sql).fetchall()
+    finally:
+        connection.close()
+
+
+def _outcomes(repository: SQLiteMetadataReportRepository) -> list[tuple[Any, ...]]:
+    return repository._connection.execute(
+        "SELECT answer_id,review_case_id,destination,outcome,carried_decision_id "
+        "FROM carry_outcomes"
+    ).fetchall()
+
+
+def _pending(repository: SQLiteMetadataReportRepository) -> list[str]:
+    return [
+        json.loads(document)["decision_id"]
+        for document in repository.pending_field_effect_decision_documents(100)
+    ]
+
+
+def _attention(repository: SQLiteMetadataReportRepository) -> list[dict[str, Any]]:
+    return cast(
+        "list[dict[str, Any]]",
+        BrowseReviewLibrary(repository).attention(search=None, limit=50, cursor=None)[
+            "items"
+        ],
+    )
+
+
+def _cover_field(upgraded: _Upgraded) -> dict[str, Any]:
+    detail = InspectCurrentReviewCase(upgraded.later.repository, upgraded.service).run(
+        upgraded.later.review_case_id
+    )
+    return next(
+        row
+        for row in cast("list[dict[str, Any]]", detail["fields"])
+        if row["destination"] == "cover"
+    )
+
+
+def _cover_group(repository: SQLiteMetadataReportRepository) -> str:
+    (item,) = cast("list[dict[str, Any]]", cover_page(repository, "all", None)["items"])
+    return str(item["group"])
+
+
+def _automatic_covers(repository: SQLiteMetadataReportRepository) -> list[Any]:
+    return repository._connection.execute(
+        "SELECT selection_id FROM automatic_cover_selections"
+    ).fetchall()
+
+
+def _write(prepared: _Prepared, decision: HumanDecision) -> Any:
+    """Plan and write `decision` once consent is given, through the guarded
+    writer over the fake library; returns the verified plan."""
+    repository = prepared.repository
+    authority = PersistedFieldEffectAuthority(repository)
+    snapshot = authority.resolve(decision)
+    repository.grant_field_effect_consents(
+        snapshot.connection, (snapshot.library,), (snapshot.destination,), 40
+    )
+    originals = CoverArtifactStore(prepared.root / "artifacts")
+    recovery = PrivateCoverRecoveryStore(
+        prepared.root / "recovery",
+        lambda plan: (
+            None
+            if plan.pre_value is None
+            else originals.read_original_digest(
+                str(plan.pre_value).removeprefix("cover_")
+            )
+        ),
+    )
+    target = FakeTargetService()
+    application = GuardedFieldApplication(
+        repository,
+        target,
+        FakeBackupReadiness(),
+        FakeCapabilityObserver(CAPABILITY),
+        authority,
+        FakeDependencyCurrentness(),
+        PersistedEffectConsent(repository),
+        recovery,
+        FakeForwardReevaluation(),
+        Clock(),
+    )
+    operation = application.plan(
+        decision,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination=snapshot.destination,
+        pre_value=snapshot.pre_value,
+        desired_value=snapshot.decision_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    target.seed(operation.plan)
+    verified = application.apply(operation.plan.plan_id)
+    assert verified.state == "verified"
+    return verified
+
+
+# --- AC1, AC4, AC6: the same picture is offered again -------------------------
+
+
+@pytest.mark.parametrize("retire_pending", [False, True], ids=["command", "on_start"])
+def test_an_unwritten_cover_stands_when_its_picture_is_offered_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retire_pending: bool
+) -> None:
+    """The run keeps the owner's pointer and lists the cover. The work's
+    first comparison offers the same picture, so the check carries the
+    choice: a new owner decision on the new case, its selection on the new
+    comparison, and the pointer moved to it. The field reads as the owner's
+    and is not in Attention; Automatic holds no cover for the work, though
+    its stage would switch it. Only the carried row is pending, and once
+    consent is given it writes the chosen picture; the root never plans.
+
+    Negative control (main at 0879a32): the run deletes the pointer (or the
+    command stops for it without the flag), no outcome is written and
+    nothing is pending."""
+    with _upgraded(tmp_path, monkeypatch, retire_pending=retire_pending) as upgraded:
+        repository = upgraded.later.repository
+        work = upgraded.later.report.target.item
+        assert upgraded.pointer_after_run == [
+            (upgraded.root_selection["selection_id"],)
+        ]
+        assert "  " + cli.COVERS.format(n=1) in upgraded.lines
+        assert f"    work {work}, Cover" in upgraded.lines
+        ((answer, case, destination, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, destination, outcome) == (
+            upgraded.root.decision_id,
+            upgraded.later.review_case_id,
+            "cover",
+            "carried",
+        )
+        (selection,) = _selections(repository)
+        assert (selection["kind"], selection["decision_id"]) == ("owner", carried)
+        assert selection["candidate_artifact_id"] == upgraded.chosen["artifact_id"]
+        decision = HumanDecision.from_json(selection["decision_document"])
+        assert decision.carried_from == upgraded.root.decision_id
+        assert decision.review_case_id == upgraded.later.review_case_id
+        assert repository._connection.execute(
+            "SELECT transport_sha256,cover_took_over FROM owner_cover_selections "
+            "WHERE decision_id=?",
+            (carried,),
+        ).fetchone() == (upgraded.chosen["transport_sha256"], 1)
+        assert not any(
+            item["destination"] == "cover" for item in _attention(repository)
+        )
+        assert _facts(repository._connection) == _derived(repository._connection)
+        # Covers reads the carried choice as the owner's, not To decide.
+        assert _cover_group(repository) == "chosen"
+        assert _cover_field(upgraded)["asked_again"] is None
+        assert _automatic_covers(repository) == []
+        assert _pending(repository) == [carried]
+        verified = _write(upgraded.later, decision)
+        assert verified.plan.authority.decision_id == carried
+        assert verified.plan.desired_value == upgraded.chosen["artifact_id"]
+        assert repository._connection.execute(
+            "SELECT count(*) FROM field_effects WHERE decision_id=?",
+            (upgraded.root.decision_id,),
+        ).fetchone() == (0,)
+        assert _automatic_covers(repository) == []
+
+
+# --- AC2, AC4, AC6: the picture is gone -------------------------------------------
+
+
+@pytest.mark.parametrize("retire_pending", [False, True], ids=["command", "on_start"])
+def test_a_cover_whose_picture_is_gone_is_asked_again_with_its_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retire_pending: bool
+) -> None:
+    """The successor reading drops the chosen picture's source, so the check
+    asks again (`question_changed`). The pointer stays as the run left it
+    and settles nothing on the new case: the cover is in Attention and on
+    the case page with the earlier answer and its day. Nothing is pending,
+    and Automatic holds no cover for the work.
+
+    Negative control (main at 0879a32): no outcome and nothing asked."""
+    with _upgraded(
+        tmp_path, monkeypatch, retire_pending=retire_pending, gone=True
+    ) as upgraded:
+        repository = upgraded.later.repository
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome, carried) == (
+            upgraded.root.decision_id,
+            upgraded.later.review_case_id,
+            "question_changed",
+            None,
+        )
+        assert (
+            repository._connection.execute(
+                "SELECT selection_id FROM owner_cover_pointers"
+            ).fetchall()
+            == upgraded.pointer_after_run
+        )
+        expected = {
+            "reason": "question_changed",
+            "earlier": {
+                "outcome": "accept",
+                "value": {"kind": "cover", "value": upgraded.chosen["artifact_id"]},
+                "occurred_at": _CHOSEN_AT,
+            },
+        }
+        (item,) = [
+            item for item in _attention(repository) if item["destination"] == "cover"
+        ]
+        assert item["asked_again"] == expected
+        # The maintained Attention fact is the derivation's: the owner's
+        # pointer no longer clears a cover asked again (DERIVED_VERSION 9).
+        facts = _facts(repository._connection)
+        assert facts == _derived(repository._connection)
+        assert [row for row in facts if row[4] == "cover"]
+        # Covers lists it under To decide, though the owner's pointer stays.
+        assert _cover_group(repository) in {"proposal", "choice"}
+        assert [
+            item["review_case_id"]
+            for item in cover_page(repository, "decide", None)["items"]
+        ] == [upgraded.later.review_case_id]
+        field = _cover_field(upgraded)
+        # The case page also names the earlier choice's picture by its case
+        # (#2154, Q2 B); Attention does not show it.
+        assert field["asked_again"] == {
+            **expected,
+            "picture_url": "/api/v1/covers/earlier-choice?case="
+            + upgraded.later.review_case_id,
+        }
+        assert field["needs_attention"] is True
+        assert _pending(repository) == []
+        assert _automatic_covers(repository) == []
+        assert repository._connection.execute(
+            "SELECT count(*) FROM field_effects"
+        ).fetchone() == (0,)
+
+
+def test_a_larger_copy_choice_is_listed_apart_and_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A larger copy of the current cover names no transport digest, so the
+    report lists it apart (C4) and the check asks it again even though the
+    same copy is offered."""
+    with _upgraded(
+        tmp_path,
+        monkeypatch,
+        retire_pending=False,
+        kind="larger_copy",
+        candidate_size=(250, 375),
+    ) as upgraded:
+        repository = upgraded.later.repository
+        assert "  " + cli.COVERS_ASKED.format(n=1) in upgraded.lines
+        assert "  " + cli.COVERS.format(n=1) not in upgraded.lines
+        ((_, _, _, outcome, _),) = _outcomes(repository)
+        assert outcome == "asked_again"
+        assert _cover_field(upgraded)["asked_again"]["reason"] == "other"
+        assert _pending(repository) == []
+
+
+# --- Invariant: Cover Resume is offered as before ------------------------------
+
+
+@pytest.mark.parametrize("took_over", [True, False], ids=["took_over", "not"])
+def test_cover_resume_is_offered_as_before_after_a_carry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, took_over: bool
+) -> None:
+    """The carried selection copies the root's `cover_took_over` exactly, so
+    on the new case, whose stage would switch the cover but for the owner,
+    Resume shows iff the owner's choice took the cover over from
+    Automatic."""
+    with _upgraded(
+        tmp_path, monkeypatch, retire_pending=False, switching=took_over
+    ) as upgraded:
+        repository = upgraded.later.repository
+        assert upgraded.root_selection["kind"] == "owner"
+        ((_, _, _, outcome, carried),) = _outcomes(repository)
+        assert outcome == "carried"
+        assert repository._connection.execute(
+            "SELECT cover_took_over FROM owner_cover_selections WHERE decision_id=?",
+            (carried,),
+        ).fetchone() == (int(took_over),)
+        assert repository._connection.execute(
+            "SELECT count(*) FROM cover_automatic_held"
+        ).fetchone() == (1,)
+        assert _cover_field(upgraded)["manual_hold"] is took_over
+
+
+# --- Invariant: a written cover is untouched ----------------------------------
+
+
+def test_a_written_cover_is_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cover the owner chose and had written is in no report list and is
+    not checked at the next comparison: no outcome row, the pointer as it
+    was."""
+    monkeypatch.setattr(
+        cover_qualification_policy, "MEASURED_REPLACEMENT_QUALIFICATION_SHA256", None
+    )
+    with _cover_prepared(tmp_path) as prepared:
+        _service(prepared)
+        decision, _ = _choose(prepared)
+        _write(prepared, decision)
+        (selection,) = _selections(prepared.repository)
+        report = prepared.report
+        prepared.repository.close()
+    path = tmp_path / "reports.sqlite"
+    _another_build(path)
+    status, lines, _ = _run(path)
+    assert (status, lines[-1]) == (0, cli.REGENERATED), lines
+    repository = open_repository(path, create=False)
+    try:
+        _read_again(tmp_path, repository, report)
+        assert _outcomes(repository) == []
+        assert repository._connection.execute(
+            "SELECT selection_id FROM owner_cover_pointers"
+        ).fetchall() == [(selection["selection_id"],)]
+        assert_record_recomputes(repository._connection)
+    finally:
+        repository.close()
+
+
+def test_automatic_can_take_no_cover_the_owner_is_asked_again_about(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC4 past the comparison: the pointer the run kept still names the
+    owner's choice while the cover is asked again, so the store refuses an
+    automatic cover pointer on the work outright, and with it any automatic
+    cover plan the apply-time record refusal would otherwise have to stop
+    (as `test_an_owner_cover_keep_revokes_automatics_switch_until_resume`
+    reads it)."""
+    with _upgraded(tmp_path, monkeypatch, retire_pending=False, gone=True) as upgraded:
+        repository = upgraded.later.repository
+        target = upgraded.later.report.target
+        with pytest.raises(sqlite3.IntegrityError, match="the owner's"):
+            repository._connection.execute(
+                "INSERT INTO automatic_cover_pointers(connection_name,library_name,"
+                "item_id,selection_id) VALUES(?,?,?,?)",
+                (
+                    target.connection,
+                    target.library,
+                    target.item,
+                    "cover_selection_" + "0" * 64,
+                ),
+            )
+        repository._connection.rollback()
+
+
+# --- Through the production pipeline (CodeRabbit R0, finding 1) ---------------
+
+
+@dataclasses.dataclass
+class _Piped:
+    repository: SQLiteMetadataReportRepository
+    root: HumanDecision
+    chosen: dict[str, Any]
+    earlier_case: str
+
+
+@contextmanager
+def _read_through_the_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[_Piped]:
+    """Choose a cover and leave it unwritten, run `regenerate-derived`, then
+    read the work again with the same picture offered, through the review
+    pipeline with the composed supervisor's projection-stage hooks and the
+    repository's own stage completion (the other stages are the harness's,
+    `_run_qualified_cover_pipeline`)."""
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _cover_prepared(tmp_path, duplicate_size=(1200, 1800)) as prepared:
+        _service(prepared)
+        decision, chosen = _choose(prepared)
+        report = prepared.report
+        earlier_case = prepared.review_case_id
+        prepared.repository.close()
+    path = tmp_path / "reports.sqlite"
+    _another_build(path)
+    status, lines, outcome = _run(path, retire_pending=False)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    repository = open_repository(path, create=False, cross_thread=True)
+    # The proposal the first scan after the run evaluates for the report.
+    proposal = current_proposal(repository, report)
+    recovery = composition.SQLiteProviderRecoveryStore.open(
+        tmp_path / "provider-recovery.sqlite"
+    )
+    supervisor = composition.create_review_pipeline(
+        _pipeline_configuration(),
+        path,
+        tmp_path / "catalogue.sqlite",
+        tmp_path / "artifacts",
+        _test_reviewer_access(repository),
+        database_authority=repository.authority,
+        provider_recovery=recovery,
+    )
+    try:
+        with patch.object(composition, "OpenRouterReviewer") as dispatch:
+            pipeline = _run_qualified_cover_pipeline(
+                repository, tmp_path, report, proposal, supervisor
+            )
+            for _ in range(64):
+                if not pipeline.run_next(1):
+                    break
+            else:
+                pytest.fail("cover pipeline did not reach a terminal state")
+        dispatch.assert_not_called()
+        yield _Piped(repository, decision, chosen, earlier_case)
+    finally:
+        supervisor.stop()
+        repository.close()
+
+
+def _published_case(piped: _Piped) -> str:
+    """The work's current case, published, its preparation complete."""
+    connection = piped.repository._connection
+    (case,) = connection.execute(
+        "SELECT review_case_id FROM current_review_case_lineages"
+    ).fetchone()
+    assert case != piped.earlier_case
+    assert connection.execute(
+        "SELECT review_case_id FROM current_review_packages"
+    ).fetchone() == (case,)
+    assert connection.execute(
+        "SELECT stage,state FROM review_preparation_work WHERE item_id='item-1'"
+    ).fetchone() == ("complete", "complete")
+    return str(case)
+
+
+def test_the_first_pipeline_comparison_after_the_run_carries_the_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The work is read again through the review pipeline: the composed
+    supervisor's projection stage prepares the cover comparison, which runs
+    the cover check, before the projection publishes the new case's package.
+    The one read after the run carries the choice.
+
+    Negative control (2e2fec9): the check at the comparison's recording is
+    the only one, the carried row's recorder refuses it `stale` for want of
+    the published package, and no outcome is written."""
+    with _read_through_the_pipeline(tmp_path, monkeypatch) as piped:
+        repository = piped.repository
+        case = _published_case(piped)
+        ((answer, carried_case, destination, carried_outcome, carried),) = _outcomes(
+            repository
+        )
+        assert (answer, carried_case, destination, carried_outcome) == (
+            piped.root.decision_id,
+            case,
+            "cover",
+            "carried",
+        )
+        (selection,) = _selections(repository)
+        assert (selection["kind"], selection["decision_id"]) == ("owner", carried)
+        assert selection["candidate_artifact_id"] == piped.chosen["artifact_id"]
+        assert (
+            HumanDecision.from_json(selection["decision_document"]).carried_from
+            == piped.root.decision_id
+        )
+        # As through the direct harness: the owner's carried choice alone is
+        # pending, Automatic holds no cover and Attention does not ask.
+        assert _pending(repository) == [carried]
+        assert _automatic_covers(repository) == []
+        assert not any(
+            item["destination"] == "cover" for item in _attention(repository)
+        )
+        assert_record_recomputes(repository._connection)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [MetadataReportError("cover consideration is unavailable"), ValueError()],
+    ids=["evidence_unreadable", "check_refused"],
+)
+def test_a_publish_time_check_that_fails_still_publishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: Exception
+) -> None:
+    """The publish-time check's comparison cannot be read (or the check
+    refuses): it writes nothing, the projection still publishes the case's
+    package and completes, and the answer stays owed, so its outcome is
+    still to come and the upgrade notice still counts it as not yet checked.
+
+    Negative controls: at a233b26 the expansion ran outside any savepoint,
+    the error failed the projection, and no package was published; at
+    e020e44 the completed scan dropped the owed cover from the notice's
+    count."""
+
+    def unreadable(_self: object, _case: str) -> object:
+        raise refusal
+
+    monkeypatch.setattr(
+        SQLiteCoverConsiderationRepository, "_published_consideration", unreadable
+    )
+    with _read_through_the_pipeline(tmp_path, monkeypatch) as piped:
+        case = _published_case(piped)
+        assert _outcomes(piped.repository) == []
+        assert cover_answer_owed(piped.repository._connection, case)
+        notice = piped.repository.regeneration_notice_store().read_regeneration_notice(
+            frozenset({("primary", "ebooks")})
+        )
+        # The library's scan completed, yet the check is still owed, so the
+        # upgrade notice still counts it as not yet checked (CodeRabbit R1).
+        assert piped.repository._connection.execute(
+            "SELECT state FROM review_preparation_scans"
+        ).fetchall() == [("completed",)]
+        assert notice is not None
+        assert (notice.kept, notice.asked_again, notice.not_yet_checked) == (0, 0, 1)
+        assert_record_recomputes(piped.repository._connection)
+
+
+def test_a_projection_owing_no_cover_reads_no_comparison(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no cover answer owed, the publish-time check reads only keyed
+    rows (`cover_answer_owed`) and never the comparison or report."""
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _cover_prepared(tmp_path, duplicate_size=(1200, 1800)) as prepared:
+        repository = prepared.repository
+        connection = repository._connection
+        assert repository.current_cover_consideration_document(prepared.review_case_id)
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+        try:
+            repository._cover_considerations.check_published_cover_answer(
+                prepared.review_case_id, 20
+            )
+        finally:
+            connection.set_trace_callback(None)
+        assert statements
+        assert not [
+            sql
+            for sql in statements
+            if "cover_considerations" in sql
+            or "metadata_reports" in sql
+            or "human_decisions" in sql
+        ], statements
+        assert not cover_answer_owed(connection, prepared.review_case_id)
+
+
+def test_a_cover_check_that_cannot_read_its_evidence_writes_nothing_and_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The carried row's evidence cannot be read at the first comparison
+    (the cover validation reports `unavailable`, as a failed artifact read
+    or provider-fetching probe does): the check writes no outcome and the
+    field is not asked. The next check, as the projection publishing the
+    case's package runs it, reads it and carries.
+
+    Negative control (2e2fec9): `unavailable` was a final refusal, so the
+    first check wrote `invalid` and the owner was asked again."""
+    with _upgraded(
+        tmp_path, monkeypatch, retire_pending=False, read_again=False
+    ) as upgraded:
+        repository = upgraded.later.repository
+        report = upgraded.later.report
+        repository.publish(report, lambda: True, None)
+        proposal = current_proposal(repository, report)
+        repository.publish_proposal(proposal)
+        admitted = json.loads(repository.admit_review_case(proposal))
+        later = _Prepared(
+            tmp_path, repository, report, admitted["review_case_id"], proposal
+        )
+        service = _service(later)
+        store = repository._cover_considerations
+        validate = store.require_owner_cover
+
+        def unreadable(_document: str, _artifact_id: str | None) -> None:
+            raise HumanDecisionError("unavailable")
+
+        store.require_owner_cover = unreadable
+        _reprepare(service, later)
+        assert _outcomes(repository) == []
+        assert _selections(repository) == [upgraded.root_selection]
+
+        # The check again, as the projection that publishes the case's
+        # package runs it.
+        store.require_owner_cover = validate
+        store.check_published_cover_answer(later.review_case_id, 30)
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome) == (
+            upgraded.root.decision_id,
+            later.review_case_id,
+            "carried",
+        )
+        (selection,) = _selections(repository)
+        assert (selection["kind"], selection["decision_id"]) == ("owner", carried)
+
+
+@pytest.mark.parametrize(
+    ("gone", "note"),
+    [(True, "asked_again_choices"), (False, None)],
+    ids=["asked_again", "carried"],
+)
+def test_history_says_why_a_cover_choice_is_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: bool, note: str | None
+) -> None:
+    """The ledger's row for the owner's cover choice says why the field asks
+    again, in the existing sentence for changed choices, while the check's
+    `question_changed` stands; a carried choice is not asked, so its row has
+    no note (#2154; review-experience, The ledger).
+
+    Negative control (2e2fec9): Activity's lookup left covers out, so the
+    row had no note."""
+    with _upgraded(tmp_path, monkeypatch, retire_pending=False, gone=gone) as upgraded:
+        repository = upgraded.later.repository
+        (event_id,) = repository._connection.execute(
+            "SELECT event_id FROM human_decision_events WHERE decision_id=?",
+            (upgraded.root.decision_id,),
+        ).fetchone()
+        page = repository.field_effect_activity_page(
+            search=None, event_type="all", occurred_after=0, page=1, page_size=100
+        )
+        assert event_id in {
+            event["event_id"] for event in cast("list[dict[str, Any]]", page["events"])
+        }
+        assert cast("dict[str, str]", page["notes"]).get(event_id) == note
+
+
+def test_a_case_with_its_outcome_recorded_is_not_checked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once the case has the answer's outcome, a comparison recorded or
+    admitted again runs the check's keyed gate only: no statement reads
+    the decision history the written test walks (CodeRabbit R1).
+
+    Negative control (e020e44): the comparison-time check ran `_OWED_SQL`,
+    whose written test reads `human_decisions`, on every such comparison."""
+    with _upgraded(tmp_path, monkeypatch, retire_pending=False) as upgraded:
+        repository = upgraded.later.repository
+        connection = repository._connection
+        ((_, case, _, outcome, _),) = _outcomes(repository)
+        assert (case, outcome) == (upgraded.later.review_case_id, "carried")
+        document = repository.current_cover_consideration_document(case)
+        assert document is not None
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+        try:
+            check_cover_answer(
+                connection,
+                json.loads(document),
+                lambda *_carried: pytest.fail("nothing is owed"),
+                40,
+            )
+        finally:
+            connection.set_trace_callback(None)
+        assert any("owner_field_answers" in sql for sql in statements), statements
+        assert not [sql for sql in statements if "human_decisions" in sql], statements
+        assert len(_outcomes(repository)) == 1

@@ -14,10 +14,10 @@ import os
 import shutil
 import tempfile
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack
-from dataclasses import dataclass
+from contextlib import ExitStack, nullcontext
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Generic, TypeVar, cast
+from typing import Any, Generic, NoReturn, TypeVar, cast
 
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
@@ -25,10 +25,17 @@ from fastapi.testclient import TestClient
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
+from mechanical_librarian.adapters.persistence.regeneration_backup import (
+    delete_restore_point,
+    restore_point_revision,
+)
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.continuous_field_effects import (
+    CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
     ContinuousGuardedApplication,
 )
+from mechanical_librarian.application.duplicate_works import DuplicateCandidates
+from mechanical_librarian.application.identifier_import import IdentifierImportRefused
 from mechanical_librarian.application.metadata_policy import (
     PolicyContentionError,
     PolicyPreviewCapture,
@@ -36,7 +43,14 @@ from mechanical_librarian.application.metadata_policy import (
     PolicyTransition,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.owner_search import OwnerSearchRefused
+from mechanical_librarian.application.regeneration_notice import (
+    RegenerationNotice,
+    RegenerationNoticeDismissalInvalid,
+    RegenerationNoticeStore,
+)
 from mechanical_librarian.application.review_covers import (
+    CalibrationRow,
     CoverKey,
     CoverPageSnapshot,
     CoverView,
@@ -49,17 +63,25 @@ from mechanical_librarian.application.review_web import (
     LibraryLabels,
     LibraryLensFilter,
     ReviewAttentionSnapshot,
+    ReviewLibraryProgress,
     ReviewLibrarySnapshot,
     ValidatedDocumentCache,
     _single_source_choice,
+)
+from mechanical_librarian.application.write_plan import (
+    PlanFileEncoder,
+    PlanRow,
+    ProducedStream,
 )
 from mechanical_librarian.domain.automatic_decision import AutomaticSafetyState
 from mechanical_librarian.domain.description_advice import DescriptionAdviceBinding
 from mechanical_librarian.domain.failure_diagnostics import FailureCategory
 from mechanical_librarian.domain.field_effect import LIST_DESTINATIONS
 from mechanical_librarian.domain.human_decision import (
+    HUMAN_DECISION_EVENT_SCHEMA,
     HumanDecision,
 )
+from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     ResolvedMetadataPolicy,
@@ -89,6 +111,8 @@ from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.review_field_classification import (
     ReviewFieldCause,
 )
+from mechanical_librarian.domain.value_flags import report_source_titles, value_flags
+from mechanical_librarian.interfaces.web import StoreOwnerPassword
 from tests.support.activity_seed import seed_activity  # noqa: E402
 from tests.support.review_cases import _report
 from tests.unit.review_app_fixture import (
@@ -113,7 +137,20 @@ _LIMITING_STATUSES = frozenset(
         "query_limit_exceeded",
     }
 )
-_AttentionRow = tuple[str, str, str, int, str | None, ReviewFieldCause | None, bool]
+_AttentionRow = tuple[
+    str, str, str, int, str | None, ReviewFieldCause | None, bool, bool, str | None
+]
+
+
+def _flagged(report: MetadataReport) -> bool:
+    """Whether a report meets a value flag, by the rules the adapter stores."""
+    return bool(
+        value_flags(
+            report.target.fields,
+            report_source_titles(json.loads(report.to_json())["providers"]),
+        )
+    )
+
 
 # The exact library row `ReviewLibrarySnapshot` declares, annotated for the
 # same reason (#711). The double emitted five of these seven columns behind a
@@ -129,6 +166,7 @@ _LibraryRow = tuple[
     tuple[str, ...],
     tuple[str, ...],
     str | None,
+    int,
     int,
 ]
 
@@ -164,6 +202,8 @@ class FakeReviewRepository:
         self.capability_suspensions: dict[tuple[str, str], str] = {}
         self.revoke_failure = False
         self.revoke_result = "revoked"
+        self.end_others_failure = False
+        self.end_others_result = "ended"
         self.rotate_failure = False
         self.rotate_result = "rotated"
         self.existence_failure = False
@@ -199,6 +239,22 @@ class FakeReviewRepository:
         self.preparation_presentation_value: PreparationPresentation | None = None
         self.dismissed_preparation_runs: list[str] = []
         self.dismiss_preparation_error: Exception | None = None
+        # The latest regeneration of the derived rows (#2039); none by
+        # default, as the ledger's store answers before the first.
+        self.regeneration_notice: RegenerationNotice | None = None
+        self.dismissed_regenerations: list[int] = []
+        self.upgrade_notice_error: Exception | None = None
+        self.notice_configured: frozenset[tuple[str, str]] | None = None
+        # The real private folder whose `regeneration-backup` the restore
+        # point reads and deletes (#2164); none by default, so none is kept.
+        self.restore_point_parent: Path | None = None
+        # Each recorded use of Library, and what the next one answers (#1351).
+        self.library_visits: list[tuple[ListingPositions | None, int]] = []
+        self.library_visit_moves: bool | Exception = False
+        # The clock each Library and progress read was given (#1351).
+        self.library_read_clocks: list[int] = []
+        self.progress_read_clocks: list[int] = []
+        self.duplicate_candidates = DuplicateCandidates((), (), ())
         # The durable safety posture a fresh store starts with (#780). The
         # double previously had none, so every safety read through it was
         # "automatic safety is unavailable" whether or not a test meant it.
@@ -256,6 +312,11 @@ class FakeReviewRepository:
     ) -> tuple[tuple[str, object], ...]:
         return self.previous_values
 
+    def written_field_values(
+        self, _review_case_id: str
+    ) -> tuple[tuple[str, object], ...]:
+        return ()
+
     def preparation_presentation(self, _now: int) -> PreparationPresentation | None:
         return self.preparation_presentation_value
 
@@ -269,6 +330,98 @@ class FakeReviewRepository:
             raise PreparationPresentationError("not_dismissible")
         self.dismissed_preparation_runs.append(run_id)
         self.preparation_presentation_value = None
+
+    def restore_point_revision(self) -> str | None:
+        if self.restore_point_parent is None:
+            return None
+        parent = os.open(self.restore_point_parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            return restore_point_revision(parent)
+        finally:
+            os.close(parent)
+
+    def delete_restore_point(self, expected_revision: str) -> bool:
+        if self.restore_point_parent is None:
+            return False
+        parent = os.open(self.restore_point_parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            return delete_restore_point(parent, expected_revision, lambda: None)
+        finally:
+            os.close(parent)
+
+    def regeneration_notice_store(self) -> RegenerationNoticeStore:
+        return self
+
+    def read_regeneration_notice(
+        self, configured: frozenset[tuple[str, str]]
+    ) -> RegenerationNotice | None:
+        self.notice_configured = configured
+        if self.upgrade_notice_error is not None:
+            raise self.upgrade_notice_error
+        return self.regeneration_notice
+
+    def dismiss_regeneration_notice(
+        self, regeneration_id: int, dismissed_at: int
+    ) -> bool:
+        # As the ledger's store answers: one dismissal per regeneration, a
+        # second one changes nothing, and an unknown regeneration or one not
+        # finished at `dismissed_at` is refused.
+        if self.upgrade_notice_error is not None:
+            raise self.upgrade_notice_error
+        notice = self.regeneration_notice
+        if (
+            notice is None
+            or notice.regeneration_id != regeneration_id
+            or dismissed_at < notice.finished_at
+        ):
+            raise RegenerationNoticeDismissalInvalid
+        if notice.dismissed:
+            return False
+        self.dismissed_regenerations.append(regeneration_id)
+        self.regeneration_notice = replace(notice, dismissed=True)
+        return True
+
+    def record_library_visit(self, listing: ListingPositions | None, now: int) -> bool:
+        if isinstance(self.library_visit_moves, Exception):
+            raise self.library_visit_moves
+        self.library_visits.append((listing, now))
+        return self.library_visit_moves
+
+    # Find this book (#1477): the double holds no links. A view reads none and
+    # a write is refused as the store refuses an unknown work; the real store
+    # is proved in `test_find_this_book_routes.py`.
+    def owner_link_replay(self, request_id: str) -> dict[str, object] | None:
+        return None
+
+    def owner_link_view_inputs(self, connection: str, library: str, item: str) -> None:
+        return None
+
+    def choose_owner_link(self, *args: object, **kwargs: object) -> dict[str, object]:
+        raise OwnerSearchRefused("work_not_found")
+
+    def withdraw_owner_link(self, *args: object, **kwargs: object) -> dict[str, object]:
+        raise OwnerSearchRefused("work_not_found")
+
+    # Identifiers file imports (#1478): the double has no catalogue, so a
+    # preview is refused unreadable and nothing is ever imported; the real
+    # store is proved in `test_identifier_import_web.py`.
+    def identifier_candidates(self, connection: str, library: str) -> NoReturn:
+        raise IdentifierImportRefused("library_unreadable")
+
+    def identifier_import_replay(self, request_id: str) -> None:
+        return None
+
+    def identifier_import_for_preview(self, preview_digest: str) -> None:
+        return None
+
+    def import_identifiers(self, *args: object, **kwargs: object) -> NoReturn:
+        raise IdentifierImportRefused("preview_not_found")
+
+    def withdraw_identifier_import(self, *args: object, **kwargs: object) -> NoReturn:
+        raise IdentifierImportRefused("import_not_found")
+
+    def identifier_import_status(self, import_id: str) -> None:
+        return None
 
     def review_case_ready_at(self, review_case_id: str) -> int | None:
         if review_case_id != self.case.review_case_id:
@@ -351,17 +504,7 @@ class FakeReviewRepository:
 
     def acknowledge_metadata_policy_transition(self, transition_id, acknowledged_at):
         value = cast(PolicyTransition, self.policy_transition)
-        self.policy_transition = PolicyTransition(
-            value.transition_id,
-            value.from_policy_id,
-            value.to_policy_id,
-            value.generation,
-            value.state,
-            value.completed,
-            value.total,
-            value.failed,
-            True,
-        )
+        self.policy_transition = replace(value, acknowledged=True)
         return self.policy_transition
 
     def current_resolved_policy_id(self, library):
@@ -451,6 +594,35 @@ class FakeReviewRepository:
         self.sessions[session_digest] = (actor, csrf, expires, now)
         return "revoked"
 
+    def end_review_sessions_except(self, session_digest: str) -> int:
+        ended = len(self.sessions) - (session_digest in self.sessions)
+        self.sessions = {
+            digest: session
+            for digest, session in self.sessions.items()
+            if digest == session_digest
+        }
+        self.failures = []
+        return ended
+
+    def end_other_review_sessions(
+        self, session_digest: str, csrf_digest: str, now: int
+    ) -> tuple[str, int]:
+        if self.end_others_failure:
+            raise RuntimeError
+        if self.end_others_result != "ended":
+            return self.end_others_result, 0
+        session = self.sessions.get(session_digest)
+        if session is None:
+            return "unauthorized", 0
+        _actor, csrf, expires, revoked = session
+        if revoked is not None or expires <= now:
+            return "unauthorized", 0
+        if csrf != csrf_digest:
+            return "csrf", 0
+        ended = len(self.sessions) - 1
+        self.sessions = {session_digest: session}
+        return "ended", ended
+
     def review_case_exists(self, review_case_id: str) -> bool:
         if self.existence_failure:
             raise RuntimeError
@@ -496,6 +668,13 @@ class FakeReviewRepository:
     ) -> tuple[str, str]:
         raise ValueError("description preparation is not configured")
 
+    def review_case_level_offer(self, review_case_id: str) -> str | None:
+        """The double stores no Book matching offers: every field is live."""
+        return None
+
+    def require_reconciled_case(self, review_case_id: str, refused_at: int) -> None:
+        """The double is always at identifier: no case waits for a check."""
+
     def find_human_decision(self, idempotency_digest: str) -> str | None:
         return next(
             (
@@ -522,7 +701,9 @@ class FakeReviewRepository:
         event_id = (
             "human_decision_event_"
             + hashlib.sha256(
-                ("human-decision-event-v1:" + decision.decision_id).encode("utf-8")
+                (HUMAN_DECISION_EVENT_SCHEMA + ":" + decision.decision_id).encode(
+                    "utf-8"
+                )
             ).hexdigest()
         )
         target = next(
@@ -545,13 +726,14 @@ class FakeReviewRepository:
                 "destination": decision.destination,
                 "event_id": event_id,
                 "kind": "human_decision_recorded",
+                "kept_from": None,
                 "occurred_at": decision.occurred_at,
                 "outcome": decision.outcome,
                 "previous_value": None
                 if current is None
                 else {"kind": kind, "value": current},
                 "review_case_id": decision.review_case_id,
-                "schema_version": "human-decision-event-v1",
+                "schema_version": HUMAN_DECISION_EVENT_SCHEMA,
                 "selected_value": decision.selected_value
                 if decision.outcome == "accept"
                 else None
@@ -706,7 +888,17 @@ class FakeReviewRepository:
         library_labels: LibraryLabels = (),
     ) -> list[tuple[ReviewCase | None, MetadataReport]]:
         # A case is in attention or it is not; a caseless report is matched,
-        # or it is the Not matched lens's (#1407).
+        # or it is the Not matched lens's (#1407). Looks wrong reads every
+        # work through the rules the adapter stored (#1334).
+        if lens == "new":
+            # The double holds no visit, so nothing is new (#1351).
+            return []
+        if lens == "flagged":
+            return [
+                row
+                for row in self._current_review_cases(search, None, library_labels)
+                if _flagged(row[1])
+            ]
         rows: list[tuple[ReviewCase | None, MetadataReport]] = [
             (case, report)
             for case, report in self._searched(search, library_labels)
@@ -819,7 +1011,9 @@ class FakeReviewRepository:
         lens: LibraryLensFilter | None,
         library_labels: LibraryLabels = (),
         validated: ValidatedDocumentCache | None = None,
+        now: int = 0,
     ) -> ReviewLibrarySnapshot:
+        self.library_read_clocks.append(now)
         rows = self.list_current_review_case_documents(
             search, limit, offset, lens, library_labels
         )
@@ -867,6 +1061,8 @@ class FakeReviewRepository:
                         ).proposals
                     ),
                 ),
+                # The double holds no pin.
+                0,
             )
             for case_id, case_document, report_document in identified
         ]
@@ -886,6 +1082,11 @@ class FakeReviewRepository:
             ),
             # The double holds no terminal row of its own.
             preparation_failed_total=0,
+            flagged_total=sum(
+                _flagged(report) for _case, report in everything[:100_000]
+            ),
+            new_total=0,
+            listing=ListingPositions(0, 0, 0),
         )
 
     def list_current_attention_documents(
@@ -911,6 +1112,8 @@ class FakeReviewRepository:
                 self.attention_dispositions.get(cast(str, proposal["destination"])),
                 self.attention_causes.get(cast(str, proposal["destination"])),
                 proposal["destination"] in self.policy_attention_destinations,
+                False,
+                None,
             )
             for case, report, proposal in rows[offset : offset + limit]
         ]
@@ -942,6 +1145,41 @@ class FakeReviewRepository:
             total=self.count_current_attention_fields(search, library_labels),
         )
 
+    def read_review_library_progress(
+        self, library_labels: LibraryLabels = (), now: int = 0
+    ) -> ReviewLibraryProgress:
+        self.progress_read_clocks.append(now)
+        # The Library and Attention answers above, grouped as the adapter
+        # groups them; the double holds no terminal row of its own.
+        works: dict[tuple[str, str], list[int]] = {}
+        fields: dict[tuple[str, str, str], int] = {}
+        for case, report in self._current_review_cases(None, None, library_labels):
+            key = (report.target.connection, report.target.library)
+            counts = works.setdefault(key, [0, 0, 0, 0, 0])
+            counts[0] += 1
+            counts[1] += case is not None and self._attention(case)
+            counts[2] += case is None and self._match_reason(report) is not None
+            counts[4] += _flagged(report)
+            if case is None:
+                continue
+            for proposal in case.proposals:
+                if self._field_attention(case, proposal):
+                    field = (*key, cast(str, proposal["destination"]))
+                    fields[field] = fields.get(field, 0) + 1
+        return ReviewLibraryProgress(
+            tuple(
+                (connection, library, total, attention, not_matched, failed, flagged, 0)
+                for (connection, library), (
+                    total,
+                    attention,
+                    not_matched,
+                    failed,
+                    flagged,
+                ) in sorted(works.items())
+            ),
+            tuple((*field, count) for field, count in sorted(fields.items())),
+        )
+
     def read_review_covers(
         self,
         view: CoverView,
@@ -954,9 +1192,22 @@ class FakeReviewRepository:
         del view, limit, after, review_case_id
         return CoverPageSnapshot((), {"decide": 0, "kept": 0, "switched": 0, "all": 0})
 
+    def read_cover_calibration(self) -> tuple[CalibrationRow, ...]:
+        # As read_review_covers: no cover groups, so nothing to pick.
+        return ()
+
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]:
         del plan_id
         return frozenset()
+
+    def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None:
+        # No record of owner answers here, so no cover is asked again.
+        del review_case_id
+        return None
+
+    def read_duplicate_candidates(self) -> DuplicateCandidates:
+        # The copies a test sets; a fresh double holds none (#1342).
+        return self.duplicate_candidates
 
 
 class FakePreparation:
@@ -1132,6 +1383,11 @@ class FakeActivityApplication(ContinuousGuardedApplication):
         self.enabled_libraries: set[str] = set()
         self.paused = False
 
+    def classify_request(self, work_class):
+        # Composed as the export reader too, which has no admission here.
+        del work_class
+        return nullcontext()
+
     def destinations_consented(
         self, connection: str, library: str, destinations: tuple[str, ...]
     ) -> bool:
@@ -1224,7 +1480,7 @@ class FakeActivityApplication(ContinuousGuardedApplication):
             "current_waiting": None,
             "owner_action_required": projected["owner_action_required"],
             "prepared": {"automatic": 1, "human": 1, "total": 2},
-            "schema_version": "continuous-field-activity-v3",
+            "schema_version": CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
             "suspensions": [],
             "waiting": {
                 "applying": 0,
@@ -1243,14 +1499,65 @@ class FakeActivityApplication(ContinuousGuardedApplication):
                 for key in ("configured_libraries", "capabilities", "prepared")
             },
             "backup_ready": True,
-            "example": {
-                "after": "After",
-                "before": "Before",
-                "destination": "title",
-                "library": "fiction",
-                "work_id": "book-1",
+            "plan": {
+                "total": 2,
+                "groups": [
+                    {
+                        "library": "fiction",
+                        "destination": "title",
+                        "kind": "human",
+                        "count": 1,
+                        "rows": [
+                            {
+                                "work": "Book One",
+                                "authors": "An Author",
+                                "current": "Before",
+                                "new": "After",
+                                "reason": "You chose this value",
+                                "sources": ["Hardcover"],
+                            }
+                        ],
+                    },
+                    {
+                        "library": "fiction",
+                        "destination": "title",
+                        "kind": "automatic",
+                        "count": 1,
+                        "rows": [],
+                    },
+                ],
             },
         }
+
+    # A test replaces this to drive the write plan route's stream (#1336).
+    plan_file: Callable[..., None] | None = None
+
+    def activity_write_plan_file(self, format, closing, library_labels):
+        def produce(emit, cancelled) -> None:
+            if self.plan_file is not None:
+                self.plan_file(format, emit, cancelled)
+                return
+            encoder = PlanFileEncoder(format, library_labels)
+            emit(encoder.head)
+            emit(
+                encoder.row(
+                    PlanRow(
+                        library="fiction",
+                        work="Book One",
+                        authors="An Author",
+                        destination="title",
+                        kind="human",
+                        current="=Before",
+                        new="After",
+                        reason="You chose this value",
+                        sources=("Hardcover",),
+                    )
+                )
+                or b""
+            )
+            emit(encoder.tail(total=1, unreadable=0, changed=0, made_at=1))
+
+        return ProducedStream(produce, closing)
 
     def activity_consent(self):
         history = self.activity()
@@ -1281,14 +1588,27 @@ class FakeActivityApplication(ContinuousGuardedApplication):
     def set_paused(self, paused):
         self.paused = paused
 
-    def activate_human_override(self, review_case_id, destination):
-        return None
-
     def return_to_automatic(self, review_case_id, destination):
         return None
 
 
 RepositoryT = TypeVar("RepositoryT", bound=FakeReviewRepository)
+
+
+class MemoryOwnerVerifierStore:
+    """The stored owner verifier behind a store-mode transport application."""
+
+    def __init__(self, value: str) -> None:
+        self.value = value
+        self.replace_failure = False
+
+    def replace_owner_verifier(self, expected: str, replacement: str) -> bool:
+        if self.replace_failure:
+            raise RuntimeError("synthetic verifier write failure")
+        if expected != self.value:
+            return False
+        self.value = replacement
+        return True
 
 
 @dataclass
@@ -1312,6 +1632,8 @@ class ReviewWebContext(Generic[RepositoryT]):
     client: TestClient
     origin: dict[str, str]
     cleanup: ExitStack
+    # Present only in store mode, where Settings can change the password.
+    verifier_store: MemoryOwnerVerifierStore | None = None
 
     def login(self) -> dict[str, object]:
         response = self.client.post(
@@ -1335,8 +1657,15 @@ def review_web_context(
     repository_factory: Callable[[ReviewCase, MetadataReport], RepositoryT],
     *,
     mode: str = "direct",
+    store_mode: bool = False,
+    review_preparation: FakePreparation | None = None,
 ) -> Iterator[ReviewWebContext[RepositoryT]]:
-    """Yield one signed-out transport application over `repository_factory`."""
+    """Yield one signed-out transport application over `repository_factory`.
+
+    ``store_mode`` serves the owner verifier from an in-memory store, as a
+    store deployment does, instead of from the hash file;
+    ``review_preparation`` is the preparation lane, none by default.
+    """
 
     temporary = tempfile.TemporaryDirectory()
     hash_path = Path(temporary.name) / "owner.hash"
@@ -1354,11 +1683,22 @@ def review_web_context(
         owner_password_hash_file=str(hash_path),
         session_lifetime_seconds=600,
     )
+    verifier_store = owner_password = None
+    if store_mode:
+        verifier_store = MemoryOwnerVerifierStore(hash_path.read_text("utf-8"))
+        owner_password = StoreOwnerPassword(verifier_store)
+        owner_password.seed(verifier_store.value)
     # The clock reads `context.now` when it is called, not when it is built,
     # so a test that advances the field is seen by the running application.
     context: ReviewWebContext[RepositoryT]
     client = TestClient(
-        create_transport_test_app(repository, configuration, clock=lambda: context.now),
+        create_transport_test_app(
+            repository,
+            configuration,
+            clock=lambda: context.now,
+            owner_password=owner_password,
+            review_preparation=cast(Any, review_preparation),
+        ),
         base_url="http://review.test" if mode == "proxy" else origin,
         client=("127.0.0.1", 12345),
         headers={"x-forwarded-host": "review.test", "x-forwarded-proto": "https"}
@@ -1374,6 +1714,38 @@ def review_web_context(
         client=client,
         origin={"Origin": origin},
         cleanup=ExitStack(),
+        verifier_store=verifier_store,
     )
     yield context
     context.close()
+
+
+class _IdlePreparation(FakePreparation):
+    """A preparation lane that reads one configured library and runs
+    nothing, and drains and stops as an application lifespan asks."""
+
+    def __init__(self, connection: str, library: str) -> None:
+        super().__init__()
+        self.libraries = ((connection, library, "lib-1"),)
+
+    def progress(self, connection: str, library: str):
+        return None
+
+    def status(self):
+        self.status_calls += 1
+        return ((None,), self.is_paused)
+
+    def begin_drain(self) -> None:
+        return None
+
+    def resume_admission(self) -> None:
+        return None
+
+    def stop(self, deadline: float | None = None) -> None:
+        del deadline
+
+
+def idle_preparation(connection: str, library: str) -> Any:
+    """What the server tells the upgrade notice is configured, while idle:
+    a stand-in for the preparation supervisor."""
+    return _IdlePreparation(connection, library)

@@ -27,7 +27,11 @@ from mechanical_librarian.adapters.persistence.activity_documents import (
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.metadata_report import (
+    LedgerRebuildRequired,
     MetadataReportError,
+)
+from mechanical_librarian.domain.cover_automatic_decision import (
+    SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
 )
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
@@ -37,6 +41,7 @@ from mechanical_librarian.domain.cover_evidence import (
     cover_source_id,
 )
 from mechanical_librarian.domain.field_effect import FieldEffectError
+from mechanical_librarian.domain.human_decision import COVER_SELECTION_AUTHORITY_SCHEMA
 from mechanical_librarian.domain.metadata_report import (
     AudioDiscoveryTitle,
     FileFacts,
@@ -44,24 +49,34 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     default_target_fields,
 )
+from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
 from tests.support.metadata_report_schemas import (
+    PRE_2038_COVER_SELECTION_AUTHORITIES_SQL,
     PRIOR_ATTENTION_FACT_OBJECTS,
     PRIOR_ATTENTION_FACT_SOURCE_SQL,
     PRIOR_AUTOMATIC_DECISIONS_SQL,
+    PRIOR_CURRENT_REVIEW_PACKAGES_SQL,
+    PRIOR_FOLLOWS_HUMAN_DECISIONS_SQL,
     PRIOR_HUMAN_DECISIONS_SQL,
     PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL,
     PRIOR_REPORT_BROWSE_FACTS_SQL,
+    PRIOR_REVIEW_CASE_EPISODES_SQL,
     PRIOR_REVIEW_CASE_FIELD_FACTS_INSERT_SQL,
     PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL,
+    PRIOR_REVIEW_SCANS_SQL,
+    PRIOR_REVIEW_TRANSITIONS_SQL,
     PRIOR_REVIEW_WORK_SQL,
     create_legacy_schema,
     create_prior_schema,
     forged_latin_work_report_json,
     leave_hot_journal,
+    pre_2038_attention_objects,
     prior_report_browse_fact_pairs,
+    set_pre_2038_schema,
     synthetic_latin_work_report,
     synthetic_reordered_work_report,
     synthetic_report,
+    undo_2038_tables,
 )
 from tests.support.report_schema_version import (
     CURRENT_REPORT_SCHEMA,
@@ -144,6 +159,26 @@ def test_absent_field_effect_consent_remains_a_semantic_absence() -> None:
             repository.close()
 
     assert raised.value.code == "consent"
+
+
+def test_only_the_request_connection_holds_the_larger_page_cache(
+    tmp_path: Path,
+) -> None:
+    """Browse reads stay in SQLite's cache; workers keep the default (#2116)."""
+    path = tmp_path / "reports.sqlite"
+    root = open_repository(path, request_cache=True)
+    dependent = open_repository(path, create=False, authority=root.authority)
+    try:
+        sizes = [
+            repository._connection.execute("PRAGMA cache_size").fetchone()[0]
+            for repository in (root, dependent)
+        ]
+    finally:
+        dependent.close()
+        root.close()
+    default = sqlite3.connect(":memory:").execute("PRAGMA cache_size").fetchone()[0]
+    assert default != -64 * 1024
+    assert sizes == [-64 * 1024, default]
 
 
 def test_slow_external_currentness_does_not_hold_the_publication_lock() -> None:
@@ -486,7 +521,14 @@ def test_slow_external_currentness_does_not_hold_the_publication_lock() -> None:
             ),
         ),
         (
-            "immediate previous v78",
+            "previous v78",
+            lambda connection: create_prior_schema(
+                connection,
+                "metadata-report-v78",
+            ),
+        ),
+        (
+            "immediate previous v79",
             lambda connection: create_prior_schema(
                 connection,
                 PREVIOUS_REPORT_SCHEMA,
@@ -603,7 +645,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
 
         connection = sqlite3.connect(path)
         tables = connection.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name"
         ).fetchall()
         schema_version = connection.execute(
             "SELECT schema_version FROM metadata_reports"
@@ -616,23 +658,30 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
         ).fetchone()
         connection.close()
         assert tables == [
+            ("automatic_cover_pointers",),
+            ("automatic_cover_selections",),
             ("automatic_decisions",),
+            ("automatic_description_decisions",),
             ("automatic_safety_state",),
             ("browse_fact_identity",),
+            ("carry_outcomes",),
+            ("cover_automatic_held",),
             ("cover_consideration_events",),
             ("cover_considerations",),
-            ("cover_selection_authorities",),
+            ("cover_taste_builds",),
+            ("cover_taste_judgements",),
+            ("cover_taste_profile_versions",),
+            ("cover_taste_verdicts",),
             ("current_cover_considerations",),
-            ("current_cover_selection_authorities",),
             ("current_description_advice",),
             ("current_description_decisions",),
             ("current_metadata_report_lineages",),
             ("current_metadata_reports",),
             ("current_review_case_lineages",),
             ("current_review_packages",),
+            ("derived_regenerations",),
             ("description_advice_attempts",),
             ("description_advice_candidates",),
-            ("description_decisions",),
             ("description_preparation_pending",),
             ("field_effect_actions",),
             ("field_effect_authorities",),
@@ -640,12 +689,17 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("field_effect_consents",),
             ("field_effect_control",),
             ("field_effect_events",),
-            ("field_effect_manual_holds",),
             ("field_effect_no_changes",),
             ("field_effect_suspensions",),
             ("field_effects",),
             ("human_decision_events",),
             ("human_decisions",),
+            ("identifier_import_events",),
+            ("identifier_imports",),
+            ("ledger_meta",),
+            ("level_decision_notes",),
+            ("level_proposal_sets",),
+            ("library_visit",),
             ("metadata_policy_drafts",),
             ("metadata_policy_resolutions",),
             ("metadata_policy_state",),
@@ -654,28 +708,44 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("metadata_report_browse_authors",),
             ("metadata_report_browse_facts",),
             ("metadata_report_cover_references",),
+            ("metadata_report_value_flags",),
             ("metadata_reports",),
+            ("owner_answer_ordinal",),
+            ("owner_authored_description_questions",),
+            ("owner_authored_descriptions",),
+            ("owner_cover_pointers",),
+            ("owner_cover_selections",),
+            ("owner_field_answers",),
+            ("owner_field_events",),
+            ("owner_links",),
             ("owner_setting_secrets",),
             ("owner_settings",),
             ("proposal_set_browse_facts",),
             ("proposal_sets",),
             ("provider_recovery_outbox",),
+            ("regeneration_notice_dismissals",),
+            ("regeneration_set_aside",),
             ("retained_cover_bindings",),
             ("retained_cover_listings",),
             ("retained_cover_removals",),
             ("review_attention_facts",),
             ("review_case_episodes",),
             ("review_case_field_facts",),
+            ("review_case_level_offers",),
+            ("review_case_level_reconciliation",),
             ("review_case_transitions",),
             ("review_cases",),
             ("review_preparation_absences",),
             ("review_preparation_connection_conditions",),
             ("review_preparation_control",),
+            ("review_preparation_owner_control",),
             ("review_preparation_presentation",),
             ("review_preparation_scans",),
             ("review_preparation_work",),
             ("reviewer_access",),
             ("reviewer_access_secrets",),
+            ("reviewer_requests",),
+            ("reviewer_task_requests",),
             ("shadow_decision_outcomes",),
             ("shadow_outcome_field_facts",),
         ]
@@ -826,6 +896,39 @@ def test_preexisting_unknown_database_is_rejected_without_change() -> None:
         assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize("populated", (False, True), ids=("empty", "populated"))
+def test_the_dd568e2_episode_and_follows_schema_is_rejected_without_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, populated: bool
+) -> None:
+    """A store from dd568e2 floored an episode by field effect row and
+    admitted `follows` on a keep only: it needs a clean rebuild and is
+    refused before anything is written (ADR-0013, #1973)."""
+    from tests.unit.test_policy_impact_persistence import _case_report
+
+    path = tmp_path / "prior-episodes.sqlite"
+    with monkeypatch.context() as prior:
+        set_pre_2038_schema(prior)
+        prior.setattr(
+            persistence_schema,
+            "_REVIEW_CASE_EPISODES_SQL",
+            PRIOR_REVIEW_CASE_EPISODES_SQL,
+        )
+        prior.setattr(
+            persistence_schema,
+            "_HUMAN_DECISIONS_SQL",
+            PRIOR_FOLLOWS_HUMAN_DECISIONS_SQL,
+        )
+        repository = open_repository(path)
+        if populated:
+            repository.publish(_case_report(1), lambda: True)
+        undo_2038_tables(repository._connection)
+        repository.close()
+    before = path.read_bytes()
+    with pytest.raises(MetadataReportError):
+        open_repository(path, create=False)
+    assert path.read_bytes() == before
+
+
 def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkeypatch):
     from contextlib import closing
 
@@ -846,6 +949,7 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
         ).read_text()
     )
     with monkeypatch.context() as old:
+        set_pre_2038_schema(old)
         old.setattr(
             persistence_schema,
             "_COVER_CONSIDERATIONS_SQL",
@@ -876,11 +980,6 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
         )
         old.setattr(
             schema,
-            "_COVER_SELECTION_AUTHORITIES_SQL",
-            cover_fixture["cover_selection_authorities_sql"],
-        )
-        old.setattr(
-            schema,
             "_SHADOW_DECISION_OUTCOMES_SQL",
             fixture["shadow_decision_outcomes_sql"],
         )
@@ -890,6 +989,7 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
             PRIOR_REVIEW_CASE_FIELD_FACTS_INSERT_SQL,
         )
         old.setattr(schema, "_HUMAN_DECISIONS_SQL", PRIOR_HUMAN_DECISIONS_SQL)
+        old.setattr(schema, "_REVIEW_TRANSITIONS_SQL", PRIOR_REVIEW_TRANSITIONS_SQL)
         old.setattr(schema, "_AUTOMATIC_DECISIONS_SQL", PRIOR_AUTOMATIC_DECISIONS_SQL)
         old.setattr(
             schema,
@@ -901,22 +1001,45 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
             schema, "_ATTENTION_FACT_SOURCE_SQL", PRIOR_ATTENTION_FACT_SOURCE_SQL
         )
         old.setattr(schema, "_REVIEW_WORK_SQL", PRIOR_REVIEW_WORK_SQL)
+        old.setattr(schema, "_REVIEW_SCANS_SQL", PRIOR_REVIEW_SCANS_SQL)
+        old.setattr(
+            schema, "_CURRENT_REVIEW_PACKAGES_SQL", PRIOR_CURRENT_REVIEW_PACKAGES_SQL
+        )
+        old.setattr(schema, "_PACKAGE_POSITION_OBJECTS", ())
         with closing(open_repository(path)) as repository:
+            undo_2038_tables(
+                repository._connection, cover_fixture["cover_selection_authorities_sql"]
+            )
             # The producer predates #1199's report browse facts, #1202's
             # history indexes, #1204's indexes, #1211's case indexes, #1232's
-            # attention facts and #1363's retained cover tables.
+            # attention facts, #1363's retained cover tables and #1355's
+            # level storage.
             repository._connection.executescript(
                 "".join(
                     f"DROP {kind.upper()} {name};"
                     for kind, name, _ in reversed(
-                        persistence_schema._ATTENTION_FACT_OBJECTS
+                        pre_2038_attention_objects(
+                            persistence_schema._ATTENTION_FACT_OBJECTS
+                        )
                     )
                 )
                 + "DROP TABLE retained_cover_listings;"
                 "DROP TABLE retained_cover_removals;"
                 "DROP TABLE retained_cover_bindings;"
+                "DROP TABLE cover_automatic_held;"
+                "DROP TABLE cover_taste_verdicts;"
+                "DROP TABLE cover_taste_judgements;"
+                "DROP TABLE cover_taste_profile_versions;"
+                "DROP TABLE cover_taste_builds;"
+                "DROP TABLE reviewer_task_requests;"
+                "DROP TABLE library_visit;"
+                "DROP VIEW current_owner_links;"
+                "DROP TABLE owner_links;"
+                "DROP TABLE identifier_import_events;"
+                "DROP TABLE identifier_imports;"
                 "DROP TRIGGER metadata_reports_project_browse_facts;"
                 "DROP TABLE metadata_report_browse_authors;"
+                "DROP TABLE metadata_report_value_flags;"
                 "DROP TABLE metadata_report_browse_facts;"
                 "DROP TRIGGER proposal_sets_project_browse_facts;"
                 "DROP TABLE proposal_set_browse_facts;"
@@ -931,10 +1054,20 @@ def test_prior_shadow_outcome_schema_is_rejected_without_change(tmp_path, monkey
                 "DROP INDEX description_decisions_case;"
                 "DROP INDEX current_review_case_lineages_case;"
                 "DROP INDEX current_review_packages_case;"
+                "DROP INDEX review_cases_listing;"
+                "DROP INDEX cover_considerations_case;"
+                "DROP INDEX cover_considerations_currentness;"
+                "DROP INDEX cover_consideration_events_consideration_kind;"
+                "DROP INDEX description_advice_candidates_attempt;"
                 "DROP TABLE review_case_episodes;"
+                "DROP TABLE review_case_level_offers;"
+                "DROP TABLE level_decision_notes;"
+                "DROP TABLE level_proposal_sets;"
+                "DROP TABLE review_case_level_reconciliation;"
+                "ALTER TABLE review_preparation_control DROP COLUMN work_identity_level;"
             )
             rows = repository._connection.execute(
-                "SELECT type,name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+                "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
             ).fetchall()
             assert len(rows) == 104
             assert (
@@ -1043,7 +1176,7 @@ def test_existing_schema_rejects_unexpected_objects_without_mutation(
         connection.execute(statement)
         connection.commit()
         expected_objects = connection.execute(
-            "SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+            "SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
         ).fetchall()
         expected_counts = connection.execute(
             "SELECT (SELECT COUNT(*) FROM metadata_reports),(SELECT COUNT(*) FROM current_metadata_reports)"
@@ -1056,7 +1189,7 @@ def test_existing_schema_rejects_unexpected_objects_without_mutation(
         connection = sqlite3.connect(path)
         assert (
             connection.execute(
-                "SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+                "SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
             ).fetchall()
             == expected_objects
         )
@@ -1083,9 +1216,11 @@ def test_candidate_cleanup_ignores_unrelated_malformed_history() -> None:
         repository.close()
 
 
+# `sqlite_sequence` is not here: the package positions' AUTOINCREMENT puts it in
+# the exact schema (#1351).
 @pytest.mark.parametrize(
     "kind",
-    ("analyze", "sequence", "arbitrary"),
+    ("analyze", "arbitrary"),
 )
 def test_existing_schema_rejects_persistent_sqlite_master_system_objects_without_mutation(
     kind: str,
@@ -1098,11 +1233,6 @@ def test_existing_schema_rejects_persistent_sqlite_master_system_objects_without
         connection = sqlite3.connect(path)
         if kind == "analyze":
             connection.execute("ANALYZE")
-        elif kind == "sequence":
-            connection.execute(
-                "CREATE TABLE fixture_sequence(id INTEGER PRIMARY KEY AUTOINCREMENT)"
-            )
-            connection.execute("DROP TABLE fixture_sequence")
         else:
             connection.execute("CREATE TABLE fixture_extra(value TEXT)")
             connection.execute("PRAGMA writable_schema=ON")
@@ -1781,8 +1911,7 @@ def test_dependent_open_borrows_a_root_that_is_mid_transaction() -> None:
         root = open_repository(path)
         root._connection.execute("BEGIN IMMEDIATE")
         root._connection.execute(
-            "UPDATE review_preparation_control SET paused=1,updated_at=7 "
-            "WHERE singleton=1"
+            "UPDATE review_preparation_owner_control SET paused=1 WHERE singleton=1"
         )
         if not sys.platform.startswith("linux"):
             # Off Linux the rollback journal sits beside the configured name,
@@ -1824,8 +1953,7 @@ def test_portable_dependent_open_requires_the_authoritys_configured_path(
         assert type(authority) is persistence_binding._PortableDatabaseAuthority
         owner._connection.execute("BEGIN IMMEDIATE")
         owner._connection.execute(
-            "UPDATE review_preparation_control SET paused=1,updated_at=7 "
-            "WHERE singleton=1"
+            "UPDATE review_preparation_owner_control SET paused=1 WHERE singleton=1"
         )
         try:
             assert Path(f"{configured}-journal").is_file()
@@ -1866,8 +1994,8 @@ def test_dependent_opens_continue_while_a_writer_thread_churns_journals() -> Non
                     writer._connection.execute("BEGIN IMMEDIATE")
                     writer._connection.execute(
                         "UPDATE review_preparation_control "
-                        "SET paused=?,updated_at=? WHERE singleton=1",
-                        (updated_at % 2 == 0, updated_at),
+                        "SET updated_at=? WHERE singleton=1",
+                        (updated_at,),
                     )
                     writer._connection.execute("COMMIT")
             except BaseException as error:
@@ -2450,14 +2578,23 @@ def test_current_schema_cannot_relabel_falsely_valid_predecessor_title() -> None
     document["library_languages"] = []
     # v61 added each provider's refused products (#1307); an empty record
     # keeps the falsely valid title the first thing refused.
-    # v64 added each provider's audio editions (#962).
+    # v64 added each provider's audio editions (#962), and v81 its refused
+    # WORK answers and each lane's refused identities (#1355).
     for provider in document["providers"]:
         provider["refused_products"] = []
         provider["audio_editions"] = []
+        provider["identity_refused_candidates"] = []
+        provider["identity_refused_truncated"] = 0
+        for lane in provider["lanes"]:
+            lane["identity_refused_new"] = []
     # v63 added the companion ebook section (#1319).
     document["companion"] = None
     # v66 added the EPUB cover recovery (#1357).
     document["local"]["cover_recovery"] = None
+    # v82 added what preparation read through an owner link (#1477).
+    document["owner_link"] = None
+    # v86 added the records a scheduled search carries (#1353).
+    document["carried_records"] = []
     document.pop("report_id")
     document["report_id"] = (
         "report_" + hashlib.sha256(canonical_json(document).encode()).hexdigest()
@@ -2486,9 +2623,8 @@ def test_genuine_qualification_predecessor_refused_without_mutation(
 
 @pytest.mark.parametrize("populated", (False, True))
 def test_cover_authority_v2_schema_rejects_empty_and_populated_store_before_mutation(
-    tmp_path, monkeypatch, populated
+    tmp_path, populated
 ):
-    from mechanical_librarian.adapters.persistence import schema
     from tests.unit.test_policy_impact_persistence import _case_report
 
     fixture = json.loads(
@@ -2496,16 +2632,11 @@ def test_cover_authority_v2_schema_rejects_empty_and_populated_store_before_muta
     )
     assert fixture["source_sha"] == "9867cdafd5f42f7282980e20b607189826498c11"
     path = tmp_path / "prior-cover.sqlite"
-    with monkeypatch.context() as prior:
-        prior.setattr(
-            schema,
-            "_COVER_SELECTION_AUTHORITIES_SQL",
-            fixture["cover_selection_authorities_sql"],
-        )
-        repository = open_repository(path)
-        if populated:
-            repository.publish(_case_report(1), lambda: True)
-        repository.close()
+    repository = open_repository(path)
+    if populated:
+        repository.publish(_case_report(1), lambda: True)
+    undo_2038_tables(repository._connection, fixture["cover_selection_authorities_sql"])
+    repository.close()
     before = path.read_bytes()
     with pytest.raises(MetadataReportError):
         open_repository(path, create=False)
@@ -2527,7 +2658,8 @@ def test_owner_cover_predecessor_refuses_without_mutation(tmp_path, name):
         connection.executescript(raw.decode())
     database.chmod(0o600)
     before = database.read_bytes()
-    with pytest.raises(MetadataReportError, match="incompatible"):
+    # It has no ledger record, so startup asks for a clean rebuild (ADR-0108).
+    with pytest.raises(LedgerRebuildRequired):
         open_repository(database)
     assert database.read_bytes() == before
 
@@ -2592,6 +2724,7 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
         ).read_text()
     )
     with monkeypatch.context() as old:
+        set_pre_2038_schema(old)
         old.setattr(
             persistence_schema, "_PROPOSAL_SETS_SQL", predecessor["proposal_sets_ddl"]
         )
@@ -2609,6 +2742,9 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
             persistence_schema, "_HUMAN_DECISIONS_SQL", PRIOR_HUMAN_DECISIONS_SQL
         )
         old.setattr(
+            persistence_schema, "_REVIEW_TRANSITIONS_SQL", PRIOR_REVIEW_TRANSITIONS_SQL
+        )
+        old.setattr(
             persistence_schema,
             "_AUTOMATIC_DECISIONS_SQL",
             PRIOR_AUTOMATIC_DECISIONS_SQL,
@@ -2624,10 +2760,25 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
             PRIOR_ATTENTION_FACT_SOURCE_SQL,
         )
         old.setattr(persistence_schema, "_REVIEW_WORK_SQL", PRIOR_REVIEW_WORK_SQL)
+        old.setattr(persistence_schema, "_REVIEW_SCANS_SQL", PRIOR_REVIEW_SCANS_SQL)
+        old.setattr(
+            persistence_schema,
+            "_CURRENT_REVIEW_PACKAGES_SQL",
+            PRIOR_CURRENT_REVIEW_PACKAGES_SQL,
+        )
+        old.setattr(persistence_schema, "_PACKAGE_POSITION_OBJECTS", ())
         old.setattr(
             persistence_schema,
             "_ATTENTION_FACT_OBJECTS",
             PRIOR_ATTENTION_FACT_OBJECTS,
+        )
+        # The frozen producer's reviewer access CHECK names v3 (#1372 moved it).
+        old.setattr(
+            persistence_schema,
+            "_REVIEWER_ACCESS_SQL",
+            persistence_schema._REVIEWER_ACCESS_SQL.replace(
+                f"'{REVIEWER_ACCESS_SCHEMA}'", "'reviewer-access-v3'"
+            ),
         )
         old.setattr(
             persistence_schema,
@@ -2655,14 +2806,6 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     ).read_text()
                 )["cover_considerations_sql"],
             )
-        # Their owner selection CHECK named v2, before #1363's Put back.
-        old.setattr(
-            persistence_schema,
-            "_COVER_SELECTION_AUTHORITIES_SQL",
-            persistence_schema._COVER_SELECTION_AUTHORITIES_SQL.replace(
-                "'cover-selection-authority-v3'", "'cover-selection-authority-v2'"
-            ),
-        )
         # The earlier producers predate #1245's report discriminator; the v20
         # producer wrote report v54.
         old.setattr(
@@ -2676,22 +2819,49 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
             ),
         )
         with closing(open_repository(path)) as repository:
+            # Their owner selection CHECK named v2, before #1363's Put back, and
+            # their automatic one decision v3, before the measured rules' reason.
+            undo_2038_tables(
+                repository._connection,
+                PRE_2038_COVER_SELECTION_AUTHORITIES_SQL.replace(
+                    f"'{COVER_SELECTION_AUTHORITY_SCHEMA}'",
+                    "'cover-selection-authority-v2'",
+                ).replace(
+                    f"'{COVER_AUTOMATIC_DECISION_SCHEMA}'",
+                    "'cover-automatic-decision-v3'",
+                ),
+            )
             if not current_scaffolding:
                 # The earlier producers predate #1199's report browse facts,
                 # #1202's history indexes, #1204's indexes, #1211's case indexes,
-                # #1232's attention facts and #1363's retained cover tables.
+                # #1232's attention facts, #1363's retained cover tables and
+                # #1355's level storage.
                 repository._connection.executescript(
                     "".join(
                         f"DROP {kind.upper()} {name};"
                         for kind, name, _ in reversed(
-                            persistence_schema._ATTENTION_FACT_OBJECTS
+                            pre_2038_attention_objects(
+                                persistence_schema._ATTENTION_FACT_OBJECTS
+                            )
                         )
                     )
                     + "DROP TABLE retained_cover_listings;"
                     "DROP TABLE retained_cover_removals;"
                     "DROP TABLE retained_cover_bindings;"
+                    "DROP TABLE cover_automatic_held;"
+                    "DROP TABLE cover_taste_verdicts;"
+                    "DROP TABLE cover_taste_judgements;"
+                    "DROP TABLE cover_taste_profile_versions;"
+                    "DROP TABLE cover_taste_builds;"
+                    "DROP TABLE reviewer_task_requests;"
+                    "DROP TABLE library_visit;"
+                    "DROP VIEW current_owner_links;"
+                    "DROP TABLE owner_links;"
+                    "DROP TABLE identifier_import_events;"
+                    "DROP TABLE identifier_imports;"
                     "DROP TRIGGER metadata_reports_project_browse_facts;"
                     "DROP TABLE metadata_report_browse_authors;"
+                    "DROP TABLE metadata_report_value_flags;"
                     "DROP TABLE metadata_report_browse_facts;"
                     "DROP TRIGGER proposal_sets_project_browse_facts;"
                     "DROP TABLE proposal_set_browse_facts;"
@@ -2706,23 +2876,57 @@ def test_actual_v18_title_conflict_state_is_rejected_without_change(
                     "DROP INDEX description_decisions_case;"
                     "DROP INDEX current_review_case_lineages_case;"
                     "DROP INDEX current_review_packages_case;"
+                    "DROP INDEX review_cases_listing;"
+                    "DROP INDEX cover_considerations_case;"
+                    "DROP INDEX cover_considerations_currentness;"
+                    "DROP INDEX cover_consideration_events_consideration_kind;"
+                    "DROP INDEX description_advice_candidates_attempt;"
                     "DROP TABLE review_case_episodes;"
+                    "DROP TABLE review_case_level_offers;"
+                    "DROP TABLE level_decision_notes;"
+                    "DROP TABLE level_proposal_sets;"
+                    "DROP TABLE review_case_level_reconciliation;"
+                    "ALTER TABLE review_preparation_control DROP COLUMN work_identity_level;"
                 )
             else:
                 # The v20 producer predates #1358's case episodes, #1310's
-                # resolution index led by the resolved id and #1363's retained
-                # cover tables.
+                # resolution index led by the resolved id, #1363's retained
+                # cover tables, #1355's level storage, #1334's value flags and
+                # #1351's Library visit.
                 repository._connection.executescript(
+                    "DROP TABLE library_visit;"
+                    "DROP VIEW current_owner_links;"
+                    "DROP TABLE owner_links;"
+                    "DROP TABLE identifier_import_events;"
+                    "DROP TABLE identifier_imports;"
+                    "DROP TABLE metadata_report_value_flags;"
+                    "ALTER TABLE browse_fact_identity DROP COLUMN value_flag_rules;"
                     "DROP TABLE retained_cover_listings;"
                     "DROP TABLE retained_cover_removals;"
                     "DROP TABLE retained_cover_bindings;"
+                    "DROP TABLE cover_automatic_held;"
+                    "DROP TABLE cover_taste_verdicts;"
+                    "DROP TABLE cover_taste_judgements;"
+                    "DROP TABLE cover_taste_profile_versions;"
+                    "DROP TABLE cover_taste_builds;"
+                    "DROP TABLE reviewer_task_requests;"
                     "DROP TABLE review_case_episodes;"
+                    "DROP TABLE review_case_level_offers;"
+                    "DROP TABLE level_decision_notes;"
+                    "DROP TABLE level_proposal_sets;"
+                    "DROP TABLE review_case_level_reconciliation;"
+                    "ALTER TABLE review_preparation_control DROP COLUMN work_identity_level;"
+                    "DROP INDEX review_cases_listing;"
+                    "DROP INDEX cover_considerations_case;"
+                    "DROP INDEX cover_considerations_currentness;"
+                    "DROP INDEX cover_consideration_events_consideration_kind;"
+                    "DROP INDEX description_advice_candidates_attempt;"
                     "DROP INDEX metadata_policy_resolutions_resolved;"
                     "CREATE INDEX metadata_policy_resolutions_resolved "
                     "ON metadata_policy_resolutions(library_name,resolved_policy_id,generation);"
                 )
             rows = repository._connection.execute(
-                "SELECT type,name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+                "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
             ).fetchall()
             assert (
                 hashlib.sha256(

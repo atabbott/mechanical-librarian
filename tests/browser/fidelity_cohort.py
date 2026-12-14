@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import struct
 import time
 import zlib
+from collections.abc import Mapping
 from copy import deepcopy
 from typing import cast
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
@@ -16,10 +18,38 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
 from mechanical_librarian.adapters.persistence.owner_settings import _settings_view
-from mechanical_librarian.application.metadata_policy import rich_qualification
+from mechanical_librarian.application.continuous_field_effects import (
+    CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
+)
+from mechanical_librarian.application.duplicate_works import REVIEW_DUPLICATES_SCHEMA
+from mechanical_librarian.application.metadata_policy import (
+    PREVIEW_OUTCOME_SAMPLE_SCHEMA,
+    rich_qualification,
+)
+from mechanical_librarian.application.review_application import (
+    REVIEW_PREPARATION_SCHEMA,
+)
+from mechanical_librarian.application.review_web import (
+    OWNER_LINK_VIEW_SCHEMA,
+    REVIEW_ATTENTION_SCHEMA,
+    REVIEW_CASE_DETAIL_SCHEMA,
+    REVIEW_CASE_EVIDENCE_SCHEMA,
+    REVIEW_CASE_HISTORY_SCHEMA,
+    REVIEW_LIBRARY_SCHEMA,
+)
 from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
+from mechanical_librarian.domain.human_decision import HUMAN_DECISION_EVENT_SCHEMA
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
-from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
+from mechanical_librarian.domain.owner_settings import (
+    OWNER_SETTINGS_SCHEMA,
+    OwnerSettingsDocument,
+)
+from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
+from mechanical_librarian.interfaces.web.app import (
+    METADATA_POLICY_NOTEBOOK_SCHEMA,
+    METADATA_POLICY_TRANSITION_SCHEMA,
+)
 
 BUILD_IDENTITY = "a" * 64
 HOSTILE_TEXT = "Hostile <img src=x onerror=window.__metadataExecuted=true>"
@@ -62,6 +92,9 @@ def _work(
     preparation_outcomes: list[dict[str, object]] | None = None,
     summary: dict[str, object] | None = None,
     cover: dict[str, object] | None = None,
+    pinned: int = 0,
+    not_matched: bool = False,
+    value_flags: list[dict[str, str]] | None = None,
 ) -> dict[str, object]:
     return {
         "cover": cover,
@@ -74,11 +107,14 @@ def _work(
         "media_kind": media_kind,
         "item": f"synthetic-item-{number}",
         "attention_count": attention,
+        "pinned_count": pinned,
         "attention_state": (
             "needs_attention"
             if attention
             else "preparation_failed"
             if preparation is not None
+            else "not_matched"
+            if not_matched
             else "no_attention_needed"
         ),
         "detail_url": f"/review/{case}" if case else None,
@@ -86,9 +122,16 @@ def _work(
         # has one has a review case behind it.
         "detail_kind": "case" if case else None,
         "dispositions": dispositions,
+        # Every cohort work may be searched, as its link view says, except one
+        # that could not finish (#1477, L4); none is linked to a book.
+        "find_offered": preparation is None,
+        "link": None,
         "preparation": preparation,
         "preparation_outcomes": preparation_outcomes or [],
         "summary": summary,
+        # What the server's Looks wrong rules find in this title and these
+        # authors, in rule order (#1334).
+        "value_flags": value_flags or [],
     }
 
 
@@ -103,6 +146,7 @@ TERMINAL_LIBRARY_WORK = _work(
     dispositions=[],
     preparation={
         "attempt": 1,
+        "check_given_up": False,
         "diagnostic_reference": "prep-0123456789abcdef",
         # A provider-credential terminal says nothing about the media.
         "media_health": [],
@@ -116,6 +160,7 @@ TERMINAL_LIBRARY_WORK = _work(
     preparation_outcomes=[
         {
             "companion_isbn": False,
+            "anchored": False,
             "cover_only": False,
             "provider_requests": 1,
             "lane_kind": "work",
@@ -199,6 +244,8 @@ LIBRARY_WORKS: tuple[dict[str, object], ...] = (
         case="case-5",
         attention=0,
         dispositions=["automatic"],
+        # A row that counts its pinned fields (#1346).
+        pinned=3,
     ),
     TERMINAL_LIBRARY_WORK,
     _work(
@@ -233,6 +280,7 @@ LIBRARY_WORKS: tuple[dict[str, object], ...] = (
         preparation_outcomes=[
             {
                 "companion_isbn": False,
+                "anchored": False,
                 "cover_only": False,
                 "provider_requests": 2,
                 "lane_kind": "work",
@@ -242,6 +290,7 @@ LIBRARY_WORKS: tuple[dict[str, object], ...] = (
             },
             {
                 "companion_isbn": False,
+                "anchored": False,
                 "cover_only": False,
                 "provider_requests": 0,
                 "lane_kind": "work",
@@ -301,12 +350,14 @@ LIBRARY_WORKS: tuple[dict[str, object], ...] = (
     # without drawing on a contributor's library or a live provider response.
     _work(
         13,
-        "Frankenstein; or, The Modern Prometheus",
+        # Looks wrong and needs attention (#1334).
+        "frankenstein; or, the modern prometheus",
         ["Mary Shelley"],
         "Local collection",
         "epub",
         case="case-13",
         attention=1,
+        value_flags=[{"destination": "title", "rule": "title_all_lower_case"}],
         dispositions=["unresolved_choice", "duplicate"],
     ),
     _work(
@@ -319,55 +370,91 @@ LIBRARY_WORKS: tuple[dict[str, object], ...] = (
         attention=0,
         dispositions=["automatic"],
     ),
+    # The Looks wrong rows (#1334): each title and author list below is one
+    # the server's rules flag exactly so.
     _work(
         15,
-        "Moby-Dick; or, The Whale",
+        "MOBY-DICK; OR, THE WHALE",
         ["Herman Melville"],
         "Google Books catalogue",
         "epub",
         case="case-15",
         attention=0,
         dispositions=["corroborated"],
+        value_flags=[{"destination": "title", "rule": "title_all_capitals"}],
     ),
     _work(
         16,
-        "Dracula",
+        "ГРАФ ДРАКУЛА",
         ["Bram Stoker"],
         "Open Library catalogue",
         "m4b",
         case="case-16",
         attention=0,
         dispositions=["missing"],
+        value_flags=[{"destination": "title", "rule": "title_all_capitals"}],
     ),
     _work(
         17,
-        "The Time Machine",
-        ["H. G. Wells"],
+        "THE TIME MACHINE - DISC 1",
+        ["Written by H. G. Wells"],
         "Local collection",
         "epub",
         case="case-17",
         attention=0,
         dispositions=["conflict"],
+        value_flags=[
+            {"destination": "title", "rule": "title_disc_number"},
+            {"destination": "title", "rule": "title_all_capitals"},
+            {"destination": "authors", "rule": "credit_label"},
+        ],
     ),
     _work(
         18,
-        "The Adventures of Sherlock Holmes",
+        "THE ADVENTURES OF SHERLOCK HOLMES, WITH THE MEMOIRS AND THE RETURN OF "
+        "SHERLOCK HOLMES, COMPLETE IN ONE VOLUME",
         ["Arthur Conan Doyle"],
         "Project Gutenberg",
         "m4b",
         case="case-18",
         attention=0,
         dispositions=["duplicate"],
+        value_flags=[{"destination": "title", "rule": "title_all_capitals"}],
     ),
     _work(
         19,
-        "The Republic",
+        "Plato",
         ["Plato"],
         "Google Books catalogue",
         "epub",
-        case="case-19",
+        case=None,
         attention=0,
-        dispositions=["unknown"],
+        dispositions=[],
+        not_matched=True,
+        preparation_outcomes=[
+            {
+                "companion_isbn": False,
+                "anchored": False,
+                "cover_only": False,
+                "provider_requests": 1,
+                "lane_kind": "work",
+                "provider": "hardcover-main",
+                "reason": "Found no matching work.",
+                "status": "no_match",
+            }
+        ],
+        summary={
+            "fields": [
+                {"destination": "title", "state": "value", "value": "Plato"},
+                {"destination": "authors", "state": "value", "value": ["Plato"]},
+            ],
+            "reason": (
+                "Nothing to decide for this work. These are its values as "
+                "Mechanical Librarian last read them."
+            ),
+            "state": "not_matched_no_match",
+        },
+        value_flags=[{"destination": "title", "rule": "title_is_author"}],
     ),
     _work(
         20,
@@ -394,6 +481,7 @@ def _field(
     manual_hold: bool = False,
     manual_return_requested: bool = False,
     manual_return_failed: bool = False,
+    resume_failed: bool = False,
     notices: list[str] | None = None,
     provenance: list[str] | None = None,
     corroboration_sources: list[str] | None = None,
@@ -405,6 +493,8 @@ def _field(
     inventory_role: str | None = None,
     preservation_only: bool | None = None,
     owner_control: dict[str, object] | None = None,
+    pin: dict[str, object] | None = None,
+    pin_control: dict[str, object] | None = None,
 ) -> dict[str, object]:
     # The response schema states every projection member; the cohort names
     # only the ones a view reads. The rest take values no view shows, and an
@@ -470,6 +560,8 @@ def _field(
         "This field needs your review."
         if needs_attention
         else "Automatic decided this field. You can change it here."
+        if automatic_decision is not None and (decision_actions or owner_control)
+        else "Automatic decided this field."
         if automatic_decision is not None
         else "Nothing to decide for this field."
     )
@@ -491,8 +583,12 @@ def _field(
         ),
         "needs_attention": needs_attention,
         "manual_hold": manual_hold,
+        "pin": pin,
+        "pin_control": pin_control,
         "manual_return_requested": manual_return_requested,
         "manual_return_failed": manual_return_failed,
+        "resume_failed": resume_failed,
+        "asked_again": None,
         "manual_required": needs_attention,
         "navigation_role": navigation_role
         or ("attention" if needs_attention else "inspect"),
@@ -522,6 +618,7 @@ def _field(
                     }
                 ],
                 "limitations": notices or [],
+                "match_basis": None,
                 "rationale": "",
                 "recommendation": "no_recommendation",
                 "recommendation_reason": "",
@@ -539,6 +636,7 @@ def _field(
                         }
                     ],
                     "limitations": notices or [],
+                    "match_basis": None,
                     "rationale": "Open Library",
                     "recommendation": "no_recommendation",
                     "recommendation_reason": "",
@@ -551,6 +649,7 @@ def _field(
         if preservation_only is not None
         else False,
         "proposal_id": f"proposal-{destination}",
+        "offer_digest": "d" * 64,
         "target_fingerprint": "f" * 64,
         "human_decision": human_decision,
         "automatic_decision": automatic_decision,
@@ -562,9 +661,14 @@ def _field(
         "provenance": provenance or [],
         "corroboration_sources": corroboration_sources or [],
         "owner_control": owner_control,
+        "written_by_case": False,
+        "no_change_required": False,
+        "restore_unavailable": False,
+        "change_written": False,
         "uncertainty": [],
         # Absent members the lenient reader took as none.
         "cover_consideration": None,
+        "cover_taste_suggestion": None,
         "current_cover_selection_artifact_id": None,
         "current_cover_selection_id": None,
         "description_advice": None,
@@ -574,7 +678,7 @@ def _field(
 def _case(case_id: str) -> dict[str, object]:
     if case_id == "case-stale":
         return {
-            "schema_version": "review-case-detail-v7",
+            "schema_version": REVIEW_CASE_DETAIL_SCHEMA,
             "recording_identity_basis": None,
             "recording_admission_basis": None,
             "audiobook_review_scope": None,
@@ -582,6 +686,8 @@ def _case(case_id: str) -> dict[str, object]:
             "writes_consented": False,
             "review_case_id": case_id,
             "current": False,
+            "checking": False,
+            "check_given_up": False,
             "comparison_notices": [],
             "target": {
                 "connection": "primary",
@@ -620,6 +726,9 @@ def _case(case_id: str) -> dict[str, object]:
                             ],
                         },
                         "subset": None,
+                        "names": None,
+                        "clear": False,
+                        "current": long_title,
                         "withdraw": None,
                     },
                 ),
@@ -646,8 +755,121 @@ def _case(case_id: str) -> dict[str, object]:
                                 )
                             ],
                         },
+                        "names": None,
+                        "clear": True,
+                        "current": ["Historiography"],
                         "withdraw": None,
                     },
+                ),
+            ],
+        }
+
+    if case_id == "case-pins":
+        # One field for each state of an owner pin (#1346):
+        # in force on a value with nothing to choose, waiting on the value the
+        # owner chose, and changed in the library with alternatives left; then
+        # the No change panel's two rows.
+        offered = {"pin": "available", "unpin": True}
+        long_title = "The Incomprehensibilities of Counterrevolutionary Cartographers"
+        chosen = ["Mara Venn", "Ivo North", "Pax Rill"]
+        return {
+            **_case("case-1"),
+            "review_case_id": case_id,
+            "fields": [
+                _field(
+                    "title",
+                    long_title,
+                    [],
+                    needs_attention=False,
+                    classification="human_recorded",
+                    classification_cause="pinned",
+                    classification_reason=(
+                        "You pinned this value. Mechanical Librarian will not ask "
+                        "about it or change it unless it changes in Audiobookshelf."
+                    ),
+                    editable=True,
+                    pin={
+                        "state": "in_force",
+                        "value": {
+                            "destination": "title",
+                            "state": "value",
+                            "value": long_title,
+                        },
+                    },
+                    pin_control=offered,
+                ),
+                _field(
+                    "authors",
+                    ["Mara Venn", "Ivo North"],
+                    [["Mara Venn"], chosen],
+                    needs_attention=False,
+                    editable=True,
+                    human_decision={
+                        "outcome": "accept",
+                        "actor": "owner",
+                        "selected_value": {"kind": "synthetic", "value": chosen},
+                    },
+                    pin={
+                        "state": "waiting",
+                        "value": {
+                            "destination": "authors",
+                            "state": "value",
+                            "value": chosen,
+                        },
+                    },
+                    pin_control=offered,
+                ),
+                _field(
+                    "genres",
+                    ["History"],
+                    [["History", "Travel"]],
+                    classification_cause="pin_changed",
+                    classification_reason=(
+                        "Audiobookshelf shows a different value from the one you pinned."
+                    ),
+                    pin={
+                        "state": "changed",
+                        "value": {
+                            "destination": "genres",
+                            "state": "value",
+                            "value": ["Alternate history"],
+                        },
+                    },
+                    pin_control=offered,
+                ),
+                # Two fields with nothing to decide, in the No change panel:
+                # one that can be pinned and one pinned there.
+                _field(
+                    "publisher",
+                    "Northlight Editions",
+                    [],
+                    needs_attention=False,
+                    classification="unsupported",
+                    classification_cause="nothing_to_decide",
+                    classification_reason="Nothing to decide for this field.",
+                    pin_control={"pin": "available", "unpin": False},
+                ),
+                _field(
+                    "language",
+                    "English",
+                    [],
+                    needs_attention=False,
+                    classification="human_recorded",
+                    classification_cause="pinned",
+                    classification_reason=(
+                        "You pinned this value. Mechanical Librarian will not ask "
+                        "about it or change it unless it changes in Audiobookshelf."
+                    ),
+                    inventory_role="contextual",
+                    pin={
+                        "state": "in_force",
+                        "value": {
+                            "destination": "language",
+                            "state": "value",
+                            "value": "English",
+                        },
+                    },
+                    pin_control=offered,
                 ),
             ],
         }
@@ -1055,14 +1277,26 @@ def _case(case_id: str) -> dict[str, object]:
                         "policy_reference": "cover-policy-synthetic",
                         "reasons": ["policy_satisfied"],
                         "recommended_candidate_reference": "cover-ref-choice",
-                        "schema_version": "cover-policy-report-v2",
+                        # The measured rules fill an empty cover and suggest
+                        # replacing an undersized one (#1363).
+                        "stage": {
+                            "choice": "cover-ref-choice",
+                            "edition_preferred": False,
+                            "exclusions": [],
+                            "groups": [],
+                            "issues": [] if case_id == "case-3" else ["below_floor"],
+                            "language": None,
+                            "outcome": "fill" if case_id == "case-3" else "suggest",
+                            "reason": None if case_id == "case-3" else "below_floor",
+                        },
                         "status": "recommended",
                     },
                     "policy_preferences": {
                         "avoid_promotional_text": False,
                         "avoid_tie_in_branding": False,
+                        "current_protection": "protected",
+                        "prefer_edition": False,
                         "prefer_minimal_composition": False,
-                        "schema_version": "cover-policy-v1",
                     },
                     "policy_reference": "cover-policy-synthetic",
                     "provider_fetching": False,
@@ -1077,7 +1311,6 @@ def _case(case_id: str) -> dict[str, object]:
                     ),
                     "reviewer_status": reviewer_status,
                     "reviewer_unavailable_reason": None,
-                    "schema_version": "cover-consideration-v6",
                     "supersedes_id": (
                         "cover-consideration-historical"
                         if reviewer_status == "failed"
@@ -1092,12 +1325,14 @@ def _case(case_id: str) -> dict[str, object]:
         LIBRARY_WORKS[0],
     )
     return {
-        "schema_version": "review-case-detail-v7",
+        "schema_version": REVIEW_CASE_DETAIL_SCHEMA,
         "recording_identity_basis": None,
         "recording_admission_basis": None,
         "audiobook_review_scope": None,
         "media_health": [],
         "writes_consented": False,
+        "checking": False,
+        "check_given_up": False,
         "review_case_id": case_id,
         "current": True,
         "comparison_notices": [],
@@ -1144,12 +1379,16 @@ def _library(query: dict[str, list[str]]) -> dict[str, object]:
         works = [item for item in works if _clear(item)]
     elif lens in ("not_matched", "preparation_failed"):
         works = [item for item in works if item["attention_state"] == lens]
+    elif lens == "flagged":
+        works = [item for item in works if item["value_flags"]]
+    elif lens == "new":
+        works = []
     cursor = query.get("cursor", [""])[0]
     page = {"page-2": 2, "page-3": 3, "page-4": 4}.get(cursor, 1)
     start = (page - 1) * 6
     end = start + 6
     return {
-        "schema_version": "review-library-v5",
+        "schema_version": REVIEW_LIBRARY_SCHEMA,
         "lens": lens,
         "query": needle or None,
         "next_cursor": f"page-{page + 1}" if len(works) > end else None,
@@ -1167,7 +1406,10 @@ def _library(query: dict[str, list[str]]) -> dict[str, object]:
             "preparation_failed": sum(
                 item["attention_state"] == "preparation_failed" for item in matched
             ),
+            "flagged": sum(bool(item["value_flags"]) for item in matched),
+            "new": 0,
         },
+        "listing": {"packages": 0, "reports": 0, "works": 0},
         "items": deepcopy(works[start:end]),
     }
 
@@ -1192,6 +1434,7 @@ def _attention() -> dict[str, object]:
                     "media_kind": work["media_kind"],
                     "item": work["item"],
                     "detail_url": f"/review/{work['review_case_id']}?field={destination}",
+                    "asked_again": None,
                     "classification_reason": "This field needs your review.",
                     "notices": ["Conflicting retained evidence"],
                     "provenance": [
@@ -1202,11 +1445,176 @@ def _attention() -> dict[str, object]:
                 }
             )
     return {
-        "schema_version": "review-attention-v1",
+        "schema_version": REVIEW_ATTENTION_SCHEMA,
         "query": None,
         "next_cursor": None,
         "total": len(items),
         "items": items,
+    }
+
+
+def _library_progress() -> dict[str, object]:
+    """Library progress over the same works and fields as the two above (#1335)."""
+    libraries: dict[str, list[dict[str, object]]] = {}
+    for work in LIBRARY_WORKS:
+        libraries.setdefault(str(work["library"]), []).append(work)
+
+    def counts(works: list[dict[str, object]]) -> object:
+        return {
+            "needs_attention": sum(
+                int(cast(int, item["attention_count"])) > 0 for item in works
+            ),
+            "all": len(works),
+            "no_attention_needed": sum(_clear(item) for item in works),
+            "not_matched": sum(
+                item["attention_state"] == "not_matched" for item in works
+            ),
+            "preparation_failed": sum(
+                item["attention_state"] == "preparation_failed" for item in works
+            ),
+            "flagged": sum(bool(item["value_flags"]) for item in works),
+            "new": 0,
+        }
+
+    fields: dict[str, int] = {}
+    for item in cast(list[dict[str, object]], _attention()["items"]):
+        destination = str(item["destination"])
+        fields[destination] = fields.get(destination, 0) + 1
+    return {
+        "totals": counts(list(LIBRARY_WORKS)),
+        "libraries": [
+            {
+                "connection": "primary",
+                "library": library,
+                "library_display_name": library,
+                "counts": counts(works),
+            }
+            for library, works in sorted(libraries.items())
+        ],
+        "fields": [
+            {"destination": destination, "need_you": count}
+            for destination, count in sorted(
+                fields.items(), key=lambda item: (-item[1], item[0])
+            )
+        ],
+    }
+
+
+# Library progress states the cohort's screens are drawn in (#1335): the line
+# under a finished run's box and the Activity card. Each keeps its library rows
+# summing to its totals, as the server's do.
+LIBRARY_PROGRESS_LONG_LIBRARY = "Synthetic audiobooks read aloud by their authors"
+
+
+def _progress_counts(
+    all_works: int, needs: int, not_matched: int = 0, failed: int = 0
+) -> dict[str, int]:
+    return {
+        "all": all_works,
+        "needs_attention": needs,
+        "no_attention_needed": all_works - needs - not_matched - failed,
+        "not_matched": not_matched,
+        "preparation_failed": failed,
+        # The progress card reads no Looks wrong count (#1334).
+        "flagged": 0,
+        "new": 0,
+    }
+
+
+def _progress(
+    libraries: list[tuple[str, dict[str, int]]], fields: list[tuple[str, int]]
+) -> dict[str, object]:
+    return {
+        "totals": {
+            key: sum(counts[key] for _name, counts in libraries)
+            for key in libraries[0][1]
+        },
+        "libraries": [
+            {
+                "connection": "primary",
+                "library": name.lower().replace(" ", "-"),
+                "library_display_name": name,
+                "counts": counts,
+            }
+            for name, counts in libraries
+        ],
+        "fields": [
+            {"destination": destination, "need_you": count}
+            for destination, count in fields
+        ],
+    }
+
+
+LIBRARY_PROGRESS_STATES: dict[str, dict[str, object]] = {
+    # One library, everything settled: no list of libraries or fields.
+    "one_library": _progress([("Household ebooks", _progress_counts(184, 0))], []),
+    # Two libraries, the second long-named, with fields needing the owner and
+    # both tails of the line.
+    "two_libraries": _progress(
+        [
+            ("Household ebooks", _progress_counts(26, 6)),
+            (LIBRARY_PROGRESS_LONG_LIBRARY, _progress_counts(2000, 168, 9, 3)),
+        ],
+        [("cover", 120), ("description", 31), ("authors", 14), ("isbn", 1)],
+    ),
+    # The largest counts: a million works, every count six or seven digits.
+    "largest_counts": _progress(
+        [
+            ("Household ebooks", _progress_counts(123_456, 12_345, 1_234, 2_345)),
+            (
+                LIBRARY_PROGRESS_LONG_LIBRARY,
+                _progress_counts(876_544, 98_765, 4_321, 7_654),
+            ),
+        ],
+        [("cover", 98_765), ("description", 12_345)],
+    ),
+}
+
+
+def finished_preparation(state: str, *, failed: int = 0) -> dict[str, object]:
+    """`/api/v1/review-preparation` with a finished run in Library's box (#1335)."""
+    payload = cast(dict[str, object], rich_payload("/api/v1/review-preparation"))
+    return payload | {
+        "active": False,
+        "actionable": True,
+        "connections": [],
+        "presentation": {
+            "run_id": "preparation_run_" + "5" * 64,
+            "state": state,
+            "triggers": [
+                {
+                    "trigger": "manual_scan",
+                    "accepted_count": 1,
+                    "first_accepted_at": 100,
+                    "last_accepted_at": 100,
+                }
+            ],
+            "passage": {
+                "read": 20,
+                "searches_finished": 20,
+                "compared": 20,
+                "checked": 20,
+                "ready": 20 - failed,
+                "failed": failed,
+            },
+            "active_books": [],
+            "active_overflow": 0,
+            "recent_completions": [],
+            "throughput_per_minute": 4.0,
+            "started_at": 100,
+            "updated_at": 400,
+            "completed_at": 400,
+            "total": 20,
+            "dismissible": True,
+            "now": {
+                "ready": 20 - failed,
+                "recorded": 0,
+                "not_matched": 0,
+                "failed": failed,
+                "in_progress": 0,
+                "scan_ids": [],
+            },
+        },
     }
 
 
@@ -1309,6 +1717,295 @@ def _cohort_category(destination: str, origin: str, failure: str | None) -> str:
         "review": "owner",
         "metadata": "automatic",
     }[_cohort_event_type(destination, origin, failure)]
+
+
+def _plan_row(
+    work: str,
+    authors: str,
+    current: str,
+    new: str,
+    reason: str,
+    sources: tuple[str, ...] = (),
+) -> dict[str, object]:
+    return {
+        "work": work,
+        "authors": authors,
+        "current": current,
+        "new": new,
+        "reason": reason,
+        "sources": list(sources),
+    }
+
+
+# Every change listed (9 of at most 25), so the plan's rows and counts agree
+# with ``prepared``: a cover, an empty current value, a long description, an
+# owner-entered, put-back and automatic row, and a row with no sources (#1336).
+_COHORT_WRITE_PLAN_SMALL: dict[str, object] = {
+    "total": 9,
+    "groups": [
+        {
+            "library": "Household ebooks",
+            "destination": "authors",
+            "kind": "human",
+            "count": 2,
+            "rows": [
+                _plan_row(
+                    "Paper Moons",
+                    "Jane Larkspur",
+                    "Jane Larkspur",
+                    "Jane Larkspur, Tom Reed",
+                    "You chose this value",
+                    ("Hardcover", "Open Library"),
+                ),
+                _plan_row(
+                    "The Long and Winding Account of a Very Particular Lighthouse "
+                    "Keeper's Final Year on the Northern Coast",
+                    "Annabel Featherstonehaugh-Wright, Bartholomew Quill and "
+                    "Constance Delacroix-Montgomery",
+                    "Not set",
+                    "Annabel Featherstonehaugh-Wright",
+                    "You entered this value",
+                ),
+            ],
+        },
+        {
+            "library": "Household ebooks",
+            "destination": "title",
+            "kind": "human",
+            "count": 2,
+            "rows": [
+                _plan_row(
+                    "Paper Moons: Larkspur",
+                    "Jane Larkspur",
+                    "Paper Moons: Larkspur",
+                    "Paper Moons",
+                    "You chose to restore the earlier value",
+                ),
+                _plan_row(
+                    "Harbour Lights",
+                    "Mina Ortiz",
+                    "Harbour Lights (Book 2)",
+                    "Harbour Lights",
+                    "You chose this value",
+                    ("Hardcover",),
+                ),
+            ],
+        },
+        {
+            "library": "Household ebooks",
+            "destination": "description",
+            "kind": "automatic",
+            "count": 2,
+            "rows": [
+                _plan_row(
+                    "Harbour Lights",
+                    "Mina Ortiz",
+                    "Not set",
+                    "A lighthouse keeper's daughter returns to the harbour town "
+                    "she left as a child and finds the lamp dark, the keeper "
+                    "gone and a ledger of ships that never arrived. Over one "
+                    "long winter she pieces together what happened, and why "
+                    "the town would rather forget.",
+                    "Description: Fill empty with safe plain text",
+                    ("Hardcover",),
+                ),
+                _plan_row(
+                    "Quiet Orbit",
+                    "Sam Okafor",
+                    "Not set",
+                    "A short novel about a radio operator on a lonely station.",
+                    "Description advice",
+                ),
+            ],
+        },
+        {
+            "library": "Spoken stories",
+            "destination": "cover",
+            "kind": "automatic",
+            "count": 1,
+            "rows": [
+                _plan_row(
+                    "The Night Ferry",
+                    "Ada Brennan",
+                    "Current cover",
+                    "Selected cover",
+                    "Cover: Fill from confirmed covers",
+                    ("Audible",),
+                ),
+            ],
+        },
+        {
+            "library": "Research shelf",
+            "destination": "title",
+            "kind": "human",
+            "count": 2,
+            "rows": [
+                _plan_row(
+                    "Field Notes on Moss",
+                    "R. Almeida",
+                    "field notes on moss",
+                    "Field Notes on Moss",
+                    "You chose this value",
+                    ("Open Library",),
+                ),
+                _plan_row(
+                    "Tidal Atlas",
+                    "K. Svensson",
+                    "Tidal atlas",
+                    "Tidal Atlas",
+                    "You chose this value",
+                    ("Local library record",),
+                ),
+            ],
+        },
+    ],
+}
+
+
+def _large_write_plan(total: int) -> dict[str, object]:
+    """A plan too large to list: two groups show examples, one only a count."""
+    return {
+        "total": total,
+        "groups": [
+            {
+                "library": "Household ebooks",
+                "destination": "authors",
+                "kind": "human",
+                "count": total - 600 - 114 - 26,
+                "rows": [
+                    _plan_row(
+                        "Paper Moons",
+                        "Jane Larkspur",
+                        "Jane Larkspur",
+                        "Jane Larkspur, Tom Reed",
+                        "You chose this value",
+                        ("Hardcover", "Open Library"),
+                    ),
+                    _plan_row(
+                        "Harbour Lights",
+                        "Mina Ortiz",
+                        "Mina Ortiz",
+                        "Mina Ortiz, Ines Calder",
+                        "You chose this value",
+                        ("Hardcover",),
+                    ),
+                ],
+            },
+            {
+                "library": "Household ebooks",
+                "destination": "description",
+                "kind": "automatic",
+                "count": 600,
+                "rows": [
+                    _plan_row(
+                        "Quiet Orbit",
+                        "Sam Okafor",
+                        "Not set",
+                        "A short novel about a radio operator on a lonely station.",
+                        "Description: Fill empty with safe plain text",
+                        ("Hardcover",),
+                    ),
+                    _plan_row(
+                        "Field Notes on Moss",
+                        "R. Almeida",
+                        "Not set",
+                        "A naturalist's year among the mosses of a northern valley.",
+                        "Description: Fill empty with safe plain text",
+                        ("Open Library",),
+                    ),
+                ],
+            },
+            {
+                "library": "Spoken stories",
+                "destination": "cover",
+                "kind": "automatic",
+                "count": 114,
+                "rows": [
+                    _plan_row(
+                        "The Night Ferry",
+                        "Ada Brennan",
+                        "Current cover",
+                        "Selected cover",
+                        "Cover: Fill from confirmed covers",
+                        ("Audible",),
+                    ),
+                ],
+            },
+            {
+                "library": "Research shelf",
+                "destination": "title",
+                "kind": "human",
+                "count": 26,
+                "rows": [],
+            },
+        ],
+    }
+
+
+# The plan states the permission review is seen in: every change listed, a
+# plan of examples and counts, and one past the file's 20,000-change limit.
+# The readiness counts below are read from whichever plan is current, so a
+# field's "prepared" always agrees with the groups listed under it.
+COHORT_WRITE_PLANS: dict[str, dict[str, object]] = {
+    "small": _COHORT_WRITE_PLAN_SMALL,
+    "large": _large_write_plan(1_240),
+    "over_limit": _large_write_plan(24_310),
+}
+_COHORT_WRITE_PLAN = COHORT_WRITE_PLANS["small"]
+
+
+def _plan_groups() -> list[dict[str, object]]:
+    return cast("list[dict[str, object]]", _COHORT_WRITE_PLAN["groups"])
+
+
+def _planned(library: str, destination: str) -> int:
+    return sum(
+        cast("int", group["count"])
+        for group in _plan_groups()
+        if group["library"] == library and group["destination"] == destination
+    )
+
+
+def _planned_by_kind(library: str | None = None) -> dict[str, int]:
+    counts = {"automatic": 0, "human": 0}
+    for group in _plan_groups():
+        if library is None or group["library"] == library:
+            counts[cast("str", group["kind"])] += cast("int", group["count"])
+    return {**counts, "total": counts["automatic"] + counts["human"]}
+
+
+# Each library: (connection, library, state, fields), each field being
+# (destination, state, consented). Every field a plan group names is listed, so
+# each group renders under its field (#1336).
+_COHORT_FIELDS: tuple[tuple[str, str, str, tuple[tuple[str, str, bool], ...]], ...] = (
+    (
+        "primary",
+        "Household ebooks",
+        "partially_allowed",
+        (
+            ("authors", "allowed", True),
+            ("description", "allowed", True),
+            ("subtitle", "field_unavailable", False),
+            ("title", "allowed", True),
+        ),
+    ),
+    (
+        "primary",
+        "Spoken stories",
+        "allowed",
+        (
+            ("authors", "allowed", False),
+            ("cover", "allowed", False),
+            ("title", "allowed", False),
+        ),
+    ),
+    (
+        "archive",
+        "Research shelf",
+        "not_ready",
+        (("title", "unexpected_effect_behavior", False),),
+    ),
+)
 
 
 def _activity(query: dict[str, list[str]]) -> dict[str, object]:
@@ -1451,27 +2148,18 @@ def _activity(query: dict[str, list[str]]) -> dict[str, object]:
         ),
     ]
     return {
-        "schema_version": "continuous-field-activity-v3",
+        "schema_version": CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
         "current_waiting": None,
         "owner_action_required": 0,
         "backup_ready": True,
         "paused": False,
         "configured_libraries": [
             {
-                "connection": "primary",
-                "library": "Household ebooks",
-                "prepared": {"automatic": 2, "human": 3, "total": 5},
-            },
-            {
-                "connection": "primary",
-                "library": "Spoken stories",
-                "prepared": {"automatic": 1, "human": 1, "total": 2},
-            },
-            {
-                "connection": "archive",
-                "library": "Research shelf",
-                "prepared": {"automatic": 0, "human": 2, "total": 2},
-            },
+                "connection": connection,
+                "library": library,
+                "prepared": _planned_by_kind(library),
+            }
+            for connection, library, _state, _fields in _COHORT_FIELDS
         ],
         "consented_libraries": [
             {"connection": "primary", "library": "Household ebooks", "prepared": None}
@@ -1481,62 +2169,20 @@ def _activity(query: dict[str, list[str]]) -> dict[str, object]:
         ],
         "capabilities": [
             {
-                "connection": "primary",
-                "library": "Household ebooks",
-                "state": "partially_allowed",
+                "connection": connection,
+                "library": library,
+                "state": state,
                 "destinations": [
                     {
-                        "destination": "authors",
-                        "state": "allowed",
-                        "consented": True,
-                        "prepared": 2,
-                    },
-                    {
-                        "destination": "subtitle",
-                        "state": "field_unavailable",
-                        "consented": False,
-                        "prepared": 0,
-                    },
-                    {
-                        "destination": "title",
-                        "state": "allowed",
-                        "consented": True,
-                        "prepared": 4,
-                    },
+                        "destination": destination,
+                        "state": field_state,
+                        "consented": consented,
+                        "prepared": _planned(library, destination),
+                    }
+                    for destination, field_state, consented in fields
                 ],
-            },
-            {
-                "connection": "primary",
-                "library": "Spoken stories",
-                "state": "allowed",
-                "destinations": [
-                    {
-                        "destination": "authors",
-                        "state": "allowed",
-                        "consented": False,
-                        "prepared": 1,
-                    },
-                    {
-                        "destination": "title",
-                        "state": "allowed",
-                        "consented": False,
-                        "prepared": 3,
-                    },
-                ],
-            },
-            {
-                "connection": "archive",
-                "library": "Research shelf",
-                "state": "not_ready",
-                "destinations": [
-                    {
-                        "destination": "title",
-                        "state": "unexpected_effect_behavior",
-                        "consented": False,
-                        "prepared": 2,
-                    },
-                ],
-            },
+            }
+            for connection, library, state, fields in _COHORT_FIELDS
         ],
         "events": [
             {
@@ -1550,6 +2196,8 @@ def _activity(query: dict[str, list[str]]) -> dict[str, object]:
                 "change": _cohort_change(work, destination)[0],
                 "change_detail": _cohort_change(work, destination)[1],
                 "check_group": CHECK_GROUP if work == CHECKED_WORK else None,
+                # Only an identifiers file import's row names it (#1478).
+                "identifier_import_id": None,
                 "field_label": _COHORT_FIELD_LABELS[destination],
                 "policy_changes": (
                     _COHORT_POLICY_CHANGES if destination == "policy" else []
@@ -1613,7 +2261,7 @@ def _activity(query: dict[str, list[str]]) -> dict[str, object]:
             "range_days": int(query.get("range_days", ["30"])[0]),
             "total": len(events),
         },
-        "prepared": {"automatic": 3, "human": 6, "total": 9},
+        "prepared": _planned_by_kind(),
         # Waiting, split into the four different next steps an owner has plus
         # what is moving now, so this cohort renders #639's summary rather than
         # the single number it replaced.
@@ -1697,8 +2345,10 @@ def _activity(query: dict[str, list[str]]) -> dict[str, object]:
     }
 
 
-# Three sources in two libraries (#1282): a Google Books burst that resets on
-# the next day, a dormant Hardcover key refusal and an exhausted Open Library.
+# Three sources in two libraries that need the owner (#1282, #1494): a keyless
+# Google Books burst that resets on the next day, a dormant Hardcover key
+# refusal and an exhausted Open Library; and one routine Inventaire wait that
+# the masthead popover lists and the page notice leaves out.
 THROTTLE_LONG_LIBRARY = "Synthetic audiobooks with a long library name"
 
 
@@ -1712,6 +2362,8 @@ def _throttling_entries() -> list[dict[str, object]]:
             "deferred": 214,
             "next_retry_at": int(time.time()) + 26 * 3600,
             "remedy": "add_api_key",
+            "notice_at": int(time.time()) + 20 * 3600,
+            "untried": False,
         },
         {
             "library": "Synthetic ebooks",
@@ -1721,6 +2373,8 @@ def _throttling_entries() -> list[dict[str, object]]:
             "deferred": 1,
             "next_retry_at": None,
             "remedy": "check_api_key",
+            "notice_at": None,
+            "untried": False,
         },
         {
             "library": THROTTLE_LONG_LIBRARY,
@@ -1730,6 +2384,20 @@ def _throttling_entries() -> list[dict[str, object]]:
             "deferred": 10_000,
             "next_retry_at": None,
             "remedy": None,
+            # Waited past a day: needs the owner on time as well as by state.
+            "notice_at": int(time.time()) - 3600,
+            "untried": False,
+        },
+        {
+            "library": "Synthetic ebooks",
+            "adapter": "inventaire",
+            "state": "waiting",
+            "reasons": ["rate_limited"],
+            "deferred": 12,
+            "next_retry_at": int(time.time()) + 3600,
+            "remedy": None,
+            "notice_at": int(time.time()) + 23 * 3600,
+            "untried": False,
         },
     ]
 
@@ -1739,7 +2407,6 @@ def _shadow_outcome_set(
 ) -> dict[str, object]:
     """Return one preview outcome set with every member the server sends."""
     return {
-        "schema_version": "shadow-outcome-set-v11",
         "authority": "none",
         "posture": "preview",
         "outcome_set_id": outcome_set_id,
@@ -1777,15 +2444,284 @@ def _shadow_outcome_set(
     }
 
 
+def _owner_link_view(query: dict[str, list[str]]) -> dict[str, object]:
+    """`GET /api/v1/library/link` (#1477): every cohort work may be searched
+    on Hardcover, and none is linked, so its header offers Find this book."""
+    assert set(query) == {"connection", "library", "item"}, query
+    return {
+        "link": None,
+        "offered": True,
+        "prefill": {"asin": None, "authors": [], "isbn": None, "title": None},
+        "schema_version": OWNER_LINK_VIEW_SCHEMA,
+        "sources": [
+            {
+                "lanes": ["title_authors", "isbn"],
+                "marketplaces": None,
+                "provider": "hardcover",
+            }
+        ],
+    }
+
+
+def _duplicate_key(name: str) -> str:
+    """A 64-character key of the shape the server's group and copy keys have."""
+    return hashlib.sha256(f"synthetic-duplicate-{name}".encode()).hexdigest()
+
+
+def _duplicate_copy(name: str, path: str, **facts: object) -> dict[str, object]:
+    return {
+        "asin": None,
+        "format": "EPUB",
+        "isbn": None,
+        "key": _duplicate_key(name),
+        "language": "English",
+        "library": "ebooks",
+        "library_display_name": "Household ebooks",
+        "narrators": [],
+        "path": path,
+        "publisher": None,
+        "read": True,
+        "running_seconds": None,
+        "size_bytes": 1_800_000,
+        "tracks": 1,
+        "year": None,
+    } | facts
+
+
+def _duplicate_group(
+    name: str,
+    title: str,
+    tier: str,
+    reason: str,
+    members: list[dict[str, object]],
+    *,
+    recommended: int | None = 0,
+    kind: str = "ebook",
+) -> dict[str, object]:
+    return {
+        "authors": [DUPLICATE_AUTHORS[name]],
+        "format_reason": None,
+        "key": _duplicate_key(name),
+        "kind": kind,
+        "members": members,
+        "reason": reason,
+        "recommended": None if recommended is None else members[recommended]["key"],
+        "tier": tier,
+        "title": title,
+    }
+
+
+DUPLICATE_AUTHORS = {
+    "salt": "Mara Venn",
+    "lanterns": "Petra Lund",
+    "ferry": "Hal Okafor",
+    "cartographer": "Lena Moreau",
+    "orchard": "Tomas Reyes",
+}
+_AUDIO = {
+    "format": "M4B",
+    "language": None,
+    "library": "audiobooks",
+    "library_display_name": "Spoken stories",
+}
+
+
+def _duplicates(query: dict[str, list[str]]) -> dict[str, object]:
+    """`GET /api/v1/library/duplicates` (#1342): one group per keep outcome
+    the view words differently, across every tier. Two groups recommend a
+    copy; the tie, the translation pair and Lanterns, whose AZW3 was never
+    read, recommend none, so each waits for a Keep. 1,287 items are not
+    compared."""
+    assert set(query) <= {"match"}, query
+    match = query.get("match", ["title_and_creator"])[0]
+    assert match in {"title_and_creator", "title_and_creator_exact"}, match
+    groups = [
+        _duplicate_group(
+            "salt",
+            "The Salt Road",
+            "same_file",
+            "added_first",
+            [
+                _duplicate_copy(
+                    "salt-1",
+                    "/books/Mara Venn/The Salt Road",
+                    isbn="9781914000123",
+                    publisher="Hollin Press",
+                    year="2021",
+                ),
+                _duplicate_copy(
+                    "salt-2",
+                    "/books/Downloads/The Salt Road",
+                    isbn="9781914000123",
+                    publisher="Hollin Press",
+                    year="2021",
+                ),
+            ],
+        ),
+        _duplicate_group(
+            "orchard",
+            "Winter Orchard",
+            "same_edition",
+            "tie",
+            [
+                _duplicate_copy(
+                    "orchard-1",
+                    "/books/Tomas Reyes/Winter Orchard",
+                    size_bytes=4_200_000,
+                    isbn="9781529100457",
+                    publisher="Corrie & Lowe",
+                    year="2020",
+                ),
+                _duplicate_copy(
+                    "orchard-2",
+                    "/books/Tomas Reyes/Winter Orchard (1)",
+                    size_bytes=4_200_000,
+                    isbn="9781529100457",
+                    publisher="Corrie & Lowe",
+                    year="2020",
+                ),
+            ],
+            recommended=None,
+        ),
+        _duplicate_group(
+            "lanterns",
+            "A Field Guide to Lanterns",
+            "same_work",
+            "unread",
+            [
+                _duplicate_copy(
+                    "lanterns-1",
+                    "/books/Petra Lund/A Field Guide to Lanterns",
+                    size_bytes=6_400_000,
+                    isbn="9780857521880",
+                    publisher="Larkspur",
+                    year="2019",
+                ),
+                _duplicate_copy(
+                    "lanterns-2",
+                    "/books/Petra Lund/Field Guide to Lanterns, A",
+                    size_bytes=2_100_000,
+                    isbn="9780857521880",
+                ),
+                # An AZW3 is never read, so it states only the catalogue's
+                # facts and nothing is recommended.
+                _duplicate_copy(
+                    "lanterns-3",
+                    "/books/Kindle/A Field Guide to Lanterns",
+                    format="AZW3",
+                    size_bytes=3_000_000,
+                    language=None,
+                    read=False,
+                ),
+            ],
+            recommended=None,
+        ),
+        _duplicate_group(
+            "ferry",
+            "Night Ferry",
+            "same_work",
+            "longer",
+            [
+                _duplicate_copy(
+                    "ferry-1",
+                    "/audiobooks/Hal Okafor/Night Ferry",
+                    **_AUDIO,
+                    size_bytes=286_000_000,
+                    running_seconds=35_880,
+                    narrators=["Dev Patel-Rhodes"],
+                ),
+                _duplicate_copy(
+                    "ferry-2",
+                    "/audiobooks/Hal Okafor/Night Ferry (MP3)",
+                    **_AUDIO | {"format": "MP3"},
+                    tracks=75,
+                    size_bytes=341_000_000,
+                    running_seconds=22_200,
+                    narrators=["Sam Whitlow"],
+                ),
+            ],
+            kind="audiobook",
+        ),
+        _duplicate_group(
+            "cartographer",
+            "The Cartographer's Daughter",
+            "same_work",
+            "languages",
+            [
+                _duplicate_copy(
+                    "cartographer-1",
+                    "/books/Lena Moreau/The Cartographer's Daughter",
+                    size_bytes=2_600_000,
+                    isbn="9781787330412",
+                ),
+                _duplicate_copy(
+                    "cartographer-2",
+                    "/books/Lena Moreau/The Cartographer's Daughter (FR)",
+                    size_bytes=2_900_000,
+                    isbn="9782253241010",
+                    language="French",
+                ),
+            ],
+            recommended=None,
+        ),
+    ]
+    return {
+        "groups": groups,
+        "left_out": 1_287,
+        "match": match,
+        "pairs": [
+            {
+                "authors": ["June Asare"],
+                "formats": ["EPUB", "M4B"],
+                "title": "The Quiet Engine",
+            }
+        ],
+        "resolved": [{"authors": ["Iris Vale"], "title": "Paper Moons"}],
+        "schema_version": REVIEW_DUPLICATES_SCHEMA,
+    }
+
+
+_TARGET_FIELD_KEYS = frozenset({"destination", "state", "value"})
+
+
+def with_formatted_copies(payload: object) -> object:
+    """Give every target field the `formatted` copy and every review field the
+    `proposed_formatted` list the server always sends (#1995): null here,
+    since no cohort description carries a copy."""
+    if isinstance(payload, dict):
+        if set(payload) == _TARGET_FIELD_KEYS:
+            payload["formatted"] = None
+        if "proposed_values" in payload and "proposed_formatted" not in payload:
+            payload["proposed_formatted"] = [None] * len(
+                cast("list[object]", payload["proposed_values"])
+            )
+        for item in payload.values():
+            with_formatted_copies(item)
+    elif isinstance(payload, list):
+        for item in payload:
+            with_formatted_copies(item)
+    return payload
+
+
 def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
     """Return a fresh response for one synthetic API target or absolute URL."""
+    return with_formatted_copies(_rich_payload(target, review_case_id=review_case_id))
+
+
+def _refusal(side: Mapping[str, object]) -> str | None:
+    """The preview's sentence for a side's reason, as the server sends it."""
+    reason = side["reason"]
+    return None if reason is None else AUTOMATIC_REFUSAL_TEXT.get(str(reason))
+
+
+def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
     parsed = urlsplit(target)
     path = parsed.path
     query = parse_qs(parsed.query)
     if path == "/api/v1/settings":
         document = OwnerSettingsDocument.model_validate(
             {
-                "schema_version": "owner-settings-v4",
+                "schema_version": OWNER_SETTINGS_SCHEMA,
                 "revision": 1,
                 "connections": [
                     {"name": "primary", "endpoint": "https://library.invalid"}
@@ -1800,10 +2736,12 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                 ],
             }
         )
-        return _settings_view(document, {}).model_dump(mode="json")
+        return _settings_view(document, {}).model_dump(
+            mode="json", exclude={"document": {"schema_version"}}
+        )
     if path == "/api/v1/review-preparation":
         return {
-            "schema_version": "review-preparation-v2",
+            "schema_version": REVIEW_PREPARATION_SCHEMA,
             "recovery_required": False,
             "active": True,
             "actionable": True,
@@ -1823,6 +2761,7 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                     "recorded": 7,
                     "not_matched": 0,
                     "rescan_requested": False,
+                    "discovery_failure": None,
                     "stages": [],
                     "scan_id": "scan-1",
                     "state": "completed",
@@ -1838,6 +2777,7 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                     "recorded": 4,
                     "not_matched": 0,
                     "rescan_requested": False,
+                    "discovery_failure": None,
                     "stages": [],
                     "scan_id": "scan-2",
                     "state": "processing",
@@ -1851,16 +2791,26 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                     "state": "paused",
                     "affected": 2,
                     "updated_at": 1,
+                    # Past, so the notice reads "Automatic check due now."
+                    # whatever the clock and time zone (#2186).
+                    "next_check_at": 61,
                 }
             ],
             "provider_throttling": {
                 "generation": 1,
                 "retry": "available",
                 "entries": _throttling_entries(),
+                "answered": [],
             },
         }
     if path == "/api/v1/library":
         return _library(query)
+    if path == "/api/v1/library/link":
+        return _owner_link_view(query)
+    if path == "/api/v1/library/duplicates":
+        return _duplicates(query)
+    if path == "/api/v1/library/progress":
+        return _library_progress()
     if path == "/api/v1/attention":
         return _attention()
     if path.startswith("/api/v1/review-cases/"):
@@ -1875,7 +2825,7 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
             cursor = query.get("cursor", [""])[0]
             page = 2 if cursor == "evidence-page-2" else 1
             return {
-                "schema_version": "review-case-evidence-v5",
+                "schema_version": REVIEW_CASE_EVIDENCE_SCHEMA,
                 "review_case_id": case_id,
                 "next_cursor": "evidence-page-2" if page == 1 else None,
                 "missing_lineage_count": 2,
@@ -1903,6 +2853,7 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                 "source_ledger": [
                     {
                         "companion_isbn": False,
+                        "anchored": False,
                         "cover_only": False,
                         "provider_requests": 1,
                         "lane_kind": "work",
@@ -1912,6 +2863,7 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                     },
                     {
                         "companion_isbn": False,
+                        "anchored": False,
                         "cover_only": False,
                         "provider_requests": 2,
                         "lane_kind": "isbn",
@@ -1946,11 +2898,12 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                     "destination": "title",
                     "event_id": "event-owner-internal",
                     "kind": "human_decision_recorded",
+                    "kept_from": None,
                     "occurred_at": 1_754_858_100,
                     "outcome": "accept",
                     "previous_value": {"kind": "text", "value": "Current title"},
                     "review_case_id": case_id,
-                    "schema_version": "human-decision-event-v1",
+                    "schema_version": HUMAN_DECISION_EVENT_SCHEMA,
                     "selected_value": {"kind": "text", "value": HOSTILE_TEXT},
                 },
                 {
@@ -1992,11 +2945,10 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                         "kind": "automatic_prepared",
                         "occurred_at": 1_754_858_400,
                         "review_case_id": case_id,
-                        "schema_version": "cover-consideration-event-v1",
                     }
                 )
             return {
-                "schema_version": "review-case-history-v3",
+                "schema_version": REVIEW_CASE_HISTORY_SCHEMA,
                 "review_case_id": case_id,
                 "next_cursor": None,
                 "items": items,
@@ -2009,7 +2961,7 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
         return payload
     if path == "/api/v1/metadata-policy/state":
         return {
-            "schema_version": "metadata-policy-notebook-v1",
+            "schema_version": METADATA_POLICY_NOTEBOOK_SCHEMA,
             "policy_id": "policy-active-1",
             "audiobook_qualification": [
                 dict(value)
@@ -2017,7 +2969,6 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
             ],
             "rich_qualification": list(_RICH_QUALIFICATION),
             "profile": {
-                "schema_version": "metadata-policy-profile-v3",
                 "name": "Household metadata policy",
                 "options": {
                     "title_layout": "title_and_subtitle",
@@ -2061,7 +3012,6 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
     if path == "/api/v1/metadata-policy/drafts":
         return {
             "policy_id": "policy_" + "d" * 64,
-            "schema_version": "metadata-policy-profile-v3",
         }
     if path == "/api/v1/metadata-policy/preview":
         fields = [
@@ -2126,17 +3076,71 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                 "media_kind": "ebook",
                 "fields": [
                     {
+                        # A comparison side carries the review case's
+                        # sentence for its reason; a case field does not (#1819).
                         "active": {
                             **field,
                             "desired_value": field["current_value"],
                             "qualified_value": field["current_value"],
+                            "refusal": _refusal(field),
                         },
-                        "draft": field,
+                        "draft": {**field, "refusal": _refusal(field)},
                         "active_destination": "ask",
                         "draft_destination": "automatic",
                         "changed": field["current_value"] != field["desired_value"],
+                        "destination": {
+                            "description_fill": "description",
+                            "isbn_form": "isbn",
+                        }.get(str(field["field"]), field["field"]),
                     }
                     for field in preview_fields
+                ]
+                + [
+                    # Publisher and cover are previewed from the outcome
+                    # compile and the stored cover comparison (#1524).
+                    {
+                        "active": {**after, **before, "refusal": None},
+                        "draft": {**after, "refusal": None},
+                        "active_destination": "ask",
+                        "draft_destination": "automatic",
+                        "changed": True,
+                        "destination": destination,
+                    }
+                    for destination, before, after in (
+                        (
+                            "publisher",
+                            {"outcome": "suggested"},
+                            {
+                                "current_value": "Old Lantern",
+                                "desired_value": "Lantern Row Press",
+                                "field": "publisher_preference",
+                                "narrowed_for_target": False,
+                                "option": "publisher",
+                                "outcome": "projected",
+                                "qualified_value": None,
+                                "reason": None,
+                                "target_state": "value",
+                            },
+                        ),
+                        (
+                            "cover",
+                            {
+                                "outcome": "suggested",
+                                "desired_value": "Suggests a confirmed cover",
+                            },
+                            {
+                                "current_value": None,
+                                "desired_value": "Fills the empty cover",
+                                "field": "cover_order",
+                                "narrowed_for_target": False,
+                                "option": "fixed_source_order",
+                                "outcome": "projected",
+                                "qualified_value": None,
+                                "reason": None,
+                                "target_state": "missing",
+                            },
+                        ),
+                    )
                 ],
             }
         ]
@@ -2183,7 +3187,7 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
         }
     if path == "/api/v1/metadata-policy/preview-mode/outcomes":
         return {
-            "schema_version": "preview-outcome-sample-v1",
+            "schema_version": PREVIEW_OUTCOME_SAMPLE_SCHEMA,
             "authority": "none",
             "items": [
                 _shadow_outcome_set("preview-1", ("title", "authors")),
@@ -2193,7 +3197,7 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
         }
     if path == "/api/v1/metadata-policy/transition":
         return {
-            "schema_version": "metadata-policy-transition-v1",
+            "schema_version": METADATA_POLICY_TRANSITION_SCHEMA,
             "transition_id": "transition-1",
             "from_policy_id": "policy-active-0",
             "to_policy_id": "policy-active-1",
@@ -2204,18 +3208,21 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
             "failed": 1,
             "acknowledged": False,
             "origin": "activation",
+            "items_present": True,
         }
     if path == "/api/v1/activity/permission-readiness":
         value = _activity(query)
         return {
-            key: value[key]
-            for key in (
-                "backup_ready",
-                "configured_libraries",
-                "capabilities",
-                "prepared",
-                "example",
-            )
+            **{
+                key: value[key]
+                for key in (
+                    "backup_ready",
+                    "configured_libraries",
+                    "capabilities",
+                    "prepared",
+                )
+            },
+            "plan": _COHORT_WRITE_PLAN,
         }
     if path == "/api/v1/activity/consent-state":
         value = _activity(query)
@@ -2233,6 +3240,10 @@ def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
         }
     if path == "/api/v1/activity":
         return {**_activity(query), "backup_ready": None, "example": None}
+    # Activity and the Attention rail read the upgrade notice; the cohort's
+    # library has had no regeneration, so there is none (#2039).
+    if path == "/api/v1/upgrade-notice":
+        return {"schema_version": UPGRADE_NOTICE_SCHEMA, "notice": None}
     if path.startswith("/api/v1/activity/") and path.endswith("/transitions"):
         after_sequence = int(query.get("after_sequence", ["0"])[0])
         transitions = [
@@ -2418,6 +3429,7 @@ class RichFidelityApiMiddleware(BaseHTTPMiddleware):
 
 __all__ = [
     "BUILD_IDENTITY",
+    "DUPLICATE_AUTHORS",
     "HOSTILE_TEXT",
     "LIBRARY_COVER_PREVIEW",
     "LIBRARY_WORKS",

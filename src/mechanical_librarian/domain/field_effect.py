@@ -6,9 +6,35 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, replace
-from typing import Literal, Self
+from typing import Final, Literal, Self, cast
 
-from mechanical_librarian.domain.validation import matching
+from mechanical_librarian.domain.evidence_bounds import (
+    EvidenceValueError,
+    formatted_description_text,
+    validate_formatted_description,
+)
+from mechanical_librarian.domain.metadata_report import MAX_DESCRIPTION_CHARACTERS
+from mechanical_librarian.domain.validation import (
+    FieldCheck,
+    boolean,
+    bounded_integer,
+    closed_document,
+    list_of,
+    literal,
+    matching,
+    non_negative_integer,
+    one_of,
+    optional,
+    prefixed_hex_identity,
+    text,
+    tuple_of,
+)
+
+FIELD_EFFECT_CONSENT_SCHEMA: Final = "field-effect-consent-v2"
+# v2: a description plan carries the formatted copy it writes (#1995).
+FIELD_EFFECT_PLAN_SCHEMA: Final = "field-effect-plan-v2"
+FIELD_EFFECT_OPERATION_SCHEMA: Final = "field-effect-operation-v1"
+FIELD_EFFECT_EVENT_SCHEMA: Final = "field-effect-event-v1"
 
 
 class FieldEffectError(ValueError):
@@ -33,13 +59,20 @@ SCALAR_DESTINATIONS = frozenset(
 )
 LIST_DESTINATIONS = frozenset({"authors", "genres", "narrators", "tags"})
 SERIES_DESTINATION = "series"
-# The guarded envelope is the same fifteen book-media destinations on both
+# The guarded envelope is the same sixteen book-media destinations on both
 # media. A narrator cast joined it with F47, which earned audiobook write
 # authority and extended ADR-0039's ebook envelope to book media (ADR-0071,
-# #968).
+# #968); `explicit` joined it with F46a.
 SUPPORTED_DESTINATIONS = (
     SCALAR_DESTINATIONS | LIST_DESTINATIONS | {SERIES_DESTINATION, "explicit"}
 )
+# Owner entry may empty exactly these fields, and a plan carries an empty
+# desired value (`None`, distinct from a missing key) only for them and only
+# under an owner's authority (ADR-0105). Title and authors are never emptied:
+# identity admission and provider searches read them.
+CLEARABLE_DESTINATIONS = frozenset({"subtitle", "publisher", "genres", "narrators"})
+# The closed envelope of an owner's clear; it carries no value.
+EMPTY_DECISION_KIND: Final = "empty"
 TERMINAL_STATES = frozenset({"verified", "stale", "superseded", "abandoned"})
 FIELD_EFFECT_FAILURES = frozenset(
     {
@@ -57,6 +90,7 @@ FIELD_EFFECT_FAILURES = frozenset(
         "cover_recovery",
         "cover_retention",
         "dependency",
+        "matching_changed",
         "not_applied",
         "not_sent",
         "owner_abandoned",
@@ -100,6 +134,61 @@ _TRANSITIONS = {
 _HEX = re.compile(r"[0-9a-f]{64}")
 _IDENTITY = re.compile(r"[a-z][a-z0-9_-]{0,127}")
 _ACTIVITY_TRANSITION_ID = matching(re.compile(r"effect_(?:event|plan)_[0-9a-f]{64}"))
+_HEX_TEXT = matching(_HEX)
+_IDENTITY_TEXT = matching(_IDENTITY)
+_REVIEW_CASE_ID = prefixed_hex_identity("review_case_")
+_DECISION_IDS = {
+    "human": prefixed_hex_identity("human_decision_"),
+    "automatic_policy": prefixed_hex_identity("automatic_decision_"),
+}
+
+
+def _utf8(minimum: int, maximum: int) -> FieldCheck:
+    # Strict encoding on purpose: a lone surrogate raises UnicodeEncodeError
+    # out of validate_effect_value, as it always has, rather than being refused.
+    return lambda value: (
+        text(value) and minimum <= len(cast(str, value).encode()) <= maximum
+    )
+
+
+_NAME = _utf8(1, 1024)
+# Each destination's value shape; every other destination carries text. A
+# list or series also carries at least one member, checked beside the table.
+_EFFECT_VALUES: dict[str, FieldCheck] = {
+    "explicit": boolean,
+    SERIES_DESTINATION: list_of(
+        closed_document(name=_NAME, sequence=optional(_utf8(0, 128))), 32
+    ),
+    "cover": prefixed_hex_identity("cover_"),
+    **dict.fromkeys(LIST_DESTINATIONS, list_of(_NAME, 128)),
+}
+_DECISION_KINDS = {
+    "explicit": "boolean",
+    SERIES_DESTINATION: "series",
+    "cover": "cover",
+    **dict.fromkeys(LIST_DESTINATIONS, "list"),
+}
+# The persisted consent's closed shape. Its constants are compared by equality
+# rather than exact type, because from_data also takes undecoded values.
+_CONSENT_DOCUMENT = closed_document(
+    "connection",
+    "consent_id",
+    "destination",
+    "envelope_identity",
+    "granted_at",
+    "library",
+    schema_version=lambda value: value == FIELD_EFFECT_CONSENT_SCHEMA,
+    action=lambda value: value == "apply_field",
+)
+_OPERATION_DOCUMENT = closed_document(
+    "attempt",
+    "claim_token",
+    "failure",
+    "plan",
+    "state",
+    "updated_at",
+    schema_version=literal(FIELD_EFFECT_OPERATION_SCHEMA),
+)
 
 
 def valid_activity_transition_id(value: object) -> bool:
@@ -141,63 +230,31 @@ def validate_effect_value(destination: str, value: object) -> object:
     """Validate and normalize the closed fake-service book-media value vocabulary."""
     if destination not in SUPPORTED_DESTINATIONS:
         raise FieldEffectError("unsupported_destination")
-    if destination == "explicit":
-        if type(value) is not bool:
-            raise FieldEffectError("invalid_value")
-        return value
-    if destination in LIST_DESTINATIONS:
-        if type(value) is not list or not 1 <= len(value) <= 128:
-            raise FieldEffectError("invalid_value")
-        if any(
-            type(item) is not str or not 1 <= len(item.encode()) <= 1024
-            for item in value
-        ):
-            raise FieldEffectError("invalid_value")
-        return list(value)
-    if destination == SERIES_DESTINATION:
-        if type(value) is not list or not 1 <= len(value) <= 32:
-            raise FieldEffectError("invalid_value")
-        normalized: list[dict[str, object]] = []
-        for item in value:
-            if type(item) is not dict or set(item) != {"name", "sequence"}:
-                raise FieldEffectError("invalid_value")
-            name, sequence = item["name"], item["sequence"]
-            if type(name) is not str or not 1 <= len(name.encode()) <= 1024:
-                raise FieldEffectError("invalid_value")
-            if sequence is not None and (
-                type(sequence) is not str or len(sequence.encode()) > 128
-            ):
-                raise FieldEffectError("invalid_value")
-            normalized.append({"name": name, "sequence": sequence})
-        return normalized
-    if destination == "cover":
-        if type(value) is not str or re.fullmatch(r"cover_[0-9a-f]{64}", value) is None:
-            raise FieldEffectError("invalid_value")
-        return value
-    if type(value) is not str or not 1 <= len(value.encode()) <= 32768:
+    if not _EFFECT_VALUES.get(destination, _utf8(1, 32768))(value) or value == []:
         raise FieldEffectError("invalid_value")
-    return value
+    if destination == SERIES_DESTINATION:
+        series = cast("list[dict[str, object]]", value)
+        return [{"name": item["name"], "sequence": item["sequence"]} for item in series]
+    return list(cast("list[str]", value)) if destination in LIST_DESTINATIONS else value
 
 
 def decision_value_kind(destination: str) -> str:
     """Name the envelope shape one destination's decided value is carried in."""
-    return (
-        "boolean"
-        if destination == "explicit"
-        else "list"
-        if destination in LIST_DESTINATIONS
-        else "series"
-        if destination == SERIES_DESTINATION
-        else "cover"
-        if destination == "cover"
-        else "text"
-    )
+    return _DECISION_KINDS.get(destination, "text")
 
 
 def project_decision_value(destination: str, value: object) -> object:
-    """Convert the exact existing ProposalValue envelope to a target value."""
+    """Convert the exact existing ProposalValue envelope to a target value.
+
+    The owner's empty envelope converts to ``None`` on a clearable field.
+    """
     if type(value) is not dict or set(value) != {"kind", "value"}:
         raise FieldEffectError("invalid_decision_value")
+    if value["kind"] == EMPTY_DECISION_KIND:
+        # An owner's clear projects to the empty target value (ADR-0105).
+        if destination not in CLEARABLE_DESTINATIONS or value["value"] is not None:
+            raise FieldEffectError("invalid_decision_value")
+        return None
     if value["kind"] != decision_value_kind(destination):
         raise FieldEffectError("invalid_decision_value")
     return validate_effect_value(destination, value["value"])
@@ -205,7 +262,9 @@ def project_decision_value(destination: str, value: object) -> object:
 
 @dataclass(frozen=True, slots=True)
 class FieldEffectNoChange:
-    """Immutable automatic decision terminal fact; it never authorizes a write."""
+    """Immutable terminal fact of a decision with nothing to write: an
+    automatic candidate equal to the current value, or an owner's accept of
+    the value the case's latest write holds. It never authorizes a write."""
 
     decision_id: str
     review_case_id: str
@@ -236,30 +295,16 @@ class FieldEffectNoChange:
         occurred_at: int,
         origin: Literal["human", "automatic_policy"] = "automatic_policy",
     ) -> Self:
-        prefix = "human_decision_" if origin == "human" else "automatic_decision_"
         if (
             origin not in {"human", "automatic_policy"}
-            or type(decision_id) is not str
-            or not decision_id.startswith(prefix)
-            or _HEX.fullmatch(decision_id.removeprefix(prefix)) is None
-            or type(review_case_id) is not str
-            or not review_case_id.startswith("review_case_")
-            or _HEX.fullmatch(review_case_id.removeprefix("review_case_")) is None
-            or type(report_id) is not str
-            or not report_id.startswith("report_")
-            or _HEX.fullmatch(report_id.removeprefix("report_")) is None
-            or any(
-                type(value) is not str or _IDENTITY.fullmatch(value) is None
-                for value in (connection, library)
-            )
+            or not _DECISION_IDS[origin](decision_id)
+            or not _REVIEW_CASE_ID(review_case_id)
+            or not prefixed_hex_identity("report_")(report_id)
+            or not all(map(_IDENTITY_TEXT, (connection, library)))
             or not _valid_service_token(work_id)
             or destination not in SUPPORTED_DESTINATIONS
-            or type(target_fingerprint) is not str
-            or _HEX.fullmatch(target_fingerprint) is None
-            or type(target_version) is not str
-            or _HEX.fullmatch(target_version) is None
-            or type(occurred_at) is not int
-            or occurred_at < 0
+            or not all(map(_HEX_TEXT, (target_fingerprint, target_version)))
+            or not non_negative_integer(occurred_at)
         ):
             raise FieldEffectError("invalid_no_change")
         core = {
@@ -293,40 +338,28 @@ class EffectAuthority:
     qualification_identity: str | None
 
     def __post_init__(self) -> None:
+        # `str()` may raise on an arbitrary object, so it stays last.
         if (
             self.origin not in {"human", "automatic_policy"}
             or self.outcome != "candidate"
-            or any(
-                type(value) is not str
-                for value in (
-                    self.decision_id,
-                    self.review_case_id,
-                    self.target_fingerprint,
-                    self.source,
+            or not _DECISION_IDS[self.origin](self.decision_id)
+            or not _REVIEW_CASE_ID(self.review_case_id)
+            or not _HEX_TEXT(self.target_fingerprint)
+            or not one_of("persisted_review_case", "fake_service")(self.source)
+            or (
+                self.origin == "human"
+                and (
+                    self.policy_identity is not None
+                    or self.qualification_identity is not None
                 )
             )
-        ):
-            raise FieldEffectError("invalid_authority")
-        prefix = "human_decision_" if self.origin == "human" else "automatic_decision_"
-        if (
-            not self.decision_id.startswith(prefix)
-            or _HEX.fullmatch(self.decision_id[len(prefix) :]) is None
-        ):
-            raise FieldEffectError("invalid_authority")
-        if (
-            not self.review_case_id.startswith("review_case_")
-            or _HEX.fullmatch(self.review_case_id.removeprefix("review_case_")) is None
-            or _HEX.fullmatch(self.target_fingerprint) is None
-            or self.source not in {"persisted_review_case", "fake_service"}
-        ):
-            raise FieldEffectError("invalid_authority")
-        if self.origin == "human" and (
-            self.policy_identity is not None or self.qualification_identity is not None
-        ):
-            raise FieldEffectError("invalid_authority")
-        if self.origin == "automatic_policy" and (
-            type(self.policy_identity) is not str
-            or _HEX.fullmatch(str(self.qualification_identity)) is None
+            or (
+                self.origin == "automatic_policy"
+                and (
+                    type(self.policy_identity) is not str
+                    or _HEX.fullmatch(str(self.qualification_identity)) is None
+                )
+            )
         ):
             raise FieldEffectError("invalid_authority")
 
@@ -352,15 +385,10 @@ class EffectConsent:
         granted_at: int,
     ) -> Self:
         if (
-            any(
-                type(value) is not str or _IDENTITY.fullmatch(value) is None
-                for value in (connection, library)
-            )
+            not all(map(_IDENTITY_TEXT, (connection, library)))
             or destination not in SUPPORTED_DESTINATIONS
-            or type(envelope_identity) is not str
-            or _HEX.fullmatch(envelope_identity) is None
-            or type(granted_at) is not int
-            or granted_at < 0
+            or not _HEX_TEXT(envelope_identity)
+            or not non_negative_integer(granted_at)
         ):
             raise FieldEffectError("invalid_consent")
         identity = _digest(
@@ -392,27 +420,13 @@ class EffectConsent:
             "envelope_identity": self.envelope_identity,
             "granted_at": self.granted_at,
             "library": self.library,
-            "schema_version": "field-effect-consent-v2",
+            "schema_version": FIELD_EFFECT_CONSENT_SCHEMA,
         }
 
     @classmethod
     def from_data(cls, raw: object) -> Self:
-        keys = {
-            "action",
-            "connection",
-            "consent_id",
-            "destination",
-            "envelope_identity",
-            "granted_at",
-            "library",
-            "schema_version",
-        }
-        if (
-            type(raw) is not dict
-            or set(raw) != keys
-            or raw.get("schema_version") != "field-effect-consent-v2"
-            or raw.get("action") != "apply_field"
-        ):
+        # The table checks the type too; repeating it narrows `raw` for mypy.
+        if type(raw) is not dict or not _CONSENT_DOCUMENT(raw):
             raise FieldEffectError("invalid_consent")
         value = cls.create(
             connection=raw["connection"],
@@ -492,6 +506,10 @@ class FieldEffectPlan:
     idempotency_key: str
     created_at: int
     subtitle_companion: SubtitleCompanion | None = None
+    # What a description write sends in place of its visible text: the
+    # formatted copy of exactly `desired_value` (#1995, ADR-0107). Every
+    # comparison still reads `desired_value`.
+    desired_form: str | None = None
 
     @classmethod
     def create(
@@ -511,18 +529,35 @@ class FieldEffectPlan:
         capability_digest: str,
         created_at: int,
         subtitle_companion: SubtitleCompanion | None = None,
+        desired_form: str | None = None,
     ) -> Self:
-        for value in (connection, library):
-            if type(value) is not str or _IDENTITY.fullmatch(value) is None:
-                raise FieldEffectError("invalid_identity")
-        for value in (work_id, target_version):
-            if not _valid_service_token(value):
-                raise FieldEffectError("invalid_service_token")
-        if type(created_at) is not int or created_at < 0:
+        if not all(map(_IDENTITY_TEXT, (connection, library))):
+            raise FieldEffectError("invalid_identity")
+        if not all(map(_valid_service_token, (work_id, target_version))):
+            raise FieldEffectError("invalid_service_token")
+        if not non_negative_integer(created_at):
             raise FieldEffectError("invalid_time")
-        desired = validate_effect_value(destination, desired_value)
+        desired = (
+            None
+            if desired_value is None
+            and destination in CLEARABLE_DESTINATIONS
+            and authority.origin == "human"
+            else validate_effect_value(destination, desired_value)
+        )
         if pre_value is not None:
             validate_effect_value(destination, pre_value)
+        if desired_form is not None:
+            if destination != "description" or desired is None:
+                raise FieldEffectError("invalid_value")
+            validate_effect_value(destination, desired_form)
+            try:
+                copy = validate_formatted_description(
+                    desired_form, "desired form", MAX_DESCRIPTION_CHARACTERS
+                )
+            except EvidenceValueError as error:
+                raise FieldEffectError("invalid_value") from error
+            if formatted_description_text(copy) != desired:
+                raise FieldEffectError("invalid_value")
         if (
             _HEX.fullmatch(target_fingerprint) is None
             or target_fingerprint != authority.target_fingerprint
@@ -553,9 +588,7 @@ class FieldEffectPlan:
                 or companion.authority.review_case_id != authority.review_case_id
                 or companion.authority.target_fingerprint != target_fingerprint
                 or companion.authority.decision_id == authority.decision_id
-                or type(companion.bundle_id) is not str
-                or re.fullmatch(r"automatic_bundle_[0-9a-f]{64}", companion.bundle_id)
-                is None
+                or not prefixed_hex_identity("automatic_bundle_")(companion.bundle_id)
             ):
                 raise FieldEffectError("invalid_binding")
             # Validate the fixed companion through the ordinary scalar vocabulary.
@@ -590,6 +623,8 @@ class FieldEffectPlan:
         }
         if subtitle_companion is not None:
             core["subtitle_companion"] = subtitle_companion.to_data()
+        if destination == "description":
+            core["desired_form"] = desired_form
         if len(canonical_json(core).encode()) > 120_000:
             raise FieldEffectError("plan_too_large")
         identity = _digest(core)
@@ -610,6 +645,7 @@ class FieldEffectPlan:
             "effect_" + identity,
             created_at,
             subtitle_companion,
+            desired_form,
         )
 
     def subtitle_plan(self) -> FieldEffectPlan | None:
@@ -642,7 +678,7 @@ class FieldEffectPlan:
             ),
             "schema_version": "field-effect-title-subtitle-plan-v1"
             if self.subtitle_companion is not None
-            else "field-effect-plan-v1",
+            else FIELD_EFFECT_PLAN_SCHEMA,
             "plan_id": self.plan_id,
             "connection": self.connection,
             "library": self.library,
@@ -658,6 +694,11 @@ class FieldEffectPlan:
             "capability_digest": self.capability_digest,
             "idempotency_key": self.idempotency_key,
             "created_at": self.created_at,
+            **(
+                {"desired_form": self.desired_form}
+                if self.destination == "description"
+                else {}
+            ),
         }
 
     def to_json(self) -> str:
@@ -690,6 +731,8 @@ class FieldEffectPlan:
             )
             if paired:
                 keys.add("subtitle_companion")
+            if type(raw) is dict and raw.get("destination") == "description":
+                keys.add("desired_form")
             if (
                 type(raw) is not dict
                 or set(raw) != keys
@@ -697,7 +740,7 @@ class FieldEffectPlan:
                 != (
                     "field-effect-title-subtitle-plan-v1"
                     if paired
-                    else "field-effect-plan-v1"
+                    else FIELD_EFFECT_PLAN_SCHEMA
                 )
             ):
                 raise FieldEffectError("invalid_plan")
@@ -705,25 +748,9 @@ class FieldEffectPlan:
             if type(authority_raw) is not dict:
                 raise FieldEffectError("invalid_plan")
             authority = EffectAuthority(
-                authority_raw["decision_id"],
-                authority_raw["review_case_id"],
-                authority_raw["target_fingerprint"],
-                authority_raw["source"],
-                authority_raw["origin"],
-                authority_raw["outcome"],
-                authority_raw["policy_identity"],
-                authority_raw["qualification_identity"],
+                **{name: authority_raw[name] for name in EffectAuthority.__slots__}
             )
-            if set(authority_raw) != {
-                "decision_id",
-                "origin",
-                "outcome",
-                "policy_identity",
-                "qualification_identity",
-                "review_case_id",
-                "source",
-                "target_fingerprint",
-            }:
+            if set(authority_raw) != set(authority_to_data(authority)):
                 raise FieldEffectError("invalid_plan")
             consent = EffectConsent.from_data(raw["consent"])
             value = cls.create(
@@ -745,6 +772,7 @@ class FieldEffectPlan:
                 )
                 if paired
                 else None,
+                desired_form=raw.get("desired_form"),
             )
             if (
                 value.plan_id != raw["plan_id"]
@@ -771,20 +799,11 @@ class FieldEffectOperation:
     def __post_init__(self) -> None:
         if (
             self.state not in _STATES
-            or type(self.attempt) is not int
-            or not 0 <= self.attempt <= 3
-            or type(self.updated_at) is not int
-            or self.updated_at < 0
+            or not bounded_integer(0, 3)(self.attempt)
+            or not non_negative_integer(self.updated_at)
             or self.failure not in FIELD_EFFECT_FAILURES
-            or (
-                self.claim_token is not None
-                and (
-                    type(self.claim_token) is not str
-                    or _HEX.fullmatch(self.claim_token) is None
-                )
-            )
-            or type(self.affected_review_case_ids) is not tuple
-            or any(type(value) is not str for value in self.affected_review_case_ids)
+            or not optional(_HEX_TEXT)(self.claim_token)
+            or not tuple_of(text)(self.affected_review_case_ids)
             or self.affected_review_case_ids
             != tuple(sorted(set(self.affected_review_case_ids)))
         ):
@@ -835,7 +854,7 @@ class FieldEffectOperation:
 
     def to_data(self) -> dict[str, object]:
         return {
-            "schema_version": "field-effect-operation-v1",
+            "schema_version": FIELD_EFFECT_OPERATION_SCHEMA,
             "plan": self.plan.to_data(),
             "state": self.state,
             "attempt": self.attempt,
@@ -848,20 +867,7 @@ class FieldEffectOperation:
     def from_json(cls, document: str) -> Self:
         try:
             raw = json.loads(document)
-            keys = {
-                "attempt",
-                "claim_token",
-                "failure",
-                "plan",
-                "schema_version",
-                "state",
-                "updated_at",
-            }
-            if (
-                type(raw) is not dict
-                or set(raw) != keys
-                or raw.get("schema_version") != "field-effect-operation-v1"
-            ):
+            if not _OPERATION_DOCUMENT(raw):
                 raise FieldEffectError("invalid_operation")
             return cls(
                 FieldEffectPlan.from_data(raw["plan"]),

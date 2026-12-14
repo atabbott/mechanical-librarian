@@ -10,6 +10,8 @@ export function SegmentedControl<Value extends string>(props: {
   disabled?: boolean
   id?: string
   describedBy?: string
+  // Marks the track busy while the value it chose is still loading.
+  busy?: boolean
 }) {
   return (
     <div
@@ -18,6 +20,7 @@ export function SegmentedControl<Value extends string>(props: {
       id={props.id}
       aria-label={props.label}
       aria-describedby={props.describedBy}
+      aria-busy={props.busy === true ? true : undefined}
     >
       {props.options.map((option) => (
         <button

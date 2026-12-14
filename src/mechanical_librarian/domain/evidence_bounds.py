@@ -2,23 +2,14 @@
 
 from __future__ import annotations
 
+import html
 import re
-from collections.abc import Iterable
-from typing import TypeVar
 
 MAX_CODE_LENGTH = 64
 MAX_SHORT_TEXT_LENGTH = 256
 MAX_FIELD_VALUE_LENGTH = 4_096
-MAX_FACT_VALUE_LENGTH = 1_024
-MAX_EXCERPT_LENGTH = 280
-MAX_FIELD_VALUES = 32
 MAX_FACTS = 64
 MAX_WARNINGS = 32
-MAX_EVIDENCE_REFERENCES = 64
-MAX_RISKS = 32
-MAX_NOTICES = 32
-MAX_PACKET_RECORDS = 32
-MAX_SERIALIZED_BYTES = 524_288
 # What a projection puts where a refused codepoint was, so the shape of the
 # value it was read from survives without the codepoint doing.
 REPLACEMENT_CHARACTER = "\ufffd"
@@ -87,17 +78,10 @@ _QUOTED_TAG_SPAN_PATTERN = re.compile(r"""<(?:[^<>"']|"[^"]*"|'[^']*')*>""")
 _C1_CONTROLS = re.compile("[\x80-\x9f]")
 _WINDOWS_DRIVE_ROOT_PATTERN = re.compile(r"(?i)(?<![a-z0-9_])[a-z]:[/\\]")
 _UNC_PATH_PATTERN = re.compile(r"(?<![\w\\])\\\\[^\\\s]+\\[^\\\s]+")
-_COOKIE_HEADER_PATTERN = re.compile(r"(?i)\b(?:cookie|set-cookie)\s*:")
-_SENSITIVE_DIAGNOSTIC_PATTERN = re.compile(
-    r"(?i)\b(?:api[ _-]?key|client[ _-]?secret|access[ _-]?token|"
-    r"refresh[ _-]?token|session[ _-]?token|password|passwd)\b\s*(?:[:=]|\s)\s*\S+"
-)
 _SOURCE_TEXT_SENTINEL = re.compile(
     r"(?:unsafe|oversized)-source-text-sha256:[0-9a-f]{64}"
 )
 _SOURCE_TEXT_SENTINEL_PREFIX = re.compile(r"(?:unsafe|oversized)-source-text-sha256:")
-
-T = TypeVar("T")
 
 
 class EvidenceValueError(ValueError):
@@ -127,10 +111,6 @@ def validate_code(value: object, label: str) -> str:
     ):
         raise EvidenceValueError(f"{label} must use the bounded code vocabulary")
     return text
-
-
-def validate_excerpt(value: object, label: str = "evidence excerpt") -> str:
-    return validate_projection_text(value, label, MAX_EXCERPT_LENGTH)
 
 
 def validate_projection_text(value: object, label: str, maximum: int) -> str:
@@ -167,6 +147,151 @@ def validate_incumbent_description(value: object, label: str, maximum: int) -> s
         value.replace("\u2028", "\n").strip(" \t\r\n"), label, markup=True
     )
     return value
+
+
+# The tags a formatted description copy is written with (ADR-0107), each
+# bare: a copy never carries an attribute.
+_FORMATTED_TAG_PATTERN = re.compile(r"</?(?:p|br|ul|ol|li|b|strong|i|em|del)>")
+
+
+def validate_formatted_description(value: object, label: str, maximum: int) -> str:
+    """Admit one formatted copy of a description (#1995, ADR-0107).
+
+    It passes the incumbent description checks, which also read it with its
+    tags removed, carries at least one tag, and every tag it carries is a
+    bare tag of the closed set: no other `<` or `>` is left once they are
+    removed, since the copy's text is escaped.
+    """
+    text = validate_incumbent_description(value, label, maximum)
+    bare = _FORMATTED_TAG_PATTERN.sub("", text)
+    if bare == text or "<" in bare or ">" in bare or not _well_nested(text):
+        raise EvidenceValueError(f"{label} is not a formatted copy")
+    return text
+
+
+# A copy is never nested deeper than this, and markup nested deeper has none.
+MAX_FORMATTED_DEPTH = 32
+_FORMATTED_TOKEN_PATTERN = re.compile(r"<(/?)(p|br|ul|ol|li|b|strong|i|em|del)>|[^<]+")
+_FORMATTED_INLINE = frozenset({"b", "strong", "i", "em", "del"})
+# What each place in a copy may open: a list holds only items, a paragraph
+# or inline element only inline elements, and the top level or an item any
+# paragraph, list or inline element.
+_FORMATTED_OPENS = {
+    "flow": _FORMATTED_INLINE | {"p", "ul", "ol"},
+    "inline": _FORMATTED_INLINE,
+    "list": frozenset({"li"}),
+}
+
+
+def _formatted_context(tag: str | None) -> str:
+    if tag in {"ul", "ol"}:
+        return "list"
+    return "flow" if tag in {None, "li"} else "inline"
+
+
+def _well_nested(copy: str) -> bool:
+    """Whether a copy of bare tags nests as the serialiser writes one.
+
+    Every element closes in order and shows some text, a line break is never
+    closed and never sits directly in a list, a list holds no text, and no
+    element is nested deeper than the copy's bound.
+    """
+    # Each open element, and whether any text inside it shows yet.
+    stack: list[str] = []
+    shown: list[bool] = []
+    for match in _FORMATTED_TOKEN_PATTERN.finditer(copy):
+        closing, name = match.group(1), match.group(2)
+        context = _formatted_context(stack[-1] if stack else None)
+        if name is None:
+            if context == "list":
+                return False
+            if match.group(0).strip():
+                shown = [True] * len(stack)
+        elif name == "br":
+            if closing or context == "list":
+                return False
+        elif closing:
+            if not stack or stack[-1] != name or not shown[-1]:
+                return False
+            stack.pop()
+            shown.pop()
+        elif name in _FORMATTED_OPENS[context] and len(stack) < MAX_FORMATTED_DEPTH:
+            stack.append(name)
+            shown.append(False)
+        else:
+            return False
+    return not stack
+
+
+_FORMATTED_BLOCK_PATTERN = re.compile(r"</?(?:p|br|ul|ol|li)>")
+_FORMATTED_INLINE_PATTERN = re.compile(r"</?(?:b|strong|i|em|del)>")
+
+
+def formatted_description_text(copy: str) -> str:
+    """The visible text an admitted formatted copy reads as (#1995, ADR-0107).
+
+    The provider renderer's own rule for a copy's bare tags: each block tag
+    ends a line, an inline tag shows nothing, character references decode,
+    and each line's words join with " • ". A holder admits a copy only when
+    this equals the visible text it keeps beside it.
+    """
+    lines = html.unescape(
+        _FORMATTED_INLINE_PATTERN.sub("", _FORMATTED_BLOCK_PATTERN.sub("\n", copy))
+    )
+    return " • ".join(
+        " ".join(line.split()) for line in lines.splitlines() if line.split()
+    )
+
+
+# What ends a cut copy's text.
+_ELLIPSIS_TEXT = "…"
+
+
+def cut_formatted_description(copy: str, limit: int) -> str:
+    """An admitted copy cut to `limit` characters, still well nested (#2003).
+
+    A copy that fits is returned whole. Otherwise whole tags only are kept,
+    text is never cut inside a character reference, an element that shows no
+    text yet is dropped, and `…` ends the text inside the last element left
+    open, never directly in a list, before every open element closes.
+    """
+    if len(copy) <= limit:
+        return copy
+    out = ""
+    # Each open element, where its tag starts in `out`, and whether it shows.
+    stack: list[tuple[str, int, bool]] = []
+
+    def room() -> int:
+        closers = sum(len(name) + 3 for name, _, _ in stack)
+        return limit - len(_ELLIPSIS_TEXT) - closers - len(out)
+
+    for match in _FORMATTED_TOKEN_PATTERN.finditer(copy):
+        closing, name, token = match.group(1), match.group(2), match.group(0)
+        if closing:
+            out += token
+            stack.pop()
+            continue
+        if name is not None:
+            if len(token) + (0 if name == "br" else len(name) + 3) > room():
+                break
+            if name != "br":
+                stack.append((name, len(out), False))
+            out += token
+            continue
+        kept = token[: max(room(), 0)]
+        if kept != token and "&" in kept and ";" not in kept[kept.rfind("&") :]:
+            kept = kept[: kept.rfind("&")]
+        out += kept
+        if kept.strip():
+            stack = [(tag, start, True) for tag, start, _ in stack]
+        if kept != token:
+            break
+    # Drop elements that show nothing, and never end directly in a list.
+    while stack and (not stack[-1][2] or stack[-1][0] in {"ul", "ol"}):
+        name, start, shown = stack.pop()
+        out = out[:start] if not shown else out + f"</{name}>"
+    out = out.rstrip() + _ELLIPSIS_TEXT
+    return out + "".join(f"</{name}>" for name, _, _ in reversed(stack))
 
 
 def _validate_projection_safety(text: str, label: str, *, markup: bool = False) -> str:
@@ -239,94 +364,6 @@ def validate_role_projection(value: object, label: str = "contributor role") -> 
     if _SOURCE_TEXT_SENTINEL_PREFIX.match(value):
         raise EvidenceValueError(f"{label} has a malformed source-text sentinel")
     return validate_projection_text(value, label, 64)
-
-
-def validate_safe_diagnostic_text(value: object, label: str, maximum: int) -> str:
-    """Reject secrets, cookies, credential-bearing URLs, and private paths.
-
-    Diagnostics are a stricter projection boundary shared by application ports;
-    callers receive only the validated public-safe text, never a redacted copy
-    that could conceal a changed operational meaning.
-    """
-
-    text = validate_projection_text(value, label, maximum)
-    if _COOKIE_HEADER_PATTERN.search(text) or _SENSITIVE_DIAGNOSTIC_PATTERN.search(
-        text
-    ):
-        raise EvidenceValueError(
-            f"{label} must not contain credential or cookie material"
-        )
-    return text
-
-
-def validate_persisted_fact_text(value: object, label: str, maximum: int) -> str:
-    """Reject credential-shaped facts while retaining private path evidence."""
-
-    text = validate_text(value, label, maximum)
-    if _credential_shaped(text):
-        raise EvidenceValueError(f"{label} must not contain credential-shaped text")
-    return text
-
-
-def validate_persisted_fact_code(value: object, label: str) -> str:
-    """Reject high-confidence credential labels before fact persistence."""
-
-    code = validate_code(value, label)
-    if _credential_label_shaped(code, reject_exact_secret=True):
-        raise EvidenceValueError(f"{label} must not use a credential label")
-    return code
-
-
-def validate_tuple(
-    values: object,
-    *,
-    label: str,
-    item_type: type[T],
-    maximum: int,
-    required: bool = False,
-    unique: bool = True,
-) -> tuple[T, ...]:
-    if type(values) is not tuple or any(type(item) is not item_type for item in values):
-        raise EvidenceValueError(f"{label} must be an immutable typed tuple")
-    if required and not values:
-        raise EvidenceValueError(f"{label} must not be empty")
-    if len(values) > maximum:
-        raise EvidenceValueError(f"{label} exceeds its count limit")
-    if unique and len(values) != len(set(values)):
-        raise EvidenceValueError(f"{label} must not contain duplicates")
-    return values
-
-
-def validate_string_tuple(
-    values: object,
-    *,
-    label: str,
-    maximum: int,
-    item_maximum: int,
-    codes: bool = False,
-    required: bool = False,
-) -> tuple[str, ...]:
-    if type(values) is not tuple:
-        raise EvidenceValueError(f"{label} must be an immutable tuple")
-    if required and not values:
-        raise EvidenceValueError(f"{label} must not be empty")
-    if len(values) > maximum:
-        raise EvidenceValueError(f"{label} exceeds its count limit")
-    validated = tuple(
-        validate_code(value, label)
-        if codes
-        else validate_text(value, label, item_maximum)
-        for value in values
-    )
-    if len(validated) != len(set(validated)):
-        raise EvidenceValueError(f"{label} must not contain duplicates")
-    return validated
-
-
-def ensure_unique(values: Iterable[object], label: str) -> None:
-    materialized = tuple(values)
-    if len(materialized) != len(set(materialized)):
-        raise EvidenceValueError(f"{label} must not contain duplicates")
 
 
 def _credential_shaped(value: str) -> bool:

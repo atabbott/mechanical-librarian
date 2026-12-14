@@ -9,17 +9,29 @@ import os
 import re
 import stat
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, asynccontextmanager, suppress
 from contextvars import ContextVar
 from ipaddress import IPv6Address, IPv6Network, ip_address
 from pathlib import Path
-from typing import Annotated, Literal, Self, TypeAlias, TypedDict, TypeVar, cast
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Final,
+    Literal,
+    Self,
+    TypeAlias,
+    TypedDict,
+    TypeVar,
+    cast,
+)
 from urllib.parse import quote, urlsplit
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import (
+    Body,
     Cookie,
     Depends,
     FastAPI,
@@ -49,6 +61,7 @@ from pydantic import (
     StrictInt,
     StrictStr,
     TypeAdapter,
+    create_model,
     model_validator,
 )
 from starlette.concurrency import run_in_threadpool
@@ -58,6 +71,17 @@ from mechanical_librarian.application.configuration import ReviewWebConfiguratio
 from mechanical_librarian.application.contained_reviewer_contract import (
     CoverUnavailableReason,
 )
+from mechanical_librarian.application.continuous_field_effects import (
+    ContinuousFieldActivitySchemaVersion,
+)
+from mechanical_librarian.application.cover_taste_switching import (
+    PREVIEW_CHECKED,
+    PREVIEW_SWITCHES,
+    ReviewTastePreviewSchemaVersion,
+)
+from mechanical_librarian.application.duplicate_works import (
+    ReviewDuplicatesSchemaVersion,
+)
 from mechanical_librarian.application.field_effects import GuardedApplicationError
 from mechanical_librarian.application.live_updates import (
     LiveUpdateCapacityError,
@@ -66,42 +90,72 @@ from mechanical_librarian.application.live_updates import (
 from mechanical_librarian.application.metadata_policy import (
     MetadataPolicyApplicationError,
     PolicyTransition,
+    PreviewOutcomeSampleSchemaVersion,
 )
 from mechanical_librarian.application.operations import OperationsError
 from mechanical_librarian.application.review_application import (
+    REVIEW_PREPARATION_SCHEMA,
     ReviewApplication,
     ReviewApplicationError,
+    ReviewPreparationSchemaVersion,
+)
+from mechanical_librarian.application.review_covers import (
+    ReviewCoverCalibrationSchemaVersion,
+    ReviewCoversSchemaVersion,
 )
 from mechanical_librarian.application.review_web import (
     AutomaticWithheldCondition,
+    HumanDecisionAckSchemaVersion,
+    OwnerCredential,
+    OwnerLinkHistoryEventSchemaVersion,
+    OwnerVerifierStore,
+    ReviewAttentionSchemaVersion,
+    ReviewCaseDetailSchemaVersion,
+    ReviewCaseEvidenceSchemaVersion,
+    ReviewCaseHistorySchemaVersion,
+    ReviewLibrarySchemaVersion,
+    ReviewReportDetailSchemaVersion,
     ReviewWebError,
 )
 from mechanical_librarian.application.reviewer_access import (
-    CodexDescriptionDisclosure,
     ReviewerAccessApplicationError,
     ReviewerAccessOperations,
     ReviewerAccessRepositoryError,
     ReviewerAccessView,
+    ReviewerLabAccessView,
 )
 from mechanical_librarian.application.reviewer_contracts import (
-    CodexDeviceAuthState,
-    DeviceAuthFailure,
-    DeviceAuthStatus,
     OpenRouterPublicFailure,
 )
+from mechanical_librarian.application.write_plan import PLAN_SOURCE_LABELS
 from mechanical_librarian.domain.audio_health import MAX_HEALTH_OBSERVATIONS
+from mechanical_librarian.domain.cover_taste import (
+    MAX_TASTE_RULE_CODE_POINTS,
+    MAX_TASTE_RULE_NUMBER,
+    MAX_TASTE_RULES,
+    TASTE_FIRST_BUILD_DECISIONS,
+    TASTE_JUDGE_MAX_RULES,
+    TasteBuildFailure,
+    TasteEditRefusal,
+    TasteProvenance,
+    TasteSection,
+)
 from mechanical_librarian.domain.description_advice import (
     AuthoredDescriptionDecision,
     DescriptionAdviceBinding,
     DescriptionAdviceCandidate,
 )
+from mechanical_librarian.domain.duplicate_works import DEFAULT_DUPLICATE_LEVEL
 from mechanical_librarian.domain.field_effect import (
     SUPPORTED_DESTINATIONS,
     FieldEffectError,
     valid_activity_transition_id,
 )
+from mechanical_librarian.domain.human_decision import HumanDecisionEventSchemaVersion
+from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyError
 from mechanical_librarian.domain.owner_settings import (
+    OWNER_SETTINGS_SCHEMA,
     OwnerSettingsDocument,
     ProviderAdapter,
     SecretWrite,
@@ -112,10 +166,25 @@ from mechanical_librarian.domain.review_field_classification import (
     ReviewFieldState,
 )
 from mechanical_librarian.domain.reviewer_access import (
+    AnthropicFamily,
+    CoverModelMetadata,
     DescriptionModelMetadata,
+    LabEngine,
+    OpenAIFamily,
     OpenRouterModelId,
 )
-from mechanical_librarian.interfaces.web import live_stream, review_frontend
+from mechanical_librarian.domain.upgrade_notice import (
+    UPGRADE_NOTICE_SCHEMA,
+    UpgradeNoticeSchemaVersion,
+)
+from mechanical_librarian.domain.value_flags import ValueFlagDestination, ValueFlagRule
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+from mechanical_librarian.interfaces.web import (
+    find_this_book,
+    identifier_import,
+    live_stream,
+    review_frontend,
+)
 from mechanical_librarian.interfaces.web.react_assets import (
     ReactAssetBundle,
     ReactAssetError,
@@ -210,6 +279,89 @@ _Result = TypeVar("_Result")
 _SessionDependency: TypeAlias = Callable[[Request, str | None], str]
 
 
+# The scope key a streamed body sets when it ends by an exception (#1336).
+_ABORTED_BODY: Final = "mechanical_librarian.aborted_body"
+
+
+class AbortedResponseBody(Exception):
+    """A streamed body ended by an exception, so its response is not completed.
+
+    The message names only the type of the original error, never a value.
+    """
+
+
+async def _marking_aborted(
+    scope: Scope, content: AsyncIterator[bytes]
+) -> AsyncIterator[bytes]:
+    """Relay a route's body, marking the request before an exception leaves it.
+
+    The middleware below shares this scope; ``_unless_aborted`` reads the mark
+    once the relayed body has ended. A cancellation or a body closed early, as
+    an abandoned download is, is not a fault and leaves no mark.
+    """
+    try:
+        async for chunk in content:
+            yield chunk
+    except Exception as error:
+        scope[_ABORTED_BODY] = type(error).__name__
+        raise
+
+
+async def _unless_aborted(
+    scope: Scope, relayed: AsyncIterator[Any]
+) -> AsyncIterator[Any]:
+    """Re-yield a relayed body, then raise if the route marked it aborted.
+
+    ``BaseHTTPMiddleware`` ends its relayed body normally when the inner app
+    raises, and would then send the final frame. Raising here, before that
+    frame, leaves the response unfinished, so the server closes the connection
+    and a short file is never received as a complete one.
+    """
+    async for chunk in relayed:
+        yield chunk
+    aborted = scope.get(_ABORTED_BODY)
+    if aborted is not None:
+        raise AbortedResponseBody(f"response body aborted by {aborted}")
+
+
+def _withhold_aborted_end(scope: Scope, response: Response) -> None:
+    """Make a relayed response raise, not complete, when its route aborted it.
+
+    For an ``@app.middleware("http")`` function, after ``call_next``: the
+    relayed body then ends through ``_unless_aborted``.
+    """
+    relayed = getattr(response, "body_iterator", None)
+    if relayed is not None:
+        # Starlette's relay type is private, so the attribute is set by name.
+        setattr(response, "body_iterator", _unless_aborted(scope, relayed))  # noqa: B010
+
+
+class _ReleasingStreamingResponse(StreamingResponse):
+    """Stop a streamed body's producer however the response ends (#1336).
+
+    ``stop`` only sets a flag, so it runs even when an enclosing cancel scope
+    skips every await; the producer then ends its read and releases its reader
+    from its own thread.
+    """
+
+    def __init__(
+        self,
+        content: AsyncIterator[bytes],
+        release: Callable[[], None],
+        *,
+        media_type: str,
+        headers: dict[str, str],
+    ) -> None:
+        super().__init__(content, media_type=media_type, headers=headers)
+        self._stop = release
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._stop()
+
+
 class _LiveUpdateStreamingResponse(StreamingResponse):
     """Release a reserved reader even when the response never reaches its body."""
 
@@ -236,8 +388,132 @@ class _LoginRequest(BaseModel):
     password: StrictStr = Field(min_length=1, max_length=1024)
 
 
+class _PasswordChangeRequest(BaseModel):
+    # No minimum on the new password or its confirmation: every rule failure
+    # reaches the service and answers `invalid_password`.
+    model_config = ConfigDict(extra="forbid", strict=True)
+    current_password: StrictStr = Field(min_length=1, max_length=1024)
+    new_password: StrictStr = Field(max_length=1024)
+    confirmation: StrictStr = Field(max_length=1024)
+
+
+REVIEW_SESSION_SCHEMA: Final = "review-session-v1"
+# v3: the suggestion model's state and the suggestions confirmed (#1372 PR 4b).
+# v4: whether switching by taste has its qualification record (#1372 PR 5).
+# v5: whether an upgrade left earlier picks out of the count (#2039).
+ReviewTasteProfileSchemaVersion = Literal["review-taste-profile-v5"]
+REVIEW_TASTE_PROFILE_SCHEMA: Final[ReviewTasteProfileSchemaVersion] = (
+    "review-taste-profile-v5"
+)
+MetadataPolicyNotebookSchemaVersion = Literal["metadata-policy-notebook-v2"]
+METADATA_POLICY_NOTEBOOK_SCHEMA: Final[MetadataPolicyNotebookSchemaVersion] = (
+    "metadata-policy-notebook-v2"
+)
+# v2: whether any per-work rows are left to retry (`items_present`, #2039).
+# Not the transition id's hash input, which stays at its v1 label.
+MetadataPolicyTransitionSchemaVersion = Literal["metadata-policy-transition-v2"]
+METADATA_POLICY_TRANSITION_SCHEMA: Final[MetadataPolicyTransitionSchemaVersion] = (
+    "metadata-policy-transition-v2"
+)
+# v2: embeds metadata-policy-transition-v2 (#2039).
+MetadataPolicyActivationSchemaVersion = Literal["metadata-policy-activation-v2"]
+METADATA_POLICY_ACTIVATION_SCHEMA: Final[MetadataPolicyActivationSchemaVersion] = (
+    "metadata-policy-activation-v2"
+)
+
+
 class _ClosedModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _StoredDocumentCopy(_ClosedModel):
+    """The browser's copy of a stored document, without its storage version.
+
+    A stored document's `schema_version` guards the store, not the page: the
+    bundle identity header already ties every page to this build. Projections
+    hand a stored document as it was read, so its version is dropped here, and
+    a storage version move changes neither this API nor the browser's fixtures
+    (#1847). Response models only: a request is never silently trimmed.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _without_storage_version(cls, value: object) -> object:
+        if isinstance(value, dict) and "schema_version" in value:
+            return {key: item for key, item in value.items() if key != "schema_version"}
+        return value
+
+
+_Model = TypeVar("_Model", bound=BaseModel)
+
+
+def _browser_copy(
+    model: type[BaseModel], base: type[_Model], **overrides: Any
+) -> type[_Model]:
+    """`model`'s fields under `base`, without `schema_version`, under its name.
+
+    Derived rather than restated, so the browser's copy cannot drift from the
+    domain model; the name keeps the OpenAPI component the browser decodes.
+    """
+    fields: dict[str, Any] = {
+        name: (field.annotation, field)
+        for name, field in model.model_fields.items()
+        if name != "schema_version"
+    }
+    fields.update(overrides)
+    return create_model(model.__name__, __base__=base, __module__=__name__, **fields)
+
+
+def _stored_settings(body: BaseModel) -> OwnerSettingsDocument:
+    """The owner settings document a browser body stands for."""
+
+    return OwnerSettingsDocument.model_validate(
+        {**body.model_dump(), "schema_version": OWNER_SETTINGS_SCHEMA}
+    )
+
+
+class _OwnerSettingsBody(_ClosedModel):
+    """Owner settings as the browser reads and writes them.
+
+    The storage version is the server's to add; the domain document's own
+    checks run here, so a bad body is refused as the request it is.
+    """
+
+    @model_validator(mode="after")
+    def _valid_document(self) -> Self:
+        try:
+            _stored_settings(self)
+        except ValueError as error:
+            # Pydantic's own error, re-raised as a value error this model owns.
+            raise ValueError("invalid owner settings") from error
+        return self
+
+
+if TYPE_CHECKING:
+    # The checker reads each copy as its domain model, which has every field
+    # the copy has.
+    _OwnerSettingsDocumentCopy = OwnerSettingsDocument
+    _SettingsViewCopy = SettingsView
+    _DescriptionCandidateCopy = DescriptionAdviceCandidate
+    _DescriptionDecisionCopy = AuthoredDescriptionDecision
+else:
+    _OwnerSettingsDocumentCopy = _browser_copy(
+        OwnerSettingsDocument, _OwnerSettingsBody
+    )
+    _SettingsViewCopy = _browser_copy(
+        SettingsView, _ClosedModel, document=(_OwnerSettingsDocumentCopy, ...)
+    )
+    _DescriptionCandidateCopy = _browser_copy(
+        DescriptionAdviceCandidate, _StoredDocumentCopy
+    )
+    _DescriptionDecisionCopy = _browser_copy(
+        AuthoredDescriptionDecision, _StoredDocumentCopy
+    )
+
+
+def _settings_response(view: object) -> dict[str, object]:
+    """A Settings view for the browser: the document without its version."""
+    return cast(SettingsView, view).model_dump(exclude={"document": {"schema_version"}})
 
 
 # Closed vocabularies the response models below state, so the generated
@@ -297,7 +573,7 @@ _RECORDING_REFERENCE = (
 
 class _SettingsWriteRequest(_ClosedModel):
     expected_revision: StrictInt = Field(ge=1)
-    document: OwnerSettingsDocument
+    document: _OwnerSettingsDocumentCopy
     secrets: list[SecretWrite] = Field(max_length=32)
 
 
@@ -313,30 +589,45 @@ class _ReviewerRevisionRequest(_ClosedModel):
     expected_revision: StrictInt = Field(ge=1)
 
 
+_ReviewerTaskName = Literal[
+    "cover_observation", "description_rewrite", "cover_taste_build", "cover_taste_judge"
+]
+
+
 class _ReviewerSelectionRequest(_ReviewerRevisionRequest):
-    task: Literal["cover_observation", "description_rewrite"] = "cover_observation"
-    engine: Literal["codex"] | None
+    task: _ReviewerTaskName = "cover_observation"
+    # Turning a task off is the only selection made here; OpenRouter is chosen
+    # with its key and model through its own route (ADR-0109).
+    engine: None
 
 
-class _OpenRouterWriteRequest(_ReviewerRevisionRequest):
-    task: Literal["cover_observation", "description_rewrite"] = "cover_observation"
+class _OpenRouterModelRequest(_ReviewerRevisionRequest):
+    task: _ReviewerTaskName = "cover_observation"
     api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
     model: OpenRouterModelId
 
 
-class _CodexDeviceAuthResponse(_ClosedModel):
-    state: DeviceAuthStatus
-    verification_url: Literal["https://auth.openai.com/codex/device"] | None = None
-    user_code: StrictStr | None = Field(
-        default=None, pattern=r"^[A-Z0-9]{4,8}-[A-Z0-9]{4,8}$"
-    )
-    expires_in_seconds: Literal[900] | None = None
-    failure: DeviceAuthFailure | None = None
+class _OpenRouterWriteRequest(_ReviewerRevisionRequest):
+    task: _ReviewerTaskName = "cover_observation"
+    # Empty reuses the saved key; without a model only the key is saved.
+    api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
+    model: OpenRouterModelId | None = None
 
 
-class _CodexDeviceStartResponse(_ClosedModel):
-    access: ReviewerAccessView
-    device: _CodexDeviceAuthResponse
+# A lab write names a family and task together, or neither to save only the
+# key; the application refuses exactly one.
+class _AnthropicWriteRequest(_ReviewerRevisionRequest):
+    task: _ReviewerTaskName | None = None
+    # Empty reuses the saved Anthropic key.
+    api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
+    family: AnthropicFamily | None = None
+
+
+class _OpenAIWriteRequest(_ReviewerRevisionRequest):
+    task: _ReviewerTaskName | None = None
+    # Empty reuses the saved OpenAI key.
+    api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
+    family: OpenAIFamily | None = None
 
 
 class _SeriesValue(_ClosedModel):
@@ -350,6 +641,14 @@ class _TargetField(_ClosedModel):
         "value", "missing", "null", "empty", "unloaded", "malformed", "oversized"
     ]
     value: str | bool | list[str] | list[_SeriesValue] | None
+    # A description's formatted copy, which its card shows (#1995).
+    formatted: Annotated[str, Field(max_length=16_384)] | None = None
+
+    @model_validator(mode="after")
+    def formatted_description(self) -> _TargetField:
+        if self.formatted is not None and self.destination != "description":
+            raise ValueError("only a description carries a formatted copy")
+        return self
 
 
 class _ProposedValue(_ClosedModel):
@@ -362,17 +661,41 @@ class _ProposedValue(_ClosedModel):
     )
 
 
+class _EmptyValue(_ClosedModel):
+    """An owner's clear: it empties the field and carries no value (ADR-0105)."""
+
+    kind: Literal["empty"]
+    value: None
+
+
+# What an owner decision may select: a proposed value, or the owner's clear.
+# Automatic projections keep `_ProposedValue`, which has no empty kind.
+_OwnerValue: TypeAlias = _EmptyValue | _ProposedValue
+
+
+# Every owner decision outcome, `reject` as readable history and `pin` and
+# `unpin` as standing instructions (ADR-0085, Amendment 2).
+_HumanDecisionOutcome: TypeAlias = Literal[
+    "accept", "keep_current", "reject", "owner_entered", "withdraw", "pin", "unpin"
+]
+
+
+# What an owner decision may go on to do. `settled` is only ever a carried
+# decision's: it settles the field and plans nothing (ADR-0108).
+_DecisionApplication: TypeAlias = Literal["apply", "recorded_only", "settled"]
+
+
 class _DecisionProjection(_ClosedModel):
     actor: str
-    application: Literal["apply", "recorded_only"]
+    application: _DecisionApplication
     application_reason: str | None = Field(default=None, max_length=256)
     decision_id: str
     destination: str
     occurred_at: int
-    outcome: Literal["accept", "keep_current", "reject", "owner_entered", "withdraw"]
+    outcome: _HumanDecisionOutcome
     proposal_id: str
     review_case_id: str
-    selected_value: _ProposedValue | None
+    selected_value: _OwnerValue | None
     target_fingerprint: str
 
 
@@ -444,6 +767,10 @@ class _CoverIdentity(_ClosedModel):
     outcome: Literal[
         "verified_manifestation_match",
         "verified_work_match",
+        "title_creator_work_match",
+        # Only the owner's link or its anchor reached it (#1477, S26).
+        "owner_link_match",
+        "owner_link_anchor_match",
         "plausible_match",
         "unknown",
         "conflict",
@@ -476,21 +803,36 @@ class _CoverCandidate(_ClosedModel):
     artifact_id: str
     # A retained candidate is the original an automatic switch replaced: the
     # owner's way back, with no identity, rank or reviewer evidence (#1363).
-    candidate_kind: Literal["candidate", "retained"]
+    # A larger copy is a larger original of the current cover's own picture,
+    # which the packet does not review on its own (#1363, Codex P2).
+    candidate_kind: Literal["candidate", "larger_copy", "retained"]
     deterministic_citations: list[str]
     deterministic_rank: int | None = Field(ge=0)
     deterministic_rank_key: list[int | str] | None = Field(min_length=7, max_length=7)
-    height: _Count
+    # A retained original the decoder refused has no size or preview (#1362).
+    height: _Count | None
     identity: _CoverIdentity | None
     incumbent: bool
     match_state: Literal["same_edition", "same_book", "match_not_confirmed"]
     # A proposed cover from the exactly matched book of an audiobook with no
-    # admitted recording; display only, its identity stays as stated (#1642).
-    match_reason: Literal["matched_book"] | None
+    # admitted recording, or one whose source record has the book's title and
+    # author at the chosen Book matching level, or one only the owner's link
+    # reached: the linked book's own, or one with its title and author;
+    # display only, its identity and match state stay as stated (#1642,
+    # #1355, #1477).
+    match_reason: (
+        Literal[
+            "matched_book",
+            "title_and_author",
+            "linked_book",
+            "linked_title_and_author",
+        ]
+        | None
+    )
     observation: _CoverObservation | None
     original_sha256: str
     ordinal: _Count
-    preview_sha256: str
+    preview_sha256: str | None
     reference: str
     selectable: bool
     manual_eligible: bool
@@ -507,8 +849,22 @@ class _CoverCandidate(_ClosedModel):
         ]
     ]
     state: Literal["acceptable", "available", "excluded", "recommended"]
-    transport_sha256: str
-    width: _Count
+    transport_sha256: str | None
+    width: _Count | None
+
+    @model_validator(mode="after")
+    def preview_only_missing_from_retained(self) -> _CoverCandidate:
+        missing = {
+            self.height is None,
+            self.preview_sha256 is None,
+            self.transport_sha256 is None,
+            self.width is None,
+        }
+        if missing == {True, False} or (
+            True in missing and self.candidate_kind != "retained"
+        ):
+            raise ValueError("cover candidate preview is incomplete")
+        return self
 
 
 class _CoverOmission(_ClosedModel):
@@ -524,14 +880,61 @@ class _CoverIncumbent(_ClosedModel):
     state: Literal["absent", "available", "unavailable"]
 
 
-class _CoverPolicyPreferences(_ClosedModel):
+class _CoverPolicyPreferences(_StoredDocumentCopy):
     avoid_promotional_text: bool
     avoid_tie_in_branding: bool
+    current_protection: Literal["protected", "unprotected", "proposals_only"]
+    prefer_edition: bool
     prefer_minimal_composition: bool
-    schema_version: Literal["cover-policy-v1"]
 
 
-class _CoverPolicyReport(_ClosedModel):
+_CoverStageReason = Literal[
+    "title_names_other_work",
+    "current_contradicted",
+    "unreadable",
+    "wrong_shape",
+    "below_floor",
+    "edition_language",
+    "sharper_copy",
+    "edition_preference",
+]
+
+
+class _CoverStageGroup(_ClosedModel):
+    members: list[str] = Field(min_length=2, max_length=14)
+    representative: str
+
+
+class _CoverStageExclusion(_ClosedModel):
+    exclusion: Literal[
+        "wrong_shape", "below_floor", "edition_language", "omnibus_volume"
+    ]
+    reference: str
+
+
+class _CoverStage(_ClosedModel):
+    choice: str | None
+    edition_preferred: bool
+    exclusions: list[_CoverStageExclusion] = Field(max_length=13)
+    groups: list[_CoverStageGroup] = Field(max_length=13)
+    issues: list[
+        Literal[
+            "title_names_other_work",
+            "current_contradicted",
+            "unreadable",
+            "wrong_shape",
+            "below_floor",
+            "edition_language",
+            "sharper_copy",
+        ]
+    ] = Field(max_length=7)
+    # The edition language a reason names, only when that is an issue.
+    language: str | None = Field(max_length=280)
+    outcome: Literal["keep", "replace", "suggest", "hold", "fill", "empty"]
+    reason: _CoverStageReason | None
+
+
+class _CoverPolicyReport(_StoredDocumentCopy):
     acceptable_candidate_references: Annotated[
         list[str],
         Field(json_schema_extra={"uniqueItems": True}),
@@ -547,13 +950,35 @@ class _CoverPolicyReport(_ClosedModel):
     policy_reference: str
     reasons: list[Annotated[str, Field(max_length=128)]] = Field(max_length=32)
     recommended_candidate_reference: str | None
-    schema_version: Literal["cover-policy-report-v2"]
+    stage: _CoverStage
     status: Literal["recommended", "abstained"]
 
 
-class _CoverConsiderationResponse(_ClosedModel):
-    # Twelve reviewed previews and at most one retained original.
-    candidates: list[_CoverCandidate] = Field(max_length=13)
+class _CoverTasteReason(_ClosedModel):
+    number: StrictInt = Field(ge=1, le=MAX_TASTE_RULE_NUMBER)
+    # The rule's section, so an avoided look reads as one (#1372 PR 4b).
+    section: TasteSection
+    # The rule as the verdict's profile version stored it, shown as text.
+    text: StrictStr = Field(min_length=1, max_length=MAX_TASTE_RULE_CODE_POINTS)
+
+
+class _CoverTasteSuggestion(_ClosedModel):
+    """The cover the taste judge suggests and the rules it cited (J8)."""
+
+    verdict_id: StrictStr = Field(pattern=r"^taste_verdict_[0-9a-f]{32}$")
+    # The profile version the verdict was made under, and the one in use: a
+    # suggestion from an older version is marked as such (Q4).
+    version: StrictInt = Field(ge=1)
+    version_in_use: StrictInt = Field(ge=1)
+    candidate_reference: StrictStr = Field(min_length=1, max_length=512)
+    strength: Literal["strong", "likely"]
+    rules: list[_CoverTasteReason] = Field(min_length=1, max_length=3)
+
+
+class _CoverConsiderationResponse(_StoredDocumentCopy):
+    # Twelve reviewed previews, at most one larger copy of the current
+    # picture and at most one retained original.
+    candidates: list[_CoverCandidate] = Field(max_length=14)
     choice_contexts: list["_ChoiceContext"]
     consideration_id: str
     current: bool
@@ -564,35 +989,44 @@ class _CoverConsiderationResponse(_ClosedModel):
     policy_reference: str
     provider_fetching: bool
     ready: bool
-    reviewer_engine: Literal["codex", "openrouter"] | None
+    reviewer_engine: Literal["codex", "anthropic", "openai", "openrouter"] | None
     reviewer_model: str | None = Field(max_length=256)
     reviewer_access_revision: StrictInt | None = Field(ge=0)
     reviewer_failure_code: OpenRouterPublicFailure | None = None
     reviewer_status: Literal["completed", "failed", "unavailable"]
     reviewer_unavailable_reason: CoverUnavailableReason | None
-    schema_version: Literal["cover-consideration-v6"]
     supersedes_id: str | None
     target_fingerprint: str
 
 
 class _SelectedDescriptionAdvice(_ClosedModel):
-    candidate: DescriptionAdviceCandidate
+    candidate: _DescriptionCandidateCopy
     binding: DescriptionAdviceBinding
     current: bool
+    # The advice's formatted copy and visible text, as it is shown and
+    # written (#1995); both null where the reader refuses the text.
+    formatted: Annotated[str, Field(max_length=16_384)] | None
+    visible_text: Annotated[str, Field(max_length=16_384)] | None
 
 
 class _DescriptionAdviceResponse(_ClosedModel):
     state: Literal["requested", "running", "succeeded", "failed", "interrupted"]
     failure: Literal["unavailable", "invalid_output", "interrupted"] | None
-    engine: Literal["codex", "openrouter"]
+    engine: Literal["anthropic", "openai", "openrouter"]
     model: str = Field(max_length=256)
     attempt_id: str = Field(pattern=r"^description_attempt_[0-9a-f]{32}$")
     current: bool
-    candidate: DescriptionAdviceCandidate | None
+    candidate: _DescriptionCandidateCopy | None
     binding: DescriptionAdviceBinding
-    selection: AuthoredDescriptionDecision | None
+    selection: _DescriptionDecisionCopy | None
     selected_advice: _SelectedDescriptionAdvice | None
     application_outcome: Literal["verified", "no_change_required"] | None
+    # The candidate's formatted copy, and whether its text can be written at
+    # all: text the description reader refuses can't be chosen (#1995).
+    formatted: Annotated[str, Field(max_length=16_384)] | None
+    # The text that is written where the advice has no copy (#1995).
+    visible_text: Annotated[str, Field(max_length=16_384)] | None
+    readable: bool
 
     @model_validator(mode="after")
     def coherent_advice(self) -> _DescriptionAdviceResponse:
@@ -629,13 +1063,15 @@ class _DescriptionRetryAcknowledgement(_ClosedModel):
 
 
 class _OwnerSuggestion(_ClosedModel):
-    rule: Literal["title_case", "strip_part", "split_author", "combined", "previous"]
+    rule: Literal[
+        "title_case", "strip_part", "split_author", "combined", "previous", "pinned"
+    ]
     value: StrictStr = Field(min_length=1, max_length=512)
 
 
 class _OwnerEntry(_ClosedModel):
     max_characters: Literal[512]
-    suggestions: list[_OwnerSuggestion] = Field(max_length=5)
+    suggestions: list[_OwnerSuggestion] = Field(max_length=6)
 
 
 class _OwnerSubsetOption(_ClosedModel):
@@ -650,12 +1086,87 @@ class _OwnerSubset(_ClosedModel):
     options: list[_OwnerSubsetOption] = Field(min_length=1, max_length=160)
 
 
+class _OwnerNames(_ClosedModel):
+    """Names entry, one per line in the owner's order (ADR-0105).
+
+    It opens with the field's current names; `previous` is what the field
+    held before its latest verified write, when that was a list of names.
+    """
+
+    max_items: Literal[32]
+    max_characters: Literal[512]
+    previous: list[Annotated[StrictStr, Field(min_length=1, max_length=512)]] | None = (
+        Field(max_length=32)
+    )
+
+
 class _OwnerControl(_ClosedModel):
-    """F59's owner controls for one field; each part is offered or null."""
+    """F59's owner controls for one field; each part is offered or null.
+
+    `current` is the value owner entry compares with, raw: the case's value,
+    or on the case that wrote the field, the written value (ADR-0105). `clear`
+    says an empty value is accepted here.
+    """
 
     entry: _OwnerEntry | None
     subset: _OwnerSubset | None
-    withdraw: Literal["available", "automatic_hold", "in_progress", "written"] | None
+    names: _OwnerNames | None
+    clear: StrictBool
+    current: StrictStr | list[StrictStr] | None
+    withdraw: Literal["available", "in_progress", "written"] | None
+
+
+class _FieldPin(_ClosedModel):
+    """An owner pin: in force here, waiting to be read back, or changed."""
+
+    state: Literal["in_force", "waiting", "changed"]
+    value: _TargetField
+
+
+class _PinControl(_ClosedModel):
+    pin: Literal["available", "change_waiting"] | None
+    unpin: StrictBool
+
+
+class _AskedAgainEarlier(_ClosedModel):
+    """The record's earlier answer a field is asked again over: what the
+    owner did, the value (a keep's is the one its case showed; a decline has
+    none) and the day, its root original's for a carried answer."""
+
+    outcome: Literal["accept", "keep_current", "reject", "owner_entered"]
+    value: _OwnerValue | None
+    occurred_at: StrictInt = Field(ge=0)
+
+
+class _AskedAgain(_ClosedModel):
+    """Why the record's earlier answer is asked again (contract #2039 3.1)."""
+
+    reason: Literal[
+        "question_changed",
+        "target_changed",
+        "withdrawn",
+        "resume_failed",
+        "retired",
+        "matching_changed",
+        "other",
+    ]
+    earlier: _AskedAgainEarlier
+
+
+class _FieldAskedAgain(_AskedAgain):
+    """The case page's `asked_again`: a cover's also names the picture of the
+    earlier choice, served by case at /api/v1/covers/earlier-choice, or null
+    where there is none to serve (#2154, Q2 B)."""
+
+    picture_url: (
+        Annotated[
+            str,
+            Field(
+                pattern=r"^/api/v1/covers/earlier-choice\?case=review_case_[0-9a-f]{64}$"
+            ),
+        ]
+        | None
+    )
 
 
 class _ReviewField(_ClosedModel):
@@ -695,22 +1206,43 @@ class _ReviewField(_ClosedModel):
     manual_hold: bool
     manual_return_requested: bool
     manual_return_failed: bool
+    # The record's open Resume for the field failed, offered or not (ADR-0108).
+    resume_failed: bool
+    # Why the record's earlier answer is asked again, on a field asked for
+    # that reason (ADR-0108; v17).
+    asked_again: _FieldAskedAgain | None
     manual_required: bool
     needs_attention: bool
     navigation_role: Literal["attention", "inspect"]
     notices: list[str]
     owner_control: _OwnerControl | None
+    # The case wrote this field itself (#1523).
+    written_by_case: bool
+    # The value the case read is a description a restore can't write (#1424).
+    restore_unavailable: bool
+    pin: _FieldPin | None
+    # A refused pin waits only for the next scan: the change is written (#1984).
+    change_written: bool
+    pin_control: _PinControl | None
+    # The owner's accept holds the value already written (ADR-0105).
+    no_change_required: bool = False
     proposed_values: list[_ProposedValue]
-    choice_contexts: list["_ChoiceContext"]
+    # Each proposed description's formatted copy, beside its value (#1995).
+    proposed_formatted: list[Annotated[str, Field(max_length=16_384)] | None]
+    choice_contexts: list["_FieldChoiceContext"]
     provenance: list[str]
     preservation_only: bool
     corroboration_sources: list[str]
+    # The digest a choice on this field binds (#1355, S10).
+    offer_digest: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
     proposal_id: str
     target_fingerprint: str
     uncertainty: list[str]
     current_cover_selection_id: str | None = None
     current_cover_selection_artifact_id: str | None = None
     cover_consideration: _CoverConsiderationResponse | None = None
+    # The taste judge's pending suggestion for this comparison (#1372 PR 4b).
+    cover_taste_suggestion: _CoverTasteSuggestion | None = None
     description_advice: _DescriptionAdviceResponse | None = None
 
 
@@ -729,6 +1261,12 @@ class _ChoiceContext(_ClosedModel):
     recommendation: Literal["no_recommendation", "recommended"]
     recommendation_reason: str
     selection: Literal["current", "proposed"]
+
+
+class _FieldChoiceContext(_ChoiceContext):
+    # A choice Book matching offers names its basis; the copy stays in the
+    # browser (#1355).
+    match_basis: Literal["title_and_author"] | None
 
 
 class _TargetIdentity(_ClosedModel):
@@ -816,6 +1354,12 @@ class _CaseDetailResponse(_ClosedModel):
     audiobook_review_scope: Literal["work", "recording"] | None
     comparison_notices: list[str]
     current: bool
+    # The case waits for its Book matching check: choices are refused and
+    # owner writes wait until it is reconciled (#1355, S10).
+    checking: bool
+    # That check gave up, as Policy counts it: saving Book matching again, or
+    # a restart in file mode, retries it (#1355, review round 1).
+    check_given_up: bool
     fields: list[_ReviewField]
     # The same section the recorded-evidence view carries, under the same
     # bound: a work with a review case is the one an owner opens first, and a
@@ -825,7 +1369,7 @@ class _CaseDetailResponse(_ClosedModel):
         max_length=MAX_HEALTH_OBSERVATIONS
     )
     review_case_id: str
-    schema_version: Literal["review-case-detail-v7"]
+    schema_version: ReviewCaseDetailSchemaVersion
     target: _TargetIdentity
     writes_consented: bool
 
@@ -899,7 +1443,7 @@ class _EvidenceResponse(_ClosedModel):
     missing_lineage_count: int = Field(ge=0, le=10_000)
     next_cursor: str | None
     review_case_id: str
-    schema_version: Literal["review-case-evidence-v5"]
+    schema_version: ReviewCaseEvidenceSchemaVersion
     source_ledger: list["_ProviderOutcome"] = Field(max_length=100)
 
 
@@ -910,20 +1454,53 @@ class _HistoryTransitionItem(_ClosedModel):
     transition_id: str = Field(max_length=128)
 
 
+_HistoryFormatted = Annotated[str, Field(max_length=16_384)]
+
+
+def _history_formatted(
+    item: _HistoryDecisionItem | _HistoryAutomaticItem,
+) -> None:
+    """A History copy belongs to a description value it stands beside."""
+    for formatted, value in (
+        (item.previous_formatted, item.previous_value),
+        (item.selected_formatted, item.selected_value),
+    ):
+        if formatted is not None and (
+            item.destination != "description" or value is None or value.value is None
+        ):
+            raise ValueError("only a description value carries a formatted copy")
+
+
 class _HistoryDecisionItem(_ClosedModel):
     actor: Literal["owner"]
-    application: Literal["apply", "recorded_only"] | None
+    application: _DecisionApplication | None
     application_reason: str | None = Field(default=None, max_length=256)
     decision_id: str
     destination: _TargetDestination
     event_id: str
-    kind: Literal["human_decision_recorded"]
+    # An owner's own request, or the question check's carry (ADR-0108).
+    kind: Literal["human_decision_recorded", "human_decision_carried"]
+    # A carried answer's root original's day: the choice it kept (v10).
+    kept_from: _Instant | None
     occurred_at: _Instant
-    outcome: Literal["accept", "keep_current", "reject", "owner_entered", "withdraw"]
+    outcome: _HumanDecisionOutcome
     previous_value: _ProposedValue | None
     review_case_id: str
-    schema_version: Literal["human-decision-event-v1"]
-    selected_value: _ProposedValue | None
+    schema_version: HumanDecisionEventSchemaVersion
+    selected_value: _OwnerValue | None
+    # Each description value's formatted copy, shown in its place, and left
+    # out where a value has none, so the browser reads it as optional (#2003).
+    previous_formatted: _HistoryFormatted | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    selected_formatted: _HistoryFormatted | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def formatted_values(self) -> _HistoryDecisionItem:
+        _history_formatted(self)
+        return self
 
 
 class _HistoryPreviewItem(_ClosedModel):
@@ -959,9 +1536,32 @@ class _HistoryAutomaticItem(_ClosedModel):
     review_case_id: str
     schema_version: Literal["automatic-decision-history-event-v1"]
     selected_value: _ProposedValue | None
+    previous_formatted: _HistoryFormatted | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    selected_formatted: _HistoryFormatted | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def formatted_values(self) -> _HistoryAutomaticItem:
+        _history_formatted(self)
+        return self
 
 
-class _HistoryCoverItem(_ClosedModel):
+class _HistoryMatchingChangedItem(_ClosedModel):
+    """A field asked again because Book matching changed its offer (#1355)."""
+
+    decision_id: str
+    destination: _TargetDestination
+    kind: Literal["asked_again_matching"]
+    occurred_at: _Instant
+    origin: Literal["book_matching"]
+    review_case_id: str
+    schema_version: Literal["matching-changed-history-event-v1"]
+
+
+class _HistoryCoverItem(_StoredDocumentCopy):
     consideration_id: str
     consideration: _CoverConsiderationResponse
     decision: _DecisionProjection | _CoverAutomaticDecisionProjection | None
@@ -977,7 +1577,6 @@ class _HistoryCoverItem(_ClosedModel):
     ]
     occurred_at: _Instant
     review_case_id: str
-    schema_version: Literal["cover-consideration-event-v1"]
 
 
 class _HistoryDescriptionItem(_ClosedModel):
@@ -1004,10 +1603,53 @@ class _HistoryDescriptionItem(_ClosedModel):
         "abandoned",
         "no_change_required",
     ]
-    engine: Literal["codex", "openrouter"]
+    engine: Literal["codex", "anthropic", "openai", "openrouter"]
     model: str = Field(max_length=256)
-    candidate: DescriptionAdviceCandidate | None
-    decision: AuthoredDescriptionDecision | None
+    candidate: _DescriptionCandidateCopy | None
+    decision: _DescriptionDecisionCopy | None
+    # The advice as it is written: its formatted copy and visible text, never
+    # the adviser's own markup (#2003); both left out where it can't be read.
+    formatted: _HistoryFormatted | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    visible_text: _HistoryFormatted | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+_OwnerLinkProvider = Literal[
+    "audible_catalog", "google_books", "hardcover", "inventaire", "open_library"
+]
+_OwnerLinkScope = Literal["work", "edition", "recording"]
+
+
+class _HistoryOwnerLinkItem(_ClosedModel):
+    """A book link the owner made, changed or withdrew (#1477, S31).
+
+    A withdrawal names the link it withdrew. A file link (#1478) names its
+    ISBN or ASIN and no source or title; `with_import` marks the rows an
+    identifiers file import made, its links and its Withdraw this import.
+    """
+
+    identifier: str | None = Field(max_length=13)
+    kind: Literal["linked", "link_changed", "link_withdrawn"]
+    link_row_id: str = Field(pattern=r"^owner_link_[0-9a-f]{64}$")
+    occurred_at: _Instant
+    provider: _OwnerLinkProvider | None
+    review_case_id: str
+    schema_version: OwnerLinkHistoryEventSchemaVersion
+    scope: _OwnerLinkScope
+    source: Literal["search", "file"]
+    title: str | None = Field(min_length=1, max_length=512)
+    with_import: bool
+
+    @model_validator(mode="after")
+    def _a_file_link_names_no_source(self) -> Self:
+        if (self.source == "file") != (self.provider is None) or (
+            self.provider is None
+        ) != (self.title is None):
+            raise ValueError("owner link source is inconsistent")
+        return self
 
 
 class _HistoryResponse(_ClosedModel):
@@ -1016,12 +1658,14 @@ class _HistoryResponse(_ClosedModel):
         | _HistoryDecisionItem
         | _HistoryPreviewItem
         | _HistoryAutomaticItem
+        | _HistoryMatchingChangedItem
         | _HistoryCoverItem
         | _HistoryDescriptionItem
+        | _HistoryOwnerLinkItem
     ] = Field(max_length=150)
     next_cursor: str | None
     review_case_id: str
-    schema_version: Literal["review-case-history-v3"]
+    schema_version: ReviewCaseHistorySchemaVersion
 
 
 class _SessionResponse(_ClosedModel):
@@ -1034,6 +1678,8 @@ class _SessionResponse(_ClosedModel):
 class _ErrorCode(_ClosedModel):
     code: str
     managed_by_file: Literal["/data/config.json"] | None = None
+    # Only `offer_changed` says why (#1355).
+    reason: Literal["unreconciled_case", "digest_mismatch"] | None = None
 
 
 class _ErrorResponse(_ClosedModel):
@@ -1043,6 +1689,10 @@ class _ErrorResponse(_ClosedModel):
 
 class _ReviewCounts(_ClosedModel):
     all: _Count
+    # Looks wrong, counted across the four lenses that partition All (#1334).
+    flagged: _Count
+    # First listed since the owner's last visit, counted the same way (#1351).
+    new: _Count
     needs_attention: _Count
     no_attention_needed: _Count
     not_matched: _Count
@@ -1091,6 +1741,9 @@ class _MediaHealthObservation(_ClosedModel):
 
 class _PreparationFailure(_ClosedModel):
     attempt: _Count
+    # The failure is a Book matching check that gave up: the row says how to
+    # retry it, as the case's own line does (#1355).
+    check_given_up: bool
     diagnostic_reference: str
     media_health: list[_MediaHealthObservation] = Field(max_length=512)
     provider: str
@@ -1117,6 +1770,9 @@ class _PreparationFailure(_ClosedModel):
         "missing_required_input",
         "malformed_retained_data",
         "internal_failure",
+        "item_no_media",
+        "item_unreadable",
+        "item_oversized",
         "unknown",
     ]
 
@@ -1127,7 +1783,11 @@ class _ProviderOutcome(_ClosedModel):
     # iTunes asked for an audiobook's cover alone (#1779).
     cover_only: bool
     provider_requests: int = Field(ge=0)
-    lane_kind: Literal["isbn", "work", "asin", "discovery", "none"]
+    # `link` reads an owner link's record by its key (#1477); `record` a
+    # carried record a scheduled search let go (#1353).
+    lane_kind: Literal["isbn", "work", "asin", "discovery", "none", "link", "record"]
+    # A WORK lane asked with the linked record's title and authors (#1477).
+    anchored: bool
     provider: str = Field(max_length=128)
     reason: str = Field(max_length=512)
     status: Literal[
@@ -1203,6 +1863,7 @@ class _CoverPutBack(_ClosedModel):
             "cover_recovery",
             "cover_retention",
             "dependency",
+            "matching_changed",
             "not_applied",
             "not_sent",
             "owner_abandoned",
@@ -1229,6 +1890,21 @@ class _CoverPutBack(_ClosedModel):
     ]
 
 
+class _CoverSwitchRule(_ClosedModel):
+    number: StrictInt = Field(ge=1, le=MAX_TASTE_RULE_NUMBER)
+    section: TasteSection
+    text: StrictStr = Field(min_length=1, max_length=MAX_TASTE_RULE_CODE_POINTS)
+
+
+class _CoverSwitchTaste(_ClosedModel):
+    # The taste profile version a switch was made under, and the rules its
+    # verdict cited as that version holds them (#1372 PR 5, K10).
+    version: StrictInt = Field(ge=1)
+    rules: list[_CoverSwitchRule] = Field(
+        min_length=1, max_length=TASTE_JUDGE_MAX_RULES
+    )
+
+
 class _CoverSwitch(_ClosedModel):
     at: _Count
     before: _CoverPreview | None
@@ -1236,15 +1912,40 @@ class _CoverSwitch(_ClosedModel):
     put_back: _CoverPutBack | None
     # Put back is offered only while the work's comparison has the original.
     put_back_offered: bool
+    # The measured rule's reason for a switch and the edition language it
+    # names; a fill has neither (#1363).
+    language: str | None = Field(max_length=280)
+    reason: _CoverStageReason | None
+    # A taste switch's profile version and rules; null for any other.
+    taste: _CoverSwitchTaste | None
+
+
+class _CoverRuleReason(_ClosedModel):
+    reason: _CoverStageReason
+
+
+class _CoverTasteStrength(_ClosedModel):
+    strength: Literal["strong", "likely"]
+
+
+class _CoverSuggestion(_ClosedModel):
+    # Why the measured rules suggest a switch, and the taste judge's strength
+    # when it suggests one (#1363, #1372 PR 4b); at least one is present.
+    reason: _CoverStageReason | None
+    taste: _CoverTasteStrength | None
 
 
 class _CoverWork(_ClosedModel):
     authors: list[str]
     choosable: bool
     cover: _CoverPreview | None
-    group: Literal["proposal", "choice", "kept", "auto", "none"]
+    group: Literal["proposal", "choice", "kept", "chosen", "auto", "none"]
+    # Why the measured rules hold this cover's switch (#1363).
+    hold: _CoverRuleReason | None
     media_kind: _MediaKind
     review_case_id: str
+    # Why switching this cover is suggested (#1363, #1372 PR 4b).
+    suggestion: _CoverSuggestion | None
     switched: _CoverSwitch | None
     title: str
     # The library holds a cover that could not be read, as against no cover.
@@ -1258,17 +1959,339 @@ class _CoverCounts(_ClosedModel):
     all: _Count
 
 
+class _TasteRule(_ClosedModel):
+    number: StrictInt = Field(ge=1, le=MAX_TASTE_RULE_NUMBER)
+    section: TasteSection
+    text: StrictStr = Field(min_length=1, max_length=MAX_TASTE_RULE_CODE_POINTS)
+    provenance: TasteProvenance
+
+
+class _TasteVersion(_ClosedModel):
+    version: StrictInt = Field(ge=1)
+    # `edited` is a version an owner edit wrote; it keeps its build's facts.
+    kind: Literal["built", "edited"]
+    created_at: StrictInt = Field(ge=0)
+    decisions: StrictInt = Field(ge=0, le=50)
+
+
+class _TasteProfileVersion(_ClosedModel):
+    version: StrictInt = Field(ge=1)
+    kind: Literal["built", "edited"]
+    # When the build this version keeps was written.
+    built_at: StrictInt = Field(ge=0)
+    decisions: StrictInt = Field(ge=0, le=50)
+    rules: list[_TasteRule] = Field(max_length=MAX_TASTE_RULES)
+
+
+class _TasteBuild(_ClosedModel):
+    build_id: StrictStr = Field(pattern=r"^taste_build_[0-9a-f]{32}$")
+    state: Literal["building", "failed"]
+    failure: TasteBuildFailure | None
+    # When a ceiling or unknown charge lifts: the next UTC midnight.
+    retry_after: StrictInt | None = Field(ge=0)
+
+
+class _TasteJudge(_ClosedModel):
+    """The suggestion model's state today (#1372 PR 4b)."""
+
+    configured: StrictBool
+    daily_limit: StrictInt = Field(ge=1, le=50_000)
+    # Today's requests are at the limit, or a charge went unconfirmed; the
+    # stop lifts at the next UTC midnight.
+    stopped: Literal["ceiling", "unknown_charge"] | None
+    retry_after: StrictInt | None = Field(ge=0)
+    # Works whose check failed under the version in use, until Try again.
+    failed: StrictInt = Field(ge=0)
+
+
+class _TasteConfirmed(_ClosedModel):
+    """Owner selections made under a suggestion, and those that took it (J9)."""
+
+    confirmed: StrictInt = Field(ge=0)
+    suggested: StrictInt = Field(ge=0)
+
+
+class _TasteJudgeRetryRequest(_ClosedModel):
+    version: StrictInt = Field(ge=1)
+
+
+class _TasteProfileResponse(_ClosedModel):
+    """Covers → Taste profile (#1372). It never carries a path, title,
+    reference or anything the model saw."""
+
+    schema_version: ReviewTasteProfileSchemaVersion
+    configured: StrictBool
+    chosen: StrictInt = Field(ge=0)
+    # An upgrade left earlier picks out, so `chosen` counts picks made since
+    # (ADR-0108).
+    since_upgrade: StrictBool
+    required: Literal[25]
+    daily_limit: StrictInt = Field(ge=1, le=100)
+    build: _TasteBuild | None
+    profile: _TasteProfileVersion | None
+    versions: list[_TasteVersion] = Field(max_length=50)
+    judge: _TasteJudge
+    confirmed: _TasteConfirmed
+    # Automatic switching by taste has the record a release qualifies it
+    # with; until then every switch stays a suggestion (#1372 PR 5).
+    automatic_available: StrictBool
+
+
+class _TastePreviewCover(_ClosedModel):
+    # The current cover by the library cover route, or the switch's cover
+    # by the work's comparison image route (#1372 PR 5, K7).
+    height: int = Field(ge=1, le=8192)
+    preview_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    url: str = Field(
+        pattern=r"^/api/v1/(library/cover\?|review-cases/review_case_[0-9a-f]{64}"
+        r"/cover-considerations/cover_consideration_[0-9a-f]{64}/images/"
+        r"cover_ref_[0-9a-f]{64}$)"
+    )
+    width: int = Field(ge=1, le=8192)
+
+
+class _TastePreviewItem(_ClosedModel):
+    review_case_id: str = Field(pattern=r"^review_case_[0-9a-f]{64}$")
+    title: str
+    authors: list[str]
+    media_kind: _MediaKind
+    current: _TastePreviewCover | None
+    new: _TastePreviewCover | None
+    # The fault the switch cures, or null for a preferred cover.
+    reason: _CoverStageReason | None
+    rules: list[_CoverSwitchRule] = Field(
+        min_length=1, max_length=TASTE_JUDGE_MAX_RULES
+    )
+    # The owner's answer since the suggestion, when it is one shown here.
+    answer: Literal["looks_right", "kept_current"] | None
+
+
+class _TastePreviewResponse(_ClosedModel):
+    """What Automatic would switch by taste, from what has been checked so
+    far under the version in use (#1372 PR 5, K7). A read only."""
+
+    schema_version: ReviewTastePreviewSchemaVersion
+    version: StrictInt = Field(ge=1)
+    checked: StrictInt = Field(ge=0, le=PREVIEW_CHECKED)
+    found: list[_TastePreviewItem] = Field(max_length=PREVIEW_SWITCHES)
+    state: Literal["checking", "done"]
+    rerun: StrictBool
+
+
+class _TasteRetryRequest(_ClosedModel):
+    build_id: StrictStr = Field(pattern=r"^taste_build_[0-9a-f]{32}$")
+
+
+# One owner edit of the version shown (#1372 PR 2 S10). The pydantic models
+# bound only shape: the text rule and the profile's bounds answer closed codes
+# from the application, so `text` is capped well above 400 code points.
+class _TasteRuleEdit(_ClosedModel):
+    version: StrictInt = Field(ge=1)
+    action: Literal["edit"]
+    number: StrictInt = Field(ge=1, le=MAX_TASTE_RULE_NUMBER)
+    text: StrictStr = Field(max_length=4096)
+
+
+class _TasteRuleAdd(_ClosedModel):
+    version: StrictInt = Field(ge=1)
+    action: Literal["add"]
+    section: TasteSection
+    text: StrictStr = Field(max_length=4096)
+
+
+class _TasteRuleRemove(_ClosedModel):
+    version: StrictInt = Field(ge=1)
+    action: Literal["remove"]
+    number: StrictInt = Field(ge=1, le=MAX_TASTE_RULE_NUMBER)
+
+
+_TASTE_EDIT_REFUSALS: frozenset[TasteEditRefusal] = frozenset(
+    {"rule_empty", "rule_too_long", "rule_text", "rule_limit", "profile_full"}
+)
+
+
+def _taste_response(data: dict[str, object]) -> _TasteProfileResponse:
+    versions = cast("list[tuple[int, int, dict[str, Any]]]", data["versions"])
+    build = cast("dict[str, object] | None", data["build"])
+
+    def kind(document: dict[str, Any]) -> Literal["built", "edited"]:
+        return "built" if document["source"] == "build" else "edited"
+
+    return _TasteProfileResponse(
+        schema_version=REVIEW_TASTE_PROFILE_SCHEMA,
+        configured=cast(bool, data["configured"]),
+        chosen=cast(int, data["eligible"]),
+        since_upgrade=cast(bool, data["since_upgrade"]),
+        required=TASTE_FIRST_BUILD_DECISIONS,
+        daily_limit=cast(int, data["daily_limit"]),
+        build=None
+        if build is None
+        else _TasteBuild.model_validate(
+            {**build, "state": "building" if build["failure"] is None else "failed"}
+        ),
+        profile=None
+        if not versions
+        else _TasteProfileVersion(
+            version=versions[0][0],
+            kind=kind(versions[0][2]),
+            built_at=versions[0][2]["built_at"],
+            decisions=versions[0][2]["input"]["included"],
+            rules=[_TasteRule.model_validate(rule) for rule in versions[0][2]["rules"]],
+        ),
+        versions=[
+            _TasteVersion(
+                version=version,
+                kind=kind(document),
+                created_at=created_at,
+                decisions=document["input"]["included"],
+            )
+            for version, created_at, document in versions
+        ],
+        judge=_TasteJudge.model_validate(data["judge"]),
+        confirmed=_TasteConfirmed.model_validate(data["confirmed"]),
+        automatic_available=cast(bool, data["automatic_available"]),
+    )
+
+
 class _CoversResponse(_ClosedModel):
     counts: _CoverCounts
     items: list[_CoverWork] = Field(max_length=50)
     next_cursor: str | None
-    schema_version: Literal["review-covers-v1"]
+    schema_version: ReviewCoversSchemaVersion
     view: Literal["decide", "kept", "switched", "all"]
+
+
+_DuplicateText = Annotated[str, Field(max_length=2048)]
+_DuplicateName = Annotated[str, Field(max_length=256)]
+_DuplicateKey = Annotated[str, Field(min_length=64, max_length=64)]
+_DuplicateFormat = Annotated[str, Field(max_length=16)]
+
+
+class _DuplicateMember(_ClosedModel):
+    """One copy, with the facts the comparison shows (#1342)."""
+
+    asin: _DuplicateText | None
+    format: _DuplicateFormat
+    isbn: _DuplicateText | None
+    key: _DuplicateKey
+    language: _DuplicateText | None
+    library: str = Field(max_length=512)
+    library_display_name: str = Field(max_length=512)
+    narrators: list[_DuplicateText] = Field(max_length=128)
+    # The copy's folder as the service names it; the owner moves it.
+    path: str = Field(max_length=4096)
+    publisher: _DuplicateText | None
+    # True only when a current report for the copy's current file stated
+    # its facts; a copy not read states none of them.
+    read: bool
+    running_seconds: int | None = Field(ge=0)
+    size_bytes: int | None = Field(ge=0)
+    tracks: int = Field(ge=1)
+    year: _DuplicateText | None
+
+
+class _DuplicateGroup(_ClosedModel):
+    authors: list[_DuplicateName] = Field(max_length=32)
+    # Null unless `reason` is `format`.
+    format_reason: _DuplicateFormat | None
+    key: _DuplicateKey
+    kind: Literal["ebook", "audiobook"]
+    members: list[_DuplicateMember] = Field(min_length=2, max_length=5_000)
+    reason: Literal[
+        "added_first",
+        "identical_none",
+        "unread",
+        "languages",
+        "fullest_edition",
+        "format",
+        "longer",
+        "larger",
+        "tie",
+    ]
+    # A member's key, or null when nothing is recommended.
+    recommended: _DuplicateKey | None
+    tier: Literal["same_file", "same_edition", "same_work"]
+    title: str = Field(max_length=512)
+
+
+class _DuplicatePair(_ClosedModel):
+    """An ebook and an audiobook of one work, kept apart from the groups."""
+
+    authors: list[_DuplicateName] = Field(max_length=32)
+    # The ebook's format, then the audiobook's.
+    formats: list[_DuplicateFormat] = Field(min_length=2, max_length=2)
+    title: str = Field(max_length=512)
+
+
+class _DuplicateResolved(_ClosedModel):
+    authors: list[_DuplicateName] = Field(max_length=32)
+    title: str = Field(max_length=512)
+
+
+class _DuplicatesResponse(_ClosedModel):
+    """Works held more than once, computed on each read (#1342).
+
+    Per-tier counts are the browser's, from `groups`, so they always match
+    the groups shown. Nothing here writes or stores anything.
+    """
+
+    groups: list[_DuplicateGroup] = Field(max_length=5_000)
+    # Current catalogue entries not compared: no report for their file yet.
+    left_out: int = Field(ge=0)
+    match: Literal["title_and_creator_exact", "title_and_creator"]
+    pairs: list[_DuplicatePair] = Field(max_length=5_000)
+    resolved: list[_DuplicateResolved] = Field(max_length=5_000)
+    schema_version: ReviewDuplicatesSchemaVersion
+
+
+class _CoverCalibrationResponse(_ClosedModel):
+    """The works calibration offers now, in the order to pick (#1372 PR 3)."""
+
+    items: list[_CoverWork] = Field(max_length=25)
+    schema_version: ReviewCoverCalibrationSchemaVersion
+
+
+class _LibraryValueFlag(_ClosedModel):
+    """One Looks wrong finding: the rule and the field it names, never a value."""
+
+    destination: ValueFlagDestination
+    rule: ValueFlagRule
+
+    @model_validator(mode="after")
+    def _credit_label_names_a_contributor(self) -> Self:
+        if (self.rule == "credit_label") is (self.destination == "title"):
+            raise ValueError("value flag destination is inconsistent")
+        return self
+
+
+class _LibraryLink(_ClosedModel):
+    """A row's book link state and source; the selected work reads the rest (#1477)."""
+
+    state: Literal[
+        "linked",
+        "preparing",
+        "preparation_failed",
+        "waiting",
+        "contradicted",
+        "needs_replacing",
+    ]
+    # How the link was made: chosen from a source, or named by an identifiers
+    # file (#1478), which names no source.
+    source: Literal["search", "file"]
+    # The linked source, so a waiting row can say which source it waits for.
+    provider: _OwnerLinkProvider | None
+
+    @model_validator(mode="after")
+    def _a_file_link_names_no_source(self) -> Self:
+        if (self.source == "file") != (self.provider is None):
+            raise ValueError("owner link source is inconsistent")
+        return self
 
 
 class _LibraryWork(_ClosedModel):
     authors: list[str]
     attention_count: _Count
+    pinned_count: _Count
     attention_state: Literal[
         "needs_attention", "no_attention_needed", "not_matched", "preparation_failed"
     ]
@@ -1281,6 +2304,10 @@ class _LibraryWork(_ClosedModel):
     dispositions: list[str]
     item: str
     library: str
+    # Whether the header offers Find this book: the link view's `offered`
+    # rule, carried with the row so the header shows its final entry at once.
+    find_offered: bool
+    link: _LibraryLink | None
     library_display_name: str | None = Field(default=None, max_length=512)
     media_kind: _MediaKind
     review_case_id: str | None
@@ -1289,6 +2316,8 @@ class _LibraryWork(_ClosedModel):
     work_id: str
     preparation: _PreparationFailure | None = None
     preparation_outcomes: list[_ProviderOutcome]
+    # In rule-list order, at most one per destination and rule (#1334).
+    value_flags: list[_LibraryValueFlag] = Field(max_length=9)
 
 
 class _ReportChapter(_ClosedModel):
@@ -1406,7 +2435,7 @@ class _ReportDetailResponse(_ClosedModel):
     provider_evidence: list[_ReportProviderEvidence] = Field(max_length=1024)
     provider_evidence_truncated: bool
     report_id: str = Field(max_length=128)
-    schema_version: Literal["review-report-detail-v6"]
+    schema_version: ReviewReportDetailSchemaVersion
     title: str = Field(max_length=1024)
 
     @model_validator(mode="after")
@@ -1432,16 +2461,40 @@ class _ReportDetailResponse(_ClosedModel):
         return self
 
 
+# A row position: SQLite's rowid, bounded as the browser holds an integer.
+_ListingPosition: TypeAlias = Annotated[
+    StrictInt, Field(ge=0, le=9_007_199_254_740_991)
+]
+
+
+class _LibraryListing(_ClosedModel):
+    """How far Library's listing had got when a page was read (#1351)."""
+
+    packages: _ListingPosition
+    reports: _ListingPosition
+    works: _ListingPosition
+
+
+class _LibraryVisitRequest(_ClosedModel):
+    # The `listing` of a New lens the browser showed, or null for any other
+    # use of Library (ADR-0103).
+    listing: _LibraryListing | None
+
+
 class _LibraryResponse(_ClosedModel):
     counts: _ReviewCounts
     items: list[_LibraryWork]
     lens: Literal[
         "all",
+        "new",
+        "flagged",
         "needs_attention",
         "no_attention_needed",
         "not_matched",
         "preparation_failed",
     ]
+    # What the browser hands back once it has shown the New lens (#1351).
+    listing: _LibraryListing
     next_cursor: str | None
     page: _Count
     previous_cursor: str | None
@@ -1451,10 +2504,38 @@ class _LibraryResponse(_ClosedModel):
     # how `review-library-v1` gained a required `media_health` member and stayed
     # v1; the literal makes the declared version and the served shape the same
     # statement, and publishes it in the OpenAPI a client is built from.
-    schema_version: Literal["review-library-v5"]
+    schema_version: ReviewLibrarySchemaVersion
+
+
+class _LibraryProgressLibrary(_ClosedModel):
+    connection: str = Field(max_length=512)
+    counts: _ReviewCounts
+    library: str = Field(max_length=512)
+    library_display_name: str = Field(max_length=512)
+
+
+class _LibraryProgressField(_ClosedModel):
+    destination: _TargetDestination
+    # The works whose field Attention lists; a field with none is left out.
+    need_you: int = Field(ge=1)
+
+
+class _LibraryProgressResponse(_ClosedModel):
+    """Library's counts in total and per library, and Attention's fields (#1335).
+
+    Computed from current state on each request; `totals` equals the `counts`
+    `GET /api/v1/library` answers on the same state.
+    """
+
+    fields: list[_LibraryProgressField] = Field(max_length=16)
+    libraries: list[_LibraryProgressLibrary] = Field(max_length=256)
+    totals: _ReviewCounts
 
 
 class _AttentionItem(_ClosedModel):
+    # Why the record's earlier answer asks the field again, as the case
+    # page says it (review-attention v2).
+    asked_again: _AskedAgain | None
     authors: list[str]
     classification_reason: str
     destination: _TargetDestination
@@ -1474,7 +2555,7 @@ class _AttentionResponse(_ClosedModel):
     items: list[_AttentionItem]
     next_cursor: str | None
     query: str | None
-    schema_version: Literal["review-attention-v1"]
+    schema_version: ReviewAttentionSchemaVersion
     total: _Count
 
 
@@ -1509,6 +2590,11 @@ class _ActivityCapability(_ClosedModel):
 class _ActivityEvidence(_ClosedModel):
     label: str = Field(max_length=64)
     value: str = Field(max_length=512)
+    # A description value's formatted copy, cut well nested to the same
+    # bound, shown in place of the text; left out where there is none (#2003).
+    formatted: str | None = Field(
+        default=None, max_length=512, exclude_if=lambda value: value is None
+    )
 
 
 class _ActivityPolicyChange(_ClosedModel):
@@ -1543,6 +2629,11 @@ class _ActivityEvent(_ClosedModel):
     evidence: list[_ActivityEvidence] = Field(default_factory=list, max_length=8)
     failure: str | None = Field(default=None, max_length=512)
     field_label: str = Field(default="Recorded field", max_length=64)
+    # Set only on an identifiers file import's row (#1478): the import its
+    # Details read live and Withdraw this import names.
+    identifier_import_id: str | None = Field(
+        default=None, pattern=r"^identifier_import_[0-9a-f]{64}$"
+    )
     # A Policy row's exact From/To. Every other category keeps the compact
     # detail density rather than inheriting policy-detail bulk.
     policy_changes: list[_ActivityPolicyChange] = Field(
@@ -1550,15 +2641,47 @@ class _ActivityEvent(_ClosedModel):
     )
     library: str = Field(max_length=512)
     # What current state adds to a row without changing its result: an owner
-    # choice that no longer counts, so the field asks again, or a planned
-    # automatic write held while Automatic is off (#1711).
-    note: Literal["asked_again", "held_back"] | None = None
+    # choice that no longer counts, so the field asks again (after the work
+    # came back, or after Book matching changed its offer), a planned
+    # automatic write held while Automatic is off (#1711), or a planned owner
+    # write waiting for its work's Book matching check (#1355). A choice Book
+    # matching asked again that was already written and verified reads
+    # `asked_again_matching_written`, since Audiobookshelf keeps its value.
+    # An automatic choice an owner hold keeps unwritten until Resume reads
+    # `held` (ADR-0085). The record's answer the work's current case asks
+    # again says why (#2039): the choices or the value changed, a later
+    # choice was withdrawn, Resume did not finish, the plan was retired, or
+    # Book matching changed it; `asked_again` is any other reason.
+    note: (
+        Literal[
+            "asked_again",
+            "asked_again_choices",
+            "asked_again_matching",
+            "asked_again_matching_written",
+            "asked_again_resume",
+            "asked_again_retired",
+            "asked_again_value",
+            "asked_again_withdrawn",
+            "held",
+            "held_back",
+            "waiting_for_check",
+        ]
+        | None
+    ) = None
     occurred_at: int | None = Field(default=None, ge=0)
     origin: str = Field(max_length=512)
     state: str = Field(max_length=512)
     transition_id: str | None = Field(default=None, max_length=128)
     work_label: str = Field(default="Recorded work", max_length=512)
     work_id: str = Field(max_length=512)
+
+    @model_validator(mode="after")
+    def formatted_evidence(self) -> _ActivityEvent:
+        if self.destination != "description" and any(
+            fact.formatted is not None for fact in self.evidence
+        ):
+            raise ValueError("only a description fact carries a formatted copy")
+        return self
 
 
 class _ActivityTransition(_ClosedModel):
@@ -1582,12 +2705,31 @@ class _ActivitySuspension(_ClosedModel):
     updated_at: _Count
 
 
-class _ActivityExample(_ClosedModel):
-    after: object
-    before: object
+class _WritePlanRow(_ClosedModel):
+    """One prepared change in words: no work, item or decision identity (#1336)."""
+
+    work: str = Field(max_length=512)
+    authors: str = Field(max_length=512)
+    current: str = Field(max_length=512)
+    new: str = Field(max_length=512)
+    reason: str = Field(max_length=512)
+    # Distinct names from a closed set, so the bound admits all of them.
+    sources: list[Annotated[str, Field(max_length=128)]] = Field(
+        max_length=len(PLAN_SOURCE_LABELS)
+    )
+
+
+class _WritePlanGroup(_ClosedModel):
+    library: str = Field(max_length=512)
     destination: _TargetDestination
-    library: str
-    work_id: str
+    kind: Literal["human", "automatic"]
+    count: _Count
+    rows: list[_WritePlanRow] = Field(max_length=25)
+
+
+class _WritePlan(_ClosedModel):
+    total: _Count
+    groups: list[_WritePlanGroup] = Field(max_length=1024)
 
 
 class _ActivityLedger(_ClosedModel):
@@ -1664,7 +2806,7 @@ class _ActivityPermissionReadiness(_ClosedModel):
     capabilities: list[_ActivityCapability]
     configured_libraries: list[_ActivityLibrary]
     prepared: _ActivityPrepared
-    example: _ActivityExample | None
+    plan: _WritePlan
 
 
 class _ActivityConsentState(_ClosedModel):
@@ -1695,7 +2837,7 @@ class _ActivityResponse(_ClosedModel):
     provider_recovery: list[_ProviderRecoveryActivity] = Field(
         default_factory=list, max_length=100
     )
-    schema_version: Literal["continuous-field-activity-v3"]
+    schema_version: ContinuousFieldActivitySchemaVersion
     suspensions: list[_ActivitySuspension]
     waiting: _ActivityWaitingReasons
 
@@ -1736,6 +2878,19 @@ class _PreparationProgress(_ClosedModel):
     recorded: _Count
     not_matched: _Count
     rescan_requested: bool
+    # Why this library's last discovery stopped (#2013); null otherwise.
+    discovery_failure: (
+        Literal[
+            "library_unavailable",
+            "library_too_large",
+            "response_too_large",
+            "response_unreadable",
+            "catalogue_unavailable",
+            "persistence",
+            "unknown",
+        ]
+        | None
+    )
     stages: list[_PreparationStage] = Field(default_factory=list, max_length=10)
 
 
@@ -1745,6 +2900,9 @@ class _PreparationConnection(_ClosedModel):
     state: Literal["paused", "checking", "recovered"]
     affected: int = Field(ge=0)
     updated_at: int = Field(ge=0)
+    # When preparation checks an unavailable connection again by itself
+    # (#2186); null when no automatic check will run.
+    next_check_at: int | None = Field(default=None, ge=0)
 
 
 class _PreparationTriggerRecord(_ClosedModel):
@@ -1754,6 +2912,8 @@ class _PreparationTriggerRecord(_ClosedModel):
         "library_added",
         "title_recovery",
         "automatic_confirmed",
+        "matching_changed",
+        "book_linked",
     ]
     accepted_count: int = Field(ge=1)
     first_accepted_at: int = Field(ge=0)
@@ -1801,7 +2961,7 @@ class _PreparationPresentation(_ClosedModel):
         "completed_with_failures",
         "dismissed",
     ]
-    triggers: list[_PreparationTriggerRecord] = Field(min_length=1, max_length=5)
+    triggers: list[_PreparationTriggerRecord] = Field(min_length=1, max_length=6)
     passage: _PreparationPassage
     active_books: list[_PreparationActiveBook] = Field(max_length=5)
     active_overflow: int = Field(ge=0)
@@ -1813,6 +2973,54 @@ class _PreparationPresentation(_ClosedModel):
     total: int = Field(ge=0)
     dismissible: bool
     now: _PreparationNow | None = None
+
+
+class _SetAsideItem(_ClosedModel):
+    """One work's field the upgrade set aside (#2155)."""
+
+    kind: Literal["resume_closed", "description_asked", "cover_asked"]
+    connection: StrictStr
+    library: StrictStr
+    item_id: StrictStr
+    destination: StrictStr = Field(min_length=1, max_length=64)
+    # The record's title for the work, if it has one.
+    title: StrictStr | None
+    # The work's current case, once preparation has reached it.
+    review_case_id: StrictStr | None
+
+
+class _UpgradeNotice(_ClosedModel):
+    """The answers a regeneration kept and asked again, and what it set
+    aside, until dismissed."""
+
+    regeneration_id: StrictStr = Field(min_length=1, max_length=128)
+    # The first new cases are still being checked; the counts are so far.
+    preparing: bool
+    kept: int = Field(ge=0)
+    asked_again: int = Field(ge=0)
+    # Answers no new case has checked yet; some can stay so for good.
+    not_yet_checked: int = Field(ge=0)
+    # In the upgrade's order, all of them: owner actions bound it, a few
+    # rows per work at most (#2155).
+    set_aside: list[_SetAsideItem]
+    set_aside_total: int = Field(ge=0)
+    policy_check_settled: bool
+    # Questions preparation has sent the reviewer since, with no kept answer.
+    reviewer_requests: int = Field(ge=0)
+
+
+class _UpgradeNoticeResponse(_ClosedModel):
+    notice: _UpgradeNotice | None
+    schema_version: UpgradeNoticeSchemaVersion = UPGRADE_NOTICE_SCHEMA
+
+
+class _RestorePointResponse(_ClosedModel):
+    # An opaque digest, or None when no restore point is kept (#2164).
+    revision: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")] | None
+
+
+class _RestorePointDeleteRequest(_ClosedModel):
+    expected_revision: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class _PreparationDismissRequest(_ClosedModel):
@@ -1837,12 +3045,20 @@ class _PreparationThrottleEntry(_ClosedModel):
     deferred: int = Field(ge=0)
     next_retry_at: int | None = Field(ge=0, le=8_640_000_000_000)
     remedy: Literal["add_api_key", "check_api_key"] | None
+    notice_at: int | None = Field(ge=0, le=8_640_000_000_000)
+    untried: bool
+
+
+class _PreparationThrottleSource(_ClosedModel):
+    library: StrictStr = Field(min_length=1, max_length=64)
+    adapter: ProviderAdapter
 
 
 class _PreparationThrottling(_ClosedModel):
     generation: int = Field(ge=1)
     retry: Literal["available", "managed_by_file", "unavailable"]
     entries: list[_PreparationThrottleEntry] = Field(max_length=256)
+    answered: list[_PreparationThrottleSource] = Field(max_length=256)
 
 
 class _PreparationResponse(_ClosedModel):
@@ -1857,7 +3073,7 @@ class _PreparationResponse(_ClosedModel):
     first_boot_works: int | None = Field(default=None, ge=0)
     presentation: _PreparationPresentation | None = None
     provider_throttling: _PreparationThrottling | None = None
-    schema_version: Literal["review-preparation-v2"] = "review-preparation-v2"
+    schema_version: ReviewPreparationSchemaVersion = REVIEW_PREPARATION_SCHEMA
 
 
 class _CoverConfirmation(_ClosedModel):
@@ -1870,23 +3086,28 @@ class _CoverConfirmation(_ClosedModel):
 class _DecisionRequest(_ClosedModel):
     cover_confirmation: _CoverConfirmation | None = None
     destination: StrictStr = Field(min_length=1, max_length=64)
-    outcome: Literal["accept", "keep_current", "reject", "owner_entered", "withdraw"]
+    outcome: _HumanDecisionOutcome
     proposal_id: StrictStr = Field(pattern=r"^review_proposal_[0-9a-f]{64}$")
-    selected_value: _ProposedValue | None = None
+    selected_value: _OwnerValue | None = None
     target_fingerprint: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
     consideration_id: StrictStr | None = Field(
         default=None, pattern=r"^cover_consideration_[0-9a-f]{64}$"
     )
+    # The field's `offer_digest` as the page showed it (#1355, S10).
+    offered_alternatives_digest: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class _DecisionAcknowledgement(_DecisionProjection):
+    # An owner's request is never carried, so it is never `settled`, and the
+    # acknowledgement keeps its version (ADR-0108).
+    application: Literal["apply", "recorded_only"]
     confirmation: _DecisionConfirmation
     # The stream positions this decision's own announcements were given, so the
     # tab that recorded it can recognise its echo. Three: the case, its Library
     # row, and the write queue. Bounded because it is a fixed set of
     # announcements, not a log.
     invalidation_sequences: list[Annotated[int, Field(ge=1)]] = Field(max_length=8)
-    schema_version: str
+    schema_version: HumanDecisionAckSchemaVersion
 
 
 class _PolicyDraftRequest(_ClosedModel):
@@ -1897,14 +3118,12 @@ class _PolicyDraftRequest(_ClosedModel):
 
 class _PolicyDraftResponse(_ClosedModel):
     policy_id: str
-    schema_version: Literal["metadata-policy-profile-v3"] = "metadata-policy-profile-v3"
 
 
-class _PolicyProfile(_ClosedModel):
+class _PolicyProfile(_StoredDocumentCopy):
     destinations: dict[StrictStr, StrictStr] = Field(max_length=16)
     name: StrictStr = Field(min_length=1, max_length=80)
     options: dict[StrictStr, StrictStr] = Field(max_length=16)
-    schema_version: Literal["metadata-policy-profile-v3"]
 
 
 class _RichQualificationBase(_ClosedModel):
@@ -2001,7 +3220,7 @@ class _CoverQualification(_RichQualificationBase):
     automatic_available: Literal[True]
     disposition: Literal["pass"]
     field: Literal["cover_order"]
-    option: Literal["fixed_source_order", "replace_if_strictly_better"]
+    option: Literal["fixed_source_order"]
 
 
 class _TitleEbookQualification(_RichQualificationBase):
@@ -2173,7 +3392,6 @@ class _AudiobookQualification(_ClosedModel):
         "replace_descriptive",
         "prefer_isbn13",
         "adult_product",
-        "replace_if_strictly_better",
     ]
     operation: Literal[
         "fill",
@@ -2197,8 +3415,8 @@ class _PolicyProfileResponse(_ClosedModel):
     policy_id: str
     profile: _PolicyProfile
     rich_qualification: list[_RichQualification]
-    schema_version: Literal["metadata-policy-notebook-v1"] = (
-        "metadata-policy-notebook-v1"
+    schema_version: MetadataPolicyNotebookSchemaVersion = (
+        METADATA_POLICY_NOTEBOOK_SCHEMA
     )
 
 
@@ -2222,12 +3440,19 @@ class _RichCasePreviewResponse(_ClosedModel):
     work_label: str = Field(max_length=512)
 
 
+class _PolicyFieldSideResponse(_RichFieldPreviewResponse):
+    # The review case's sentence for `reason`, so the preview words a refusal
+    # the same way (#1819); null when the reason has none.
+    refusal: str | None
+
+
 class _PolicyFieldComparisonResponse(_ClosedModel):
-    active: _RichFieldPreviewResponse
-    draft: _RichFieldPreviewResponse
+    active: _PolicyFieldSideResponse
+    draft: _PolicyFieldSideResponse
     active_destination: Literal["ask", "automatic", "ignore", "unsupported"]
     draft_destination: Literal["ask", "automatic", "ignore", "unsupported"]
     changed: bool
+    destination: str
 
 
 class _PolicyCaseComparisonResponse(_ClosedModel):
@@ -2272,16 +3497,17 @@ class _PolicyTransitionResponse(_ClosedModel):
     failed: int
     acknowledged: bool
     origin: str
-    schema_version: Literal["metadata-policy-transition-v1"] = (
-        "metadata-policy-transition-v1"
+    items_present: bool
+    schema_version: MetadataPolicyTransitionSchemaVersion = (
+        METADATA_POLICY_TRANSITION_SCHEMA
     )
 
 
 class _PolicyActivationResponse(_ClosedModel):
     policy_id: str
     transition: _PolicyTransitionResponse | None
-    schema_version: Literal["metadata-policy-activation-v1"] = (
-        "metadata-policy-activation-v1"
+    schema_version: MetadataPolicyActivationSchemaVersion = (
+        METADATA_POLICY_ACTIVATION_SCHEMA
     )
 
 
@@ -2329,6 +3555,9 @@ class _OperationalIncident(_ClosedModel):
             "missing_required_input",
             "malformed_retained_data",
             "internal_failure",
+            "item_no_media",
+            "item_unreadable",
+            "item_oversized",
             "unknown",
         ]
         | None
@@ -2400,7 +3629,7 @@ class _PreviewFieldOutcomeResponse(_ClosedModel):
     rule_id: str
 
 
-class _PreviewOutcomeSetResponse(_ClosedModel):
+class _PreviewOutcomeSetResponse(_StoredDocumentCopy):
     authority: Literal["none"]
     catalogue_sha256: str
     decision_policy_sha256: str
@@ -2415,7 +3644,6 @@ class _PreviewOutcomeSetResponse(_ClosedModel):
     report_id: str
     resolved_policy_id: str
     review_case_id: str
-    schema_version: Literal["shadow-outcome-set-v11"]
     source_decision_set_id: str
     target_fingerprint: str
 
@@ -2424,7 +3652,7 @@ class _PreviewSampleResponse(_ClosedModel):
     authority: Literal["none"]
     items: list[_PreviewOutcomeSetResponse]
     next_cursor: None
-    schema_version: Literal["preview-outcome-sample-v1"]
+    schema_version: PreviewOutcomeSampleSchemaVersion
 
 
 class _PolicyTransitionFields(TypedDict):
@@ -2440,6 +3668,7 @@ class _PolicyTransitionFields(TypedDict):
     failed: int
     acknowledged: bool
     origin: str
+    items_present: bool
 
 
 def _policy_transition_response(value: PolicyTransition) -> _PolicyTransitionResponse:
@@ -2457,6 +3686,7 @@ def _policy_transition_response(value: PolicyTransition) -> _PolicyTransitionRes
                 "failed": value.failed,
                 "acknowledged": value.acknowledged,
                 "origin": value.origin,
+                "items_present": value.items_present,
             },
         )
     )
@@ -2497,60 +3727,49 @@ def _policy_problem(error: MetadataPolicyError) -> str:
     }.get(str(error), "policy_validation")
 
 
+# A safe method's body is never read by any route, so only these pass unread.
+# Every other method, including one no route declares, is bounded.
+_UNREAD_BODY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+DEFAULT_BODY_LIMIT_BYTES: Final = 2_048
+
+
 class BodyLimitMiddleware:
+    """Bound every unsafe request body before routing, parsing or sign-in.
+
+    FastAPI reads and validates a route's body before its session dependency
+    runs, so the bound has to sit in front of routing. The default applies to
+    every path; ``path_limits`` and ``pattern_limits`` only raise it where a
+    route's largest valid body needs more, so a new route is bounded without
+    being listed.
+    """
+
     def __init__(
         self,
         app: Callable[[Scope, Receive, Send], Awaitable[None]],
-        maximum_bytes: int,
-        decision_maximum_bytes: int,
-        path_limits: dict[str, int] | None = None,
+        path_limits: Mapping[str, int],
+        pattern_limits: Sequence[tuple[re.Pattern[str], int]] = (),
         hsts: bool = True,
     ) -> None:
         self._hsts = hsts
         self._app = app
-        self._maximum_bytes = maximum_bytes
-        self._decision_maximum_bytes = decision_maximum_bytes
-        self._path_limits = {} if path_limits is None else dict(path_limits)
+        self._path_limits = dict(path_limits)
+        self._pattern_limits = tuple(pattern_limits)
+
+    def limit_for(self, path: str) -> int:
+        """The body ceiling for one request path, never above its route's need."""
+        configured = self._path_limits.get(path)
+        if configured is not None:
+            return configured
+        for pattern, maximum in self._pattern_limits:
+            if pattern.fullmatch(path):
+                return maximum
+        return DEFAULT_BODY_LIMIT_BYTES
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = scope.get("path", "")
-        is_login = path == "/api/v1/session/login"
-        is_decision = bool(
-            re.fullmatch(
-                r"/api/v1/review-cases/[^/]+/decisions",
-                path,
-            )
-        )
-        is_policy_draft = path in {
-            "/api/v1/metadata-policy/activate",
-            "/api/v1/metadata-policy/drafts",
-            "/api/v1/metadata-policy/validate",
-            "/api/v1/metadata-policy/preview",
-        }
-        is_settings = path == "/api/v1/settings"
-        configured_maximum = self._path_limits.get(path)
-        if scope["type"] != "http" or not (
-            configured_maximum is not None
-            or is_login
-            or is_decision
-            or is_policy_draft
-            or is_settings
-        ):
+        if scope["type"] != "http" or scope.get("method") in _UNREAD_BODY_METHODS:
             await self._app(scope, receive, send)
             return
-        maximum = (
-            configured_maximum
-            if configured_maximum is not None
-            else (
-                self._maximum_bytes
-                if is_login
-                else (
-                    (262_144 if is_settings else 16_384)
-                    if is_policy_draft or is_settings
-                    else self._decision_maximum_bytes
-                )
-            )
-        )
+        maximum = self.limit_for(scope.get("path", ""))
         declared = next(
             (
                 value
@@ -2575,7 +3794,7 @@ class BodyLimitMiddleware:
             message = await receive()
             messages.append(message)
             if message["type"] == "http.disconnect":
-                await self._app(scope, _replay(messages), send)
+                await self._app(scope, _replay(messages, receive), send)
                 return
             size += len(message.get("body", b""))
             if size > maximum:
@@ -2583,16 +3802,22 @@ class BodyLimitMiddleware:
                 return
             if not message.get("more_body", False):
                 break
-        await self._app(scope, _replay(messages), send)
+        await self._app(scope, _replay(messages, receive), send)
 
 
-def _replay(messages: list[Message]) -> Receive:
-    async def receive() -> Message:
+def _replay(messages: list[Message], receive: Receive) -> Receive:
+    """Hand the buffered body to the app, then the connection's own events.
+
+    Falling through to the server's ``receive`` keeps a real disconnect a
+    disconnect: answering one invented here would end a streamed response.
+    """
+
+    async def replay() -> Message:
         if messages:
             return messages.pop(0)
-        return {"type": "http.disconnect"}
+        return await receive()
 
-    return receive
+    return replay
 
 
 async def _oversized_body_response(
@@ -2601,6 +3826,62 @@ async def _oversized_body_response(
     response = _error(413, "body_too_large")
     _set_security_headers(response, hsts=hsts)
     await response(scope, receive, send)
+
+
+# Per-path request body ceilings. Every unsafe request is bounded at
+# `DEFAULT_BODY_LIMIT_BYTES` unless its path is listed here with its largest
+# valid body. `tests/architecture/test_request_body_limits.py` sends each route
+# a body one byte over its ceiling without signing in.
+_BODY_PATH_LIMITS = {
+    "/api/v1/session/login": DEFAULT_BODY_LIMIT_BYTES,
+    "/api/v1/settings": 262_144,
+    "/api/v1/metadata-policy/activate": 16_384,
+    "/api/v1/metadata-policy/drafts": 16_384,
+    "/api/v1/metadata-policy/validate": 16_384,
+    "/api/v1/metadata-policy/preview": 16_384,
+    # A 256-character reason may expand sixfold under JSON escaping.
+    "/api/v1/metadata-policy/automatic-safety/suspend": 4_096,
+    # Up to 64 libraries, each naming the destinations it allows.
+    "/api/v1/activity/consent": 65_536,
+    "/api/v1/review-preparation/dismiss": DEFAULT_BODY_LIMIT_BYTES,
+    "/api/v1/library/visit": DEFAULT_BODY_LIMIT_BYTES,
+    "/api/v1/provider-recovery/retry": DEFAULT_BODY_LIMIT_BYTES,
+    "/api/v1/reviewer-access/openrouter/refresh": DEFAULT_BODY_LIMIT_BYTES,
+    # The write contract permits a 2,048-character key plus its
+    # model, revision, and JSON framing.
+    "/api/v1/reviewer-access/openrouter": 4_096,
+    # The same key bound with a family name instead of a model.
+    "/api/v1/reviewer-access/anthropic": 4_096,
+    "/api/v1/reviewer-access/openai": 4_096,
+    "/api/v1/reviewer-access/description-model/test": 4_096,
+    "/api/v1/reviewer-access/taste-model/test": 4_096,
+    "/api/v1/reviewer-access/judge-model/test": 4_096,
+    "/api/v1/covers/taste/retry": DEFAULT_BODY_LIMIT_BYTES,
+    "/api/v1/covers/taste/suggestions/retry": DEFAULT_BODY_LIMIT_BYTES,
+    # A 400-code-point rule, even with every code point escaped as JSON
+    # surrogate pairs, plus its version, number and framing (#1372 PR 2).
+    "/api/v1/covers/taste/rules": 8_192,
+    "/api/v1/reviewer-access/selection": DEFAULT_BODY_LIMIT_BYTES,
+    # Three maximum passwords may each expand sixfold under JSON escaping.
+    "/api/v1/session/password": 3 * 1_024 * 6 + 128,
+    # A work's address, a title and four authors of 512 code points each,
+    # with room for JSON escaping (#1477).
+    "/api/v1/library/find/searches": 16_384,
+    # A work's address and a link row id (#1477).
+    "/api/v1/library/link/withdraw": 4_096,
+}
+# A Find this book choice, a position and a scope, stays at the default.
+_BODY_PATTERN_LIMITS = (
+    (re.compile(r"/api/v1/review-cases/[^/]+/decisions"), 8_192),
+    # An identifiers file (#1478): read whole, then refused past 1 MiB.
+    (
+        re.compile(
+            r"/api/v1/libraries/[a-z][a-z0-9_-]{0,63}/[a-z][a-z0-9_-]{0,63}"
+            r"/identifier-previews"
+        ),
+        1_048_576,
+    ),
+)
 
 
 def create_review_app(
@@ -2660,23 +3941,9 @@ def create_review_app(
 
     app.add_middleware(
         BodyLimitMiddleware,
-        maximum_bytes=2048,
-        decision_maximum_bytes=8192,
         hsts=origin.scheme == "https",
-        path_limits={
-            "/api/v1/review-preparation/dismiss": 2048,
-            "/api/v1/provider-recovery/retry": 2048,
-            "/api/v1/reviewer-access/openrouter/refresh": 2048,
-            # The write contract permits a 2,048-character key plus its
-            # model, revision, and JSON framing.
-            "/api/v1/reviewer-access/openrouter": 4096,
-            "/api/v1/reviewer-access/description-model/test": 4096,
-            "/api/v1/reviewer-access/selection": 2048,
-            "/api/v1/reviewer-access/codex/device": 2048,
-            "/api/v1/reviewer-access/codex/recheck": 2048,
-            "/api/v1/reviewer-access/codex/device/cancel": 2048,
-            "/api/v1/reviewer-access/codex": 2048,
-        },
+        path_limits=_BODY_PATH_LIMITS,
+        pattern_limits=_BODY_PATTERN_LIMITS,
     )
 
     @app.middleware("http")
@@ -2719,6 +3986,7 @@ def create_review_app(
                 response = await call_next(request)
         finally:
             _OWNER_SESSION_AUTHENTICATED.reset(marker)
+        _withhold_aborted_end(request.scope, response)
         if await _answers_an_owner_session(request, response, authenticated[0]):
             bundle = assets.load()
             if isinstance(bundle, ReactAssetBundle):
@@ -2765,21 +4033,15 @@ def create_review_app(
             "ready\n" if ready else "draining\n", status_code=200 if ready else 503
         )
 
-    _register_session_and_operations_routes(
-        app, application, configuration, authenticated_session_cookie
+    _register_routes(
+        app,
+        application,
+        configuration,
+        session_cookie,
+        authenticated_session_cookie,
+        browser_csrf,
+        assets,
     )
-    _register_settings_routes(app, application, authenticated_session_cookie)
-    _register_reviewer_access_routes(app, application, authenticated_session_cookie)
-    _register_policy_routes(app, application, authenticated_session_cookie)
-    _register_case_and_effect_routes(
-        app, application, session_cookie, authenticated_session_cookie
-    )
-    _register_browse_and_preparation_routes(
-        app, application, session_cookie, authenticated_session_cookie
-    )
-    _register_cover_routes(app, application, session_cookie)
-    _register_live_update_route(app, application, configuration, session_cookie)
-    _register_html_routes(app, application, session_cookie, browser_csrf, assets)
 
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, error: HTTPException) -> JSONResponse:
@@ -2791,7 +4053,13 @@ def create_review_app(
             and detail.get("managed_by_file") == "/data/config.json"
             else None
         )
-        return _error(error.status_code, str(code), managed_by_file)
+        reason = detail.get("reason") if type(detail) is dict else None
+        return _error(
+            error.status_code,
+            str(code),
+            managed_by_file,
+            reason if code == "offer_changed" and type(reason) is str else None,
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(
@@ -2871,6 +4139,50 @@ def _document_build_identity_header(app: FastAPI) -> None:
     app.openapi = openapi  # type: ignore[method-assign]
 
 
+def _register_routes(
+    app: FastAPI,
+    application: ReviewApplication,
+    configuration: ReviewWebConfiguration,
+    session_cookie: APIKeyCookie,
+    authenticated_session_cookie: _SessionDependency,
+    browser_csrf: Callable[[str], str],
+    assets: ReactAssetLoader,
+) -> None:
+    """Register every API and page route, in the order they always were."""
+    _register_operations_routes(app, application, authenticated_session_cookie)
+    _register_session_routes(
+        app, application, configuration, authenticated_session_cookie
+    )
+    _register_settings_routes(app, application, authenticated_session_cookie)
+    _register_reviewer_access_routes(app, application, authenticated_session_cookie)
+    _register_policy_routes(app, application, authenticated_session_cookie)
+    _register_write_plan_route(app, application, authenticated_session_cookie)
+    _register_case_and_effect_routes(
+        app, application, session_cookie, authenticated_session_cookie
+    )
+    _register_browse_and_preparation_routes(
+        app, application, session_cookie, authenticated_session_cookie
+    )
+    find_this_book.register_routes(
+        app, application, session_cookie, authenticated_session_cookie, _require_session
+    )
+    identifier_import.register_routes(
+        app, application, session_cookie, authenticated_session_cookie, _require_session
+    )
+    _register_upgrade_notice_routes(
+        app, application, session_cookie, authenticated_session_cookie
+    )
+    _register_restore_point_routes(
+        app, application, session_cookie, authenticated_session_cookie
+    )
+    _register_taste_routes(
+        app, application, session_cookie, authenticated_session_cookie
+    )
+    _register_cover_routes(app, application, session_cookie)
+    _register_live_update_route(app, application, configuration, session_cookie)
+    _register_html_routes(app, application, session_cookie, browser_csrf, assets)
+
+
 def _register_settings_routes(
     app: FastAPI,
     application: ReviewApplication,
@@ -2888,30 +4200,30 @@ def _register_settings_routes(
         if not application.settings_available:
             raise HTTPException(503, detail={"code": "settings_unavailable"})
         try:
-            value = cast(SettingsView, application.owner_settings())
+            document = application.owner_settings_document()
         except ReviewApplicationError:
             raise HTTPException(503, detail={"code": "settings_unavailable"}) from None
-        return _AppearanceResponse(reduced_motion=value.document.reduced_motion)
+        return _AppearanceResponse(reduced_motion=document.reduced_motion)
 
     @app.get(
         "/api/v1/settings",
-        response_model=SettingsView,
+        response_model=_SettingsViewCopy,
         responses={status: {"model": _ErrorResponse} for status in (401, 503)},
     )
     def settings(
         ml_session: str = Depends(authenticated_session_cookie),
-    ) -> SettingsView:
+    ) -> dict[str, object]:
         _require_session(application, ml_session)
         if not application.settings_available:
             raise HTTPException(503, detail={"code": "settings_unavailable"})
         try:
-            return cast(SettingsView, application.owner_settings())
+            return _settings_response(application.owner_settings())
         except ReviewApplicationError:
             raise HTTPException(503, detail={"code": "settings_unavailable"}) from None
 
     @app.patch(
         "/api/v1/settings",
-        response_model=SettingsView,
+        response_model=_SettingsViewCopy,
         responses={
             status: {"model": _ErrorResponse}
             for status in (401, 403, 409, 413, 422, 503)
@@ -2921,21 +4233,23 @@ def _register_settings_routes(
         request: _SettingsWriteRequest,
         ml_session: str = Depends(authenticated_session_cookie),
         x_csrf_token: str = Header(),
-    ) -> SettingsView:
+    ) -> dict[str, object]:
         _require_session(application, ml_session, x_csrf_token)
         if not application.settings_available:
             raise HTTPException(503, detail={"code": "settings_unavailable"})
         try:
             value = application.write_owner_settings(
-                request.document, request.expected_revision, tuple(request.secrets)
+                _stored_settings(request.document),
+                request.expected_revision,
+                tuple(request.secrets),
             )
         except ReviewApplicationError as error:
             raise _settings_write_error(error) from None
-        return cast(SettingsView, value)
+        return _settings_response(value)
 
     @app.post(
         "/api/v1/provider-recovery/retry",
-        response_model=SettingsView,
+        response_model=_SettingsViewCopy,
         responses={
             status: {"model": _ErrorResponse}
             for status in (401, 403, 409, 413, 422, 503)
@@ -2945,7 +4259,7 @@ def _register_settings_routes(
         request: _ProviderRecoveryRetryRequest,
         ml_session: str = Depends(authenticated_session_cookie),
         x_csrf_token: str = Header(),
-    ) -> SettingsView:
+    ) -> dict[str, object]:
         _require_session(application, ml_session, x_csrf_token)
         if not application.settings_available:
             raise HTTPException(503, detail={"code": "settings_unavailable"})
@@ -2953,7 +4267,7 @@ def _register_settings_routes(
             value = application.retry_provider_recovery(request.expected_generation)
         except ReviewApplicationError as error:
             raise _settings_write_error(error) from None
-        return cast(SettingsView, value)
+        return _settings_response(value)
 
 
 def _settings_write_error(error: ReviewApplicationError) -> HTTPException:
@@ -2991,7 +4305,7 @@ def reviewer_failure_response(error: Exception) -> tuple[int, str]:
     if isinstance(error, ReviewerAccessApplicationError):
         if error.code == "access_changed":
             return 409, "reviewer_access_stale"
-        if error.code in {"credential_clear_failed", "unreachable", "timed_out"}:
+        if error.code in {"unreachable", "timed_out"}:
             return 503, error.code
         return 422, error.code
     return 422, "reviewer_access_invalid"
@@ -3053,23 +4367,6 @@ def _register_reviewer_access_routes(
             raise problem(error) from None
 
     @app.post(
-        "/api/v1/reviewer-access/description-model/contained",
-        response_model=CodexDescriptionDisclosure,
-        responses={
-            status: {"model": _ErrorResponse} for status in (401, 403, 409, 422, 503)
-        },
-    )
-    def describe_contained_description(
-        ml_session: str = Depends(authenticated_session_cookie),
-        x_csrf_token: str = Header(),
-    ) -> CodexDescriptionDisclosure:
-        _require_session(application, ml_session, x_csrf_token)
-        try:
-            return authority().describe_contained_description()
-        except _REVIEWER_FAILURES as error:
-            raise problem(error) from None
-
-    @app.post(
         "/api/v1/reviewer-access/description-model/test",
         response_model=DescriptionModelMetadata,
         responses={
@@ -3078,7 +4375,7 @@ def _register_reviewer_access_routes(
         },
     )
     def test_description_model(
-        request: _OpenRouterWriteRequest,
+        request: _OpenRouterModelRequest,
         ml_session: str = Depends(authenticated_session_cookie),
         x_csrf_token: str = Header(),
     ) -> DescriptionModelMetadata:
@@ -3138,6 +4435,103 @@ def _register_reviewer_access_routes(
         except _REVIEWER_FAILURES as error:
             raise problem(error) from None
 
+    @app.get(
+        "/api/v1/reviewer-access/labs",
+        response_model=ReviewerLabAccessView,
+        responses={status: {"model": _ErrorResponse} for status in (401, 503)},
+    )
+    def reviewer_lab_access(
+        ml_session: str = Depends(authenticated_session_cookie),
+    ) -> ReviewerLabAccessView:
+        _require_session(application, ml_session)
+        try:
+            return authority().read_labs()
+        except _REVIEWER_FAILURES as error:
+            raise problem(error) from None
+
+    def write_lab(
+        engine: LabEngine,
+        request: _AnthropicWriteRequest | _OpenAIWriteRequest,
+        ml_session: str,
+        x_csrf_token: str,
+    ) -> ReviewerLabAccessView:
+        _require_session(application, ml_session, x_csrf_token)
+        try:
+            return authority().configure_lab(
+                engine,
+                request.expected_revision,
+                request.api_key.get_secret_value(),
+                request.family,
+                request.task,
+            )
+        except _REVIEWER_FAILURES as error:
+            # As OpenRouter's write: anything untyped may follow the saved key.
+            raise problem(error) from None
+
+    def clear_lab(
+        engine: LabEngine,
+        request: _ReviewerRevisionRequest,
+        ml_session: str,
+        x_csrf_token: str,
+    ) -> ReviewerLabAccessView:
+        _require_session(application, ml_session, x_csrf_token)
+        try:
+            return authority().clear_lab(engine, request.expected_revision)
+        except _REVIEWER_FAILURES as error:
+            raise problem(error) from None
+
+    lab_responses: dict[int | str, dict[str, Any]] = {
+        status: {"model": _ErrorResponse} for status in (401, 403, 409, 413, 422, 503)
+    }
+
+    @app.put(
+        "/api/v1/reviewer-access/anthropic",
+        response_model=ReviewerLabAccessView,
+        responses=lab_responses,
+    )
+    def write_anthropic(
+        request: _AnthropicWriteRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> ReviewerLabAccessView:
+        return write_lab("anthropic", request, ml_session, x_csrf_token)
+
+    @app.delete(
+        "/api/v1/reviewer-access/anthropic",
+        response_model=ReviewerLabAccessView,
+        responses=lab_responses,
+    )
+    def clear_anthropic(
+        request: _ReviewerRevisionRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> ReviewerLabAccessView:
+        return clear_lab("anthropic", request, ml_session, x_csrf_token)
+
+    @app.put(
+        "/api/v1/reviewer-access/openai",
+        response_model=ReviewerLabAccessView,
+        responses=lab_responses,
+    )
+    def write_openai(
+        request: _OpenAIWriteRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> ReviewerLabAccessView:
+        return write_lab("openai", request, ml_session, x_csrf_token)
+
+    @app.delete(
+        "/api/v1/reviewer-access/openai",
+        response_model=ReviewerLabAccessView,
+        responses=lab_responses,
+    )
+    def clear_openai(
+        request: _ReviewerRevisionRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> ReviewerLabAccessView:
+        return clear_lab("openai", request, ml_session, x_csrf_token)
+
     @app.put(
         "/api/v1/reviewer-access/selection",
         response_model=ReviewerAccessView,
@@ -3153,122 +4547,18 @@ def _register_reviewer_access_routes(
     ) -> ReviewerAccessView:
         _require_session(application, ml_session, x_csrf_token)
         try:
-            operations = authority()
-            if request.engine == "codex":
-                return operations.select_codex(
-                    expected_revision=request.expected_revision, task=request.task
-                )
-            return operations.select_none(
+            return authority().select_none(
                 expected_revision=request.expected_revision, task=request.task
             )
         except _REVIEWER_FAILURES as error:
             raise problem(error) from None
 
-    @app.post(
-        "/api/v1/reviewer-access/codex/device",
-        response_model=_CodexDeviceStartResponse,
-        responses={
-            status: {"model": _ErrorResponse}
-            for status in (401, 403, 409, 413, 422, 503)
-        },
-    )
-    def start_codex_device(
-        request: _ReviewerRevisionRequest,
-        ml_session: str = Depends(authenticated_session_cookie),
-        x_csrf_token: str = Header(),
-    ) -> _CodexDeviceStartResponse:
-        _require_session(application, ml_session, x_csrf_token)
-        try:
-            access, device = authority().start_codex(
-                expected_revision=request.expected_revision
-            )
-            return _CodexDeviceStartResponse(
-                access=access,
-                device=_CodexDeviceAuthResponse.model_validate(
-                    device, from_attributes=True
-                ),
-            )
-        except _REVIEWER_FAILURES as error:
-            raise problem(error) from None
 
-    @app.get(
-        "/api/v1/reviewer-access/codex/device",
-        response_model=_CodexDeviceAuthResponse,
-        responses={status: {"model": _ErrorResponse} for status in (401, 503)},
-    )
-    def codex_device_status(
-        ml_session: str = Depends(authenticated_session_cookie),
-    ) -> CodexDeviceAuthState:
-        _require_session(application, ml_session)
-        try:
-            return authority().codex_status()
-        except _REVIEWER_FAILURES as error:
-            raise problem(error) from None
-
-    @app.post(
-        "/api/v1/reviewer-access/codex/recheck",
-        response_model=_CodexDeviceAuthResponse,
-        responses={
-            status: {"model": _ErrorResponse}
-            for status in (401, 403, 409, 413, 422, 503)
-        },
-    )
-    def recheck_codex(
-        ml_session: str = Depends(authenticated_session_cookie),
-        x_csrf_token: str = Header(),
-    ) -> CodexDeviceAuthState:
-        _require_session(application, ml_session, x_csrf_token)
-        try:
-            return authority().recheck_codex()
-        except _REVIEWER_FAILURES as error:
-            raise problem(error) from None
-
-    @app.post(
-        "/api/v1/reviewer-access/codex/device/cancel",
-        response_model=_CodexDeviceAuthResponse,
-        responses={
-            status: {"model": _ErrorResponse}
-            for status in (401, 403, 409, 413, 422, 503)
-        },
-    )
-    def cancel_codex_device(
-        ml_session: str = Depends(authenticated_session_cookie),
-        x_csrf_token: str = Header(),
-    ) -> CodexDeviceAuthState:
-        _require_session(application, ml_session, x_csrf_token)
-        try:
-            return authority().cancel_codex()
-        except _REVIEWER_FAILURES as error:
-            raise problem(error) from None
-
-    @app.delete(
-        "/api/v1/reviewer-access/codex",
-        response_model=ReviewerAccessView,
-        responses={
-            status: {"model": _ErrorResponse}
-            for status in (401, 403, 409, 413, 422, 503)
-        },
-    )
-    def clear_codex(
-        request: _ReviewerRevisionRequest,
-        ml_session: str = Depends(authenticated_session_cookie),
-        x_csrf_token: str = Header(),
-    ) -> ReviewerAccessView:
-        _require_session(application, ml_session, x_csrf_token)
-        try:
-            return authority().clear_codex(expected_revision=request.expected_revision)
-        except _REVIEWER_FAILURES as error:
-            raise problem(error) from None
-
-
-def _register_session_and_operations_routes(
+def _register_operations_routes(
     app: FastAPI,
     application: ReviewApplication,
-    configuration: ReviewWebConfiguration,
     authenticated_session_cookie: _SessionDependency,
 ) -> None:
-    sessions = application
-
     @app.get(
         "/api/v1/operations/status",
         response_model=_OperationalResponse,
@@ -3277,7 +4567,7 @@ def _register_session_and_operations_routes(
     def operations_status(
         ml_session: str = Depends(authenticated_session_cookie),
     ) -> _OperationalResponse:
-        _require_session(sessions, ml_session)
+        _require_session(application, ml_session)
         if not application.operations_available:
             raise HTTPException(503, detail={"code": "operations_unavailable"})
         try:
@@ -3295,7 +4585,7 @@ def _register_session_and_operations_routes(
     def support_preview(
         ml_session: str = Depends(authenticated_session_cookie),
     ) -> _SupportPreviewResponse:
-        _require_session(sessions, ml_session)
+        _require_session(application, ml_session)
         try:
             if not application.operations_available:
                 raise OperationsError("support_unavailable")
@@ -3313,7 +4603,7 @@ def _register_session_and_operations_routes(
         ml_session: str = Depends(authenticated_session_cookie),
         x_csrf_token: str = Header(),
     ) -> Response:
-        _require_session(sessions, ml_session, x_csrf_token)
+        _require_session(application, ml_session, x_csrf_token)
         try:
             if not application.operations_available:
                 raise OperationsError("support_unavailable")
@@ -3326,6 +4616,15 @@ def _register_session_and_operations_routes(
             )
         except OperationsError:
             raise HTTPException(503, detail={"code": "support_unavailable"}) from None
+
+
+def _register_session_routes(
+    app: FastAPI,
+    application: ReviewApplication,
+    configuration: ReviewWebConfiguration,
+    authenticated_session_cookie: _SessionDependency,
+) -> None:
+    sessions = application
 
     @app.post(
         "/api/v1/session/login",
@@ -3350,12 +4649,15 @@ def _register_session_and_operations_routes(
                 "throttled": 429,
             }.get(error.code, 500)
             raise HTTPException(status_code, detail={"code": error.code}) from None
+        # Lax, so a link opened from another site arrives signed in (#2109).
+        # No forgery defence relies on SameSite: every unsafe request needs
+        # the exact Origin, and every signed-in one the session's CSRF token.
         response.set_cookie(
             _COOKIE_NAME,
             tokens.session_token,
             httponly=True,
             secure=configuration.canonical_origin.startswith("https://"),
-            samesite="strict",
+            samesite="lax",
             max_age=configuration.session_lifetime_seconds,
             path="/",
         )
@@ -3363,7 +4665,7 @@ def _register_session_and_operations_routes(
             actor="owner",
             csrf_token=tokens.csrf_token,
             expires_at=tokens.expires_at,
-            schema_version="review-session-v1",
+            schema_version=REVIEW_SESSION_SCHEMA,
         )
 
     @app.post(
@@ -3392,10 +4694,162 @@ def _register_session_and_operations_routes(
             path="/",
             secure=configuration.canonical_origin.startswith("https://"),
             httponly=True,
-            samesite="strict",
+            samesite="lax",
         )
         response.status_code = 204
         return response
+
+    @app.post(
+        "/api/v1/session/logout-others",
+        status_code=204,
+        responses={
+            status: {"model": _ErrorResponse} for status in (400, 401, 403, 422, 503)
+        },
+    )
+    def logout_others(
+        response: Response,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> Response:
+        # As in logout, the CSRF token is checked inside the store's one
+        # transaction. This browser's cookie and CSRF token stay as they are.
+        try:
+            sessions.logout_others(ml_session, x_csrf_token)
+        except ReviewWebError as error:
+            status = {
+                "csrf": 403,
+                "persistence": 503,
+                "unauthorized": 401,
+            }.get(error.code, 503)
+            raise HTTPException(status, detail={"code": error.code}) from None
+        response.status_code = 204
+        return response
+
+    @app.post(
+        "/api/v1/session/password",
+        status_code=204,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (400, 401, 403, 409, 413, 422, 429, 503)
+        },
+    )
+    def change_password(
+        payload: _PasswordChangeRequest,
+        request: Request,
+        response: Response,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> Response:
+        _require_session(sessions, ml_session, x_csrf_token)
+        try:
+            tokens = sessions.change_owner_password(
+                ml_session,
+                x_csrf_token,
+                payload.current_password,
+                payload.new_password,
+                payload.confirmation,
+                client_identity(request, configuration.trusted_proxy_ips),
+            )
+        except ReviewWebError as error:
+            if error.code == "settings_managed_by_file":
+                raise HTTPException(
+                    409,
+                    detail={"code": error.code, "managed_by_file": "/data/config.json"},
+                ) from None
+            status = {
+                "csrf": 403,
+                "current_password_invalid": 403,
+                "invalid_password": 422,
+                "persistence": 503,
+                "throttled": 429,
+                "unauthorized": 401,
+            }.get(error.code, 500)
+            raise HTTPException(status, detail={"code": error.code}) from None
+        response.set_cookie(
+            _COOKIE_NAME,
+            tokens.session_token,
+            httponly=True,
+            secure=configuration.canonical_origin.startswith("https://"),
+            samesite="lax",
+            max_age=configuration.session_lifetime_seconds,
+            path="/",
+        )
+        response.status_code = 204
+        return response
+
+
+def _register_write_plan_route(
+    app: FastAPI,
+    application: ReviewApplication,
+    authenticated_session_cookie: _SessionDependency,
+) -> None:
+    @app.get(
+        "/api/v1/activity/write-plan",
+        responses={
+            200: {
+                "content": {
+                    "text/csv": {"schema": {"type": "string"}},
+                    "application/json": {},
+                }
+            },
+            **{status: {"model": _ErrorResponse} for status in (401, 403, 422, 503)},
+        },
+    )
+    def activity_write_plan(
+        request: Request,
+        format: Literal["csv", "json"] = Query(),
+        ml_session: str = Depends(authenticated_session_cookie),
+    ) -> Response:
+        """Send every prepared change as it is made; computed, never stored.
+
+        A fault before the first byte answers with its status. After it, the
+        connection ends without completing the body, so a short file is never
+        received as a complete one.
+        """
+        _require_session(application, ml_session)
+        # The workspace fetches this file from its own page. The session cookie
+        # is Lax (#2109), so another site could otherwise start the download
+        # and hold the export reader; a browser marks that request's site.
+        fetch_site = request.headers.get("sec-fetch-site")
+        if fetch_site is not None and fetch_site != "same-origin":
+            raise HTTPException(403, detail={"code": "origin"})
+        stream = None
+        try:
+            stream = application.activity_write_plan_file(format)
+            first = stream.next_chunk() or b""
+        except (
+            GuardedApplicationError,
+            FieldEffectError,
+            ReviewApplicationError,
+        ) as error:
+            if stream is not None:
+                stream.close()
+            raise HTTPException(
+                503, detail={"code": getattr(error, "code", "unavailable")}
+            ) from None
+        except BaseException:
+            if stream is not None:
+                stream.close()
+            raise
+        produced = stream
+
+        async def body() -> AsyncIterator[bytes]:
+            yield first
+            while (chunk := await run_in_threadpool(produced.next_chunk)) is not None:
+                yield chunk
+
+        return _ReleasingStreamingResponse(
+            _marking_aborted(request.scope, body()),
+            produced.stop,
+            media_type="text/csv; charset=utf-8"
+            if format == "csv"
+            else "application/json",
+            headers={
+                "Content-Disposition": "attachment; "
+                f'filename="mechanical-librarian-write-plan.{format}"',
+                "X-Accel-Buffering": "no",
+            },
+        )
 
 
 def _register_policy_routes(
@@ -4037,6 +5491,7 @@ def _register_case_and_effect_routes(
                     cover_confirmation=None
                     if payload.cover_confirmation is None
                     else payload.cover_confirmation.model_dump(mode="json"),
+                    offered_alternatives_digest=payload.offered_alternatives_digest,
                 )
             )
         )
@@ -4142,7 +5597,8 @@ def _register_case_and_effect_routes(
         "/api/v1/activity/consent",
         response_model=_ActivityResponse,
         responses={
-            status: {"model": _ErrorResponse} for status in (401, 403, 409, 422, 503)
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 409, 413, 422, 503)
         },
     )
     def enable_guarded_activity(
@@ -4329,10 +5785,189 @@ async def _browse_response(
             await watcher
 
 
+def _register_taste_routes(
+    app: FastAPI,
+    application: ReviewApplication,
+    session_cookie: APIKeyCookie,
+    authenticated_session_cookie: _SessionDependency,
+) -> None:
+    """Covers → Taste profile and its two model tests in Settings (#1372)."""
+
+    def test_model(
+        request: _OpenRouterModelRequest,
+        ml_session: str,
+        x_csrf_token: str,
+        task: Literal["cover_taste_build", "cover_taste_judge"],
+    ) -> CoverModelMetadata:
+        _require_session(application, ml_session, x_csrf_token)
+        try:
+            access = application.reviewer_access
+            if access is None:
+                raise HTTPException(503, detail={"code": "reviewer_access_unavailable"})
+            return access.test_taste_model(
+                request.api_key.get_secret_value(), request.model, task
+            )
+        except (ValueError, *_REVIEWER_FAILURES) as error:
+            status, code = reviewer_failure_response(error)
+            raise HTTPException(status, detail={"code": code}) from None
+
+    test_responses: dict[int | str, dict[str, Any]] = {
+        status: {"model": _ErrorResponse} for status in (401, 403, 409, 413, 422, 503)
+    }
+
+    @app.post(
+        "/api/v1/reviewer-access/taste-model/test",
+        response_model=CoverModelMetadata,
+        responses=test_responses,
+    )
+    def test_taste_model(
+        request: _OpenRouterModelRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> CoverModelMetadata:
+        return test_model(request, ml_session, x_csrf_token, "cover_taste_build")
+
+    @app.post(
+        "/api/v1/reviewer-access/judge-model/test",
+        response_model=CoverModelMetadata,
+        responses=test_responses,
+    )
+    def test_judge_model(
+        request: _OpenRouterModelRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> CoverModelMetadata:
+        """Observe the suggestion model's image input and prices (#1372 PR 4)."""
+        return test_model(request, ml_session, x_csrf_token, "cover_taste_judge")
+
+    @app.get(
+        "/api/v1/covers/taste",
+        response_model=_TasteProfileResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 503)},
+    )
+    def taste_profile(
+        ml_session: str | None = Security(session_cookie),
+    ) -> _TasteProfileResponse:
+        """Read-only: the taste profile in use, its versions and build state."""
+        _require_session(application, ml_session)
+        try:
+            return _taste_response(application.taste_profile())
+        except (ReviewApplicationError, ReviewerAccessApplicationError):
+            raise HTTPException(503, detail={"code": "unavailable"}) from None
+
+    @app.get(
+        "/api/v1/covers/taste/preview",
+        response_model=_TastePreviewResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 422, 503)},
+    )
+    def taste_preview(
+        protection: Literal["protected", "unprotected"] = Query(),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _TastePreviewResponse:
+        """Read-only: what Automatic would switch by taste under
+        `protection`, from what the judge has checked so far (#1372 PR 5)."""
+        _require_session(application, ml_session)
+        try:
+            return _TastePreviewResponse.model_validate(
+                application.taste_preview(protection)
+            )
+        except (ReviewApplicationError, ReviewWebError):
+            raise HTTPException(503, detail={"code": "unavailable"}) from None
+
+    @app.post(
+        "/api/v1/covers/taste/retry",
+        response_model=_TasteProfileResponse,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 409, 413, 422, 503)
+        },
+    )
+    def retry_taste_build(
+        request: _TasteRetryRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> _TasteProfileResponse:
+        """Try again after a failed build; repeating it names the same retry."""
+        _require_session(application, ml_session, x_csrf_token)
+        try:
+            application.retry_taste_build(request.build_id)
+            return _taste_response(application.taste_profile())
+        except ReviewApplicationError as error:
+            status = 409 if error.code == "stale" else 503
+            raise HTTPException(status, detail={"code": error.code}) from None
+        except ReviewerAccessApplicationError:
+            raise HTTPException(503, detail={"code": "unavailable"}) from None
+
+    @app.post(
+        "/api/v1/covers/taste/suggestions/retry",
+        response_model=_TasteProfileResponse,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 409, 413, 422, 503)
+        },
+    )
+    def retry_taste_judge(
+        request: _TasteJudgeRetryRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> _TasteProfileResponse:
+        """Try again for the works whose check against the version in use
+        failed; `stale` only when that version is no longer in use, so a
+        repeat whose first answer was lost succeeds."""
+        _require_session(application, ml_session, x_csrf_token)
+        try:
+            application.retry_taste_judge(request.version)
+            return _taste_response(application.taste_profile())
+        except ReviewApplicationError as error:
+            status = 409 if error.code == "stale" else 503
+            raise HTTPException(status, detail={"code": error.code}) from None
+        except ReviewerAccessApplicationError:
+            raise HTTPException(503, detail={"code": "unavailable"}) from None
+
+    @app.post(
+        "/api/v1/covers/taste/rules",
+        response_model=_TasteProfileResponse,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 409, 413, 422, 503)
+        },
+    )
+    def edit_taste_rule(
+        request: Annotated[
+            _TasteRuleEdit | _TasteRuleAdd | _TasteRuleRemove,
+            Body(discriminator="action"),
+        ],
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> _TasteProfileResponse:
+        """Edit, add or remove one rule of the version shown; each saved
+        change is a new version at once. Errors carry only a closed code."""
+        _require_session(application, ml_session, x_csrf_token)
+        try:
+            application.edit_taste_rule(
+                request.version,
+                request.action,
+                getattr(request, "number", None),
+                getattr(request, "section", None),
+                getattr(request, "text", None),
+            )
+        except ReviewApplicationError as error:
+            if error.code == "stale":
+                raise HTTPException(409, detail={"code": "stale"}) from None
+            if error.code in _TASTE_EDIT_REFUSALS:
+                raise HTTPException(422, detail={"code": error.code}) from None
+            raise HTTPException(503, detail={"code": "unavailable"}) from None
+        try:
+            return _taste_response(application.taste_profile())
+        except (ReviewApplicationError, ReviewerAccessApplicationError):
+            raise HTTPException(503, detail={"code": "unavailable"}) from None
+
+
 def _register_cover_routes(
     app: FastAPI, application: ReviewApplication, session_cookie: APIKeyCookie
 ) -> None:
-    """Library's Covers view (#1633): its pages and a switch's replaced preview."""
+    """Library's Covers view (#1633): its pages, the calibration set and a
+    switch's replaced preview."""
     sessions = application
 
     @app.get(
@@ -4365,6 +6000,29 @@ def _register_cover_routes(
                         cover=cover,
                         check_active=check_active,
                     )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/covers/calibration",
+        response_model=_CoverCalibrationResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 503)},
+    )
+    async def cover_calibration(
+        request: Request, ml_session: str | None = Security(session_cookie)
+    ) -> _CoverCalibrationResponse | Response:
+        """Read-only: up to 25 works whose cover the owner can pick now.
+
+        Computed on each read and never stored (#1372 S14).
+        """
+
+        def read(check_active: Callable[[], None]) -> _CoverCalibrationResponse:
+            _require_session(sessions, ml_session)
+            return _CoverCalibrationResponse.model_validate(
+                _query_call(
+                    lambda: application.cover_calibration(check_active=check_active)
                 )
             )
 
@@ -4406,6 +6064,47 @@ def _register_cover_routes(
             media_type="image/png",
             # Not content-addressed for good: a released original stops being
             # served, so this keeps the default no-store rather than caching.
+            headers={
+                "Content-Security-Policy": "default-src 'none'",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.get(
+        "/api/v1/covers/earlier-choice",
+        response_class=Response,
+        responses={
+            200: {
+                "content": {
+                    "image/png": {"schema": {"type": "string", "format": "binary"}}
+                }
+            },
+            **{status: {"model": _ErrorResponse} for status in (401, 404, 422, 503)},
+        },
+    )
+    def earlier_cover_choice(
+        case: str = Query(max_length=76),
+        ml_session: str | None = Security(session_cookie),
+    ) -> Response:
+        """Read-only: the picture of the earlier cover choice a case asks again.
+
+        The request names only the case. The server serves the preview the
+        record's own cover answer names, while the case asks it again and it
+        is unwritten; anything else is not found (#2154, Q2 B).
+        """
+        _require_session(sessions, ml_session)
+        try:
+            payload = application.earlier_cover_choice(case)
+        except (ReviewWebError, ReviewApplicationError) as error:
+            status = 404 if error.code == "missing" else 503
+            code = "not_found" if status == 404 else "unavailable"
+            raise HTTPException(status, detail={"code": code}) from None
+        return Response(
+            content=payload,
+            media_type="image/png",
+            # The URL names the case, not the bytes: once the answer is
+            # written or asked no more the route has nothing to serve, so
+            # this keeps the default no-store rather than caching.
             headers={
                 "Content-Security-Policy": "default-src 'none'",
                 "X-Content-Type-Options": "nosniff",
@@ -4519,6 +6218,79 @@ def _register_browse_and_preparation_routes(
                 "X-Content-Type-Options": "nosniff",
             },
         )
+
+    @app.get(
+        "/api/v1/library/progress",
+        response_model=_LibraryProgressResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 503)},
+    )
+    async def library_progress(
+        request: Request,
+        ml_session: str | None = Security(session_cookie),
+    ) -> _LibraryProgressResponse | Response:
+        """Read-only: Library's works settled and needing the owner (#1335)."""
+
+        def read(check_active: Callable[[], None]) -> _LibraryProgressResponse:
+            _require_session(sessions, ml_session)
+            return _LibraryProgressResponse.model_validate(
+                _query_call(
+                    lambda: application.library_progress(check_active=check_active)
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/duplicates",
+        response_model=_DuplicatesResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 422, 503)},
+    )
+    async def library_duplicates(
+        request: Request,
+        match: Literal["title_and_creator_exact", "title_and_creator"] = Query(
+            default=DEFAULT_DUPLICATE_LEVEL.value
+        ),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _DuplicatesResponse | Response:
+        """Read-only: works held more than once, and which copy to keep (#1342)."""
+
+        def read(check_active: Callable[[], None]) -> _DuplicatesResponse:
+            _require_session(sessions, ml_session)
+            return _DuplicatesResponse.model_validate(
+                _query_call(
+                    lambda: application.duplicates(
+                        WorkIdentityLevel(match), check_active=check_active
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.post(
+        "/api/v1/library/visit",
+        status_code=204,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 409, 413, 422, 503)
+        },
+    )
+    def library_visit(
+        command: _LibraryVisitRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> Response:
+        """Record that the owner is using Library, and what New showed (#1351)."""
+        _require_session(sessions, ml_session, x_csrf_token)
+        listing = command.listing
+        try:
+            application.record_library_visit(
+                None
+                if listing is None
+                else ListingPositions(listing.packages, listing.works, listing.reports)
+            )
+        except ReviewApplicationError:
+            raise HTTPException(503, detail={"code": "persistence"}) from None
+        return Response(status_code=204)
 
     @app.get(
         "/api/v1/attention",
@@ -4769,6 +6541,106 @@ def _register_browse_and_preparation_routes(
         )
 
 
+def _register_upgrade_notice_routes(
+    app: FastAPI,
+    application: ReviewApplication,
+    session_cookie: APIKeyCookie,
+    authenticated_session_cookie: _SessionDependency,
+) -> None:
+    """The notice after an upgrade, and its one dismissal (#2039)."""
+    sessions = application
+
+    @app.get(
+        "/api/v1/upgrade-notice",
+        response_model=_UpgradeNoticeResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 503)},
+    )
+    def upgrade_notice(
+        ml_session: str | None = Security(session_cookie),
+    ) -> _UpgradeNoticeResponse:
+        _require_session(sessions, ml_session)
+        try:
+            notice = application.upgrade_notice()
+        except Exception:
+            raise HTTPException(503, detail={"code": "persistence"}) from None
+        return _UpgradeNoticeResponse.model_validate(
+            {"notice": None if notice is None else notice.to_data()}
+        )
+
+    @app.post(
+        "/api/v1/upgrade-notice/{regeneration_id}/dismiss",
+        status_code=204,
+        responses={
+            status: {"model": _ErrorResponse} for status in (401, 403, 409, 422, 503)
+        },
+    )
+    def dismiss_upgrade_notice(
+        regeneration_id: str,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> Response:
+        _require_session(sessions, ml_session, x_csrf_token)
+        try:
+            application.dismiss_upgrade_notice(regeneration_id)
+        except ReviewApplicationError as error:
+            if error.code == "stale":
+                raise HTTPException(409, detail={"code": "stale"}) from None
+            raise HTTPException(503, detail={"code": "persistence"}) from None
+        except Exception:
+            raise HTTPException(503, detail={"code": "persistence"}) from None
+        return Response(status_code=204)
+
+
+def _register_restore_point_routes(
+    app: FastAPI,
+    application: ReviewApplication,
+    session_cookie: APIKeyCookie,
+    authenticated_session_cookie: _SessionDependency,
+) -> None:
+    """Whether a restore point is kept, and its delete from Settings (#2164)."""
+    sessions = application
+
+    @app.get(
+        "/api/v1/restore-point",
+        response_model=_RestorePointResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 503)},
+    )
+    def restore_point(
+        ml_session: str | None = Security(session_cookie),
+    ) -> _RestorePointResponse:
+        _require_session(sessions, ml_session)
+        try:
+            revision = application.restore_point()
+        except Exception:
+            raise HTTPException(503, detail={"code": "unavailable"}) from None
+        return _RestorePointResponse(revision=revision)
+
+    @app.delete(
+        "/api/v1/restore-point",
+        status_code=204,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 409, 413, 422, 503)
+        },
+    )
+    def delete_restore_point(
+        request: _RestorePointDeleteRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> Response:
+        _require_session(sessions, ml_session, x_csrf_token)
+        try:
+            # Deleted and none kept are both done: a second press is the same.
+            application.delete_restore_point(request.expected_revision)
+        except ReviewApplicationError as error:
+            if error.code in {"restore_point_changed", "restore_point_unsafe"}:
+                raise HTTPException(409, detail={"code": error.code}) from None
+            raise HTTPException(503, detail={"code": "unavailable"}) from None
+        except Exception:
+            raise HTTPException(503, detail={"code": "unavailable"}) from None
+        return Response(status_code=204)
+
+
 def _register_live_update_route(
     app: FastAPI,
     application: ReviewApplication,
@@ -4807,17 +6679,20 @@ def _register_live_update_route(
                     "`subject` and `topic`. An event says what changed, never "
                     "what it changed to: the reader refetches the authoritative "
                     "answer over this same API. Reconnection is the browser's "
-                    "own, presenting the last identity as `Last-Event-ID`; an "
-                    "identity from a previous process is answered with a "
-                    "`resync` event rather than a position in this order."
+                    "own, presenting the last identity as `Last-Event-ID`; a "
+                    "first subscribe may present the position its page was "
+                    "served at as `after`. An identity from a previous process "
+                    "is answered with a `resync` event rather than a position "
+                    "in this order."
                 ),
             }
         },
         summary="Subscribe to ordered invalidation for this session",
-        # Described rather than declared as a dependency: a `Header` parameter
-        # would make this the only read whose contract carries a validation
-        # error envelope, and the browser sets this header itself on its own
-        # reconnect. An unreadable value is answered with a resync, not a 422.
+        # Described rather than declared as dependencies: a `Header` or `Query`
+        # parameter would make this the only read whose contract carries a
+        # validation error envelope, and the browser sets the header itself on
+        # its own reconnect. An unreadable value is answered with a resync, not
+        # a 422.
         openapi_extra={
             "parameters": [
                 {
@@ -4831,7 +6706,20 @@ def _register_live_update_route(
                     "name": "last-event-id",
                     "required": False,
                     "schema": {"maxLength": 64, "type": "string"},
-                }
+                },
+                {
+                    "description": (
+                        "The position the page was served at, presented by a "
+                        "first subscribe and read only when `Last-Event-ID` is "
+                        "absent. A position from another process, one past the "
+                        "retained order, or an unreadable value is answered with "
+                        "a `resync` event."
+                    ),
+                    "in": "query",
+                    "name": "after",
+                    "required": False,
+                    "schema": {"maxLength": 64, "type": "string"},
+                },
             ]
         },
     )
@@ -4839,7 +6727,11 @@ def _register_live_update_route(
         request: Request,
         ml_session: str | None = Security(session_cookie),
     ) -> Response:
-        last_event_id = request.headers.get("last-event-id")
+        # The browser's own reconnect names its last frame; only a first
+        # subscribe, which has none, names the position its page was served at.
+        last_event_id = request.headers.get(
+            "last-event-id", request.query_params.get("after")
+        )
         _require_session(sessions, ml_session)
         assert ml_session is not None
         origin = request.headers.get("origin")
@@ -4892,8 +6784,18 @@ def _register_html_routes(
         bundle = asset_loader.load()
         if isinstance(bundle, ReactAssetRecovery):
             return _react_asset_recovery_response()
+        # The live-update position this shell is served at, sampled after the
+        # session check so only an owner's page names one. Every publisher
+        # announces after its commit, so a change this page's first reads can
+        # miss is announced past this position, and the first subscribe that
+        # presents it is answered exactly rather than with a resync (#2117).
+        # The page is no-store; an older position only replays more frames.
+        channel = application.updates
+        live_position = f"{channel.epoch}-{channel.sequence}"
         try:
-            return HTMLResponse(bundle.shell_html(browser_csrf(ml_session)))
+            return HTMLResponse(
+                bundle.shell_html(browser_csrf(ml_session), live_position)
+            )
         except (OSError, ReactAssetError):
             return _react_asset_recovery_response()
 
@@ -5096,6 +6998,98 @@ def owner_password_binding(encoded: str) -> OwnerPasswordBinding:
     return verify, session_digest, client_digest
 
 
+class _StoreOwnerCredential:
+    """One encoded owner verifier and the binding derived from it."""
+
+    __slots__ = ("_binding", "encoded")
+
+    def __init__(self, encoded: str) -> None:
+        self._binding = owner_password_binding(encoded)
+        self.encoded = encoded
+
+    def verify(self, password: str) -> bool:
+        return self._binding[0](password)
+
+    def session_digest(self, token: str) -> str:
+        return self._binding[1](token)
+
+    def client_digest(self, identity: str) -> str:
+        return self._binding[2](identity)
+
+
+class StoreOwnerPassword:
+    """The live owner verifier of a store deployment, shared by its generations.
+
+    Every store generation in one process reads the verifier here, so a
+    password change takes effect in all of them at once, and no Settings
+    cutover can bring back a verifier it composed before the change. The first
+    generation seeds it from the stored verifier; after that only ``adopt``
+    moves it, and only once the store has committed the replacement.
+    """
+
+    def __init__(self, store: OwnerVerifierStore) -> None:
+        self._store = store
+        # Re-entrant, because ``adopt`` takes it again inside ``exclusive``.
+        self._lock = threading.RLock()
+        self._current: _StoreOwnerCredential | None = None
+
+    def seed(self, encoded: str) -> None:
+        with self._lock:
+            if self._current is None:
+                self._current = _StoreOwnerCredential(encoded)
+
+    def current(self) -> _StoreOwnerCredential:
+        current = self._current
+        if current is None:
+            raise ReviewWebError("password_hash")
+        return current
+
+    def verify(self, password: str) -> bool:
+        return self.current().verify(password)
+
+    def session_digest(self, token: str) -> str:
+        return self.current().session_digest(token)
+
+    def client_digest(self, identity: str) -> str:
+        return self.current().client_digest(identity)
+
+    def successor(self, password: str) -> _StoreOwnerCredential:
+        return _StoreOwnerCredential(PasswordHasher().hash(password))
+
+    def exclusive(self) -> AbstractContextManager[bool]:
+        return self._lock
+
+    def adopt(
+        self,
+        expected: OwnerCredential,
+        successor: OwnerCredential,
+        committed: Callable[[], None] | None = None,
+    ) -> bool:
+        """Commit ``successor`` and swap to it, only while ``expected`` is live.
+
+        ``committed`` runs after the commit and before the swap, still under
+        the lock: until the swap no request is checked against the successor,
+        so no session of its own can exist for ``committed`` to remove. The
+        swap follows whatever ``committed`` does.
+        """
+        if (
+            type(expected) is not _StoreOwnerCredential
+            or type(successor) is not _StoreOwnerCredential
+        ):
+            raise TypeError("owner credential was not issued here")
+        with self._lock:
+            if self._current is not expected or not self._store.replace_owner_verifier(
+                expected.encoded, successor.encoded
+            ):
+                return False
+            try:
+                if committed is not None:
+                    committed()
+            finally:
+                self._current = successor
+            return True
+
+
 # The one key every client the server cannot resolve shares: no peer, or a
 # trusted proxy that did not append exactly one parseable address. It is
 # throttled like any client and, lacking the ``client:`` prefix, can never
@@ -5220,7 +7214,9 @@ def _case_call(call: Callable[[], _Result]) -> _Result:
 def _query_call(call: Callable[[], _Result]) -> _Result:
     try:
         return call()
-    except ReviewWebError as error:
+    # A closing application refuses admission with the application's error, so
+    # it answers 503 as a storage fault does rather than escaping as a 500.
+    except (ReviewWebError, ReviewApplicationError) as error:
         status = 400 if error.code == "request" else 503
         raise HTTPException(status, detail={"code": error.code}) from None
 
@@ -5249,24 +7245,50 @@ def _decision_call(call: Callable[[], dict[str, object]]) -> dict[str, object]:
             "unsupported": 422,
             "persistence": 503,
             "owner_value_invalid": 422,
+            "owner_value_required": 422,
             "owner_value_unchanged": 422,
             "nothing_to_withdraw": 409,
             "automatic_hold": 409,
             "decision_written": 409,
+            "pin_change_waiting": 409,
+            "already_pinned": 409,
+            "not_pinned": 409,
+            "pinned": 409,
+            # Distinct from `stale`: the case stands, its field's offer moved
+            # (#1355).
+            "offer_changed": 409,
+            # The book link changed since the case's report (#1477 Q6).
+            "link_changed": 409,
+            # A keep of a description whose formatting can't be written back
+            # (#1424).
+            "restore_unavailable": 409,
         }.get(error.code, 503)
-        raise HTTPException(status, detail={"code": error.code}) from None
+        reason = getattr(error, "reason", None)
+        raise HTTPException(
+            status,
+            detail={
+                "code": error.code,
+                **(
+                    {"reason": reason}
+                    if error.code == "offer_changed" and type(reason) is str
+                    else {}
+                ),
+            },
+        ) from None
 
 
 def _error(
     status_code: int,
     code: str,
     managed_by_file: Literal["/data/config.json"] | None = None,
+    reason: str | None = None,
 ) -> JSONResponse:
     return JSONResponse(
         {
             "error": {
                 "code": code,
                 **({"managed_by_file": managed_by_file} if managed_by_file else {}),
+                **({"reason": reason} if reason else {}),
             },
             "schema_version": "review-error-v1",
         },

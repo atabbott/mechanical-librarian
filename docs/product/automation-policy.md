@@ -36,7 +36,7 @@ chosen, and one of these settings:
 - Automatic records a decision without you, but only when that exact option is
   qualified for that kind of media (see [Qualification](#qualification)).
   Otherwise Policy will not turn Automatic on for that option, and the Policy
-  page shows no automatic effect.
+  page says Automatic is not offered.
 - Ask me offers you every eligible choice. The field joins Attention only when
   a real choice remains.
 - Ignore leaves the field unchanged. Its proposals are marked
@@ -49,7 +49,56 @@ An Automatic decision only records a choice
 Writing it to the library is a separate step. It needs write permission,
 unchanged evidence and library values, a backup and a read-back check
 ([ADR-0037](../architecture/decisions/0037-origin-neutral-guarded-field-effects.md)).
-Your decision on a field always overrides Automatic for that field.
+Your decision on a field always overrides Automatic for that field. It holds
+the field, whatever the mode or setting when you gave it: Automatic leaves the
+field alone on every later read of the work until you choose Resume automatic
+handling and its checks finish. The field offers Resume while Automatic is on
+and the field is set to Automatic; the description offers it while
+**Automatically apply ready description advice** is on
+([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
+Amendment 1). A later read that gives the work a new case keeps your answer
+on a field when that case asks the same question, and writes a choice not yet
+written once. It asks you again when the choices or the value in
+Audiobookshelf changed, even where Automatic decided the field there; with no
+choice to make, the field reads as decided. For a description you chose from
+the adviser, the choices are the descriptions its sources offer and your
+cleanup choices. A change of reviewer model alone does not ask it again.
+Withdrawing a decision gives the field back to your answer from an earlier
+read of the work, if there is one,
+and Automatic stays off it; otherwise Automatic decides the field from the
+work's next read. After you choose Resume automatic handling, Automatic's
+decision for the field, if it has one, takes the place of yours, which can
+then no longer be withdrawn unless the Resume fails. A decision Automatic made
+before you last left Automatic doesn't count, since it decides nothing now
+([ADR-0036](../architecture/decisions/0036-qualified-decision-only-automatic-policy.md)). Clearing a subtitle, publisher, genres or
+narrators is an answer like any other: it holds the field and ends a pin on
+it, and the cleared field can be pinned, so a source still offering a value
+does not ask again
+([ADR-0105](../architecture/decisions/0105-going-back-after-a-write.md)).
+
+### Pinned fields
+
+You can pin one field of one work at a value: the one the library has, an
+empty one, or one you have just chosen. A pin is an owner decision that writes
+nothing itself; a value you chose is still written as usual. While the library
+shows the pinned value, the field stays out of Attention whatever its setting
+or reason, Automatic decides nothing for it (a title and subtitle split counts
+as one), description advice adds nothing, Book matching does not ask it again
+and your pin blocks every write. If a later read shows another
+value, the field returns to Attention with the pinned value beside it, and
+Automatic still decides nothing; pinning the new value or Unpin settles it.
+Unpin removes the pin but keeps your answer, so Automatic writes nothing for the
+field until Resume automatic handling. Where the field is Automatic and you
+only pinned it, Automatic still decides it on that work and later ones where
+it has something to decide, and the field then reads as decided. Otherwise a
+pin taken back reads as if you had not pinned it, or, for a field set to
+Automatic, in Preview as held. Choosing another value ends the pin. A field has no pin while a change that is not your own standing answer waits to be written, after
+Resume automatic handling until you choose again, on a description while your
+choice of the adviser's text stands, unless a later scan found it written and
+carried it forward, where the library's value could not be
+read, and on covers
+([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
+Amendments 2 and 6).
 
 ### Built-in policy
 
@@ -82,9 +131,11 @@ itself ([review case operation](../operations/review-case.md)).
 
 The impact preview compares the active and draft policies on at most 20
 current works, read at one moment. It changes nothing and does not read
-Audiobookshelf again. Title, authors, narrators, date, publisher, language and
-cover are not previewed. Activating still checks that the active policy has not
-changed, or been reactivated, since. Neither step grants write permission.
+Audiobookshelf again. It covers all 14 fields. A cover is described in words,
+from the comparison already made; no image is read. A title and subtitle that
+would only be accepted together are not previewed as a pair. Activating still
+checks that the active policy has not changed, or been reactivated, since.
+Neither step grants write permission.
 How you read a preview is in the
 [review experience](review-experience.md#policy). Activation is in
 [review cases](../operations/review-case.md#policy-activation).
@@ -134,8 +185,7 @@ audiobook "none" never takes the ebook entry.
 | `description_fill` | `replace_safe_plain_text` | none | description: fill, preserve, replace |
 | `isbn_form` | `preserve_exact` (default) | fill | isbn: fill, preserve |
 | `isbn_form` | `prefer_isbn13` | fill | isbn: fill, normalize, replace |
-| `cover_order` | `fixed_source_order` (default) | fill or replace | none |
-| `cover_order` | `replace_if_strictly_better` | fill | cover: replace |
+| `cover_order` | `fixed_source_order` (default) | fill | none |
 | `asin` | `preserve_exact` (default) | none | asin: fill |
 | `asin` | `ebook_manifestation` | none | none |
 | `explicit` | `unsupported` (default) | none | none |
@@ -161,6 +211,24 @@ includes the library's current values, catalogue records for the same work or
 edition, and another format of the same owned item. An embedded value is not
 automatically true, and a catalogue value does not automatically apply to this
 edition.
+
+Book matching in Policy, set wider than "Confirmed matches only", also counts a
+source record with the book's title and author as the same work for the title,
+subtitle, authors, description, genres, tags, series and cover. Its values are
+offered only in fields Automatic does not decide, and they never take part in
+an automatic choice until the owner-run qualification in #1418 passes. Edition
+details always need a confirmed match
+([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
+
+A work you linked to a source record is read through that link, and the
+record's title and authors replace the file's own when other sources are
+asked ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)).
+Values that only the link, or that anchor, brought in are offered for you to
+choose at every Book matching level. They take no part in an automatic choice,
+cover switch or description fill, and never supply an ISBN or ASIN, until the
+link rules pass their own qualification (#1479). A field set to Automatic
+then reads "Only the book you linked supports this value, so it is left to
+you." The shadow record notes what Automatic would have chosen.
 
 Agreement counts only between independent sources. Several metadata sources
 repeating one upstream record are one source, and so are package metadata and
@@ -417,23 +485,83 @@ vote, with their source and state. They never confirm a value.
 ## Cover
 
 A cover must belong to the same work but need not be the same edition, and UK
-and US variants are interchangeable. Ebook covers are chosen by fixed rules,
+and US variants are interchangeable. Covers are chosen by fixed, measured rules,
 without the optional reviewer
-([ADR-0059](../architecture/decisions/0059-deterministic-cover-election.md)).
-Only covers confirmed for the same edition or book take part. Same edition
-ranks first, then portrait shape, pixel area, width, height, source order and a
-stable reference. The reviewer's notes can explain a cover but never put one
-forward, rank it or approve it. Automatic needs a confirmed cover and no lookup
-for that report running or being checked. Lookups waiting to retry do not hold
-it back. `replace_if_strictly_better` fills only an ebook cover known to be
-empty. A strictly better cover found later may replace an automatic choice.
-Once you choose a cover, Automatic no longer changes it. What you may choose is
-in the [review experience](review-experience.md#covers).
+([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md)).
+Only covers confirmed for the same edition or book take part. The rules drop
+the wrong shape for the medium (square art for an ebook; book-shaped art for an
+audiobook when square art at least 300 pixels on its short side exists), keep
+the sharpest copy of the same art, and drop covers under 300 pixels on the
+short side. What is left ranks same edition first, then pixel area, width,
+height, source order and a stable reference. Sizes are read as the image
+displays. The reviewer's notes can explain a cover but never put one forward,
+rank it or approve it.
 
-An audiobook cover is replaced only when the current cover's known shorter edge
-is under 300 pixels. The new cover must be eligible, portrait or square, and at
-least 500 pixels and twice the old edge on its shorter side. A current cover
-that is adequate, of unknown size or out of date is kept.
+The current cover stays unless it has a fault: the wrong shape, under 300
+pixels, unreadable, a sharper copy of the same art available, or an edition
+labelled in a language the library does not hold. The faults apply whether or
+not the current cover is confirmed; a match alone never replaces it
+([ADR-0094](../architecture/decisions/0094-unconfirmed-current-covers-take-part.md)).
+Unreadable means Audiobookshelf had no image for the cover or the image could
+not be decoded. When Audiobookshelf did not return the cover this time, it is
+kept until the next scan. A title that names a different book from most covers
+holds the cover until the title is settled, and so does a current cover whose
+own source names a different book, until you choose. Size alone never replaces
+a readable cover that has no fault. You can keep a current cover Mechanical
+Librarian could not read, whichever of these happened, and like any cover you
+kept it is never replaced automatically.
+
+Policy → Curation → Current covers says what happens to a current cover today,
+while no release can replace one automatically (below):
+
+| Replace a current cover | What happens |
+| --- | --- |
+| Only with a fault (default) | A cover with a fault gets a suggested replacement. Other covers are kept. |
+| When another is preferred | A cover gets a suggested replacement when another is preferred, including a cover you set in Audiobookshelf. |
+| Never | Covers are never replaced automatically. A cover with a fault gets a suggested replacement. |
+
+Saving Current covers compares each prepared cover again on the next scan,
+which the save requests, so the suggestions follow the new setting.
+
+Prefer the edition's cover, off by default, suggests a cover from the book's
+own edition over a cover of the book in general; only When another is
+preferred lets it switch automatically.
+
+Replacing a cover automatically needs its own qualification, and replacing one
+that is not confirmed needs a second, separate one. No release has either yet,
+so today every such replacement is a suggestion in Covers' To decide.
+It also needs room to keep the replaced cover to put back; while that store is
+full, the replacement is suggested, unless Audiobookshelf had no image to
+keep. Automatic fills only an ebook cover known to be empty, with a confirmed cover and no lookup for that report running or
+being checked; lookups waiting to retry do not hold it back. An audiobook cover
+is never filled or replaced automatically. A cover you choose in To decide
+stays yours, and Automatic never changes it. Changing Current covers stops any
+automatic change not yet written. When you take a cover over from Automatic
+(Keep, Put back or Others on a switched cover), the work offers Resume
+automatic handling for its cover on a later check where the measured rules
+would fix a fault in it. Resume lets Automatic switch it again, including by
+your taste profile. If the fresh checks then find nothing to switch, the cover
+stays as it is, and Automatic may switch it on a later check. What you may choose is in the
+[review experience](review-experience.md#covers).
+
+Switching on Taste profile lets your taste profile switch covers
+automatically too. It is Suggest only by default. Under Automatic, "Only
+covers with a fault", when ticked, lets the profile switch a cover only to cure
+a fault the measured rules found; cleared, it also lets the profile switch a
+cover with no fault. Switching by taste needs its own qualification, and no
+release has it yet, so until then every taste switch stays a suggestion. A
+switch is tied to the profile version that chose it. If you go back to Suggest
+only before the switch is written, it is withdrawn and shows as a suggestion
+again; if the profile changes first, it is withdrawn and the work is checked
+again under the new version. Switched names the profile version behind each
+switch.
+
+Book matching in Policy, set wider than "Confirmed matches only", lets a cover
+from a source record with the book's title and author be labelled "Same title
+and author" for you to choose. Such a cover never takes part in an automatic
+choice under any option, including the deterministic switches and fills and
+automatic mode, until the owner-run qualification in #1418 passes
+([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
 
 The previous cover is kept as rollback evidence before any write.
 
@@ -501,6 +629,10 @@ Attention holds only what you can improve:
 - a high-impact change that destroys nothing but is outside what Automatic may
   do
 - a destructive action that needs your permission
+- a pinned field whose value changed in Audiobookshelf
+
+A work written in the last 30 days keeps its case when nothing is left to
+decide; it joins Attention only for a pinned field whose value changed.
 
 Operational failures appear in health and job views, not Attention. Automatic
 rejections and title cleanup are closed but searchable. How fields are

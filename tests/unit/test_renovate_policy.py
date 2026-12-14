@@ -5,6 +5,7 @@ import re
 import subprocess
 import tomllib
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -40,7 +41,7 @@ def test_managed_upgrades_use_strict_current_platform_automerge() -> None:
     assert CONFIG["lockFileMaintenance"]["automerge"]
 
 
-def test_only_majors_replacements_compatibility_and_python_lines_remain_manual() -> (
+def test_only_majors_replacements_compatibility_python_lines_playwright_and_hand_checked_pins_stay_manual() -> (
     None
 ):
     restrictions = [
@@ -73,6 +74,29 @@ def test_only_majors_replacements_compatibility_and_python_lines_remain_manual()
         {
             "description": "Require approval for dependency replacements",
             "matchUpdateTypes": ["replacement"],
+            "automerge": False,
+            "dependencyDashboardApproval": True,
+        },
+        {
+            "description": (
+                "Hold Playwright out of the Python packages batch until its newer "
+                "Chromium is checked against the browser tests; approval opens its "
+                "own pull request"
+            ),
+            "matchManagers": ["pep621"],
+            "matchPackageNames": ["playwright"],
+            "groupName": "Playwright",
+            "automerge": False,
+            "dependencyDashboardApproval": True,
+        },
+        {
+            "description": (
+                "List new FFmpeg releases on the dependency dashboard; "
+                "approval opens a pull request whose Dockerfile checksums are "
+                "refreshed by hand"
+            ),
+            "matchManagers": ["custom.regex"],
+            "matchDepNames": ["ffmpeg"],
             "automerge": False,
             "dependencyDashboardApproval": True,
         },
@@ -127,6 +151,7 @@ def test_minor_and_patch_updates_batch_per_manager_under_the_tool_groups() -> No
         "Python runtime",
         "uv resolver",
         "npm package manager",
+        "Playwright",
     }
     assert all(
         index > last_batch
@@ -218,7 +243,7 @@ def test_every_runtime_pin_is_looked_up_where_its_image_pin_is() -> None:
 @pytest.mark.parametrize(
     "tool,manifest_pattern,docker_count",
     [
-        ("node", r'^\s+node-version: "(\d+\.\d+\.\d+)"$', 2),
+        ("node", r'^\s+node-version: "(\d+\.\d+\.\d+)"$', 1),
         ("python", r'^\s+python-version: "(\d+\.\d+\.\d+)"$', 2),
         ("uv", r'^\s+version: "(\d+\.\d+\.\d+)"$', 1),
     ],
@@ -228,7 +253,8 @@ def test_native_managed_toolchain_declarations_agree(
 ) -> None:
     workflow = (ROOT / ".github/workflows/public-gate.yml").read_text()
     workflow_pins = re.findall(manifest_pattern, workflow, re.MULTILINE)
-    assert len(workflow_pins) == 7
+    # `container-lifecycle` installs Python and uv but builds no frontend.
+    assert len(workflow_pins) == {"node": 7, "python": 8, "uv": 8}[tool]
     prefix = "ghcr.io/astral-sh/uv" if tool == "uv" else tool
     docker_pins = re.findall(
         re.escape(prefix) + r":(\d+\.\d+\.\d+)", (ROOT / "Dockerfile").read_text()
@@ -242,23 +268,105 @@ def test_native_managed_toolchain_declarations_agree(
     assert len(set(values)) == 1
 
 
-def test_osv_custom_manager_is_narrow_and_digest_bound() -> None:
-    assert CONFIG["ignorePresets"] == ["customManagers:tsconfigNodeVersions"]
-    (manager,) = CONFIG["customManagers"]
-    assert manager["managerFilePatterns"] == [
-        r"/^\.github/workflows/public-gate\.yml$/"
-    ]
-    assert manager["depNameTemplate"] == "ghcr.io/google/osv-scanner"
-    assert manager["datasourceTemplate"] == "docker"
-    (pattern,) = manager["matchStrings"]
-    python_pattern = pattern.replace("(?<", "(?P<")
-    matches = list(
-        re.finditer(
-            python_pattern, (ROOT / ".github/workflows/public-gate.yml").read_text()
-        )
+def test_uv_python_pin_is_the_image_python_minor_version() -> None:
+    """`uv run` in a checkout picks the image's Python and so its Unicode data.
+
+    The owner scripts read a copy of the install's database, which records the
+    Unicode version its browse facts were folded under (#2018). Renovate does
+    not manage `.python-version`, so a new Python minor fails here until the
+    pin moves with the `Dockerfile`.
+    """
+    pin = (ROOT / ".python-version").read_text(encoding="ascii")
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\n", pin)
+    images = re.findall(
+        r"^FROM python:([0-9]+\.[0-9]+)\.[0-9]+-",
+        (ROOT / "Dockerfile").read_text(),
+        re.MULTILINE,
     )
-    assert len(matches) == 1
-    assert re.fullmatch(r"sha256:[a-f0-9]{64}", matches[0]["currentDigest"])
+    assert len(images) == 2
+    assert set(images) == {pin.strip()}
+    requires = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
+        "requires-python"
+    ]
+    bounds = re.fullmatch(r">=([0-9]+)\.([0-9]+),<([0-9]+)\.([0-9]+)", requires)
+    assert bounds is not None
+    floor_major, floor_minor, ceiling_major, ceiling_minor = map(int, bounds.groups())
+    major, minor = map(int, pin.split("."))
+    assert (floor_major, floor_minor) <= (major, minor) < (ceiling_major, ceiling_minor)
+
+
+def _custom_manager(dep_name: str) -> dict[str, object]:
+    (manager,) = [
+        manager
+        for manager in CONFIG["customManagers"]
+        if manager["depNameTemplate"] == dep_name
+    ]
+    return manager
+
+
+def _matches(manager: dict[str, object], path: str) -> list[re.Match[str]]:
+    (pattern,) = cast("list[str]", manager["matchStrings"])
+    return list(re.finditer(pattern.replace("(?<", "(?P<"), (ROOT / path).read_text()))
+
+
+def test_custom_managers_are_exactly_the_osv_and_ffmpeg_pins() -> None:
+    assert CONFIG["ignorePresets"] == ["customManagers:tsconfigNodeVersions"]
+    assert sorted(m["depNameTemplate"] for m in CONFIG["customManagers"]) == [
+        "ffmpeg",
+        "ghcr.io/google/osv-scanner",
+    ]
+
+
+def test_osv_custom_manager_is_narrow_and_digest_bound() -> None:
+    manager = _custom_manager("ghcr.io/google/osv-scanner")
+    assert manager["managerFilePatterns"] == [
+        r"/^\.github/workflows/(?:public-gate|scheduled-audit)\.yml$/"
+    ]
+    assert manager["datasourceTemplate"] == "docker"
+    pins = set()
+    for path in (
+        ".github/workflows/public-gate.yml",
+        ".github/workflows/scheduled-audit.yml",
+    ):
+        (match,) = _matches(manager, path)
+        assert re.fullmatch(r"sha256:[a-f0-9]{64}", match["currentDigest"])
+        pins.add(match[0])
+    # Both workflows run one scanner, so Renovate moves them together.
+    assert len(pins) == 1
+
+
+@pytest.mark.parametrize(
+    ("dep_name", "datasource", "version_source"),
+    (("ffmpeg", "github-tags", r"ARG FFMPEG_VERSION=([0-9.]+)\n"),),
+    ids=("ffmpeg",),
+)
+def test_hand_checksummed_image_pins_are_each_watched_once(
+    dep_name: str, datasource: str, version_source: str
+) -> None:
+    """New FFmpeg releases reach the dashboard (security review, 1.0)."""
+    manager = _custom_manager(dep_name)
+    assert manager["managerFilePatterns"] == ["/^Dockerfile$/"]
+    assert manager["datasourceTemplate"] == datasource
+    (match,) = _matches(manager, "Dockerfile")
+    pinned = re.findall(version_source, (ROOT / "Dockerfile").read_text())
+    assert pinned == [match["currentValue"]]
+
+
+def test_ffmpeg_release_tags_read_as_versions() -> None:
+    manager = _custom_manager("ffmpeg")
+    assert manager["packageNameTemplate"] == "FFmpeg/FFmpeg"
+    extract = cast("str", manager["extractVersionTemplate"]).replace("(?<", "(?P<")
+    for tag, version in (("n7.1.6", "7.1.6"), ("n8.0", "8.0")):
+        match = re.fullmatch(extract, tag)
+        assert match is not None and match["version"] == version
+    assert re.fullmatch(extract, "n8.1-dev") is None
+    # Every version the tags yield is found again once it is the pin, or the
+    # next release would never reach the dashboard.
+    (pattern,) = cast("list[str]", manager["matchStrings"])
+    pin = pattern.replace("(?<", "(?P<")
+    for version in ("7.1.6", "8.0"):
+        found = re.fullmatch(pin, f"ARG FFMPEG_VERSION={version}\n")
+        assert found is not None and found["currentValue"] == version
 
 
 @pytest.mark.parametrize("index", range(7))

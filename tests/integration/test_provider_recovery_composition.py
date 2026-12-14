@@ -5,12 +5,12 @@ import json
 import sqlite3
 import tempfile
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import patch
 
 import httpx
@@ -19,6 +19,7 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
     _provider_recovery_outbox_id,
     open_repository,
 )
@@ -68,6 +69,7 @@ from mechanical_librarian.application.provider_recovery_runner import RecoveryRu
 from mechanical_librarian.application.review_pipeline import (
     PipelineAction,
     ReviewPipelineError,
+    ReviewPreparationSupervisor,
 )
 from mechanical_librarian.application.review_pipeline_stages import ReviewPipelineStages
 from mechanical_librarian.application.reviewer_access import (
@@ -104,6 +106,7 @@ from tests.support.audiobook_reports import (
 )
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.proposal_evidence import _claim, _provider
+from tests.support.store_runtime import quiet_store_runtime
 from tests.unit.review_app_fixture import create_transport_test_app
 
 
@@ -115,6 +118,12 @@ class _ReviewerAccess:
         return None
 
     def current_description_rewrite_identity(self):
+        return None
+
+    def current_taste_build_model(self):
+        return None
+
+    def current_taste_judge_model(self):
         return None
 
     def revision_is_current(self, _revision: int) -> bool:
@@ -299,6 +308,434 @@ def test_recovery_drain_reports_an_adapter_failure_as_a_closed_pipeline_code() -
             with pytest.raises(ReviewPipelineError, match="persistence"):
                 supervisor.recover_provider_once()
         supervisor.stop()
+
+
+def test_stopping_the_supervisor_closes_the_taste_lane_repository() -> None:
+    """#1372: each generation's taste lane opens one repository on its first
+    wake; stopping that generation's supervisor closes it."""
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        database = root / "reports.sqlite"
+        recovery = SQLiteProviderRecoveryStore.open(root / "recovery.sqlite")
+        open_repository(database).close()
+        configuration = _recovery_configuration()
+        composition.CoverArtifactStore(root / "artifacts", create=True)
+        opened: list[SQLiteMetadataReportRepository] = []
+        real_open = composition.open_repository
+
+        def recording(
+            *args: object, **kwargs: object
+        ) -> SQLiteMetadataReportRepository:
+            repository = real_open(*args, **kwargs)  # type: ignore[arg-type]  # reason: forwards the composition's own call
+            opened.append(repository)
+            return repository
+
+        with patch.object(composition, "open_repository", side_effect=recording):
+            supervisor = composition.create_review_pipeline(
+                configuration,
+                database,
+                root / "catalogue.sqlite",
+                root / "artifacts",
+                _reviewer_access(database, configuration),
+                provider_recovery=recovery,
+            )
+            before = len(opened)
+            wake = supervisor._background_wake
+            assert wake is not None
+            wake(7_200, lambda: None)
+            wake(7_201, lambda: None)
+            taste = opened[before:]
+            assert len(taste) == 1
+            taste[0]._connection.execute("SELECT 1")
+            supervisor.stop()
+        with pytest.raises(sqlite3.ProgrammingError):
+            taste[0]._connection.execute("SELECT 1")
+
+
+def test_a_pipeline_opens_the_response_store_and_closes_it_on_stop() -> None:
+    """#1064: held answers live beside the recovery store, for this generation."""
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        database = root / "reports.sqlite"
+        private = root / "private"
+        private.mkdir(mode=0o700)
+        recovery = SQLiteProviderRecoveryStore.open(
+            private / "provider-recovery.sqlite"
+        )
+        open_repository(database).close()
+        configuration = _recovery_configuration()
+        composition.CoverArtifactStore(root / "artifacts", create=True)
+        opened: list[object] = []
+        real_open = composition.open_provider_response_store
+
+        def recording(path: Path) -> object:
+            store = real_open(path)
+            opened.append(store)
+            return store
+
+        answers: list[object] = []
+        real_answers = composition.open_reviewer_answer_store
+
+        def recording_answers(path: Path) -> object:
+            store = real_answers(path)
+            answers.append(store)
+            return store
+
+        covers: list[object] = []
+        real_covers = composition.open_cover_download_store
+
+        def recording_covers(path: Path) -> object:
+            store = real_covers(path)
+            covers.append(store)
+            return store
+
+        stages: list[dict[str, Any]] = []
+
+        def recording_stages(**kwargs: Any) -> ReviewPipelineStages:
+            stages.append(kwargs)
+            return ReviewPipelineStages(**kwargs)
+
+        with (
+            patch.object(
+                composition, "open_provider_response_store", side_effect=recording
+            ),
+            patch.object(
+                composition,
+                "open_reviewer_answer_store",
+                side_effect=recording_answers,
+            ),
+            patch.object(
+                composition, "open_cover_download_store", side_effect=recording_covers
+            ),
+            patch.object(
+                composition, "ReviewPipelineStages", side_effect=recording_stages
+            ),
+        ):
+            supervisor = composition.create_review_pipeline(
+                configuration,
+                database,
+                root / "catalogue.sqlite",
+                root / "artifacts",
+                _reviewer_access(database, configuration),
+                private_root=private,
+                provider_recovery=recovery,
+            )
+        (store,) = opened
+        # #2150: the reviewer's kept answers open beside them, created when
+        # absent, and close with them.
+        (kept,) = answers
+        # #2151: and so do the kept cover downloads.
+        (downloads,) = covers
+        assert (private / "provider-responses.sqlite").is_file()
+        assert (private / "reviewer-answers.sqlite").is_file()
+        assert (private / "cover-downloads.sqlite").is_file()
+        for value in (store, kept, downloads):
+            value._connection.execute("SELECT 1")
+        # Preparation reads covers through the store it opened, not just
+        # beside it: a report run is handed this generation's store (#2151).
+        (stage,) = stages
+        reports: list[dict[str, object]] = []
+
+        def report_run(*_: object, **kwargs: object) -> str:
+            reports.append(kwargs)
+            return "report"
+
+        action = SimpleNamespace(
+            connection="primary", library="ebooks", item_id="item-1", file_identity=None
+        )
+        with patch.object(
+            composition, "run_metadata_report_loaded", side_effect=report_run
+        ):
+            assert stage["generate_report"](action, False, object()) == "report"
+        (report,) = reports
+        assert report["cover_downloads"] is downloads
+        assert report["provider_responses"] is store
+        supervisor.stop()
+        for value in (store, kept, downloads):
+            with pytest.raises(sqlite3.ProgrammingError):
+                value._connection.execute("SELECT 1")
+        with pytest.raises(sqlite3.ProgrammingError):
+            recovery._connection.execute("SELECT 1")
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ("response_store", "repositories", "stale_generation"),
+    ids=("response_store", "repositories", "stale_generation"),
+)
+def test_a_pipeline_that_fails_to_compose_closes_both_private_stores(
+    failure: str,
+) -> None:
+    """A failed composition releases the stores it was handed and opened.
+
+    The supervisor's stop closes both on the success path; before this, a
+    failure on the way there left both connections to the garbage collector.
+    """
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        database = root / "reports.sqlite"
+        private = root / "private"
+        private.mkdir(mode=0o700)
+        recovery = SQLiteProviderRecoveryStore.open(
+            private / "provider-recovery.sqlite"
+        )
+        if failure == "stale_generation":
+            recovery.observe_failure(
+                connection="google",
+                adapter="google_books",
+                scope="ebooks",
+                generation=2,
+                failure="authentication",
+                now=1,
+            )
+        open_repository(database).close()
+        configuration = _recovery_configuration()
+        composition.CoverArtifactStore(root / "artifacts", create=True)
+        opened: list[object] = []
+        real_open = composition.open_provider_response_store
+
+        def recording(path: Path) -> object:
+            if failure == "response_store":
+                raise RuntimeError("response store refused")
+            store = real_open(path)
+            opened.append(store)
+            return store
+
+        answers: list[object] = []
+        real_answers = composition.open_reviewer_answer_store
+
+        def recording_answers(path: Path) -> object:
+            store = real_answers(path)
+            answers.append(store)
+            return store
+
+        covers: list[object] = []
+        real_covers = composition.open_cover_download_store
+
+        def recording_covers(path: Path) -> object:
+            store = real_covers(path)
+            covers.append(store)
+            return store
+
+        repositories = (
+            patch.object(
+                composition,
+                "_pipeline_repositories",
+                side_effect=RuntimeError("repositories refused"),
+            )
+            if failure == "repositories"
+            else nullcontext()
+        )
+        expected = {
+            "response_store": "response store refused",
+            "repositories": "repositories refused",
+            "stale_generation": "generation is stale",
+        }[failure]
+        with (
+            patch.object(
+                composition, "open_provider_response_store", side_effect=recording
+            ),
+            patch.object(
+                composition,
+                "open_reviewer_answer_store",
+                side_effect=recording_answers,
+            ),
+            patch.object(
+                composition, "open_cover_download_store", side_effect=recording_covers
+            ),
+            repositories,
+            pytest.raises(Exception, match=expected),
+        ):
+            composition.create_review_pipeline(
+                configuration,
+                database,
+                root / "catalogue.sqlite",
+                root / "artifacts",
+                _reviewer_access(database, configuration),
+                private_root=private,
+                provider_recovery=recovery,
+            )
+        assert (
+            len(opened)
+            == len(answers)
+            == len(covers)
+            == (0 if failure == "response_store" else 1)
+        )
+        for store in (recovery, *opened, *answers, *covers):
+            with pytest.raises(sqlite3.ProgrammingError):
+                store._connection.execute("SELECT 1")
+
+
+@pytest.mark.parametrize(
+    "failure",
+    (
+        "_compose_reviewer_access",
+        "_provider_pacers",
+        "compose_continuous_guarded_application",
+        "compose_review_application",
+        "create_review_app",
+    ),
+    ids=(
+        "reviewer_access",
+        "pacers",
+        "guarded_application",
+        "review_application",
+        "review_app",
+    ),
+)
+def test_a_store_generation_that_fails_to_compose_releases_its_pipeline(
+    failure: str,
+) -> None:
+    """A failed store generation leaves no recovery store or supervisor behind.
+
+    The first two fail before the pipeline is built, the rest after it.
+    """
+    opened: list[SQLiteProviderRecoveryStore] = []
+    built: list[ReviewPreparationSupervisor] = []
+    real_open = SQLiteProviderRecoveryStore.open
+    real_pipeline = composition.create_review_pipeline
+
+    def recording_open(path: Path, **kwargs: object) -> SQLiteProviderRecoveryStore:
+        store = real_open(path, **kwargs)  # type: ignore[arg-type]
+        opened.append(store)
+        return store
+
+    def recording_pipeline(*args: object, **kwargs: object) -> object:
+        supervisor = real_pipeline(*args, **kwargs)  # type: ignore[arg-type]
+        built.append(supervisor)
+        return supervisor
+
+    covers: list[Any] = []
+    real_covers = composition.open_cover_download_store
+
+    def recording_covers(path: Path) -> object:
+        store = real_covers(path)
+        covers.append(store)
+        return store
+
+    with (
+        tempfile.TemporaryDirectory() as temporary,
+        quiet_store_runtime(Path(temporary), 1) as runtime,
+        patch.object(SQLiteProviderRecoveryStore, "open", side_effect=recording_open),
+        patch.object(
+            composition, "open_cover_download_store", side_effect=recording_covers
+        ),
+        patch.object(
+            composition, "create_review_pipeline", side_effect=recording_pipeline
+        ),
+        patch.object(
+            composition, failure, side_effect=RuntimeError("composition refused")
+        ),
+        pytest.raises(RuntimeError, match="composition refused"),
+    ):
+        composition.compose_store_runtime_generation(
+            runtime.bootstrap,
+            runtime.database,
+            runtime.root / "catalogue.sqlite",
+            runtime.root / "artifacts",
+            repository_authority=runtime.control.authority,
+            operation_admission=runtime.admission,
+        )
+    assert len(built) == (
+        0 if failure in {"_compose_reviewer_access", "_provider_pacers"} else 1
+    )
+    for supervisor in built:
+        assert supervisor._on_stop is None and supervisor._background_close is None
+    # #2151: the generation's own cover-download store and its pipeline's.
+    assert len(covers) == (
+        0 if failure in {"_compose_reviewer_access", "_provider_pacers"} else 2
+    )
+    for store in (*opened, *covers):
+        with pytest.raises(sqlite3.ProgrammingError):
+            store._connection.execute("SELECT 1")
+
+
+def test_a_store_generation_closes_both_cover_download_stores() -> None:
+    """Find this book's store and the pipeline's are open while the
+    generation serves and closed with it (#2151)."""
+    covers: list[Any] = []
+    real_covers = composition.open_cover_download_store
+
+    def recording_covers(path: Path) -> object:
+        store = real_covers(path)
+        covers.append(store)
+        return store
+
+    searches: list[dict[str, Any]] = []
+    real_search = composition.OwnerSearchService
+
+    def recording_search(**kwargs: Any) -> object:
+        searches.append(kwargs)
+        return real_search(**kwargs)
+
+    with (
+        tempfile.TemporaryDirectory() as temporary,
+        quiet_store_runtime(Path(temporary), 1) as runtime,
+        patch.object(
+            composition, "open_cover_download_store", side_effect=recording_covers
+        ),
+        patch.object(composition, "OwnerSearchService", side_effect=recording_search),
+    ):
+        runtime.start()
+        assert len(covers) == 2
+        for store in covers:
+            store._connection.execute("SELECT 1")
+        # Find this book's previews read through one of this generation's
+        # stores, not just beside it.
+        assert searches
+        for search in searches:
+            downloads = search["fetch_preview"].keywords["downloads"]
+            assert any(downloads is store for store in covers)
+        runtime.stop()
+        for store in covers:
+            with pytest.raises(sqlite3.ProgrammingError):
+                store._connection.execute("SELECT 1")
+
+
+def test_a_refused_cover_download_file_is_left_alone_and_preparation_composes(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A file that is not the store is refused unchanged with one line, and
+    preparation composes without it (#2151). That a missing store downloads
+    every cover is proven by the reuse tests' run without the store."""
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        database = root / "reports.sqlite"
+        private = root / "private"
+        private.mkdir(mode=0o700)
+        refused = private / "cover-downloads.sqlite"
+        refused.write_bytes(b"not a database")
+        refused.chmod(0o600)
+        recovery = SQLiteProviderRecoveryStore.open(
+            private / "provider-recovery.sqlite"
+        )
+        open_repository(database).close()
+        configuration = _recovery_configuration()
+        composition.CoverArtifactStore(root / "artifacts", create=True)
+        capsys.readouterr()
+        supervisor = composition.create_review_pipeline(
+            configuration,
+            database,
+            root / "catalogue.sqlite",
+            root / "artifacts",
+            _reviewer_access(database, configuration),
+            private_root=private,
+            provider_recovery=recovery,
+        )
+        supervisor.stop()
+        assert refused.read_bytes() == b"not a database"
+        lines = [
+            json.loads(line)
+            for line in capsys.readouterr().err.splitlines()
+            if "cover_download_store" in line
+        ]
+        assert lines == [
+            {
+                "event": "cover_download_store",
+                "level": "warning",
+                "store_fault": "unavailable",
+            }
+        ]
 
 
 def test_generation_rollback_rejects_before_cutover_delivery() -> None:
@@ -978,7 +1415,11 @@ def test_three_work_shared_failure_then_real_f22_cutover(
                 _reviewer_access(database, configuration),
                 provider_recovery=recovery,
             )
+            topics: list[str] = []
+            supervisor._announce = lambda topic, _subject: topics.append(topic)
             supervisor.recover_provider_once()
+            # The claim and its failure refresh the preparation read (#1494).
+            assert ["preparation"] == topics
             check = open_repository(database)
             assert predecessor_packages == {
                 item: check.current_review_package("primary", "ebooks", item)
@@ -1649,216 +2090,6 @@ def test_composed_audio_recovery_currentness_and_staged_cutover(
             supervisor.stop()
 
 
-class _StoreRuntime:
-    """One real store-authority runtime whose activations reach reconcile."""
-
-    def __init__(self, root: Path, generation: int) -> None:
-        from argon2 import PasswordHasher
-
-        from mechanical_librarian.adapters.persistence.documents import _canonical_json
-        from mechanical_librarian.application.operation_admission import (
-            OperationAdmission,
-        )
-        from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
-        from mechanical_librarian.infrastructure.settings_authority import (
-            ReviewBootstrap,
-        )
-        from mechanical_librarian.interfaces.web.runtime_dispatch import (
-            MutableRuntimeDispatcher,
-        )
-
-        self.root = root
-        self.database = root / "reports.sqlite"
-        self.admission = OperationAdmission()
-        self.control = open_repository(
-            self.database, create=True, cross_thread=True, admission=self.admission
-        )
-        document = OwnerSettingsDocument.model_validate(
-            {
-                "schema_version": "owner-settings-v4",
-                "revision": 1,
-                "connections": [
-                    {"name": "primary", "endpoint": "https://library.example.invalid"}
-                ],
-                "providers": [
-                    {"name": "google", "adapter": "google_books", "enabled": True}
-                ],
-                "libraries": [
-                    {
-                        "name": "books",
-                        "connection": "primary",
-                        "library_id": "library-1",
-                        "media_kind": "ebook",
-                        "provider_connections": ["google"],
-                    }
-                ],
-                "provider_recovery_generation": generation,
-            }
-        )
-        self.control._connection.execute(
-            "INSERT INTO owner_settings(singleton,revision,document) VALUES(1,1,?)",
-            (_canonical_json(document.model_dump()),),
-        )
-        self.control._connection.executemany(
-            "INSERT INTO owner_setting_secrets(field_id,value) VALUES(?,?)",
-            (
-                ("connection.primary.key", "synthetic-target-key"),
-                ("owner.password.verifier", PasswordHasher().hash("synthetic-owner")),
-            ),
-        )
-        self.control._connection.commit()
-        self.bootstrap = ReviewBootstrap(
-            schema_version="review-bootstrap-v2",
-            canonical_origin="https://review.example.invalid",
-            tls_certificate_file="/synthetic/certificate",
-            tls_private_key_file="/synthetic/key",
-        )
-        composition.CoverArtifactStore(root / "artifacts", create=True)
-        self.recovery_path = composition._private_root(self.database) / (
-            "provider-recovery.sqlite"
-        )
-        self.applications: list[object] = []
-        self.dispatcher: MutableRuntimeDispatcher | None = None
-
-    def seed(self) -> None:
-        """Waiting rate-limited health with queued jobs at the current generation."""
-        store = SQLiteProviderRecoveryStore.open(self.recovery_path)
-        generation = self.generation()
-        store.observe_failure(
-            connection="google",
-            adapter="google_books",
-            scope="books",
-            generation=generation,
-            failure="rate_limited",
-            now=100,
-            retry_after=3_600,
-        )
-        store.enqueue_jobs(
-            tuple(
-                ProviderRecoveryJob(
-                    "google",
-                    "google_books",
-                    "books",
-                    generation,
-                    f"member-{index}",
-                    "primary",
-                    "books",
-                    f"item-{index}",
-                    "f" * 64,
-                    "report-" + "2" * 64,
-                    None,
-                    "report-" + "2" * 64,
-                    None,
-                    None,
-                    "report_only",
-                    "[]",
-                )
-                for index in range(3)
-            ),
-            enqueued_at=100,
-        )
-        store.close()
-
-    def generation(self) -> int:
-        return int(
-            json.loads(
-                self.control._connection.execute(
-                    "SELECT document FROM owner_settings WHERE singleton=1"
-                ).fetchone()[0]
-            )["provider_recovery_generation"]
-        )
-
-    def start(self):
-        from mechanical_librarian.interfaces.web.runtime_dispatch import (
-            MutableRuntimeDispatcher,
-        )
-
-        activation = composition._StoreRuntimeActivation(
-            self.bootstrap,
-            self.database,
-            self.root / "catalogue.sqlite",
-            self.root / "artifacts",
-            self.control.owner_settings_store(),
-            self.control.authority,
-            operation_admission=self.admission,
-        )
-        runtime, _ = composition.compose_store_runtime_generation(
-            self.bootstrap,
-            self.database,
-            self.root / "catalogue.sqlite",
-            self.root / "artifacts",
-            repository_authority=self.control.authority,
-            operation_admission=self.admission,
-            activation=activation,
-        )
-        self.dispatcher = MutableRuntimeDispatcher(runtime)
-        activation.bind(self.dispatcher)
-        self.dispatcher.start()
-        return self.applications[-1]
-
-    def stop(self) -> None:
-        if self.dispatcher is not None:
-            current = self.dispatcher.current()
-            current.stop_admission()
-            current.begin_drain()
-            current.close()
-            self.dispatcher = None
-
-    def recovery_state(self) -> dict[str, list[list[object]]]:
-        check = sqlite3.connect(self.recovery_path)
-        try:
-            return json.loads(
-                json.dumps(
-                    {
-                        table: [
-                            list(row)
-                            for row in check.execute(
-                                f"SELECT * FROM {table} ORDER BY 1,2,3,4,5"
-                            )
-                        ]
-                        for table in (
-                            "provider_recovery_health",
-                            "provider_recovery_jobs",
-                            "provider_recovery_events",
-                        )
-                    }
-                )
-            )
-        finally:
-            check.close()
-
-    def close(self) -> None:
-        self.stop()
-        self.control.close()
-
-
-@contextmanager
-def _quiet_store_runtime(root: Path, generation: int):
-    """Hold every background lane closed so only owner actions touch the store."""
-    runtime = _StoreRuntime(root, generation)
-    compose = composition.compose_review_application
-
-    def capture(**kwargs):
-        application = compose(**kwargs)
-        runtime.applications.append(application)
-        return application
-
-    with (
-        patch.object(composition.time, "time", return_value=50_000),
-        patch.object(composition, "compose_review_application", side_effect=capture),
-        patch.object(
-            composition.ReviewPreparationSupervisor, "admit", return_value=None
-        ),
-        patch.object(
-            composition.ContinuousGuardedApplication, "admit", return_value=None
-        ),
-    ):
-        try:
-            yield runtime
-        finally:
-            runtime.close()
-
-
 def _raised_generation(application, generation: int, via: str) -> None:
     from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
 
@@ -1888,7 +2119,7 @@ def test_retry_now_has_exactly_the_effect_of_raising_the_generation_field() -> N
     for via in ("settings", "retry"):
         with (
             tempfile.TemporaryDirectory() as temporary,
-            _quiet_store_runtime(Path(temporary), 2) as runtime,
+            quiet_store_runtime(Path(temporary), 2) as runtime,
         ):
             runtime.seed()
             application = runtime.start()
@@ -1929,7 +2160,7 @@ def test_retry_now_leaves_an_already_recovered_scope_recovered() -> None:
 
     with (
         tempfile.TemporaryDirectory() as temporary,
-        _quiet_store_runtime(Path(temporary), 1) as runtime,
+        quiet_store_runtime(Path(temporary), 1) as runtime,
     ):
         runtime.seed()
         store = SQLiteProviderRecoveryStore.open(runtime.recovery_path)
@@ -2201,6 +2432,9 @@ def test_a_real_first_throttle_names_its_reason_and_remedy(
             "deferred": 2,
             "next_retry_at": 17_200,
             "remedy": "add_api_key",
+            # The first enrolment at 10,000 starts the day-long wait.
+            "notice_at": 96_400,
+            "untried": False,
         }
     ]
     assert expected["statuses"] == statuses
@@ -2220,7 +2454,7 @@ def test_the_first_throttle_names_its_reason_and_remedy_through_its_retry() -> N
     """The reason and the key link hold after the throttle's own retry (#1367)."""
     with (
         tempfile.TemporaryDirectory() as temporary,
-        _quiet_store_runtime(Path(temporary), 1) as runtime,
+        quiet_store_runtime(Path(temporary), 1) as runtime,
     ):
         runtime.seed()
         application = runtime.start()
@@ -2262,6 +2496,9 @@ def test_the_first_throttle_names_its_reason_and_remedy_through_its_retry() -> N
         "deferred": 3,
         "next_retry_at": 7_300,
         "remedy": "add_api_key",
+        # The retry keeps the episode, so the wait still began at the seed.
+        "notice_at": 86_500,
+        "untried": False,
     }
 
 
@@ -2282,7 +2519,7 @@ def test_a_failed_settings_commit_never_moves_recovery_past_a_restart(
 
     with (
         tempfile.TemporaryDirectory() as temporary,
-        _quiet_store_runtime(Path(temporary), 1) as runtime,
+        quiet_store_runtime(Path(temporary), 1) as runtime,
     ):
         runtime.seed()
         application = runtime.start()
@@ -2328,8 +2565,11 @@ def test_a_failed_settings_commit_never_moves_recovery_past_a_restart(
                     "deferred": 3,
                     "next_retry_at": 3_700,
                     "remedy": "add_api_key",
+                    "notice_at": 86_500,
+                    "untried": False,
                 }
             ],
+            "answered": [],
         }
 
 
@@ -2344,7 +2584,7 @@ def test_a_failed_cutover_after_the_commit_fails_closed_until_a_restart(
 
     with (
         tempfile.TemporaryDirectory() as temporary,
-        _quiet_store_runtime(Path(temporary), 1) as runtime,
+        quiet_store_runtime(Path(temporary), 1) as runtime,
     ):
         runtime.seed()
         application = runtime.start()

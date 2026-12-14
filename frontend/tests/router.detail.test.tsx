@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, BuildMismatchError } from '../src/api/http'
 import { DecodeFailure } from '../src/generated/review-decoders'
@@ -15,6 +15,7 @@ import {
   readEvidence,
   readHistory,
   renderRoute,
+  loadRouteModules,
 } from './fixtures'
 import {
   caseHistory,
@@ -25,6 +26,8 @@ import {
   decisionProjection,
   historyCoverItem,
 } from './wireFixtures'
+
+beforeAll(loadRouteModules)
 
 describe('Library review ownership', () => {
   it('opens readable direct Evidence and restores the exact Library selection', async () => {
@@ -124,12 +127,14 @@ describe('Library review ownership', () => {
       })),
     }
     renderRoute('/review/case-1?subview=evidence', http)
-    expect(await screen.findByText('Language: English (en)')).toBeVisible()
-    expect(screen.getByText('Language: Brazilian Portuguese (pt-BR)')).toBeVisible()
-    expect(screen.queryByText('Language: en')).toBeNull()
-    expect(screen.getByText('Language: French (fr). Not offered as a choice.')).toBeVisible()
+    // Under the Language heading each value drops its repeated "Language: " prefix.
+    expect(await screen.findByText('English (en)')).toBeVisible()
+    expect(screen.queryByText('Language: English (en)')).toBeNull()
+    expect(screen.getByText('Brazilian Portuguese (pt-BR)')).toBeVisible()
+    expect(screen.queryByText('en')).toBeNull()
+    expect(screen.getByText('French (fr). Not offered as a choice.')).toBeVisible()
     expect(
-      screen.getByText('Language: UND. Not offered as a choice. The language is not known.'),
+      screen.getByText('UND. Not offered as a choice. The language is not known.'),
     ).toBeVisible()
   })
 
@@ -307,7 +312,11 @@ describe('Library review ownership', () => {
     const { router } = renderRoute(
       '/review/case-1?lens=no_attention_needed&field=title&subview=evidence',
     )
-    await screen.findByRole('heading', { name: 'Evidence' })
+    // The section tabs name the view, so its h2 is read but not shown, and the
+    // old visible sheet header is gone (#1894).
+    const evidenceHeading = await screen.findByRole('heading', { level: 2, name: 'Evidence' })
+    expect(evidenceHeading).toHaveClass('sr-only')
+    expect(document.querySelector('.diagnostic-sheet > header')).toBeNull()
     await user.click(screen.getByRole('link', { name: 'History' }))
     await waitFor(() =>
       expect(router.state.location.search).toEqual({
@@ -316,13 +325,55 @@ describe('Library review ownership', () => {
         subview: 'history',
       }),
     )
-    expect(await screen.findByRole('heading', { name: 'History' })).toBeVisible()
+    const historyHeading = await screen.findByRole('heading', { level: 2, name: 'History' })
+    expect(historyHeading).toBeVisible()
+    expect(historyHeading).toHaveClass('sr-only')
+    expect(document.querySelector('.diagnostic-sheet > header')).toBeNull()
     expect(screen.queryByRole('button', { name: /Choose|Return|Resume/u })).toBeNull()
     expect(screen.queryByRole('radio')).toBeNull()
     router.history.back()
     await waitFor(() => expect(router.state.location.search.subview).toBe('evidence'))
     router.history.forward()
     await waitFor(() => expect(router.state.location.search.subview).toBe('history'))
+  })
+
+  it('shows a description observation formatted on Evidence, and other fields as text', async () => {
+    const getEvidence = vi.fn<ReviewHttp['getEvidence']>(async () => ({
+      items: [
+        {
+          destinations: ['description' as const],
+          language: null,
+          observation: 'Description: <p>Kept <b>bold</b></p>',
+          role: 'external_corroboration',
+          source: 'Open Library',
+        },
+        {
+          destinations: ['title' as const],
+          language: null,
+          observation: 'Title: A <b>title</b>',
+          role: 'local_presence',
+          source: 'This library',
+        },
+      ],
+      missingLineageCount: 0,
+      sourceLedger: [],
+    }))
+    const [title] = detail.fields
+    if (!title) throw new Error('the fixture offers a title')
+    renderRoute('/review/case-1?field=description&subview=evidence', {
+      ...createHttp(),
+      getCaseDetail: vi.fn(async () => ({
+        ...detail,
+        fields: [title, { ...title, destination: 'description' as const }],
+      })),
+      getEvidence,
+    })
+    await screen.findByText('A <b>title</b>', { selector: '.evidence-values p' })
+    expect(document.querySelector('.evidence-values .description-formatted')?.innerHTML).toBe(
+      '<p>Kept <strong>bold</strong></p>',
+    )
+    expect(screen.getByText('A <b>title</b>', { selector: '.evidence-values p' })).toBeVisible()
+    expect(document.querySelectorAll('.evidence-values strong')).toHaveLength(1)
   })
 
   it('renders semantic evidence, limitations, provider outcomes, and pagination', async () => {
@@ -358,6 +409,7 @@ describe('Library review ownership', () => {
                 laneKind: 'isbn' as const,
                 provider: 'Hardcover',
                 companionIsbn: false,
+                anchored: false,
                 coverOnly: false,
                 providerRequests: 1,
                 reason: 'Returned no matching metadata.',
@@ -367,6 +419,7 @@ describe('Library review ownership', () => {
                 laneKind: 'work' as const,
                 provider: 'Open Library',
                 companionIsbn: false,
+                anchored: false,
                 coverOnly: false,
                 providerRequests: 2,
                 reason: 'Returned more than Mechanical Librarian reads, so nothing was recorded.',
@@ -377,7 +430,9 @@ describe('Library review ownership', () => {
     )
     const user = userEvent.setup()
     renderRoute('/review/case-1?field=title&subview=evidence', { ...createHttp(), getEvidence })
-    expect(await screen.findByText('Title: A Book')).toBeVisible()
+    // Under the Title heading the value drops its repeated "Title: " prefix.
+    expect(await screen.findByText('A Book', { selector: '.evidence-values p' })).toBeVisible()
+    expect(screen.queryByText('Title: A Book')).toBeNull()
     expect(screen.getByText(/2 source answers are no longer available/u)).toBeVisible()
     // Fields with nothing from the sources are left out, not captioned.
     expect(screen.queryByText(/Nothing from the sources/u)).toBeNull()
@@ -389,7 +444,11 @@ describe('Library review ownership', () => {
     expect(document.querySelector('pre')).toBeNull()
     expect(document.body).not.toHaveTextContent('evidence_')
     await user.click(screen.getByRole('button', { name: 'Load more evidence' }))
-    expect(await screen.findByText('Title: <script>Second observation</script>')).toBeVisible()
+    expect(
+      await screen.findByText('<script>Second observation</script>', {
+        selector: '.evidence-values p',
+      }),
+    ).toBeVisible()
     expect(document.querySelector('script')).toBeNull()
     expect(getEvidence).toHaveBeenLastCalledWith(
       'case-1',
@@ -467,11 +526,13 @@ describe('Library review ownership', () => {
       getCaseDetail: vi.fn(async () => current),
       getEvidence: vi.fn(async () => evidence),
     })
-    expect(await screen.findByText(/ISBN: 9781250077004/u)).toBeVisible()
-    expect(screen.getByText(/ISBN: 9780593135204/u)).toBeVisible()
+    expect(await screen.findByText(/^9781250077004/u)).toBeVisible()
+    expect(screen.getByText(/^9780593135204/u)).toBeVisible()
+    expect(screen.queryByText(/ISBN: 9781250077004/u)).toBeNull()
     const observations = evidence.items.filter((item) => item.role === 'external_observation')
     for (const observation of new Set(observations.map((item) => item.observation))) {
-      const rendered = screen.getAllByText(observation)
+      // Each field's heading names it, so each value drops its "ISBN: " or "ASIN: " prefix.
+      const rendered = screen.getAllByText(observation.replace(/^(?:ISBN|ASIN): /u, ''))
       expect(rendered).toHaveLength(
         observations.filter((item) => item.observation === observation).length,
       )
@@ -642,15 +703,19 @@ describe('Library review ownership', () => {
     expect(screen.getByText('<script>chosen</script>')).toBeVisible()
     const language = screen.getByRole('heading', { name: 'Language' }).closest('article')
     if (!language) throw new Error('absence to value history article required')
-    expect(language).toHaveTextContent('From No value is recorded.')
+    // A field that was empty before the change reads as Activity says it (#1523).
+    expect(language).toHaveTextContent('From Not set')
     expect(language).toHaveTextContent('To English')
     const publisher = screen.getByRole('heading', { name: 'Publisher' }).closest('article')
     if (!publisher) throw new Error('value to absence history article required')
     expect(publisher).toHaveTextContent('From Former publisher')
-    expect(publisher).toHaveTextContent('To No value is recorded.')
+    // A change that ends in an empty field reads as a clear does (#1523).
+    expect(publisher).toHaveTextContent('To Cleared')
     const reversal = screen.getByText('Applied candidate').closest('article')
     if (!reversal) throw new Error('keep current reversal history article required')
-    expect(reversal).toHaveTextContent('You kept the current value.')
+    // A keep that wrote back the value before the write says so (#1523).
+    expect(reversal).toHaveTextContent('You went back to the value before your change.')
+    expect(reversal).not.toHaveTextContent('You kept the current value.')
     expect(reversal).toHaveTextContent('From Applied candidate')
     expect(reversal).toHaveTextContent('To Original value')
     expect(reversal).not.toHaveTextContent('Kept')
@@ -664,7 +729,7 @@ describe('Library review ownership', () => {
     const typedIdentical = screen.getByRole('heading', { name: 'Series' }).closest('article')
     if (!typedIdentical) throw new Error('typed identical history article required')
     expect(typedIdentical).toHaveTextContent('Automatic kept the current value.')
-    expect(typedIdentical).toHaveTextContent('Existing series · 2')
+    expect(typedIdentical).toHaveTextContent('Existing series (2)')
     expect(typedIdentical).not.toHaveTextContent('From')
     expect(typedIdentical).not.toHaveTextContent('To')
     const rejected = screen.getByRole('heading', { name: 'ISBN' }).closest('article')
@@ -683,7 +748,7 @@ describe('Library review ownership', () => {
     expect(retainedAbsence).toHaveTextContent('No value is recorded.')
     const keptAbsence = screen.getByRole('heading', { name: 'Publication date' }).closest('article')
     if (!keptAbsence) throw new Error('kept absence history article required')
-    expect(keptAbsence).toHaveTextContent('Kept No value is recorded.')
+    expect(keptAbsence).toHaveTextContent('Kept Not set')
     expect(keptAbsence).not.toHaveTextContent('From')
     expect(keptAbsence).not.toHaveTextContent('To')
     const unmatchedCandidate = screen
@@ -872,7 +937,7 @@ describe('Library review ownership', () => {
     const recordDecision = vi.fn(async () => {
       current = settled
       return {
-        schema_version: 'review-decision-v1' as const,
+        schema_version: 'human-decision-ack-v2' as const,
         actor: 'owner' as const,
         application: 'apply' as const,
         application_reason: null,
@@ -1308,6 +1373,58 @@ describe('Library review ownership', () => {
     expect(panel.textContent.match(/to request them again/gu) ?? []).toHaveLength(0)
     expect(panel.textContent.match(/choose Resume automatic handling/giu) ?? []).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Resume automatic handling' })).toBeEnabled()
+  })
+
+  // Outside the Resume offer, for example in Preview, a failed Resume has no
+  // control; one status line says it (R1, C2b-21). Where the panel shows, its
+  // own failure line says it, so the status line stays away.
+  const R1 = 'Resume automatic handling did not finish. The fresh checks ended with failures.'
+  it.each([
+    ['outside the offer', false],
+    ['beside the panel', true],
+  ] as const)('says a failed Resume once %s', async (_, manualHold) => {
+    const field = detail.fields[0]
+    if (!field) throw new Error('title fixture required')
+    renderRoute('/library?lens=all&preview=case-1&field=title', {
+      ...createHttp(),
+      getCaseDetail: vi.fn(async () => ({
+        ...detail,
+        fields: [
+          {
+            ...field,
+            manualHold,
+            manualReturnFailed: manualHold,
+            resumeFailed: true,
+            humanDecision: ownDecision(field),
+          },
+        ],
+      })),
+      returnToAutomatic: vi.fn(async () => undefined),
+    })
+    if (manualHold) {
+      await screen.findByText(F1)
+      expect(screen.queryByText(R1)).toBeNull()
+      return
+    }
+    const line = await screen.findByText(R1)
+    expect(line).toHaveAttribute('role', 'status')
+    expect(screen.queryByRole('region', { name: 'Automatic handling' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Resume automatic handling' })).toBeNull()
+  })
+
+  it('says nothing of Resume where the record’s Resume did not fail', async () => {
+    const field = detail.fields[0]
+    if (!field) throw new Error('title fixture required')
+    renderRoute('/library?lens=all&preview=case-1&field=title', {
+      ...createHttp(),
+      getCaseDetail: vi.fn(async () => ({
+        ...detail,
+        fields: [{ ...field, resumeFailed: false, humanDecision: ownDecision(field) }],
+      })),
+    })
+    // The work and Works now arrive together (#2117): wait for the work's own.
+    await screen.findByRole('heading', { level: 2, name: 'A Book' })
+    expect(screen.queryByText(R1)).toBeNull()
   })
 
   it('shows checks that ended with failures in the open panel when a reread finds them', async () => {
@@ -1804,6 +1921,121 @@ it.each(['evidence', 'history'])(
   },
 )
 
+it("shows a description's formatting in History", async () => {
+  const authored = readCaseDetail(descriptionAdviceFixture)
+  const candidate = authored.fields.find((field) => field.destination === 'description')
+    ?.descriptionAdvice?.candidate
+  if (!candidate) throw new Error('description fixture requires its candidate')
+  const advice = (description: string, rest: { formatted?: string; visibleText?: string }) => ({
+    category: 'description' as const,
+    occurredAt: 1786000000,
+    outcome: 'description_advice_recorded',
+    state: 'succeeded' as const,
+    engine: candidate.engine,
+    model: candidate.model,
+    candidate: { ...candidate, output: { ...candidate.output, description } },
+    selected: false,
+    chosenBy: null,
+    ...rest,
+  })
+  const http = createHttp()
+  http.getCaseDetail = vi.fn(async () => ({ ...authored, id: 'case-1' }))
+  http.getHistory = vi.fn<ReviewHttp['getHistory']>(async () => ({
+    items: [
+      // The advice shows its own copy, never the adviser's markup (#2003).
+      advice('<p>Advised <b>text</b> <u>under</u> &nbsp;<a href="x">link</a></p>', {
+        formatted: '<p>Advised <b>text</b> under link</p>',
+        visibleText: 'Advised text under link',
+      }),
+      // Readable advice without a copy shows its visible text, as text.
+      advice('Plain <u>advice</u>', { visibleText: 'Plain <u>advice</u>' }),
+      // Unreadable advice shows its text as written, as text.
+      advice('<p>An unclosed <b>story', {}),
+      {
+        category: 'owner' as const,
+        occurredAt: 1786000000,
+        applicationReason: null,
+        destination: 'description' as const,
+        outcome: 'accept',
+        previousValue: { kind: 'text', value: 'Before this • line' },
+        selectedValue: { kind: 'text', value: 'After' },
+        previousFormatted: 'Before <i>this</i><br>line',
+        selectedFormatted: '<ul><li>After</li></ul>',
+      },
+      {
+        category: 'owner' as const,
+        occurredAt: 1786000000,
+        applicationReason: null,
+        destination: 'description' as const,
+        outcome: 'keep_current',
+        previousValue: { kind: 'text', value: 'Kept here' },
+        selectedValue: { kind: 'text', value: 'Kept here' },
+        previousFormatted: '<p>Kept <b>before</b></p>',
+        selectedFormatted: '<p>Kept <em>here</em></p>',
+      },
+      // Automatic's choice that differs only in formatting is never written:
+      // Kept shows the plain description the library keeps.
+      {
+        category: 'automatic' as const,
+        occurredAt: 1786000000,
+        destination: 'description' as const,
+        outcome: 'candidate',
+        previousValue: { kind: 'text', value: 'Same words kept' },
+        selectedValue: { kind: 'text', value: 'Same words kept' },
+        selectedFormatted: '<p>Same <b>words</b> kept</p>',
+      },
+      // A visible text holding literal markup, with no copy, is text.
+      {
+        category: 'owner' as const,
+        occurredAt: 1786000000,
+        applicationReason: null,
+        destination: 'description' as const,
+        outcome: 'reject',
+        previousValue: { kind: 'text', value: 'Literal <b>tags</b> stay' },
+        selectedValue: null,
+      },
+      {
+        category: 'owner' as const,
+        occurredAt: 1786000000,
+        applicationReason: null,
+        destination: 'title' as const,
+        outcome: 'accept',
+        previousValue: { kind: 'text', value: 'A <b>title</b>' },
+        selectedValue: { kind: 'text', value: 'Plain title' },
+      },
+    ],
+  }))
+  renderRoute('/review/case-1?field=description&subview=history', http)
+  expect(await screen.findAllByText('Advice was written.', { exact: false })).toHaveLength(3)
+  const formatted = [...document.querySelectorAll('.diagnostic-entry .description-formatted')]
+  expect(formatted.map((node) => node.innerHTML)).toEqual([
+    '<p>Advised <strong>text</strong> under link</p>',
+    'Before <em>this</em><br>line',
+    '<ul><li>After</li></ul>',
+    // Kept shows the copy the library keeps, never the unwritten choice's.
+    '<p>Kept <strong>before</strong></p>',
+  ])
+  expect(formatted[0]).toHaveClass('description-advice-text')
+  for (const node of formatted.slice(1)) {
+    expect(node.parentElement?.tagName).toBe('DIV')
+    expect(node.parentElement).toHaveClass('diagnostic-value')
+  }
+  // The adviser's own markup is never shown or rendered.
+  const entries = document.querySelector('.diagnostic-entry')?.parentElement
+  expect(entries?.querySelector('u, a')).toBeNull()
+  expect(entries?.textContent).not.toContain('&nbsp;')
+  expect(screen.getByText('Plain <u>advice</u>').tagName).toBe('P')
+  expect(screen.getByText('<p>An unclosed <b>story').tagName).toBe('P')
+  // A value with no copy, and every other field, stays text.
+  for (const words of ['Same words kept', 'Literal <b>tags</b> stay', 'A <b>title</b>']) {
+    const value = [...document.querySelectorAll('.diagnostic-value')].find((node) =>
+      node.textContent.includes(words),
+    )
+    expect(value?.tagName).toBe('P')
+    expect(value?.querySelector('strong')).toBeNull()
+  }
+})
+
 it('retains unconfirmed incumbent evidence in actual mapped owner history', async () => {
   const http = createHttp()
   http.getHistory = vi.fn(async () =>
@@ -1881,4 +2113,78 @@ it('says a chosen cover from the matched book leaves the recording unconfirmed (
   expect(screen.getByText('No cover is confirmed for this recording')).toBeVisible()
   expect(screen.queryByText('No cover is confirmed for this book')).toBeNull()
   expect(screen.queryByText(/No source confirmed the match/u)).toBeNull()
+})
+
+it.each([
+  ['pin', 'You pinned this field.'],
+  ['unpin', 'You unpinned this field.'],
+] as const)(
+  'reads a %s in History as its own sentence, with no value (#1346)',
+  async (outcome, sentence) => {
+    const getHistory = vi.fn<ReviewHttp['getHistory']>(async () => ({
+      items: [
+        {
+          category: 'owner' as const,
+          occurredAt: 1786000000,
+          applicationReason: null,
+          destination: 'title' as const,
+          outcome,
+          previousValue: { kind: 'text', value: 'The Silent Orchard' },
+          selectedValue: null,
+        },
+      ],
+    }))
+    renderRoute('/review/case-1?field=title&subview=history', { ...createHttp(), getHistory })
+    const article = (await screen.findByRole('heading', { name: 'Title' })).closest('article')
+    expect(article).toHaveTextContent(sentence)
+    expect(article).not.toHaveTextContent('You declined the proposed change.')
+    // A pin row carries no value: the choice it pins is the line above it.
+    expect(article).not.toHaveTextContent('From')
+    expect(article).not.toHaveTextContent('To')
+    expect(article).not.toHaveTextContent('The Silent Orchard')
+  },
+)
+
+describe('a book link in History (#1477, #1478)', () => {
+  const event = (overrides: Record<string, unknown>) => ({
+    category: 'owner_link' as const,
+    occurredAt: 1786000000,
+    kind: 'linked' as const,
+    source: 'search' as const,
+    withImport: false,
+    identifier: null,
+    provider: 'hardcover' as const,
+    scope: 'work' as const,
+    title: 'Dune',
+    ...overrides,
+  })
+  const file = { source: 'file', provider: null, title: null }
+  it('reads a search link by its title and a file link by its ISBN or ASIN', async () => {
+    const getHistory = vi.fn<ReviewHttp['getHistory']>(async () => ({
+      items: [
+        event({}),
+        event({ ...file, scope: 'edition', identifier: '9780441172719', withImport: true }),
+        event({ ...file, scope: 'recording', identifier: 'B00B7NPRY8', withImport: true }),
+        event({
+          ...file,
+          kind: 'link_withdrawn',
+          scope: 'edition',
+          identifier: '9780441172719',
+          withImport: true,
+        }),
+        event({ ...file, kind: 'link_withdrawn', scope: 'edition', identifier: '9780441172719' }),
+      ],
+    }))
+    renderRoute('/review/case-1?field=title&subview=history', { ...createHttp(), getHistory })
+    const sentences = (await screen.findAllByRole('heading', { name: 'Book link' })).map(
+      (heading) => heading.nextElementSibling?.textContent,
+    )
+    expect(sentences).toEqual([
+      'You linked this work to Dune on Hardcover, as this book.',
+      'You linked this work to ISBN 9780441172719 from an identifiers file, as this edition.',
+      'You linked this work to ASIN B00B7NPRY8 from an identifiers file, as this recording.',
+      'You withdrew the link to ISBN 9780441172719 with its identifiers file import.',
+      'You withdrew the link to ISBN 9780441172719.',
+    ])
+  })
 })

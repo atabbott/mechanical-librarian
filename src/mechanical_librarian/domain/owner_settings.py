@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Annotated, Final, Literal, get_args
+from typing import TYPE_CHECKING, Annotated, Final, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -34,6 +34,12 @@ from mechanical_librarian.domain.validation import (
     OWNER_SESSION_LIFETIME_MINIMUM,
     credential,
 )
+
+if TYPE_CHECKING:
+    from mechanical_librarian.domain.metadata_report import MetadataReport
+
+OwnerSettingsSchemaVersion = Literal["owner-settings-v7"]
+OWNER_SETTINGS_SCHEMA: Final[OwnerSettingsSchemaVersion] = "owner-settings-v7"
 
 Name = Annotated[StrictStr, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
 Email = Annotated[StrictStr, Field(min_length=3, max_length=254)]
@@ -158,9 +164,8 @@ ProviderAdapter = Literal[
 Credential = Literal["none", "contact_email", "api_key"]
 # One display name per adapter. The capability list reads it directly; the
 # browser vocabulary ships the same map to setup and to Settings, and
-# `review_web._provider_label` restates it because that module is byte-bound by
-# the F19a association re-qualification record. A test holds all four to the
-# same word, because none of them can import the others. The instance name
+# `provider_label` below names one for the review and write-plan reads. A test
+# holds every surface to the same word. The instance name
 # stays the owner's own identifier throughout: a label never reaches a field
 # id, a `provider_connections` entry, or a capability `name`.
 PROVIDER_LABELS: Final[Mapping[str, str]] = MappingProxyType(
@@ -175,6 +180,37 @@ PROVIDER_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "open_library": "Open Library",
     }
 )
+
+
+def provider_label(authority: str | None) -> str:
+    """Name one provider adapter, or say that its name is unavailable."""
+    if authority is None or authority not in PROVIDER_LABELS:
+        return "Provider (name unavailable)"
+    return PROVIDER_LABELS[authority]
+
+
+def audio_edition_label(authority: str | None) -> str:
+    """Name a provider's audio edition as such, never as its book (#1642)."""
+    return provider_label(authority) + " audio edition"
+
+
+def provider_source_labels(report: MetadataReport, references: list[str]) -> list[str]:
+    """Project provider labels for exact evidence references."""
+    by_reference = {
+        claim.reference: provider_label(provider.authority)
+        for provider in report.providers
+        for candidate in (*provider.candidates, *provider.recording_lookup_candidates)
+        for claim in candidate.claims
+    } | {
+        claim.reference: audio_edition_label(provider.authority)
+        for provider in report.providers
+        for edition in provider.audio_editions
+        for claim in edition.claims
+    }
+    labels = {
+        by_reference[reference] for reference in references if reference in by_reference
+    }
+    return sorted(labels)
 
 
 class ProviderCapability(_Closed):
@@ -273,10 +309,32 @@ class CoverPreferenceSettings(_Closed):
     avoid_promotional_text: StrictBool = False
     avoid_tie_in_branding: StrictBool = False
     prefer_minimal_composition: StrictBool = False
+    current_protection: Literal["protected", "unprotected", "proposals_only"] = (
+        "protected"
+    )
+    prefer_edition: StrictBool = False
+    # Whether the taste profile's choices switch covers or only suggest
+    # them (#1372 PR 5, K3). Outside the cover policy: saving it prepares
+    # nothing again.
+    taste_switching: Literal["suggest_only", "automatic"] = "suggest_only"
+
+
+# The Book matching levels' values for closed settings models, which need a
+# literal type: spelled once, here, and held equal to `WorkIdentityLevel` by
+# `test_the_settings_level_values_are_the_levels`.
+WorkIdentityLevelValue = Literal[
+    "identifier", "title_and_creator_exact", "title_and_creator"
+]
+
+
+class MatchingSettings(_Closed):
+    """Book matching (#1355, ADR-0096): the closed `review.work_identity` level."""
+
+    work_identity: WorkIdentityLevelValue = "identifier"
 
 
 class OwnerSettingsDocument(_Closed):
-    schema_version: Literal["owner-settings-v4"]
+    schema_version: OwnerSettingsSchemaVersion
     revision: Annotated[StrictInt, Field(ge=1)]
     connections: Annotated[list[TargetSettings], Field(min_length=1, max_length=32)]
     providers: Annotated[list[ProviderSettings], Field(max_length=32)] = []
@@ -286,6 +344,7 @@ class OwnerSettingsDocument(_Closed):
     server: ServerSettings = ServerSettings()
     cover_preferences: CoverPreferenceSettings = CoverPreferenceSettings()
     description_advice: DescriptionAdviceSettings = DescriptionAdviceSettings()
+    matching: MatchingSettings = MatchingSettings()
     reduced_motion: Literal["follow_system", "always_reduced"] = "follow_system"
     pending_restart: Annotated[list[StrictStr], Field(max_length=32)] = []
 
@@ -438,6 +497,19 @@ def provider_capabilities(
     )
 
 
+class MatchingCheck(_Closed):
+    """How far current cover comparisons follow Book matching (#1355).
+
+    `current_works` counts current cases; `checking` those whose comparison is
+    queued for the re-check; `failed` those whose re-check gave up or was not
+    taken, which saving the setting again retries.
+    """
+
+    current_works: Annotated[StrictInt, Field(ge=0)]
+    checking: Annotated[StrictInt, Field(ge=0)]
+    failed: Annotated[StrictInt, Field(ge=0)]
+
+
 class SettingsView(_Closed):
     document: OwnerSettingsDocument
     fields: tuple[SettingField, ...]
@@ -445,6 +517,7 @@ class SettingsView(_Closed):
     provider_capabilities: tuple[ProviderCapability, ...] = ()
     authority: Literal["file", "store"]
     managed_path: StrictStr | None = None
+    matching_check: MatchingCheck | None = None
 
 
 def store_field_metadata(document: OwnerSettingsDocument) -> tuple[SettingField, ...]:
@@ -476,7 +549,11 @@ def store_field_metadata(document: OwnerSettingsDocument) -> tuple[SettingField,
                 "description_advice.automatic_application",
                 "cover_preferences.avoid_promotional_text",
                 "cover_preferences.avoid_tie_in_branding",
+                "cover_preferences.current_protection",
+                "cover_preferences.prefer_edition",
                 "cover_preferences.prefer_minimal_composition",
+                "cover_preferences.taste_switching",
+                "matching.work_identity",
             }
         )
     ]
@@ -518,6 +595,8 @@ __all__ = [
     "HardcoverProviderSettings",
     "ItunesSearchProviderSettings",
     "LibrarySettings",
+    "MatchingCheck",
+    "MatchingSettings",
     "OpenLibraryProviderSettings",
     "OwnerSettingsDocument",
     "OwnerSettingsError",

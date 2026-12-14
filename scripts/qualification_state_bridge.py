@@ -292,7 +292,10 @@ _BRIDGE_POPULATED_TABLES = {
     "metadata_report_browse_authors",
     "metadata_report_browse_facts",
     "metadata_report_cover_references",
+    "metadata_report_value_flags",
     "metadata_reports",
+    # The package positions the bridge's inserts gave out (#1351).
+    "sqlite_sequence",
 }
 
 
@@ -365,9 +368,16 @@ def _provider_requires_work_lineage(provider: dict[str, object]) -> bool:
 
 
 def _augment_provider(provider: dict[str, object]) -> None:
+    # A v26 description claim predates the formatted copy (#1995).
+    for candidate in _list(provider["candidates"]):
+        for claim in _list(candidate["claims"]):
+            if claim["kind"] == "description":
+                claim["formatted"] = None
     provider["recording_lookup_candidates"] = []
     provider["refused_products"] = []
     provider["audio_editions"] = []
+    provider["identity_refused_candidates"] = []
+    provider["identity_refused_truncated"] = 0
     provider["dispatch_lineage"] = None
     provider["transformation_lineage"] = None
     for value in _list(provider["lanes"]):
@@ -388,6 +398,7 @@ def _augment_provider(provider: dict[str, object]) -> None:
         lane["exhausted_dispatch"] = []
         lane["recording_lookup_hints"] = []
         lane["dispatch"] = None
+        lane["identity_refused_new"] = []
 
 
 def _project_source_field_results(
@@ -525,10 +536,12 @@ def _reconstruct_report(document: str) -> _ReconstructedReport:
             # followed no Open Library redirect, so a retrieved Open Library
             # cover was served by `covers.openlibrary.org` itself; every other
             # source states none. A retrieved source's artifact is invalidated
-            # below in any case, so no family is ever kept.
+            # below in any case, so no family is ever kept. v26 recorded no
+            # digest of refused bytes either.
             cover = _cover_source_from_data(
                 {
                     **cover_data,
+                    "original_digest": None,
                     "final_host": (
                         CoverFinalHost.COVERS_OPEN_LIBRARY.value
                         if cover_data["kind"] == CoverSourceKind.OPEN_LIBRARY.value
@@ -850,9 +863,25 @@ def _validate_output(path: Path, bridge_data: _BridgeData) -> tuple[int, int]:
             or current_files != bridge_data.current_files
             or current_lineages != bridge_data.current_lineages
             or review_packages != _review_package_rows(bridge_data.current_lineages)
+            # Each package took the next position, and SQLite recorded the last.
+            or connection.execute(
+                "SELECT count(*)=COALESCE(max(package_position),0),"
+                "(SELECT json_group_array(json_array(name,seq)) FROM sqlite_sequence) "
+                "FROM current_review_packages"
+            ).fetchone()
+            != (
+                1,
+                json.dumps(
+                    [["current_review_packages", len(review_packages)]]
+                    if review_packages
+                    else [],
+                    separators=(",", ":"),
+                ),
+            )
         ):
             raise MetadataReportError("qualification-state output is incompatible")
         baseline = sqlite3.connect(":memory:", isolation_level=None)
+        _register_casefold(baseline)
         try:
             _create_schema(baseline)
             tables = tuple(

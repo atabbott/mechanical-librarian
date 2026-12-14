@@ -1,7 +1,7 @@
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useMutation } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode, RefObject } from 'react'
+import type { Dispatch, ReactNode, RefObject, SetStateAction } from 'react'
 
 import {
   AmbiguousMutationError,
@@ -17,13 +17,21 @@ import { Disclosure } from '../components/Disclosure'
 import { Dropdown } from '../components/Dropdown'
 import { FieldInput, FieldRow } from '../components/FieldRow'
 import { FinishTray } from '../components/FinishTray'
+import { IdentifierImportEntry, IdentifierImportSheet } from '../components/IdentifierImport'
+import { OtherBrowsersSettings } from '../components/OtherBrowsersSettings'
+import type { OtherBrowsersState } from '../components/OtherBrowsersSettings'
+import { OwnerPasswordSettings } from '../components/OwnerPasswordSettings'
+import { RestorePointSettings } from '../components/RestorePointSettings'
+import type { RestorePointState } from '../components/RestorePointSettings'
 import { ReviewerAccessPanel } from '../components/ReviewerAccessPanel'
 import { SegmentedControl } from '../components/SegmentedControl'
 import { ReloadApplication, StaleBuildRead } from '../components/StaleBuildRead'
 import { StatusPill } from '../components/StatusPill'
 import { controlId, descriptionId, errorId, offOn, unitId } from '../fieldControls'
 import { focusAfterRetry } from '../focusAfterRetry'
+import { useOwnerPasswordForm } from '../ownerPasswordForm'
 import { languageName } from '../labels'
+import { chooseTheme, useThemeChoice } from '../theme'
 import { ProviderThrottleNotice, settingsRoute, useReviewContext } from '../router'
 import {
   clone,
@@ -305,6 +313,10 @@ export default function SettingsPage() {
     retry: false,
   })
   const [saved, setSaved] = useState(false)
+  // Held here because the editor below remounts on every save.
+  const passwordForm = useOwnerPasswordForm()
+  const otherBrowsers = useState<OtherBrowsersState>({ kind: 'idle' })
+  const restorePoint = useState<RestorePointState>({ kind: 'idle' })
   // `stale`: the reload met a newer build, so only reloading the tab can show the settings.
   const [reconciliation, setReconciliation] = useState<
     'idle' | 'checking' | 'failed' | 'stale' | 'checked'
@@ -384,6 +396,9 @@ export default function SettingsPage() {
       <SettingsEditor
         key={`${query.data.authority}:${String(recoveryGeneration)}:${String(savedGeneration)}`}
         view={query.data}
+        passwordForm={passwordForm}
+        otherBrowsers={otherBrowsers}
+        restorePoint={restorePoint}
         saveBlocked={
           reconciliation === 'checking' || reconciliation === 'failed' || reconciliation === 'stale'
         }
@@ -410,6 +425,9 @@ export default function SettingsPage() {
 
 const SettingsEditor = ({
   view,
+  passwordForm,
+  otherBrowsers,
+  restorePoint,
   saveBlocked,
   reloadEnded,
   onSaved,
@@ -418,6 +436,9 @@ const SettingsEditor = ({
   onUncertain,
 }: {
   view: SettingsView
+  passwordForm: ReturnType<typeof useOwnerPasswordForm>
+  otherBrowsers: [OtherBrowsersState, Dispatch<SetStateAction<OtherBrowsersState>>]
+  restorePoint: [RestorePointState, Dispatch<SetStateAction<RestorePointState>>]
   saveBlocked: boolean
   /** The reload after an uncertain save failed or met a newer build: nothing is still coming. */
   reloadEnded: boolean
@@ -441,6 +462,10 @@ const SettingsEditor = ({
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [discardGeneration, setDiscardGeneration] = useState(0)
   const [libraryPage, setLibraryPage] = useState(0)
+  // The saved library whose identifiers file import is open, in the list's place.
+  const [importingName, setImporting] = useState<string | null>(null)
+  // While an import is being linked, the section menu cannot leave it.
+  const [importBusy, setImportBusy] = useState(false)
   const [focusTarget, setFocusTarget] = useState<string | null>(null)
   const statusTarget = useRef<HTMLParagraphElement>(null)
   // Set once a save meets a newer build: no later save can succeed in this tab.
@@ -501,6 +526,7 @@ const SettingsEditor = ({
       }
     },
   })
+  const themeChoice = useThemeChoice()
   const errors = useMemo(() => validationErrors(draft, secrets, view), [draft, secrets, view])
   const fieldError = (fieldId: string) => errors.find((item) => item.fieldId === fieldId)?.message
   const changes = useMemo(
@@ -520,6 +546,8 @@ const SettingsEditor = ({
     (capability) => !draft.providers.some((provider) => provider.adapter === capability.adapter),
   )
   const locked = view.authority === 'file'
+  const saved = (name: string | null) => view.document.libraries.find((item) => item.name === name)
+  const importing = saved(importingName)
   const update = (change: (value: Document) => void) => {
     const next = clone(draft)
     change(next)
@@ -703,6 +731,7 @@ const SettingsEditor = ({
       <div className="settings-compact-sections">
         <Dropdown
           ariaLabel="Settings section"
+          disabled={importBusy}
           value={active}
           options={sections.map((section) => ({
             value: section.id,
@@ -722,6 +751,7 @@ const SettingsEditor = ({
             <button
               type="button"
               key={section.id}
+              disabled={importBusy}
               aria-current={active === section.id ? 'page' : undefined}
               aria-describedby={`settings-${section.id}-changes`}
               onClick={() => void navigate({ search: { group: section.id } })}
@@ -831,8 +861,7 @@ const SettingsEditor = ({
                                 const item = value.providers.at(index)
                                 if (!item) return
                                 item.enabled = choice === 'on'
-                                if (item.enabled && item.adapter === 'inventaire')
-                                  item.cover_enabled = true
+                                if (item.enabled && hasCoverSwitch(item)) item.cover_enabled = true
                                 if (!item.enabled) {
                                   item.cover_enabled = false
                                   for (const library of value.libraries)
@@ -960,7 +989,19 @@ const SettingsEditor = ({
                 ) : null}
               </>
             ) : null}
-            {active === 'libraries' ? (
+            {active === 'libraries' && importing ? (
+              <IdentifierImportSheet
+                connection={importing.connection}
+                library={importing.name}
+                label={importing.display_name ?? importing.name}
+                onBusy={setImportBusy}
+                onBack={() => {
+                  setImporting(null)
+                  setFocusTarget(`library.${importing.name}.identifier_import`)
+                }}
+              />
+            ) : null}
+            {active === 'libraries' && !importing ? (
               <>
                 {visibleLibraries.map(({ library, index }) => (
                   <div className="settings-record" key={library.name}>
@@ -1070,6 +1111,13 @@ const SettingsEditor = ({
                         }}
                       />
                     </FieldRow>
+                    {/* Saved libraries only, in either settings mode (#1478). */}
+                    {saved(library.name) ? (
+                      <IdentifierImportEntry
+                        id={controlId(`library.${library.name}.identifier_import`)}
+                        onOpen={() => setImporting(library.name)}
+                      />
+                    ) : null}
                   </div>
                 ))}
                 {libraryPageCount > 1 ? (
@@ -1127,6 +1175,9 @@ const SettingsEditor = ({
             ) : null}
             {active === 'access' ? (
               <>
+                {locked ? null : <OwnerPasswordSettings http={http} form={passwordForm} />}
+                <OtherBrowsersSettings http={http} state={otherBrowsers} />
+                <RestorePointSettings http={http} state={restorePoint} />
                 {sectionNumbers('access', false)}
                 <FieldRow
                   {...recordRow('server.diagnostic_timings_enabled')}
@@ -1176,11 +1227,21 @@ const SettingsEditor = ({
                     />
                   )}
                 </FieldRow>
-                <FieldRow
-                  title="Theme"
-                  description="Set with the theme button at the top of the page."
-                >
-                  <span className="settings-immediate-value">Browser only</span>
+                <FieldRow fieldId="theme" group title="Theme" description="Saved in this browser.">
+                  <div className="settings-theme">
+                    <SegmentedControl
+                      id={controlId('theme')}
+                      label="Theme"
+                      describedBy={descriptionId('theme')}
+                      options={[
+                        { value: 'system', label: 'Follow system' },
+                        { value: 'light', label: 'Light' },
+                        { value: 'dark', label: 'Dark' },
+                      ]}
+                      value={themeChoice}
+                      onChange={chooseTheme}
+                    />
+                  </div>
                 </FieldRow>
               </>
             ) : null}

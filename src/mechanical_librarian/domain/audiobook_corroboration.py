@@ -77,10 +77,10 @@ from mechanical_librarian.domain.metadata_report import (
     provider_candidate_identity_title_claims,
     recording_corroboration,
     recording_variant_conflict,
-    target_work_identity_context,
 )
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
+    comparison_author,
     work_title_extends,
     work_title_related,
 )
@@ -1241,7 +1241,11 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
     fields = {field.destination: field for field in report.target.fields}
     authors_value = fields[TargetDestination.AUTHORS].value
     authors = (
-        cast("tuple[str, ...]", authors_value) if type(authors_value) is tuple else ()
+        tuple(
+            comparison_author(value) for value in cast("tuple[str, ...]", authors_value)
+        )
+        if type(authors_value) is tuple
+        else ()
     )
     # Every route below needs exact work admission against the target's title,
     # so a target with none has no chapter basis (#1468).
@@ -1943,7 +1947,8 @@ def recording_unmatched(report: MetadataReport) -> bool:
     """Whether this is an audiobook report that admitted no recording (#1451).
 
     Its preparation is searched again after `RESEARCH_INTERVAL_SECONDS`; an
-    ebook, or an audiobook that admitted a recording, never is.
+    ebook, or an audiobook that admitted a recording, waits for its slot in
+    `REFRESH_INTERVAL_SECONDS` (ADR-0102).
     """
     return report.file.format in AUDIO_FILE_FORMATS and not recording_admitted(report)
 
@@ -2379,8 +2384,16 @@ def asin_lane_admission_basis_replays(
     providers: tuple[ProviderObservation, ...],
     companion: CompanionEbook | None,
     library_languages: tuple[str, ...],
+    work: tuple[str, tuple[str, ...]] | None,
+    owner_link_asin: str | None = None,
 ) -> bool:
     """Whether one ASIN lane's stated route replays from the report (#1723).
+
+    `work` is the title and creators the report compares with
+    (`report_work_identity_context`): the owner link's anchor while a link
+    stands, which the lane was admitted against (#1477). An owner's recording
+    link names its product as the item's own ASIN would, so `target` replays
+    on the lane that asked with it.
 
     Every route is read against the lane's own queried ASIN. `target` stands
     when some target route admits: an independent local ASIN, exact
@@ -2404,7 +2417,6 @@ def asin_lane_admission_basis_replays(
     queried = _queried_asin(lane, asins)
     if queried is None or audio is None:
         return False
-    work = target_work_identity_context(target)
     carried = carried_asin_claim(local_claims)
     carried_lane = carried is not None and carried.canonical == queried
     work_admitted = (
@@ -2420,6 +2432,7 @@ def asin_lane_admission_basis_replays(
         corroboration = recording_corroboration(target.fields)
         return (
             queried in local_identifier_asins(local_claims)
+            or (owner_link_asin is not None and queried == owner_link_asin)
             or work_admitted
             or _chapter_candidate_support(
                 candidate,

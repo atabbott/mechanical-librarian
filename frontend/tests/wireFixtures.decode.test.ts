@@ -4,6 +4,7 @@ import activityV2Predecessor from './activityV2Predecessor.json'
 import descriptionAdviceActivityFixture from './descriptionAdviceActivityFixture.json'
 import descriptionAdviceFixture from './descriptionAdviceFixture.json'
 import descriptionAdvicePreservationFixture from './descriptionAdvicePreservationFixture.json'
+import descriptionAdviceRepeatedFixture from './descriptionAdviceRepeatedFixture.json'
 import descriptionAdviceRetryFixture from './descriptionAdviceRetryFixture.json'
 import identifierEvidenceFixture from './identifierEvidenceFixture.json'
 import * as builders from './wireFixtures'
@@ -12,6 +13,7 @@ import {
   d__ActivityEvent,
   d__AttentionItem,
   d__ChoiceContext,
+  d__FieldChoiceContext,
   d__CoverAutomaticDecisionProjection,
   d__CoverCandidate,
   d__CoverIdentity,
@@ -64,8 +66,12 @@ const roundTrip = (decode: D<unknown>, body: unknown) => {
 }
 
 describe('captured wire fixtures', () => {
+  // 2a-i's 30, and the upgrade notice read (#2039), less the two Codex
+  // operations removed with it (#2056), plus the labs read, write and clear
+  // (#2056), the duplicates read (#1342), the restore point read (#2164) and
+  // the upgrade notice after a start set work aside (#2155).
   it('has a capture for every operation 2a-i records', () => {
-    expect(Object.keys(captures)).toHaveLength(21)
+    expect(Object.keys(captures)).toHaveLength(35)
   })
 
   it.each(Object.entries(captures))('%s decodes by operation and status', (_file, wire) => {
@@ -75,6 +81,7 @@ describe('captured wire fixtures', () => {
   it.each([
     ['descriptionAdviceFixture', descriptionAdviceFixture],
     ['descriptionAdvicePreservationFixture', descriptionAdvicePreservationFixture],
+    ['descriptionAdviceRepeatedFixture', descriptionAdviceRepeatedFixture],
   ])('%s decodes as a case detail', (_name, detail) => {
     roundTrip(decoderFor('GET', `/api/v1/review-cases/${detail.review_case_id}`, 200), detail)
   })
@@ -117,6 +124,7 @@ const roots: readonly (readonly [Builder, string, string, number])[] = [
 ]
 const components: readonly (readonly [Builder, D<unknown>])[] = [
   ['choiceContext', d__ChoiceContext],
+  ['fieldChoiceContext', d__FieldChoiceContext],
   ['targetIdentity', d__TargetIdentity],
   ['targetField', d__TargetField],
   ['reviewField', d__ReviewField],

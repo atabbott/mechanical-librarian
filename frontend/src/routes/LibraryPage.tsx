@@ -1,16 +1,12 @@
 import {
   invalidateBackgroundQueries,
   prefetchBackgroundQuery,
-  runRequiredRead,
-  useRequiredRead,
-  queryWorkClass,
   useRequiredQuery as useQuery,
 } from '../queryWork'
+import { FirstReviewGuide } from './FirstReviewGuide'
 import { RecordingIdentityBasis } from '../components/RecordingIdentityBasis'
-import { DescriptionAdvicePreparation } from '../components/DescriptionAdvice'
 import { StaleBuildRead } from '../components/StaleBuildRead'
-import { useInfiniteQuery } from '@tanstack/react-query'
-import { Link, useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
+import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
 import {
   useCallback,
   useEffect,
@@ -20,10 +16,9 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import type { SyntheticEvent } from 'react'
 import type { QueryExecuteOptions, QueryKey } from '@tanstack/react-query'
 
-import { ApiError, BuildMismatchError, displayValue } from '../api/http'
+import { BuildMismatchError } from '../api/http'
 import type {
   DecisionCommand,
   LibrarySearch,
@@ -31,11 +26,8 @@ import type {
   LibraryView,
   LibraryWorkView,
 } from '../api/http'
-import { choiceRadios, moveChoiceFocus } from '../choiceGroup'
 import { useAttentionRail } from '../attentionRail'
 import { focusFieldHeading, useRouteReadyFocus } from '../focus'
-import { destinationLabel, mediaKindLabels } from '../labels'
-import { coalesceMilliseconds } from '../liveInvalidation'
 import {
   detailQuery,
   libraryQuery,
@@ -45,49 +37,29 @@ import {
   ProviderThrottleNotice,
   usePreparation,
   useReviewContext,
-  normalizeDetailSearch,
 } from '../router'
 import { WriteReadyNotice } from '../components/WriteReadyNotice'
-import { StatusPill } from '../components/StatusPill'
 import {
   actionable,
-  choiceAvailable,
   requestKey,
+  unusedLinkNotice,
   useReviewDecisionController,
 } from '../reviewDecisionController'
-import { emptyUnproposed, ownerChoiceCount, primaryField, railOffers } from '../reviewChoiceCounts'
+import { useBookMatchingRetry } from '../bookMatchingRetry'
+import { unusedLinkLine } from '../findThisBook'
+import { emptyUnproposed, primaryField, railOffers } from '../reviewChoiceCounts'
 import { advancePresentationSettled } from '../reviewAdvancePresentation'
 
-import {
-  authoredOwnerRecorded,
-  decisionValue,
-  valueText,
-  shownAdvice,
-  effectSummary,
-  commandSelected,
-  choiceSelected,
-  automaticallySelected,
-  isLongDescription,
-  decisionQuestion,
-} from '../fieldDecision'
 import type { ReviewField } from '../fieldDecision'
-import { RecordedFieldObservations, MetadataChoice } from './FieldDecisionChoices'
-import { LibraryCoverChoices } from './FieldDecisionCover'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
+import { CaseCheckingLine } from '../components/CaseCheckingLine'
 import { ReviewCompletion } from './ReviewCompletion'
+import { useNextCasePrefetch } from '../nextCasePrefetch'
+import { ReviewKeys } from './ReviewKeys'
 import { useStaleCoverReview } from './StaleCoverReview'
 import { useCoverPrepareFailure } from '../coverChoices'
-import {
-  AsinAutomaticStatement,
-  SettledFieldContext,
-  DescriptionAutomaticStatement,
-  NarratorsAutomaticStatement,
-  ProviderConsensusAutomaticStatement,
-  RecordedOutcome,
-  SeriesAutomaticStatement,
-  VerifiedManifestationIsbnAutomaticStatement,
-} from './FieldDecisionOutcome'
-import { OwnerControls } from './FieldDecisionOwner'
+import { FieldDecisionCanvas, ReloadCase } from './FieldDecisionCanvas'
+import { fieldDecisionMode, ownerOutcome } from '../fieldDecisionMode'
 import { PreparationDetail } from './PreparationDetail'
 import {
   librarySearchIdentity,
@@ -96,30 +68,19 @@ import {
 } from '../libraryPreparation'
 import { WorkSources, WorkSummary } from './WorkSummary'
 import { AttentionRail } from './AttentionRail'
+import { type ShowLibraryListing, useLibraryListing } from '../libraryVisit'
 import { LibraryWorks } from './LibraryWorks'
-import { AutomaticHandlingPanel } from './AutomaticHandling'
 import { useAutomaticHandling } from '../automaticHandling'
-import { BookMark } from '../components/BookMark'
 import { RESTART_SENTENCE, workCount } from '../libraryWork'
-import {
-  choiceContext,
-  combinedAutomaticTags,
-  comparisonNotices,
-  contextKind,
-  fieldReason,
-  noticeText,
-  questionReason,
-  selectedAutomaticLanguageForm,
-} from '../fieldReasons'
-const searchNavigationDelay = 150
+import { useAttentionQueue } from '../attentionQueue'
+import { useCaseSuccessor } from '../caseSuccessor'
+import { useLibrarySearchNavigation } from '../librarySearchNavigation'
+import { ContextualFields } from './ContextualFields'
+import { FieldFilmstrip } from './FieldFilmstrip'
+import { SelectedWorkHeader } from './SelectedWorkHeader'
 const noWorks: readonly LibraryWorkView[] = []
 // A pointer crossing several rows warms only the one it rests on.
 const prefetchIntentDelay = 50
-// Live Library invalidation batches the documented fifty-work burst for 120 ms.
-// Keep each distinct subject from that bounded batch long enough to compare it
-// with the next bounded page read, but never treat a frame as selection
-// authority.
-const maxCoalescedSuccessorCandidates = 50
 // The compact layout, where the selected work replaces the list.
 const compactQuery = '(max-width: 1024px)'
 const compactWidth = () =>
@@ -143,26 +104,6 @@ const useMediaMatch = (query: string) =>
 const narrowWidth = () =>
   typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches
 
-// A recording's settled fill stays choosable without asking for review (#1249).
-const optionalChoice = (field: ReviewField) =>
-  field.classification === 'owner_choosable' && choiceAvailable(field)
-// A field tab says where its field stands in words, never a glyph: an
-// undecided optional field and a decided one both drew a check (#1290).
-const fieldStatus = (field: ReviewField) =>
-  actionable(field)
-    ? (['needs', 'Needs you'] as const)
-    : field.humanDecision || authoredOwnerRecorded(field) || field.manualHold
-      ? (['decided', 'Decided'] as const)
-      : field.classification === 'automatic_recorded' || field.automaticDecision
-        ? (['automatic', 'Automatic'] as const)
-        : optionalChoice(field)
-          ? (['optional', 'Optional'] as const)
-          : (['unchanged', 'No change'] as const)
-const heldPhrase = (count: number, kind: 'waiting' | 'unavailable') =>
-  `${String(count)} ${count === 1 ? 'field' : 'fields'} ${kind === 'waiting' ? 'waiting' : 'unavailable'}`
-const ownerOutcome = (outcome: DecisionCommand['outcome']) =>
-  outcome === 'owner_entered' || outcome === 'withdraw'
-
 export default function LibraryPage({
   data,
   retained,
@@ -171,6 +112,7 @@ export default function LibraryPage({
   error,
   retry,
   onRailRetaining,
+  showListing,
 }: {
   data: LibraryView | undefined
   /** `data` is the previous key's result, shown busy until the URL's own read settles. */
@@ -183,6 +125,8 @@ export default function LibraryPage({
   retry: () => Promise<unknown>
   /** Reports whether the attention rail is showing a retained queue. */
   onRailRetaining?: (retaining: boolean) => void
+  /** Gives the Library route's visit what a rendered New lens listed (#1351). */
+  showListing: ShowLibraryListing
 }) {
   const works = useMemo(() => data?.works ?? [], [data?.works])
   // The restart sentence is said once a screen: on the Works failure when that
@@ -208,6 +152,9 @@ export default function LibraryPage({
     [libraryNavigate, router],
   )
   const { http, updates, queryClient } = useReviewContext()
+  // A given-up Book matching check's retry, for a link notice that names it.
+  const givenUpRetry = useBookMatchingRetry(http)
+  useLibraryListing(showListing, data)
   // Global figures read the library summary, which carries no q (#1284).
   const summary = useQuery(librarySummaryQuery(http))
   const summaryAttention = summary.data?.counts.attention
@@ -218,14 +165,12 @@ export default function LibraryPage({
       ? null
       : (preparationState.data?.presentation ?? null)
   const preparationSelected = presentation !== null && search.preparation === presentation.run_id
-  const animateChange = usePreparationChange(presentation, preparationSelected)
+  const animateChange = usePreparationChange(
+    presentation,
+    preparationState.data?.recovery_required ?? false,
+    preparationSelected,
+  )
   const currentSearch = useRef(search)
-  const pendingSearchQuery = useRef<{ q: string | null; attention?: boolean } | null>(null)
-  const searchNavigation = useRef<Promise<void> | null>(null)
-  const searchCommitTimer = useRef<number | null>(null)
-  const searchGeneration = useRef(0)
-  const observedSearchIdentity = useRef(librarySearchIdentity(search))
-  const expectedSearchIdentity = useRef<string | null>(null)
   const retryButton = useRef<HTMLButtonElement>(null)
   const completionRegion = useRef<HTMLElement>(null)
   const activeFieldButton = useRef<HTMLButtonElement>(null)
@@ -278,29 +223,10 @@ export default function LibraryPage({
     libraryDisplayName?: string
     mediaKind: MediaKind
   } | null>(null)
-  const selectedTargetRef = useRef<{
-    caseId: string
-    connection: string
-    library: string
-    item: string
-  } | null>(null)
-  const selectedPreviewRef = useRef<string | undefined>(undefined)
   const selectedDetailRetry = useRef<string | null>(null)
   const selectedDetailRetryButton = useRef<HTMLButtonElement>(null)
   // The preview whose detail was last shown ready, until the preview changes.
   const selectedDetailShown = useRef<string | null>(null)
-  const pendingSuccessorRef = useRef(new Set<string>())
-  const lineageGenerationRef = useRef(0)
-  const [reconciledSuccessorIdentity, setReconciledSuccessorIdentity] = useState<string | null>(
-    null,
-  )
-  const [activeLineageGeneration, setActiveLineageGeneration] = useState<number | null>(null)
-  const [lineageReconciliation, setLineageReconciliation] = useState<{
-    predecessor: string
-    selection: string
-    generation: number
-  } | null>(null)
-  const [successorGeneration, setSuccessorGeneration] = useState(0)
   const [frozenFieldOrders, setFrozenFieldOrders] = useState<
     Readonly<Record<string, readonly string[]>>
   >({})
@@ -328,30 +254,16 @@ export default function LibraryPage({
     text: string
   } | null>(null)
   const headingFocus = useRef<string | null>(null)
-  // The case being left for its successor: while it is, its own failed read
-  // and its absence from Library are the move, not something to report.
-  const [movingFrom, setMovingFrom] = useState<string | null>(null)
-  // The selected case once any path knows a successor is pending for it (a
-  // lineage check, a Library update naming one, or a stale command): until
-  // the move settles, its absence from Library is that move, not news. It is
-  // set where the successor becomes known and cleared only where a move ends,
-  // since a move can start before a lineage check's own update lands.
-  const [successorPending, setSuccessorPending] = useState<string | null>(null)
+  const noticeMovedOwner = useCallback((caseId: string, destination: string, text: string) => {
+    setOwnerNotice({ caseId, destination, text })
+    headingFocus.current = caseId
+  }, [])
   const ownerField = useRef<string | null>(null)
-  // The case whose owner form was open, or whose owner control had focus,
-  // when the Library said it changed; the refetch that follows can unmount it.
-  const ownerEngaged = useRef<string | null>(null)
   const [openedWork, setOpenedWork] = useState<LibraryWorkView | null>(null)
   const [expandedChoiceState, setExpandedChoiceState] = useState<{
     work: string
     keys: ReadonlySet<string>
   }>({ work: '', keys: new Set() })
-  // The URL owns the query. This holds only the exact characters typed since the
-  // last URL move, so a trailing space survives the round trip; the moment the
-  // URL says something this echo does not, the URL wins — which is what makes
-  // Back, Forward and a deep link reseed the box instead of fighting it.
-  const [typedQuery, setTypedQuery] = useState({ echo: search.q ?? '', text: search.q ?? '' })
-  const [searchPending, setSearchPending] = useState(false)
   const urlQuery = search.q ?? ''
   const searchIdentity = librarySearchIdentity(search)
   const locationRevision = useRouterState({
@@ -369,41 +281,15 @@ export default function LibraryPage({
     searchIdentity,
   })
   const { cleaningUp } = preparationDismissal
-  const queryText = searchPending || typedQuery.echo === urlQuery ? typedQuery.text : urlQuery
+  const {
+    queryText,
+    searchPending,
+    runSearch,
+    changeAttentionSearch,
+    submitSearch,
+    expectAutomaticSelection,
+  } = useLibrarySearchNavigation({ urlQuery, searchIdentity, navigate, revealWorkspace })
   const selectedReviewCaseId = search.preview ?? ''
-  useEffect(() => {
-    if (selectedPreviewRef.current !== search.preview) {
-      setActiveLineageGeneration(null)
-      setLineageReconciliation(null)
-      setSuccessorPending(null)
-    }
-    selectedPreviewRef.current = search.preview
-    pendingSuccessorRef.current.clear()
-  }, [search.preview])
-  const invalidateSearch = useCallback(() => {
-    ++searchGeneration.current
-    pendingSearchQuery.current = null
-    expectedSearchIdentity.current = null
-    if (searchCommitTimer.current !== null) {
-      window.clearTimeout(searchCommitTimer.current)
-      searchCommitTimer.current = null
-    }
-  }, [])
-  useEffect(() => {
-    if (observedSearchIdentity.current === searchIdentity) return
-    observedSearchIdentity.current = searchIdentity
-    if (expectedSearchIdentity.current === searchIdentity) {
-      expectedSearchIdentity.current = null
-      return
-    }
-    invalidateSearch()
-    setSearchPending(false)
-  }, [invalidateSearch, searchIdentity])
-  useEffect(() => {
-    return () => {
-      invalidateSearch()
-    }
-  }, [invalidateSearch])
   // A search or lens may temporarily hide the open work's card. The row the
   // owner opened is kept so the summary does not vanish mid-inspection and
   // send them back to the list; clearing the selection releases it.
@@ -448,108 +334,17 @@ export default function LibraryPage({
   const detail = useQuery({
     ...detailQuery(http, selectedReviewCaseId),
     enabled: Boolean(search.preview) && !preparationSelected,
-  })
-  const activeLineageReconciliation =
-    lineageReconciliation !== null &&
-    lineageReconciliation.predecessor === search.preview &&
-    lineageReconciliation.selection === search.preview &&
-    activeLineageGeneration === lineageReconciliation.generation
-  const lineageSuccessor = useQuery({
-    queryKey: [
-      'review-case-successor',
-      lineageReconciliation?.predecessor ?? null,
-      lineageReconciliation?.generation ?? null,
-    ],
-    queryFn: (queryContext) =>
-      http.getCaseSuccessor(
-        lineageReconciliation?.predecessor ?? '',
-        queryContext.signal,
-        queryWorkClass(queryContext),
-      ),
-    enabled: activeLineageReconciliation,
-    retry: (failureCount) => activeLineageReconciliation && failureCount < 1,
-    retryDelay: coalesceMilliseconds,
+    // The route began this read before the page opened (#2117); a failure it
+    // met is shown with its retry, not read again because the page mounted.
     retryOnMount: false,
-    refetchInterval: false,
-    refetchOnMount: false,
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
   })
-  // Keep the queue this rail last showed while a newer search reads; a failed
-  // read shows nothing, so it leaves nothing to revive.
-  const showingAttention = useRef(false)
-  const attentionQuery = useInfiniteQuery({
-    queryKey: ['attention', 'workspace', search.q ?? null, search.attentionCursor ?? null],
-    initialPageParam: search.attentionCursor,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-    queryFn: (queryContext) =>
-      http.getAttention(
-        {
-          ...(search.q ? { q: search.q } : {}),
-          ...(queryContext.pageParam ? { cursor: queryContext.pageParam } : {}),
-        },
-        queryContext.signal,
-        queryWorkClass(queryContext),
-      ),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
-    staleTime: 15_000,
-    retry: false,
-    placeholderData: (previous) => (showingAttention.current ? previous : undefined),
-  })
-  useEffect(() => {
-    showingAttention.current = attentionQuery.data !== undefined
-  })
-  useLayoutEffect(
-    () => onRailRetaining?.(attentionQuery.isPlaceholderData),
-    [onRailRetaining, attentionQuery.isPlaceholderData],
+  const { attention, attentionItems, attentionGroups } = useAttentionQueue(
+    http,
+    queryClient,
+    search.q,
+    search.attentionCursor,
+    onRailRetaining,
   )
-  const attention = useMemo(
-    () => ({
-      ...attentionQuery,
-      refetch: () =>
-        runRequiredRead(
-          queryClient,
-          ['attention', 'workspace', search.q ?? null, search.attentionCursor ?? null],
-          () => attentionQuery.refetch(),
-        ),
-      fetchNextPage: () =>
-        runRequiredRead(
-          queryClient,
-          ['attention', 'workspace', search.q ?? null, search.attentionCursor ?? null],
-          () => attentionQuery.fetchNextPage(),
-        ),
-    }),
-    [attentionQuery, queryClient, search.q, search.attentionCursor],
-  )
-  useRequiredRead(queryClient, [
-    'attention',
-    'workspace',
-    search.q ?? null,
-    search.attentionCursor ?? null,
-  ])
-  const attentionItems = useMemo(
-    () =>
-      attention.data?.pages.flatMap((page, pageIndex) => {
-        const cursor = attention.data.pageParams[pageIndex]
-        return page.items.map((item) => ({
-          ...item,
-          attentionCursor: typeof cursor === 'string' ? cursor : undefined,
-        }))
-      }) ?? [],
-    [attention.data],
-  )
-  // One group per work, in first-appearance order; a work that continues onto
-  // the next page joins its existing group.
-  const attentionGroups = useMemo(() => {
-    const groups = new Map<string, (typeof attentionItems)[number][]>()
-    for (const item of attentionItems) {
-      const group = groups.get(item.id)
-      if (group) group.push(item)
-      else groups.set(item.id, [item])
-    }
-    return [...groups.values()]
-  }, [attentionItems])
   const selectedIdentity = useMemo(
     () =>
       search.preview
@@ -591,190 +386,27 @@ export default function LibraryPage({
         mediaKind: selectedIdentity.mediaKind,
       }
   }, [search.preview, selectedIdentity])
-  useEffect(() => {
-    if (search.preview && detail.data?.id === search.preview) {
-      selectedTargetRef.current = { caseId: search.preview, ...detail.data.target }
-      if (pendingSuccessorRef.current.size) {
-        setSuccessorPending(search.preview)
-        setSuccessorGeneration((generation) => generation + 1)
-      }
-    }
-  }, [detail.data, search.preview])
-  useLayoutEffect(() => {
-    const reconciliation = lineageReconciliation
-    if (
-      !lineageSuccessor.isSuccess ||
-      reconciliation === null ||
-      reconciliation.selection !== search.preview ||
-      selectedPreviewRef.current !== reconciliation.selection ||
-      activeLineageGeneration !== reconciliation.generation
-    )
-      return
-    // A successful null is authoritative; only the query's single bounded
-    // retry treats transport failure as pending reconciliation.
-    const named = lineageSuccessor.data
-    const following =
-      named !== null && pendingSuccessorRef.current.size < maxCoalescedSuccessorCandidates
-    queueMicrotask(() => {
-      setActiveLineageGeneration(null)
-      setLineageReconciliation(null)
-      if (following && selectedTargetRef.current?.caseId === reconciliation.selection)
-        setSuccessorPending(reconciliation.selection)
-    })
-    if (following) {
-      pendingSuccessorRef.current.add(named)
-      setSuccessorGeneration((generation) => generation + 1)
-    }
-  }, [
-    activeLineageGeneration,
-    lineageReconciliation,
-    lineageSuccessor.data,
-    lineageSuccessor.isSuccess,
-    search.preview,
-  ])
-  useLayoutEffect(() => {
-    const reconciliation = lineageReconciliation
-    if (
-      !lineageSuccessor.isError ||
-      lineageSuccessor.failureCount < 2 ||
-      reconciliation === null ||
-      reconciliation.selection !== search.preview ||
-      activeLineageGeneration !== reconciliation.generation
-    )
-      return
-    queueMicrotask(() => {
-      setActiveLineageGeneration(null)
-      setLineageReconciliation(null)
-    })
-  }, [
-    activeLineageGeneration,
-    lineageReconciliation,
-    lineageSuccessor.failureCount,
-    lineageSuccessor.isError,
-    search.preview,
-  ])
-  useEffect(() => {
-    if (!updates || !search.preview) return
-    return updates.subscribe((update) => {
-      if (update.topic !== 'library') return
-      if (
-        document.querySelector(
-          '.owner-controls form, .owner-controls button:focus, .owner-controls input:focus',
-        )
-      )
-        ownerEngaged.current = search.preview ?? null
-      if (update.subject === null) {
-        const predecessor = search.preview
-        if (!predecessor) return
-        const generation = ++lineageGenerationRef.current
-        setActiveLineageGeneration(generation)
-        setLineageReconciliation({ predecessor, selection: predecessor, generation })
-        return
-      }
-      if (update.subject === search.preview) return
-      if (
-        pendingSuccessorRef.current.size < maxCoalescedSuccessorCandidates &&
-        !pendingSuccessorRef.current.has(update.subject)
-      ) {
-        pendingSuccessorRef.current.add(update.subject)
-        if (selectedTargetRef.current?.caseId === search.preview)
-          setSuccessorPending(search.preview ?? null)
-        // Query structural sharing can make the next bounded Library read
-        // referentially identical after a no-match batch. Candidate arrival is
-        // itself the reason to reconcile that read once more.
-        setSuccessorGeneration((generation) => generation + 1)
-      }
-    })
-  }, [http, search.preview, updates])
-  useEffect(() => {
-    const selectedTarget = selectedTargetRef.current
-    const successorIds = [...pendingSuccessorRef.current]
-    if (
-      !data ||
-      retained ||
-      !selectedTarget ||
-      !successorIds.length ||
-      selectedTarget.caseId !== search.preview ||
-      works.some((work) => work.reviewCaseId === search.preview)
-    )
-      return
-    pendingSuccessorRef.current.clear()
-    setMovingFrom(selectedTarget.caseId)
-    void (async () => {
-      try {
-        const predecessor = await http.getCaseDetail(selectedTarget.caseId)
-        if (
-          predecessor.current ||
-          predecessor.target.connection !== selectedTarget.connection ||
-          predecessor.target.library !== selectedTarget.library ||
-          predecessor.target.item !== selectedTarget.item
-        ) {
-          setMovingFrom(null)
-          setSuccessorPending(null)
-          return
-        }
-      } catch (error) {
-        // The server refuses a superseded case's read as stale; that is the
-        // case no longer being current. Each successor's target is checked.
-        if (!(error instanceof ApiError && error.code === 'stale')) {
-          // The check itself failed, so the case is read again while what the
-          // owner has open stays; a failed read then drops it (#1365).
-          void queryClient.refetchQueries({
-            queryKey: detailQuery(http, selectedTarget.caseId).queryKey,
-            exact: true,
-          })
-          setMovingFrom(null)
-          setSuccessorPending(null)
-          return
-        }
-      }
-      for (const successorId of successorIds) {
-        try {
-          const successor = await http.getCaseDetail(successorId)
-          if (
-            !successor.current ||
-            successor.target.connection !== selectedTarget.connection ||
-            successor.target.library !== selectedTarget.library ||
-            successor.target.item !== selectedTarget.item
-          )
-            continue
-          setReconciledSuccessorIdentity(successor.id)
-          const destination = ownerField.current
-          if (destination && ownerEngaged.current === selectedTarget.caseId) {
-            ownerEngaged.current = null
-            setOwnerNotice({
-              caseId: successor.id,
-              destination,
-              text: 'The work changed. Review it again.',
-            })
-            headingFocus.current = successor.id
-          }
-          await navigate({
-            replace: true,
-            search: (current) =>
-              current.preview === selectedTarget.caseId
-                ? { ...current, preview: successor.id }
-                : current,
-          })
-          setMovingFrom(null)
-          setSuccessorPending(null)
-          return
-        } catch {
-          // A case can disappear again between the bounded page read and its
-          // authoritative detail read. The remaining coalesced candidates may
-          // still name its replacement.
-        }
-      }
-      // A move that ends nowhere leaves a predecessor its own read refused, so
-      // its retained case read is read again rather than shown as current.
-      void queryClient.resetQueries({
-        queryKey: detailQuery(http, selectedTarget.caseId).queryKey,
-        exact: true,
-      })
-      setMovingFrom(null)
-      setSuccessorPending(null)
-    })()
-  }, [data, retained, works, http, navigate, queryClient, search.preview, successorGeneration])
+  const {
+    activeLineageReconciliation,
+    reconciledSuccessorIdentity,
+    setReconciledSuccessorIdentity,
+    movingFrom,
+    setMovingFrom,
+    successorPending,
+    setSuccessorPending,
+  } = useCaseSuccessor({
+    preview: search.preview,
+    http,
+    updates,
+    queryClient,
+    navigate,
+    data,
+    retained,
+    works,
+    detailData: detail.data,
+    ownerField,
+    noticeMovedOwner,
+  })
   const completionIdentity = complete?.id === selectedReviewCaseId ? complete.identity : undefined
   const [pendingIdentity, setPendingIdentity] = useState<{
     id: string
@@ -791,6 +423,9 @@ export default function LibraryPage({
     (reading && !failed && pendingIdentity !== null && pendingIdentity.id === search.preview
       ? pendingIdentity.identity
       : undefined)
+  // The selected work's Library row: its cover, and whether its header offers
+  // Find this book or shows its link, from the header's first frame (#1477).
+  const selectedRow = currentWorks.find((work) => work.reviewCaseId === selectedReviewCaseId)
   const visibleFields = detail.data?.fields.filter(primaryField) ?? []
   const currentActionableDestinations = visibleFields.map((field) => field.destination)
   const frozenDestinations =
@@ -835,31 +470,48 @@ export default function LibraryPage({
   }, [ownerWriteInFlight, queryClient, shownCaseId, updates])
   const contextualFields =
     detail.data?.fields.filter((field) => field.inventoryRole === 'contextual') ?? []
-  const contextualSummary = {
-    unchanged: contextualFields.filter((field) => contextKind(field) === 'unchanged'),
-    waiting: contextualFields.filter((field) => contextKind(field) === 'waiting').length,
-    unavailable: contextualFields.filter((field) => contextKind(field) === 'unavailable').length,
-  }
   const activeQueueIndex = selected
     ? attentionItems.findIndex(
         (item) => item.id === search.preview && item.destination === selected.destination,
       )
     : -1
-  const activeQueueGroup = attentionGroups.findIndex((group) => group[0]?.id === search.preview)
   // The summary and this search's read are separate reads; clamp any skew.
   const outsideSearch = Math.max((summaryAttention ?? 0) - (data?.counts.attention ?? 0), 0)
-  const nextWork =
-    complete && !attention.isPlaceholderData
-      ? (attentionItems.find(
-          (item) =>
-            item.id !== selectedReviewCaseId &&
-            !complete.priorAttention.has(`${item.id}:${item.destination}`),
-        ) ?? null)
-      : null
+  // What Review next work opens once this work is complete, and is warmed
+  // before then: the queue past this work's own rows (#2117).
+  const priorAttention =
+    complete?.priorAttention ??
+    new Set(
+      attentionItems.slice(0, activeQueueIndex + 1).map((item) => `${item.id}:${item.destination}`),
+    )
+  const upcomingWork = attention.isPlaceholderData
+    ? null
+    : (attentionItems.find(
+        (item) =>
+          item.id !== selectedReviewCaseId && !priorAttention.has(`${item.id}:${item.destination}`),
+      ) ?? null)
+  const nextWork = complete ? upcomingWork : null
+  useNextCasePrefetch(
+    http,
+    queryClient,
+    detail.data && search.preview ? upcomingWork?.id : undefined,
+  )
   const coverPrepareFailure = useCoverPrepareFailure(selectedReviewCaseId)
   const controller = useReviewDecisionController({
     reviewCaseId: selectedReviewCaseId,
+    // A link no preparation used after one could not finish (#1941).
+    ...(selectedRow?.link?.state === 'preparation_failed'
+      ? {
+          linkNotice: unusedLinkNotice(
+            unusedLinkLine(
+              selectedRow.preparation,
+              givenUpRetry.answered ? givenUpRetry.retry : null,
+            ),
+          ),
+        }
+      : {}),
     fields: detail.data?.fields ?? [],
+    checking: detail.data?.checking ?? false,
     active: (destination) =>
       currentSearch.current.preview === search.preview &&
       search.preview !== undefined &&
@@ -942,12 +594,19 @@ export default function LibraryPage({
             destination: command.destination,
             text: 'Not recorded: the work changed. Review it again.',
           })
-          headingFocus.current = successor
+          // A pin pressed in the No change panel has no tab: the owner stays
+          // on their field and the panel says it on the successor.
+          const tabbed = visibleFields.some((field) => field.destination === command.destination)
+          if (tabbed) headingFocus.current = successor
           await navigate({
             replace: true,
             search: (current) =>
               current.preview === predecessor
-                ? { ...current, preview: successor, field: command.destination }
+                ? {
+                    ...current,
+                    preview: successor,
+                    ...(tabbed ? { field: command.destination } : {}),
+                  }
                 : current,
           })
           setMovingFrom(null)
@@ -979,9 +638,25 @@ export default function LibraryPage({
   const staleCoverNotice = staleCover.notice
   const routeIdentity = `${search.lens}:${search.q ?? ''}:${search.cursor ?? ''}:${search.attentionCursor ?? ''}:${search.preview ?? ''}:${search.work ?? ''}:${search.attention ?? ''}:${search.preparation ?? ''}`
   useRouteReadyFocus(routeIdentity, true)
+  // Where focus was when the address chose a run: the page itself on arrival,
+  // or the control that chose it.
+  const preparationChosenFrom = useRef<Element | null>(null)
+  useEffect(() => {
+    preparationChosenFrom.current = search.preparation ? document.activeElement : null
+  }, [search.preparation])
   useEffect(() => {
     if (!preparationSelected) return
     const frame = requestAnimationFrame(() => {
+      // The run is shown only once it is read, and by then the owner may be
+      // in a control, such as typing in search: the heading never takes
+      // focus from one they chose since.
+      const active = document.activeElement
+      if (
+        active instanceof HTMLElement &&
+        active !== preparationChosenFrom.current &&
+        active.tabIndex >= 0
+      )
+        return
       document
         .querySelector<HTMLElement>('.preparation-detail [data-route-focus]')
         ?.focus({ preventScroll: true })
@@ -1219,16 +894,18 @@ export default function LibraryPage({
       if (reviewCaseId)
         void navigate({
           replace: true,
-          search: (current) =>
-            current.preview || current.work || current.preparation
-              ? current
-              : { ...current, preview: reviewCaseId },
+          search: (current) => {
+            if (current.preview || current.work || current.preparation) return current
+            const next = { ...current, preview: reviewCaseId }
+            expectAutomaticSelection(next)
+            return next
+          },
         })
     }
     selectWideDefault()
     media.addEventListener('change', selectWideDefault)
     return () => media.removeEventListener('change', selectWideDefault)
-  }, [currentWorks, navigate, searchPending])
+  }, [currentWorks, expectAutomaticSelection, navigate, searchPending])
 
   const selectCase = (
     reviewCaseId: string,
@@ -1283,56 +960,6 @@ export default function LibraryPage({
     if (generation !== workSelectionGeneration.current) return
     setOpenedWork(work)
   }
-  // Progressive filtering keeps the typed text local so each keystroke paints.
-  // A short bounded delay avoids loading an obsolete clear before the next
-  // typed value; the URL remains the owner after the committed replacement.
-  const scheduleSearchNavigation = (delay = searchNavigationDelay) => {
-    if (searchCommitTimer.current !== null) window.clearTimeout(searchCommitTimer.current)
-    searchCommitTimer.current = window.setTimeout(() => {
-      searchCommitTimer.current = null
-      if (searchNavigation.current !== null || pendingSearchQuery.current === null) return
-      const generation = searchGeneration.current
-      const drain = async () => {
-        try {
-          while (generation === searchGeneration.current && pendingSearchQuery.current !== null) {
-            const pending = pendingSearchQuery.current
-            pendingSearchQuery.current = null
-            await navigate({
-              replace: pending.attention === undefined,
-              resetScroll: !revealWorkspace.current,
-              search: (current) => {
-                if (generation !== searchGeneration.current) return current
-                const next = { ...current }
-                if (pending.q !== null) {
-                  delete next.cursor
-                  delete next.attentionCursor
-                  if (pending.q) next.q = pending.q
-                  else delete next.q
-                }
-                if (pending.attention === true) next.attention = 'open'
-                else if (pending.attention === false) delete next.attention
-                expectedSearchIdentity.current = librarySearchIdentity(next)
-                return next
-              },
-            })
-          }
-        } catch {
-          // A later owner edit may start a fresh drain; a failed read navigation
-          // is never retried without that new intent.
-        } finally {
-          searchNavigation.current = null
-          if (generation === searchGeneration.current) {
-            expectedSearchIdentity.current = null
-            if (pendingSearchQuery.current !== null) scheduleSearchNavigation()
-            else setSearchPending(false)
-          } else if (pendingSearchQuery.current !== null) {
-            scheduleSearchNavigation()
-          }
-        }
-      }
-      searchNavigation.current = drain()
-    }, delay)
-  }
   const prefetchTimer = useRef<number | null>(null)
   useEffect(
     () => () => {
@@ -1357,13 +984,6 @@ export default function LibraryPage({
   }
   const lensIntent = (lens: LibrarySearch['lens']) =>
     prefetchOnIntent(libraryQuery(http, { lens, ...(search.q ? { q: search.q } : {}) }))
-  const runSearch = (value: string) => {
-    const q = value.trim()
-    setTypedQuery({ echo: q, text: value })
-    setSearchPending(true)
-    pendingSearchQuery.current = { ...pendingSearchQuery.current, q }
-    scheduleSearchNavigation()
-  }
   const closeAttention = () => {
     attentionFocus.returnFocus(Boolean(search.preview ?? search.work) && narrowWidth())
     changeAttention(false)
@@ -1375,15 +995,7 @@ export default function LibraryPage({
       revealWorkspace.current = Boolean(search.preview ?? search.work) && narrowWidth()
       attentionFocus.cancelOpeningReveal()
     }
-    pendingSearchQuery.current = {
-      q: searchPending ? queryText.trim() : null,
-      attention: open,
-    }
-    scheduleSearchNavigation(0)
-  }
-  const submitSearch = (event: SyntheticEvent<HTMLFormElement, SubmitEvent>) => {
-    event.preventDefault()
-    runSearch(queryText)
+    changeAttentionSearch(open)
   }
   // A retained page's cursors belong to the key the URL just left.
   const movePage = (cursor: string | undefined) => {
@@ -1417,6 +1029,7 @@ export default function LibraryPage({
       proposalId: field.proposalId,
       selectedValue,
       targetFingerprint: field.targetFingerprint,
+      offerDigest: field.offerDigest,
       idempotencyKey,
       ...(field.coverConsideration
         ? {
@@ -1494,217 +1107,11 @@ export default function LibraryPage({
       return { work: selectedReviewCaseId, keys: next }
     })
 
-  const effect = selected ? effectSummary(selected) : undefined
-  const selectedRecorded =
-    selected !== undefined &&
-    (selected.humanDecision !== null ||
-      selected.automaticDecision !== null ||
-      (selected.destination === 'cover' && Boolean(selected.currentCoverSelectionId)) ||
-      Boolean(
-        selected.descriptionAdvice &&
-        (selected.descriptionAdvice.selected_advice?.current === true ||
-          selected.descriptionAdvice.application_outcome !== null) &&
-        selected.descriptionAdvice.selection,
-      ))
-  const selectedActionable = selected !== undefined && actionable(selected)
-  const selectedRevisitable =
-    selected !== undefined &&
-    selectedRecorded &&
-    selected.editable &&
-    (selected.decisionActions.length > 0 ||
-      Boolean(selected.ownerControl?.entry ?? selected.ownerControl?.subset))
-  const selectedOwnerEntry = Boolean(
-    selected?.ownerControl?.entry ?? selected?.ownerControl?.subset,
-  )
-  const ownerKey = selected ? `${selectedReviewCaseId}:${selected.destination}` : null
-  const ownerStatusShown = ownerKey !== null && ownerCommand === ownerKey
-  const selectedOptional =
-    selected !== undefined && !selectedActionable && !selectedRecorded && optionalChoice(selected)
-  const selectedAdvice = selected?.destination === 'description' ? shownAdvice(selected) : null
-  const selectedChoiceMode =
-    selectedActionable || selectedRevisitable || selectedOptional || Boolean(selectedAdvice)
-  const selectedCoverPreparation =
-    selected?.destination === 'cover' &&
-    selected.coverConsideration?.current !== true &&
-    // A kept cover asks for nothing but stays choosable (#1310).
-    (selected.needsAttention || selected.classification === 'owner_choosable')
-  const selectedCoverInspection =
-    selected?.destination === 'cover' &&
-    (selected.coverConsideration !== null || selectedCoverPreparation)
-  const selectedProgress = selected ? controller.phase(selected.destination) : null
-  // Attention membership comes from the authoritative exact case. A pending
-  // or failed local command has not yet changed it.
-  const remainingFields = attentionFields.length
-  const railPosition =
-    complete?.id === selectedReviewCaseId && completionInspection === null
-      ? `${String(complete.fields.length)} recorded · work complete`
-      : selected
-        ? `${String(remainingFields)} remaining · field ${String(
-            renderedRailFields.indexOf(selected) + 1,
-          )} of ${String(renderedRailFields.length)}`
-        : `${String(remainingFields)} remaining · no field selected`
-  // The one-tap teaching line is for someone who has not yet seen what a tap
-  // does. It says so on the first field only, and gives way to what is actually
-  // happening once they have chosen.
-  // An owner command says what it did in its own status, once (S4).
-  const choiceProgress =
-    selectedProgress && ownerOutcome(selectedProgress.command.outcome) ? null : selectedProgress
-  const teachingLine =
-    choiceProgress?.phase === 'recording'
-      ? 'Recording choice…'
-      : choiceProgress?.phase === 'confirmed' ||
-          (!selectedProgress && selected && authoredOwnerRecorded(selected))
-        ? 'Choice recorded.'
-        : selectedActionable && frozenDestinations.indexOf(selected.destination) === 0
-          ? 'One tap records and opens the next field'
-          : ''
+  const selectedMode = fieldDecisionMode(selected)
   const writesActive = detail.data?.writesConsented === true
-  // The direct choices in reading order, so the radio group's one Tab stop and
-  // each position come from a single list (#1290).
-  type DirectChoice = Omit<Parameters<typeof MetadataChoice>[0], 'radio'>
-  const currentChoice: DirectChoice | null = selected?.decisionActions.includes('keep_current')
-    ? {
-        automatic: automaticallySelected(selected, selectedProgress),
-        context: choiceContext(selected, null),
-        current: true,
-        disabled: false,
-        expanded: expandedChoices.has(`${selected.destination}:current`),
-        label: 'Current value',
-        longDescription: isLongDescription(selected.destination, selected.currentValue),
-        onChoose: () => choose(selected, 'keep_current'),
-        recording:
-          commandSelected(
-            selectedProgress?.command ?? null,
-            selected.destination,
-            'keep_current',
-          ) && selectedProgress?.phase === 'recording',
-        selected: choiceSelected(selected, selectedProgress, 'keep_current'),
-        toggle: () => toggleChoiceEvidence(`${selected.destination}:current`),
-        value: valueText(selected.destination, selected.currentValue),
-      }
-    : null
-  const proposedChoices: (DirectChoice & { id: string })[] =
-    selected && selected.decisionActions.includes('accept') && !selected.preservationOnly
-      ? selected.proposedValues.map((value, index) => {
-          const context = choiceContext(
-            selected,
-            selected.choiceContexts.filter((item) => item.selection === 'proposed')[index]
-              ?.alternativeId ?? null,
-          )
-          const key = `${selected.destination}:${context?.alternativeId ?? String(index)}`
-          return {
-            id: key,
-            automatic: automaticallySelected(selected, selectedProgress),
-            context,
-            current: false,
-            disabled: false,
-            // A proposed card is named by its value, never "Alternative N" (#1519).
-            evidenceName: isLongDescription(selected.destination, displayValue(value.value))
-              ? `Evidence for proposed description ${String(index + 1)}`
-              : `Evidence for proposed value: ${valueText(selected.destination, displayValue(value.value))}`,
-            expanded: expandedChoices.has(key),
-            label: '',
-            longDescription: isLongDescription(selected.destination, displayValue(value.value)),
-            onChoose: () => choose(selected, 'accept', value),
-            recording:
-              commandSelected(
-                selectedProgress?.command ?? null,
-                selected.destination,
-                'accept',
-                value,
-              ) && selectedProgress?.phase === 'recording',
-            selected: choiceSelected(selected, selectedProgress, 'accept', value),
-            toggle: () => toggleChoiceEvidence(key),
-            value: valueText(selected.destination, displayValue(value.value)),
-          }
-        })
-      : []
-  const retainedAdviceChoice: (DirectChoice & { id: string })[] =
-    selectedAdvice?.selected_advice &&
-    selectedAdvice.selected_advice.candidate.candidate_id !== selectedAdvice.candidate?.candidate_id
-      ? [
-          {
-            id: 'advice:retained',
-            advice: selectedAdvice,
-            automatic: selectedAdvice.selection?.origin === 'automatic_policy',
-            retainedAdvice: true,
-            context: undefined,
-            current: false,
-            disabled: true,
-            expanded: false,
-            label: 'Description adviser · Earlier choice',
-            longDescription: isLongDescription(
-              'description',
-              selectedAdvice.selected_advice.candidate.output.description,
-            ),
-            onChoose: () => undefined,
-            recording: false,
-            selected: Boolean(
-              selectedAdvice.selected_advice.current || selectedAdvice.application_outcome,
-            ),
-            toggle: () => undefined,
-            value: selectedAdvice.selected_advice.candidate.output.description,
-          },
-        ]
-      : []
-  const adviceCandidate = selectedAdvice?.candidate
-  const adviceChoice: (DirectChoice & { id: string })[] =
-    selected && selectedAdvice && adviceCandidate
-      ? [
-          {
-            id: 'advice:candidate',
-            advice: selectedAdvice,
-            automatic:
-              (selectedProgress === null || selectedProgress.phase === 'failed') &&
-              selectedAdvice.selection?.origin === 'automatic_policy',
-            retainedAdvice: selectedAdvice.selection?.candidate_id === adviceCandidate.candidate_id,
-            context: undefined,
-            current: false,
-            disabled:
-              !selected.editable ||
-              !selectedAdvice.current ||
-              controller.recording ||
-              selectedAdvice.state === 'requested' ||
-              selectedAdvice.state === 'running',
-            expanded: false,
-            label: 'Description adviser',
-            longDescription: isLongDescription('description', adviceCandidate.output.description),
-            onChoose: () => {
-              if (!selectedAdvice.current || !selected.editable) return
-              choose(
-                selected,
-                'accept',
-                { kind: 'text', value: adviceCandidate.output.description },
-                { candidateId: adviceCandidate.candidate_id, binding: selectedAdvice.binding },
-              )
-            },
-            recording:
-              selectedProgress?.command.authoredDescription?.candidateId ===
-                adviceCandidate.candidate_id && selectedProgress.phase === 'recording',
-            selected:
-              selectedProgress && selectedProgress.phase !== 'failed'
-                ? selectedProgress.command.authoredDescription?.candidateId ===
-                  adviceCandidate.candidate_id
-                : Boolean(
-                    (selectedAdvice.selected_advice?.current === true ||
-                      selectedAdvice.application_outcome) &&
-                    selectedAdvice.selection?.candidate_id === adviceCandidate.candidate_id,
-                  ),
-            toggle: () => undefined,
-            value: adviceCandidate.output.description,
-          },
-        ]
-      : []
-  const newChoices = [...proposedChoices, ...retainedAdviceChoice, ...adviceChoice]
-  const directChoices = choiceRadios(
-    [...(currentChoice ? [{ ...currentChoice, id: 'current' }] : []), ...newChoices],
-    (choice) => ({ checked: choice.selected, disabled: choice.disabled }),
-  )
 
   return (
     <div className="library-page variant-m-workspace">
-      <h1 className="sr-only">Library</h1>
-      <LibraryViewSwitch view="works" />
       {/* One toolbar in both states, so selecting a work never moves the workspace. */}
       <header
         className="library-header"
@@ -1712,6 +1119,10 @@ export default function LibraryPage({
         tabIndex={-1}
         {...(!hasSelection ? { 'data-route-focus': 'true' } : {})}
       >
+        <div className="library-title">
+          <h1>Library</h1>
+          <LibraryViewSwitch view="works" />
+        </div>
         <button
           ref={attentionToggle}
           className="attention-toggle"
@@ -1727,10 +1138,21 @@ export default function LibraryPage({
             </>
           ) : null}
         </button>
+        <ReviewKeys
+          ready={
+            !(preparationSelected || search.attention === 'open') &&
+            !(controller.recording || controller.checking || controller.reloadRequired) &&
+            (!search.preview || selectedDetailReady || (selectedReadError && !selectedReadLoading))
+          }
+        />
         <WriteReadyNotice />
       </header>
       <PreparationNotice routeIdentity={routeIdentity} />
       <ProviderThrottleNotice />
+      <FirstReviewGuide
+        first={attention.isPlaceholderData ? undefined : attentionItems[0]}
+        onOpen={selectFromQueue}
+      />
       <div
         className={`library-workspace${hasSelection ? ' has-selection' : ''}${search.attention === 'open' ? ' attention-open' : ''}`}
       >
@@ -1867,7 +1289,10 @@ export default function LibraryPage({
                   void detail.refetch()
                 }}
               >
-                Try again
+                {/* The lock's sentence names Reload current case (#1584). */}
+                {controller.messageFor(search.field ?? selected?.destination ?? '') === undefined
+                  ? 'Try again'
+                  : 'Reload current case'}
               </button>{' '}
             </p>
           ) : !detail.data.current ? (
@@ -1882,73 +1307,17 @@ export default function LibraryPage({
             </div>
           ) : (
             <>
-              <header
-                className="selected-work-header"
-                tabIndex={-1}
-                {...(search.preview && search.attention !== 'open'
-                  ? { 'data-route-focus': 'true' }
-                  : {})}
-              >
-                <BookMark
-                  title={displayedIdentity.title}
-                  cover={
-                    currentWorks.find((work) => work.reviewCaseId === selectedReviewCaseId)?.cover
-                  }
-                />
-                <div>
-                  <h2>{displayedIdentity.title}</h2>
-                  <p>
-                    {displayedIdentity.authors.length
-                      ? displayedIdentity.authors.join(', ')
-                      : 'Author details unavailable'}{' '}
-                    · {displayedIdentity.libraryDisplayName ?? displayedIdentity.library} ·{' '}
-                    {mediaKindLabels[displayedIdentity.mediaKind]}
-                  </p>
-                </div>
-                <dl className="selected-work-status">
-                  <div>
-                    <dt>Needs you</dt>
-                    <dd>{String(attentionFields.length)}</dd>
-                  </div>
-                  <div>
-                    <dt>Automatic</dt>
-                    <dd>
-                      {String(
-                        detail.data.fields.filter(
-                          (field) =>
-                            field.humanDecision === null &&
-                            field.automaticDecision !== null &&
-                            !field.manualHold,
-                        ).length,
-                      )}
-                    </dd>
-                  </div>
-                </dl>
-                <nav className="selected-work-diagnostics" aria-label="Evidence and history">
-                  <Link
-                    params={{ reviewCaseId: detail.data.id }}
-                    search={normalizeDetailSearch({
-                      ...search,
-                      subview: 'evidence',
-                      field: selected?.destination,
-                    })}
-                    to="/review/$reviewCaseId"
-                  >
-                    Evidence
-                  </Link>
-                  <Link
-                    params={{ reviewCaseId: detail.data.id }}
-                    search={normalizeDetailSearch({
-                      ...search,
-                      subview: 'history',
-                      field: selected?.destination,
-                    })}
-                    to="/review/$reviewCaseId"
-                  >
-                    History
-                  </Link>
-                </nav>
-              </header>
+              <SelectedWorkHeader
+                search={search}
+                identity={displayedIdentity}
+                cover={selectedRow?.cover}
+                row={selectedRow}
+                reviewCaseId={detail.data.id}
+                fields={detail.data.fields}
+                needsYou={attentionFields.length}
+                selectedDestination={selected?.destination}
+                address={detail.data.target}
+              />
               {detail.data.comparisonNotices.length ? (
                 <aside className="comparison-notice" aria-label="Provider comparison condition">
                   {detail.data.comparisonNotices.map((notice) => (
@@ -1956,59 +1325,35 @@ export default function LibraryPage({
                   ))}
                 </aside>
               ) : null}
-              <section className="field-map" aria-label={`Fields in ${displayedIdentity.title}`}>
-                <header>
-                  <strong>{railPosition}</strong>
-                </header>
-                <nav ref={fieldRail} className="field-filmstrip" aria-label="Review fields">
-                  {renderedRailFields.map((field) => (
-                    <button
-                      key={field.destination}
-                      ref={
-                        revealFocusDestination === field.destination
-                          ? (button) => {
-                              if (button) {
-                                setRevealFocusDestination(null)
-                                button.focus()
-                                const rail = fieldRail.current
-                                if (rail) centreFieldRail(rail, button)
-                              }
-                            }
-                          : selected?.destination === field.destination
-                            ? activeFieldButton
-                            : undefined
-                      }
-                      aria-current={selected?.destination === field.destination}
-                      className={!actionable(field) ? 'is-recorded' : undefined}
-                      onClick={() => {
-                        if (complete?.id === selectedReviewCaseId)
-                          setCompletionInspection(field.destination)
-                        selectCase(selectedReviewCaseId, field.destination)
-                      }}
-                    >
-                      <strong>{destinationLabel(field.destination)}</strong>{' '}
-                      <span className={`field-status is-${fieldStatus(field)[0]}`}>
-                        {fieldStatus(field)[1]}
-                      </span>
-                    </button>
-                  ))}
-                  {omittedFields.length ? (
-                    <button
-                      type="button"
-                      className="field-more"
-                      onClick={() => {
-                        setRevealFocusDestination(omittedFields[0]?.destination ?? null)
-                        setShownEmptyFields((current) => ({
-                          ...current,
-                          [selectedReviewCaseId]: true,
-                        }))
-                      }}
-                    >
-                      {`Show ${String(omittedFields.length)} more field${omittedFields.length === 1 ? '' : 's'}`}
-                    </button>
-                  ) : null}
-                </nav>
-              </section>
+              {/* About the whole work, so it sits with the comparison notice above
+                  the field tabs, not between a tab and its content (#2057). */}
+              <CaseCheckingLine
+                checking={detail.data.checking}
+                givenUp={detail.data.checkGivenUp}
+                http={http}
+              />
+              <FieldFilmstrip
+                title={displayedIdentity.title}
+                fields={renderedRailFields}
+                omittedCount={omittedFields.length}
+                selectedDestination={selected?.destination}
+                fieldRail={fieldRail}
+                activeFieldButton={activeFieldButton}
+                revealFocusDestination={revealFocusDestination}
+                clearRevealFocus={() => setRevealFocusDestination(null)}
+                centreFieldRail={centreFieldRail}
+                onSelectField={(destination) => {
+                  if (complete?.id === selectedReviewCaseId) setCompletionInspection(destination)
+                  selectCase(selectedReviewCaseId, destination)
+                }}
+                onShowMore={() => {
+                  setRevealFocusDestination(omittedFields[0]?.destination ?? null)
+                  setShownEmptyFields((current) => ({
+                    ...current,
+                    [selectedReviewCaseId]: true,
+                  }))
+                }}
+              />
               {staleCoverNotice}
               {complete?.id === selectedReviewCaseId && completionInspection === null ? (
                 <ReviewCompletion
@@ -2036,268 +1381,39 @@ export default function LibraryPage({
                   }}
                 />
               ) : selected ? (
-                <article
+                <FieldDecisionCanvas
                   key={selected.destination}
-                  className={`decision-canvas${controller.recording ? ' is-recording' : ''}${selectedChoiceMode ? '' : ' is-context-only'}`}
-                >
-                  {complete?.id === selectedReviewCaseId ? (
-                    <button
-                      type="button"
-                      className="decision-back"
-                      onClick={() => setCompletionInspection(null)}
-                    >
-                      ← Back to completion
-                    </button>
-                  ) : null}
-                  <header>
-                    <div>
-                      {/* Takes focus when a retry below it leaves nothing in its place. */}
-                      <h3 className="decision-question" tabIndex={-1}>
-                        {selectedActionable
-                          ? decisionQuestion(selected.destination)
-                          : destinationLabel(selected.destination)}
-                      </h3>
-                      {selectedActionable ? (
-                        // One line under the question: this field's own reason (#1519).
-                        <p
-                          className={
-                            selected.automaticWithheldReason
-                              ? 'automatic-withheld-reason'
-                              : undefined
-                          }
-                        >
-                          {questionReason(selected, detail.data.target.mediaKind)}
-                        </p>
-                      ) : selectedRevisitable ? (
-                        <p>
-                          {selected.humanDecision === null && selected.manualHold
-                            ? 'Your earlier decision still holds this field.'
-                            : 'The recorded outcome is marked below.'}{' '}
-                          You can choose another value.
-                        </p>
-                      ) : selectedOptional ? (
-                        <p>{fieldReason(selected)}</p>
-                      ) : null}
-                      {selected.automaticWithheldReason && !selectedActionable ? (
-                        <p className="automatic-withheld-reason">
-                          {selected.automaticWithheldReason}
-                        </p>
-                      ) : null}
-                    </div>
-                    {selectedActionable ? (
-                      <dl>
-                        <div>
-                          <dt>Queue position</dt>
-                          <dd>
-                            {activeQueueGroup >= 0
-                              ? `Work ${String(activeQueueGroup + 1)} of ${String(attentionGroups.length)}${attention.hasNextPage || search.attentionCursor ? ' loaded' : ''}`
-                              : 'Selected work'}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt>Choices</dt>
-                          <dd>{String(ownerChoiceCount(selected))}</dd>
-                        </div>
-                      </dl>
-                    ) : null}
-                  </header>
-                  {(selectedChoiceMode || selectedCoverInspection) && !controller.reloadRequired ? (
-                    selected.destination === 'cover' ? (
-                      <LibraryCoverChoices
-                        reviewCaseId={selectedReviewCaseId}
-                        mediaKind={detail.data.target.mediaKind}
-                        field={selected}
-                        disabled={!selectedChoiceMode && !selectedCoverPreparation}
-                        expandedEvidence={expandedChoices}
-                        progress={selectedProgress}
-                        choose={(outcome, value) => choose(selected, outcome, value)}
-                        revealEvidence={toggleChoiceEvidence}
-                        prepareFailure={coverPrepareFailure}
-                      />
-                    ) : (
-                      <section
-                        className="direct-choice protected-choice"
-                        // The radio group inside is named by the question.
-                        aria-label={
-                          selectedActionable
-                            ? undefined
-                            : selectedOptional
-                              ? `${destinationLabel(selected.destination)} choices`
-                              : `${destinationLabel(selected.destination)} recorded choices`
-                        }
-                      >
-                        {selectedRevisitable ? (
-                          <>
-                            {combinedAutomaticTags(selected, detail.data.target.mediaKind) ||
-                            selectedAutomaticLanguageForm(selected) ? (
-                              <RecordedOutcome
-                                field={selected}
-                                mediaKind={detail.data.target.mediaKind}
-                                expanded={expandedChoices.has(`${selected.destination}:recorded`)}
-                                toggle={() =>
-                                  toggleChoiceEvidence(`${selected.destination}:recorded`)
-                                }
-                              />
-                            ) : null}
-                            <ProviderConsensusAutomaticStatement field={selected} />
-                            <DescriptionAutomaticStatement field={selected} />
-                            <SeriesAutomaticStatement field={selected} />
-                            <NarratorsAutomaticStatement field={selected} />
-                            <AsinAutomaticStatement field={selected} />
-                            <VerifiedManifestationIsbnAutomaticStatement field={selected} />
-                          </>
-                        ) : null}
-                        <div
-                          className={`direct-choice-grid${selected.preservationOnly ? ' preservation-only' : ''}`}
-                          role="radiogroup"
-                          aria-label={decisionQuestion(selected.destination)}
-                          onKeyDown={moveChoiceFocus}
-                        >
-                          {directChoices
-                            .filter((choice) => choice.current)
-                            .map(({ id, ...choice }) => (
-                              <MetadataChoice key={id} {...choice} />
-                            ))}
-                          {(selected.decisionActions.includes('accept') &&
-                            !selected.preservationOnly) ||
-                          selectedAdvice?.candidate ||
-                          selectedAdvice?.selected_advice ? (
-                            <div
-                              className={`proposed-choice-list${selected.proposedValues.length + (selectedAdvice?.candidate ? 1 : 0) === 1 ? ' has-one-choice' : ''}`}
-                            >
-                              <header>
-                                <strong>Choose a new value</strong>
-                                <small
-                                  aria-live="polite"
-                                  className={teachingLine ? 'is-active' : ''}
-                                >
-                                  {teachingLine}
-                                </small>
-                              </header>
-                              {directChoices
-                                .filter((choice) => !choice.current)
-                                .map(({ id, ...choice }) => (
-                                  <MetadataChoice key={id} {...choice} />
-                                ))}
-                            </div>
-                          ) : null}
-                        </div>
-                        {selectedAdvice ? (
-                          <DescriptionAdvicePreparation
-                            advice={selectedAdvice}
-                            reviewCaseId={selectedReviewCaseId}
-                            disabled={controller.recording || controller.reloadRequired}
-                          />
-                        ) : null}
-                      </section>
-                    )
-                  ) : selectedRecorded ? (
-                    <RecordedOutcome
-                      field={selected}
-                      mediaKind={detail.data.target.mediaKind}
-                      expanded={expandedChoices.has(`${selected.destination}:recorded`)}
-                      toggle={() => toggleChoiceEvidence(`${selected.destination}:recorded`)}
-                    />
-                  ) : (
-                    <SettledFieldContext
-                      field={selected}
-                      actionable={selectedActionable}
-                      ownerEntry={selectedOwnerEntry}
-                      expanded={expandedChoices.has(`${selected.destination}:context`)}
-                      toggle={() => toggleChoiceEvidence(`${selected.destination}:context`)}
-                    />
-                  )}
-                  {selected.ownerControl && !controller.reloadRequired ? (
-                    <OwnerControls
-                      key={ownerKey}
-                      field={selected}
-                      disabled={controller.recording || controller.reloadRequired}
-                      progress={selectedProgress}
-                      status={
-                        ownerNotice?.caseId === selectedReviewCaseId &&
-                        ownerNotice.destination === selected.destination
-                          ? ownerNotice.text
-                          : ownerStatusShown
-                            ? controller.statusFor(selected.destination)
-                            : ''
-                      }
-                      failed={controller.decision.isError}
-                      submit={(outcome, value) => {
-                        const key = choose(selected, outcome, value)
-                        setOwnerCommand(ownerKey)
-                        return key
-                      }}
-                    />
-                  ) : null}
-                  {selected.manualHold ? (
-                    <AutomaticHandlingPanel handling={automaticHandling} selected={selected} />
-                  ) : null}
-                  {comparisonNotices(selected).length ? (
-                    <aside className="comparison-notice" aria-label="Comparison condition">
-                      {comparisonNotices(selected).map((notice) => (
-                        <p key={notice}>
-                          {`${noticeText(selected, notice, detail.data.target.mediaKind) ?? ''}.`}
-                        </p>
-                      ))}
-                    </aside>
-                  ) : null}
-                  <RecordedFieldObservations
-                    key={selectedReviewCaseId}
-                    reviewCaseId={selectedReviewCaseId}
-                    field={selected}
-                  />
-                  {controller.canRetry && selectedProgress?.phase === 'failed' ? (
-                    <button
-                      ref={retryButton}
-                      className="decision-retry"
-                      type="button"
-                      onClick={controller.retry}
-                    >
-                      Try the same decision again
-                    </button>
-                  ) : null}
-                  {selectedChoiceMode &&
-                  !ownerStatusShown &&
-                  (controller.statusFor(selected.destination) ||
-                    controller.messageFor(selected.destination)) ? (
-                    <p
-                      role={
-                        controller.decision.isError || controller.reloadRequired
-                          ? 'alert'
-                          : 'status'
-                      }
-                    >
-                      {controller.statusFor(selected.destination) ||
-                        controller.messageFor(selected.destination)}
-                    </p>
-                  ) : null}
-                  {controller.reloadRequired ? (
-                    <button
-                      type="button"
-                      disabled={detail.isFetching}
-                      onClick={() => void controller.settle()}
-                    >
-                      {detail.isFetching ? 'Reloading current case…' : 'Reload current case'}
-                    </button>
-                  ) : null}
-                  {selectedChoiceMode && effect ? (
-                    <aside className="field-apply-context" aria-label="Writing to the library">
-                      <span className="activity-state-mark" aria-hidden="true"></span>
-                      <span>
-                        <small>Writing to the library</small>
-                        <strong>{effect.state}</strong>
-                        {effect.detail ? <em>{effect.detail}</em> : null}
-                      </span>
-                    </aside>
-                  ) : null}
-                </article>
+                  field={selected}
+                  mode={selectedMode}
+                  reviewCaseId={selectedReviewCaseId}
+                  mediaKind={detail.data.target.mediaKind}
+                  controller={controller}
+                  inspectingCompletion={complete?.id === selectedReviewCaseId}
+                  backToCompletion={() => setCompletionInspection(null)}
+                  expandedChoices={expandedChoices}
+                  toggleChoiceEvidence={toggleChoiceEvidence}
+                  choose={choose}
+                  coverPrepareFailure={coverPrepareFailure}
+                  ownerCommand={ownerCommand}
+                  setOwnerCommand={setOwnerCommand}
+                  ownerNotice={ownerNotice}
+                  automaticHandling={automaticHandling}
+                  retryButton={retryButton}
+                  reloading={detail.isFetching}
+                />
               ) : (
                 <p>This work has no fields requiring a decision.</p>
               )}
+              {/* With no canvas on screen its Reload is offered here (#1346). */}
+              {controller.reloadRequired &&
+              (!selected ||
+                (complete?.id === selectedReviewCaseId && completionInspection === null)) ? (
+                <ReloadCase reloading={detail.isFetching} settle={controller.settle} />
+              ) : null}
               {detail.data.recordingIdentityBasis ||
               detail.data.recordingAdmissionBasis ||
               detail.data.audiobookReviewScope === 'work' ? (
-                <section aria-label="Recording match">
+                <section className="recording-match" aria-label="Recording match">
                   <h3>Recording match</h3>
                   <RecordingIdentityBasis
                     value={detail.data.recordingIdentityBasis}
@@ -2310,56 +1426,16 @@ export default function LibraryPage({
                 </section>
               ) : null}
               {contextualFields.length ? (
-                <details className="automatic-resolution-details">
-                  <summary>
-                    <span>
-                      {contextualSummary.unchanged.length ? (
-                        <span>
-                          No change:{' '}
-                          {contextualSummary.unchanged
-                            .map((field) => destinationLabel(field.destination))
-                            .join(', ')}
-                        </span>
-                      ) : null}
-                      {contextualSummary.waiting ? (
-                        <span>{heldPhrase(contextualSummary.waiting, 'waiting')}</span>
-                      ) : null}
-                      {contextualSummary.unavailable ? (
-                        <span>{heldPhrase(contextualSummary.unavailable, 'unavailable')}</span>
-                      ) : null}
-                    </span>
-                    <small>Show why</small>
-                  </summary>
-                  <div className="automatic-resolution-list">
-                    {contextualFields.map((field) => {
-                      const kind = contextKind(field)
-                      return (
-                        <div
-                          className={`automatic-resolution-row is-${kind}`}
-                          key={field.destination}
-                        >
-                          <strong>
-                            {destinationLabel(field.destination)}
-                            {kind === 'unchanged' ? null : (
-                              <StatusPill tone="notice">
-                                {kind === 'waiting' ? 'Waiting' : 'Unavailable'}
-                              </StatusPill>
-                            )}
-                          </strong>
-                          <small>{decisionValue(field)}</small>
-                          <small>
-                            {kind === 'unchanged'
-                              ? 'No source offered a different value.'
-                              : fieldReason(field)}
-                          </small>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </details>
+                <ContextualFields
+                  key={selectedReviewCaseId}
+                  fields={contextualFields}
+                  controller={controller}
+                  choose={choose}
+                  notice={ownerNotice?.caseId === selectedReviewCaseId ? ownerNotice : null}
+                />
               ) : null}
               <WorkSources
-                comparison={selectedChoiceMode}
+                comparison={selectedMode.choiceMode}
                 outcomes={selectedLibraryWork?.preparationOutcomes ?? []}
               />
             </>
@@ -2380,7 +1456,7 @@ export default function LibraryPage({
                     : 'Count unavailable'
                 : !search.q
                   ? `${workCount(summaryAttention)} ${summaryAttention === 1 ? 'needs' : 'need'} a decision`
-                  : `Matching: ${String(data?.counts.attention ?? 0)} of ${workCount(summaryAttention)} needing a decision`
+                  : `Matching: ${(data?.counts.attention ?? 0).toLocaleString('en-US')} of ${workCount(summaryAttention)} needing a decision`
           }
           attention={attention}
           attentionItems={attentionItems}

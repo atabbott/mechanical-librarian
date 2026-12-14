@@ -8,11 +8,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from typing import Any, cast, get_args
 from unittest.mock import Mock, patch
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -22,16 +25,37 @@ from mechanical_librarian.adapters.evidence_extractors.audio_local import (
     AudioSidecar,
     interpret,
 )
+from mechanical_librarian.application import write_plan
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
+from mechanical_librarian.application.continuous_field_effects import (
+    CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
+)
+from mechanical_librarian.application.cover_consideration import (
+    SCHEMA_VERSION as COVER_CONSIDERATION_SCHEMA,
+)
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationError,
 )
+from mechanical_librarian.application.cover_policy import (
+    POLICY_SCHEMA_VERSION as COVER_POLICY_SCHEMA,
+)
 from mechanical_librarian.application.field_effects import GuardedApplicationError
+from mechanical_librarian.application.metadata_policy import (
+    PREVIEW_OUTCOME_SAMPLE_SCHEMA,
+)
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.review_application import (
+    REVIEW_PREPARATION_SCHEMA,
+    ReviewApplication,
+)
 from mechanical_librarian.application.review_pipeline import (
     ReviewPipelineError,
 )
 from mechanical_librarian.application.review_web import (
+    REVIEW_CASE_DETAIL_SCHEMA,
+    REVIEW_CASE_EVIDENCE_SCHEMA,
+    REVIEW_CASE_HISTORY_SCHEMA,
+    REVIEW_REPORT_DETAIL_SCHEMA,
     BrowseReviewLibrary,
     InspectCurrentReviewCase,
     ReviewAttentionSnapshot,
@@ -50,7 +74,6 @@ from mechanical_librarian.application.review_web import (
     _field_inventory_role,
     _library_item,
     _provider_comparison_notices,
-    _provider_label,
 )
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
@@ -79,6 +102,7 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceState,
     cover_source_id,
 )
+from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.identifiers import Fingerprint, SchemaVersion
 from mechanical_librarian.domain.metadata_report import (
     AudioFacts,
@@ -88,6 +112,7 @@ from mechanical_librarian.domain.metadata_report import (
     FileFacts,
     LocalClaim,
     MetadataReport,
+    ProviderClaim,
     ProviderObservation,
     ProviderStatus,
     ReportValueError,
@@ -97,17 +122,28 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
     default_target_fields,
 )
+from mechanical_librarian.domain.owner_settings import (
+    OWNER_SETTINGS_SCHEMA,
+    provider_label,
+    provider_source_labels,
+)
 from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_browse import ReviewBrowseValueError
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.review_field_classification import ReviewFieldState
 from mechanical_librarian.interfaces.web.app import (
+    METADATA_POLICY_ACTIVATION_SCHEMA,
+    METADATA_POLICY_NOTEBOOK_SCHEMA,
+    METADATA_POLICY_TRANSITION_SCHEMA,
+    AbortedResponseBody,
     _CaseDetailResponse,
     _CoverOmission,
+    _marking_aborted,
     _MediaHealthObservation,
     _ReportDetailResponse,
     _ReviewField,
+    _unless_aborted,
 )
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
@@ -306,8 +342,10 @@ def test_cover_transport_retry_and_owner_outcome_are_protected_end_to_end(
         "policy_preferences": {
             "avoid_promotional_text": False,
             "avoid_tie_in_branding": False,
+            "current_protection": "protected",
+            "prefer_edition": False,
             "prefer_minimal_composition": False,
-            "schema_version": "cover-policy-v1",
+            "schema_version": COVER_POLICY_SCHEMA,
         },
         "policy_reference": "cover_policy_" + "2" * 64,
         "provider_fetching": False,
@@ -317,7 +355,7 @@ def test_cover_transport_retry_and_owner_outcome_are_protected_end_to_end(
         "reviewer_model": None,
         "reviewer_status": "unavailable",
         "reviewer_unavailable_reason": None,
-        "schema_version": "cover-consideration-v6",
+        "schema_version": COVER_CONSIDERATION_SCHEMA,
         "supersedes_id": None,
         "target_fingerprint": case.target_fingerprint,
     }
@@ -430,6 +468,7 @@ def test_cover_transport_retry_and_owner_outcome_are_protected_end_to_end(
                 "proposal_id": cover["proposal_id"],
                 "selected_value": None,
                 "target_fingerprint": cover["target_fingerprint"],
+                "offered_alternatives_digest": cover["offer_digest"],
             },
         )
     assert 200 == decision.status_code, decision.text
@@ -455,6 +494,160 @@ def test_cover_transport_retry_and_owner_outcome_are_protected_end_to_end(
     assert 401 == revoked.status_code
     assert "no-store, private" == revoked.headers["cache-control"]
     assert reads == covers.image.call_count
+
+
+def test_a_full_packet_with_a_larger_copy_and_a_put_back_reaches_the_browser(
+    web: ReviewWebContext[_CloseRecordingRepository],
+) -> None:
+    # Codex R1 on #1363: twelve reviewed previews, the larger copy of the
+    # current picture and the retained original make fourteen cards, which the
+    # retry answer and the work detail must both carry.
+    sources = (
+        _cover_source(1, _cover_preview(1), incumbent=True),
+        _cover_source(2, _cover_preview(2), embedded=True),
+    )
+    base = _cover_report(sources)
+    incumbent_artifact = sources[0].artifact
+    assert incumbent_artifact is not None
+    report = MetadataReport.create(
+        target=TargetFacts(
+            base.target.connection,
+            base.target.library,
+            base.target.item,
+            tuple(
+                TargetField(
+                    field.destination,
+                    TargetFieldState.VALUE,
+                    incumbent_artifact.artifact_id,
+                )
+                if field.destination is TargetDestination.COVER
+                else field
+                for field in base.target.fields
+            ),
+        ),
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=base.providers,
+        cover_sources=base.cover_sources,
+    )
+    case = ReviewCase.create(evaluate_report(report), report)
+    repository = FakeReviewRepository(case, report)
+
+    def card(ordinal: int, kind: str) -> dict[str, object]:
+        reference = f"cover_ref_{ordinal:064x}"
+        retained = kind == "retained"
+        return {
+            "artifact_id": f"cover_{ordinal:064x}",
+            "candidate_kind": kind,
+            "deterministic_citations": [reference],
+            "deterministic_rank": None,
+            "deterministic_rank_key": None
+            if retained
+            else [1, 0, -960000, -800, -1200, ordinal, reference],
+            "height": 1200,
+            "identity": None
+            if retained
+            else {
+                "candidate_reference": reference,
+                "evidence_references": [],
+                "outcome": "verified_work_match",
+                "preview_reference": f"cover_preview_{ordinal:064x}",
+                "reasons": [],
+            },
+            "incumbent": ordinal == 0,
+            "match_reason": None,
+            "match_state": "match_not_confirmed" if retained else "same_book",
+            "observation": None,
+            "original_sha256": f"{ordinal:064x}",
+            "ordinal": ordinal,
+            "preview_sha256": f"{ordinal + 100:064x}",
+            "reference": reference,
+            "selectable": ordinal != 0,
+            "manual_eligible": ordinal != 0,
+            "source_kinds": ["retained"]
+            if retained
+            else ["epub"]
+            if kind == "larger_copy"
+            else ["abs"]
+            if ordinal == 0
+            else ["hardcover"],
+            "state": "available",
+            "transport_sha256": f"{ordinal + 200:064x}",
+            "width": 800,
+        }
+
+    candidates = [
+        *(card(ordinal, "candidate") for ordinal in range(12)),
+        card(12, "larger_copy"),
+        card(13, "retained"),
+    ]
+    view = {
+        "candidates": candidates,
+        "consideration_id": "cover_consideration_" + "b" * 64,
+        "choice_contexts": [],
+        "current": True,
+        "incumbent": {
+            "reference": candidates[0]["reference"],
+            "state": "available",
+        },
+        "omissions": [],
+        "policy": None,
+        "policy_preferences": {
+            "avoid_promotional_text": False,
+            "avoid_tie_in_branding": False,
+            "current_protection": "protected",
+            "prefer_edition": False,
+            "prefer_minimal_composition": False,
+            "schema_version": COVER_POLICY_SCHEMA,
+        },
+        "policy_reference": "cover_policy_" + "2" * 64,
+        "provider_fetching": False,
+        "ready": True,
+        "reviewer_access_revision": None,
+        "reviewer_engine": None,
+        "reviewer_model": None,
+        "reviewer_status": "unavailable",
+        "reviewer_unavailable_reason": None,
+        "schema_version": COVER_CONSIDERATION_SCHEMA,
+        "supersedes_id": None,
+        "target_fingerprint": case.target_fingerprint,
+    }
+    covers = Mock()
+    covers.project.return_value = view
+    covers.project_for_review.return_value = (view, "current")
+    covers.ensure.return_value = view
+    web.client.close()
+    app = create_transport_test_app(
+        repository,
+        ReviewWebConfiguration(
+            tls_certificate_file="/synthetic/review.crt",
+            tls_private_key_file="/synthetic/review.key",
+            canonical_origin="https://review.test",
+            owner_password_hash_file=str(web.hash_path),
+            session_lifetime_seconds=600,
+        ),
+        clock=lambda: web.now,
+        cover_considerations=covers,
+    )
+    web.client = TestClient(app, base_url="https://review.test")
+    login = web.login()
+    retried = web.client.post(
+        f"/api/v1/review-cases/{case.review_case_id}/cover-considerations/retry",
+        headers={**web.origin, "X-CSRF-Token": str(login["csrf_token"])},
+    )
+    assert 200 == retried.status_code, retried.text
+    assert [row["candidate_kind"] for row in retried.json()["candidates"]] == [
+        *(["candidate"] * 12),
+        "larger_copy",
+        "retained",
+    ]
+    detail = web.client.get(f"/api/v1/review-cases/{case.review_case_id}")
+    assert 200 == detail.status_code, detail.text
+    cover = next(
+        field for field in detail.json()["fields"] if field["destination"] == "cover"
+    )
+    assert len(cover["cover_consideration"]["candidates"]) == 14
 
 
 def test_shutdown_timeout_preserves_shared_repository_for_live_worker(
@@ -571,6 +764,440 @@ def test_shutdown_closes_both_admissions_before_one_shared_deadline(
     assert web.repository.closes == []
 
 
+def _write_plan_web(
+    web: ReviewWebContext[_CloseRecordingRepository],
+    application: FakeActivityApplication,
+    *,
+    export: bool = True,
+) -> Any:
+    configuration = ReviewWebConfiguration(
+        tls_certificate_file="/synthetic/review.crt",
+        tls_private_key_file="/synthetic/review.key",
+        canonical_origin="https://review.test",
+        owner_password_hash_file=str(web.hash_path),
+        session_lifetime_seconds=600,
+    )
+    web.client.close()
+    app = create_transport_test_app(
+        web.repository,
+        configuration,
+        clock=lambda: web.now,
+        field_application=application,
+        export_projection=application if export else None,
+    )
+    web.client = TestClient(app, base_url="https://review.test")
+    return app
+
+
+@pytest.mark.parametrize(
+    ("format", "media_type", "head"),
+    (
+        ("csv", "text/csv; charset=utf-8", b"\xef\xbb\xbf"),
+        ("json", "application/json", b'{"changes":[\n'),
+    ),
+    ids=("csv", "json"),
+)
+def test_write_plan_file_is_an_owner_only_uncached_attachment(
+    web: ReviewWebContext[_CloseRecordingRepository],
+    format: str,
+    media_type: str,
+    head: bytes,
+) -> None:
+    _write_plan_web(web, FakeActivityApplication())
+    path = f"/api/v1/activity/write-plan?format={format}"
+    assert web.client.get(path).status_code == 401
+    web.login()
+
+    response = web.client.get(path)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == media_type
+    assert response.headers["content-disposition"] == (
+        f'attachment; filename="mechanical-librarian-write-plan.{format}"'
+    )
+    assert response.headers["cache-control"] == "no-store, private"
+    assert response.headers["x-accel-buffering"] == "no"
+    assert response.content.startswith(head)
+    # One line feed per row plus the head's, in either format.
+    assert response.content.count(b"\n") == 1 + 1
+    if format == "json":
+        document = json.loads(response.content)
+        assert document["changes"][0]["current_value"] == "=Before"
+        assert (document["listed"], document["total"]) == (1, 1)
+    else:
+        assert b'"\'=Before"' in response.content
+
+
+@pytest.mark.parametrize("format", ("csv", "json"))
+@pytest.mark.parametrize(
+    ("fetch_site", "served"),
+    (
+        ("cross-site", False),
+        ("same-site", False),
+        ("same-origin", True),
+        (None, True),
+    ),
+    ids=("cross-site", "same-site", "same-origin", "unmarked"),
+)
+def test_write_plan_file_refuses_a_download_another_site_starts(
+    web: ReviewWebContext[_CloseRecordingRepository],
+    format: str,
+    fetch_site: str | None,
+    served: bool,
+) -> None:
+    """The Lax session reaches a cross-site navigation (#2109); the file does not."""
+    application = FakeActivityApplication()
+    started: list[str] = []
+    application.plan_file = lambda _format, emit, _cancelled: started.append(format)
+    _write_plan_web(web, application)
+    web.login()
+
+    response = web.client.get(
+        f"/api/v1/activity/write-plan?format={format}",
+        headers={} if fetch_site is None else {"Sec-Fetch-Site": fetch_site},
+    )
+
+    if served:
+        assert response.status_code == 200
+        assert response.headers["content-disposition"] == (
+            f'attachment; filename="mechanical-librarian-write-plan.{format}"'
+        )
+        assert started == [format]
+    else:
+        assert response.status_code == 403
+        assert response.json()["error"] == {"code": "origin"}
+        assert "content-disposition" not in response.headers
+        assert started == []
+
+
+@pytest.mark.parametrize(
+    "query", ("", "?format=xlsx", "?format=CSV"), ids=("missing", "xlsx", "upper")
+)
+def test_write_plan_file_refuses_an_unknown_format(
+    web: ReviewWebContext[_CloseRecordingRepository], query: str
+) -> None:
+    _write_plan_web(web, FakeActivityApplication())
+    web.login()
+
+    assert web.client.get(f"/api/v1/activity/write-plan{query}").status_code == 422
+
+
+def test_write_plan_file_is_refused_without_its_own_reader(
+    web: ReviewWebContext[_CloseRecordingRepository],
+) -> None:
+    """Never served from the permission reader, which can be the writer (#1336)."""
+    application = FakeActivityApplication()
+    started: list[str] = []
+
+    def producing(_format, _emit, _cancelled) -> None:
+        started.append("produced")
+
+    application.plan_file = producing
+    _write_plan_web(web, application, export=False)
+    web.login()
+
+    response = web.client.get("/api/v1/activity/write-plan?format=csv")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "unavailable"
+    assert "content-disposition" not in response.headers
+    assert started == []
+    review = web.client.app.state.review_application
+    assert review._active_browses == 0
+
+
+@pytest.mark.parametrize(
+    "fault",
+    (
+        GuardedApplicationError("unavailable"),
+        FieldEffectError("persistence"),
+    ),
+    ids=("unavailable", "persistence"),
+)
+def test_write_plan_fault_before_the_first_byte_is_unavailable(
+    web: ReviewWebContext[_CloseRecordingRepository], fault: Exception
+) -> None:
+    application = FakeActivityApplication()
+
+    def failing(_format, _emit, _cancelled) -> None:
+        raise fault
+
+    application.plan_file = failing
+    _write_plan_web(web, application)
+    web.login()
+
+    response = web.client.get("/api/v1/activity/write-plan?format=csv")
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store, private"
+    assert "content-disposition" not in response.headers
+
+
+class _EndlessPlan:
+    """A file that never ends by itself, recording its snapshot's life."""
+
+    def __init__(self) -> None:
+        self.events: list[str] = []
+        self.ended = threading.Event()
+
+    def __call__(self, _format, emit, cancelled) -> None:
+        self.events.append("snapshot began")
+        try:
+            emit(b'\xef\xbb\xbf"Library"\r\n')
+            while not cancelled():
+                emit(b'"fiction"\r\n')
+        finally:
+            self.events.append("snapshot ended")
+            self.ended.set()
+
+
+def _write_plan_asgi(
+    web: ReviewWebContext[_CloseRecordingRepository],
+    plan: Callable[..., None],
+) -> tuple[Any, dict[str, object], list[ReviewApplication]]:
+    """The app, an authenticated CSV request scope, and its application."""
+    application = FakeActivityApplication()
+    application.plan_file = plan
+    app = _write_plan_web(web, application)
+    web.login()
+    cookie = "; ".join(f"{name}={value}" for name, value in web.client.cookies.items())
+    scope: dict[str, object] = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "https",
+        "path": "/api/v1/activity/write-plan",
+        "raw_path": b"/api/v1/activity/write-plan",
+        "query_string": b"format=csv",
+        "root_path": "",
+        "headers": [
+            (b"host", b"review.test"),
+            (b"cookie", cookie.encode()),
+            (b"x-ml-build-identity", TEST_REACT_BUILD_IDENTITY.encode()),
+        ],
+        "client": ("127.0.0.1", 50000),
+        "server": ("review.test", 443),
+    }
+    # The review application that counted the file as an accepted read.
+    started: list[ReviewApplication] = []
+    original = ReviewApplication.activity_write_plan_file
+
+    def recording(self: ReviewApplication, format: Any) -> Any:
+        started.append(self)
+        return original(self, format)
+
+    patcher = patch.object(ReviewApplication, "activity_write_plan_file", recording)
+    patcher.start()
+    web.cleanup.callback(patcher.stop)
+    return app, scope, started
+
+
+def _released(plan: _EndlessPlan, started: list[ReviewApplication]) -> None:
+    """The producer left its snapshot and gave back its accepted read."""
+    assert plan.ended.wait(5)
+    assert plan.events == ["snapshot began", "snapshot ended"]
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and (
+        started[0]._active_browses
+        or any(
+            thread.name == "write-plan-file" and thread.is_alive()
+            for thread in threading.enumerate()
+        )
+    ):
+        time.sleep(0.02)
+    assert started[0]._active_browses == 0
+    assert not any(
+        thread.name == "write-plan-file" and thread.is_alive()
+        for thread in threading.enumerate()
+    )
+
+
+def test_write_plan_client_disconnect_stops_the_file_and_releases_its_reader(
+    web: ReviewWebContext[_CloseRecordingRepository],
+) -> None:
+    plan = _EndlessPlan()
+    app, scope, started = _write_plan_asgi(web, plan)
+
+    async def drive() -> list[dict[str, object]]:
+        sent: list[dict[str, object]] = []
+        gone = anyio.Event()
+
+        async def receive() -> dict[str, object]:
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, object]) -> None:
+            sent.append(message)
+            if message["type"] == "http.response.body" and len(sent) >= 3:
+                gone.set()
+
+        with anyio.fail_after(10):
+            await app(scope, receive, send)
+        return sent
+
+    sent = anyio.run(drive)
+
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[0]["status"] == 200
+    # The producer saw the client go, ended its snapshot and was released.
+    _released(plan, started)
+
+
+def test_write_plan_cancelled_by_an_enclosing_scope_still_releases_its_reader(
+    web: ReviewWebContext[_CloseRecordingRepository],
+) -> None:
+    """A cancel scope skips every await in cleanup; the release must not need one."""
+    plan = _EndlessPlan()
+    app, scope, started = _write_plan_asgi(web, plan)
+
+    async def drive() -> int:
+        bodies = 0
+        with anyio.CancelScope() as cancelled:
+
+            async def receive() -> dict[str, object]:
+                await anyio.sleep_forever()
+                raise AssertionError("unreachable")
+
+            async def send(message: dict[str, object]) -> None:
+                nonlocal bodies
+                if message["type"] == "http.response.body":
+                    bodies += 1
+                    if bodies == 2:
+                        cancelled.cancel()
+
+            with anyio.fail_after(10):
+                await app(scope, receive, send)
+        return bodies
+
+    assert anyio.run(drive) >= 2
+    _released(plan, started)
+
+
+class _FaultAfterTheHead(_EndlessPlan):
+    """A file whose storage fails after its head and one row."""
+
+    def __call__(self, _format, emit, cancelled) -> None:
+        self.events.append("snapshot began")
+        try:
+            emit(b'\xef\xbb\xbf"Library"\r\n')
+            emit(b'"fiction"\r\n')
+            raise FieldEffectError("persistence")
+        finally:
+            self.events.append("snapshot ended")
+            self.ended.set()
+
+
+@pytest.mark.parametrize(
+    "abort", ("fault", "closing", "stall"), ids=("fault", "closing", "stall")
+)
+def test_write_plan_aborted_after_the_head_never_completes_the_response(
+    web: ReviewWebContext[_CloseRecordingRepository],
+    monkeypatch: pytest.MonkeyPatch,
+    abort: str,
+) -> None:
+    """Behind the app's own middleware, an abort sends no final body frame (#1336).
+
+    The server then closes the connection instead of ending the body, so a
+    short file is never received as a complete one.
+    """
+    if abort == "stall":
+        monkeypatch.setattr(write_plan, "STALLED_CONSUMER_SECONDS", 0.3)
+    plan = _FaultAfterTheHead() if abort == "fault" else _EndlessPlan()
+    app, scope, started = _write_plan_asgi(web, plan)
+
+    async def drive() -> tuple[list[dict[str, object]], BaseException | None]:
+        sent: list[dict[str, object]] = []
+
+        async def receive() -> dict[str, object]:
+            await anyio.sleep_forever()
+            raise AssertionError("unreachable")
+
+        async def send(message: dict[str, object]) -> None:
+            sent.append(message)
+            if message["type"] != "http.response.body" or len(sent) != 2:
+                return
+            if abort == "closing":
+                await anyio.to_thread.run_sync(started[0].begin_drain)
+            elif abort == "stall":
+                # Nobody takes a chunk for longer than the stall bound.
+                await anyio.sleep(1.0)
+
+        raised = None
+        try:
+            with anyio.fail_after(10):
+                await app(scope, receive, send)
+        except Exception as error:  # noqa: BLE001 - the server sees what escapes
+            raised = error
+        return sent, raised
+
+    sent, raised = anyio.run(drive)
+
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[0]["status"] == 200
+    bodies = [message for message in sent if message["type"] == "http.response.body"]
+    assert bodies and bodies[0]["body"].startswith(b"\xef\xbb\xbf")
+    assert all(message.get("more_body", False) for message in bodies)
+    assert isinstance(raised, AbortedResponseBody)
+    # Each abort is an ordinary exception, so the route marked its request.
+    assert scope["mechanical_librarian.aborted_body"] in {
+        "FieldEffectError",
+        "GuardedApplicationError",
+    }
+    # Value-free: the message names only the original error's type.
+    assert str(raised) in {
+        "response body aborted by FieldEffectError",
+        "response body aborted by GuardedApplicationError",
+    }
+    _released(plan, started)
+
+
+@pytest.mark.parametrize(
+    "end", ("closed", "cancelled", "fault"), ids=("closed", "cancelled", "fault")
+)
+def test_only_a_faulted_body_marks_its_request_aborted(end: str) -> None:
+    """An abandoned download is closed or cancelled, never logged as aborted (#1336)."""
+    scope: dict[str, object] = {}
+
+    async def body() -> Any:
+        yield b"head"
+        if end == "fault":
+            raise FieldEffectError("persistence")
+        await anyio.sleep_forever()
+
+    async def relayed() -> Any:
+        return
+        yield
+
+    async def drive() -> None:
+        content = _marking_aborted(scope, body())
+        assert await anext(content) == b"head"
+        if end == "closed":
+            await content.aclose()
+        elif end == "cancelled":
+            with anyio.CancelScope() as cancelled:
+                cancelled.cancel()
+                await anext(content)
+            assert cancelled.cancelled_caught
+        else:
+            with pytest.raises(FieldEffectError):
+                await anext(content)
+        relay = _unless_aborted(scope, relayed())
+        if end == "fault":
+            with pytest.raises(AbortedResponseBody, match="by FieldEffectError$"):
+                await anext(relay)
+        else:
+            with pytest.raises(StopAsyncIteration):
+                await anext(relay)
+
+    anyio.run(drive)
+    assert scope == (
+        {"mechanical_librarian.aborted_body": "FieldEffectError"}
+        if end == "fault"
+        else {}
+    )
+
+
 def test_activity_is_permanent_and_consent_is_csrf_bound(
     web: ReviewWebContext[_CloseRecordingRepository],
 ) -> None:
@@ -606,7 +1233,7 @@ def test_activity_is_permanent_and_consent_is_csrf_bound(
     assert script.status_code == 200
     assert web.client.get("/api/v1/activity").json()["prepared"]["total"] == 2
     history = web.client.get("/api/v1/activity").json()
-    assert history["schema_version"] == "continuous-field-activity-v3"
+    assert history["schema_version"] == CONTINUOUS_FIELD_ACTIVITY_SCHEMA
     assert history["backup_ready"] is None and history["example"] is None
     readiness = web.client.get("/api/v1/activity/permission-readiness")
     assert readiness.status_code == 200
@@ -615,7 +1242,9 @@ def test_activity_is_permanent_and_consent_is_csrf_bound(
     for invalid in (
         {"backup_ready": True},
         {"backup_ready": False},
-        {"example": readiness.json()["example"]},
+        # History keeps its empty example and never carries the plan (#1336).
+        {"example": {"after": "After", "before": "Before"}},
+        {"plan": readiness.json()["plan"]},
     ):
         with (
             patch.object(application, "activity", return_value={**history, **invalid}),
@@ -627,8 +1256,9 @@ def test_activity_is_permanent_and_consent_is_csrf_bound(
         "configured_libraries",
         "capabilities",
         "prepared",
-        "example",
+        "plan",
     }
+    assert readiness.json()["plan"]["total"] == history["prepared"]["total"]
     with patch.object(
         application, "activity_permission_readiness", side_effect=RuntimeError
     ):
@@ -824,6 +1454,7 @@ def test_review_preparation_is_authenticated_csrf_bound_and_bounded(
         "blocked": 0,
         "checked": 2,
         "connection": "primary",
+        "discovery_failure": None,
         "library": "fiction",
         "library_id": "lib-1",
         "not_matched": 0,
@@ -1001,7 +1632,6 @@ def test_policy_mutations_return_specific_bounded_problems_and_fail_closed(
     headers = {**web.origin, "X-CSRF-Token": login["csrf_token"]}
     active = web.client.get("/api/v1/metadata-policy/state")
     payload = active.json()["profile"]
-    del payload["schema_version"]
     payload["name"] = "Draft"
     payload["options"]["removed"] = "unknown"
     invalid = web.client.post(
@@ -1012,7 +1642,6 @@ def test_policy_mutations_return_specific_bounded_problems_and_fail_closed(
     assert "review-error-v1" == invalid.json()["schema_version"]
     assert "no-store, private" == invalid.headers["cache-control"]
     valid_payload = active.json()["profile"]
-    del valid_payload["schema_version"]
     denied = web.client.post(
         "/api/v1/metadata-policy/preview", headers=web.origin, json=valid_payload
     )
@@ -1105,7 +1734,6 @@ def test_policy_routes_are_closed_read_only_and_schema_deterministic(
     active = web.client.get("/api/v1/metadata-policy/state")
     assert 200 == active.status_code
     payload = active.json()["profile"]
-    del payload["schema_version"]
     payload["name"] = "<hostile draft>"
     payload["options"]["date_precision"] = "full_date"
     before = (dict(web.repository.decisions), dict(web.repository.policy_documents))
@@ -1113,7 +1741,7 @@ def test_policy_routes_are_closed_read_only_and_schema_deterministic(
         "/api/v1/metadata-policy/validate", headers=headers, json=payload
     )
     assert 200 == validated.status_code
-    assert "metadata-policy-notebook-v1" == validated.json()["schema_version"]
+    assert METADATA_POLICY_NOTEBOOK_SCHEMA == validated.json()["schema_version"]
     created = web.client.post(
         "/api/v1/metadata-policy/drafts", headers=headers, json=payload
     )
@@ -1146,12 +1774,12 @@ def test_policy_routes_are_closed_read_only_and_schema_deterministic(
         },
     )
     assert 200 == activated.status_code
-    assert "metadata-policy-activation-v1" == activated.json()["schema_version"]
+    assert METADATA_POLICY_ACTIVATION_SCHEMA == activated.json()["schema_version"]
     assert (
         policy_id == web.client.get("/api/v1/metadata-policy/state").json()["policy_id"]
     )
     transition = web.client.get("/api/v1/metadata-policy/transition")
-    assert "metadata-policy-transition-v1" == transition.json()["schema_version"]
+    assert METADATA_POLICY_TRANSITION_SCHEMA == transition.json()["schema_version"]
     dismissed = web.client.post(
         f"/api/v1/metadata-policy/transitions/{transition.json()['transition_id']}/acknowledge",
         headers=headers,
@@ -1178,7 +1806,6 @@ def test_preview_posture_and_sample_are_authenticated_non_authoritative(
     } == state.json()
     active = web.client.get("/api/v1/metadata-policy/state").json()
     automatic_payload = active["profile"]
-    del automatic_payload["schema_version"]
     automatic_payload["name"] = "Preview automatic intent"
     automatic_payload["destinations"]["title_layout"] = "automatic"
     validated_before_preview = web.client.post(
@@ -1230,7 +1857,7 @@ def test_preview_posture_and_sample_are_authenticated_non_authoritative(
         ]["title_layout"]
     )
     sample = web.client.get("/api/v1/metadata-policy/preview-mode/outcomes?limit=10")
-    assert "preview-outcome-sample-v1" == sample.json()["schema_version"]
+    assert PREVIEW_OUTCOME_SAMPLE_SCHEMA == sample.json()["schema_version"]
     assert [] == sample.json()["items"]
     leaving = web.client.get("/api/v1/metadata-policy/preview-mode/leave-preview")
     assert leaving.json()["confirmation_required"]
@@ -1267,7 +1894,6 @@ def test_policy_draft_persistence_failure_is_unavailable_not_validation(
     login = web.login()
     headers = {**web.origin, "X-CSRF-Token": login["csrf_token"]}
     payload = web.client.get("/api/v1/metadata-policy/state").json()["profile"]
-    del payload["schema_version"]
     response = web.client.post(
         "/api/v1/metadata-policy/drafts", headers=headers, json=payload
     )
@@ -1480,6 +2106,200 @@ def test_choice_contexts_classifies_local_identifier_evidence_as_local_presence(
     ] == evidence
 
 
+def _series_choice_evidence(
+    *candidates: tuple[tuple[ClaimKind, str], ...],
+) -> tuple[dict[str, dict[str, str | None]], list[list[str]]]:
+    """Hardcover candidates' claims in raw order, indexed as the API reads them.
+
+    Returns the evidence index and each candidate's claim references.
+    """
+    evidence: dict[str, dict[str, str | None]] = {}
+    references: list[list[str]] = []
+    for number, claims in enumerate(candidates):
+        identity = f"hardcover-work-{number}"
+        stated = tuple(
+            ProviderClaim(
+                "provider_"
+                + hashlib.sha256(f"{identity}:{order}".encode()).hexdigest(),
+                kind,
+                value,
+                FieldState.VALID,
+                ClaimScope.WORK,
+                "not_applicable",
+                raw_order=order,
+            )
+            for order, (kind, value) in enumerate(claims)
+        )
+        for claim in stated:
+            evidence[claim.reference] = {
+                "candidate": identity,
+                "fact": json.dumps(claim.to_data(), sort_keys=True),
+                "kind": claim.kind.value,
+                "provider": "hardcover",
+                "reference": claim.reference,
+                "source": "provider_claim",
+            }
+        references.append([claim.reference for claim in stated])
+    return evidence, references
+
+
+def _series_choice_observations(
+    evidence: dict[str, dict[str, str | None]],
+    cited: list[str],
+) -> tuple[list[object], list[object]]:
+    """The current-value and proposed contexts' evidence sentences."""
+    alternatives: list[dict[str, object]] = [
+        {
+            "alternative_id": "current",
+            "assessment": "preserves_target",
+            "evidence_references": cited,
+        },
+        {
+            "alternative_id": "proposed",
+            "assessment": "proposed",
+            "evidence_references": cited,
+        },
+    ]
+    contexts = _choice_contexts(
+        alternatives,
+        {"alternatives": alternatives, "reasons": []},
+        # The evidence index is given, so the report is never read.
+        cast("MetadataReport", None),
+        {"state": "missing", "value": None},
+        evidence=evidence,
+    )
+    current, proposed = (
+        [
+            row["observation"]
+            for row in cast("list[dict[str, object]]", context["evidence"])
+        ]
+        for context in (contexts[0], contexts[2])
+    )
+    return current, proposed
+
+
+def test_choice_contexts_state_each_identical_evidence_row_once() -> None:
+    """Two candidates stating the same facts read once per choice."""
+    evidence, (first, second) = _series_choice_evidence(
+        ((ClaimKind.PUBLISHER, "Tor"), (ClaimKind.TITLE, "Arcanum Unbounded")),
+        ((ClaimKind.PUBLISHER, "Tor"), (ClaimKind.TITLE, "Arcanum Unbounded")),
+    )
+    cited = [*first, *second, *first]
+    expected = ["Publisher: Tor", "Title: Arcanum Unbounded"]
+
+    assert (expected, expected) == _series_choice_observations(evidence, cited)
+
+
+def test_choice_contexts_state_a_series_with_its_paired_position() -> None:
+    """A series name reads with its position as one row (the Cosmere case)."""
+    stated = (
+        (ClaimKind.SERIES, "The Cosmere"),
+        (ClaimKind.SERIES_SEQUENCE, "35"),
+        (ClaimKind.SERIES, "Arcanum Unbounded"),
+        (ClaimKind.SERIES_SEQUENCE, "1"),
+    )
+    evidence, (first, second) = _series_choice_evidence(stated, stated)
+    # Cited out of raw order and twice, as the owner saw it.
+    cited = [first[1], first[2], first[0], first[3], *second]
+    expected = ["Series: Arcanum Unbounded (1)", "Series: The Cosmere (35)"]
+
+    assert (expected, expected) == _series_choice_observations(evidence, cited)
+
+
+def test_choice_contexts_pair_a_series_with_the_position_before_it_first() -> None:
+    """The domain's rule: the preceding position, else the following one."""
+    evidence, (first, second) = _series_choice_evidence(
+        (
+            (ClaimKind.SERIES_SEQUENCE, "0.5"),
+            (ClaimKind.SERIES, "The Mistborn Saga"),
+            (ClaimKind.SERIES_SEQUENCE, "7"),
+        ),
+        ((ClaimKind.SERIES, "Elsecaller"), (ClaimKind.SERIES_SEQUENCE, "2")),
+    )
+
+    # The position after a paired name is no one's, so it keeps its own row;
+    # a position never pairs across candidates.
+    assert [
+        "Series: The Mistborn Saga (0.5)",
+        "Series position: 7",
+        "Series: Elsecaller (2)",
+    ] == _series_choice_observations(evidence, [*first, *second])[1]
+
+
+def test_choice_contexts_keep_an_unpaired_series_or_position_alone() -> None:
+    evidence, (first, second) = _series_choice_evidence(
+        ((ClaimKind.SERIES, "The Cosmere"), (ClaimKind.TITLE, "Arcanum Unbounded")),
+        ((ClaimKind.SERIES_SEQUENCE, "35"),),
+    )
+
+    assert [
+        "Series: The Cosmere",
+        "Title: Arcanum Unbounded",
+        "Series position: 35",
+    ] == _series_choice_observations(evidence, [*first, *second])[1]
+
+
+def test_work_evidence_states_a_series_as_its_choice_cards_do() -> None:
+    """The work's evidence reads a series name with its position, so Other
+    source values does not repeat what a choice card already cites."""
+    claims = [
+        ProviderClaim(
+            "provider_" + digit * 64,
+            kind,
+            value,
+            FieldState.VALID,
+            ClaimScope.WORK,
+            "not_applicable",
+            raw_order=order,
+        )
+        for order, (digit, kind, value) in enumerate(
+            (("a", ClaimKind.SERIES, "Mistborn"), ("b", ClaimKind.SERIES_SEQUENCE, "1"))
+        )
+    ]
+    name, position = (claim.reference for claim in claims)
+    data = {
+        "local": {"claims": []},
+        "providers": [
+            {
+                "provider": "hardcover-main",
+                "authority": "hardcover",
+                "recording_lookup_candidates": [],
+                "identity_refused_candidates": [],
+                "audio_editions": [],
+                "candidates": [
+                    {
+                        "identity": "candidate-1",
+                        "claims": [claim.to_data() for claim in claims],
+                        "evidence": [],
+                    }
+                ],
+            }
+        ],
+        "identifier_evidence": [],
+        "covers": [],
+    }
+    report = SimpleNamespace(
+        audio=None,
+        companion=None,
+        local_claims=(),
+        providers=(),
+        owner_link=None,
+        to_data=lambda: data,
+    )
+    cases = InspectCurrentReviewCase(Mock())
+
+    def observations(provenance: list[str]) -> list[object]:
+        detail = {"fields": [{"destination": "series", "provenance": provenance}]}
+        with patch.object(cases, "_read", return_value=(detail, report, ())):
+            items = cases.evidence("review_case_" + "c" * 64)["items"]
+        assert type(items) is list
+        return [item["observation"] for item in items]
+
+    assert ["Series: Mistborn (1)"] == observations([name, position])
+    # A position whose name is not listed keeps its own row.
+    assert ["Series position: 1"] == observations([position])
+
+
 @pytest.mark.parametrize(
     ("path", "payload"),
     (
@@ -1550,6 +2370,7 @@ def test_complete_evidence_projection_is_page_bounded_and_case_bound() -> None:
                 "provider": "hardcover-main",
                 "authority": "hardcover",
                 "recording_lookup_candidates": [],
+                "identity_refused_candidates": [],
                 "audio_editions": [],
                 "candidates": [
                     {
@@ -1568,6 +2389,7 @@ def test_complete_evidence_projection_is_page_bounded_and_case_bound() -> None:
             {
                 "provider": "open-library-main",
                 "recording_lookup_candidates": [],
+                "identity_refused_candidates": [],
                 "audio_editions": [],
                 "authority": "open_library",
                 "candidates": [
@@ -1617,7 +2439,12 @@ def test_complete_evidence_projection_is_page_bounded_and_case_bound() -> None:
         ],
     }
     report = SimpleNamespace(
-        audio=None, companion=None, local_claims=(), providers=(), to_data=lambda: data
+        audio=None,
+        companion=None,
+        local_claims=(),
+        providers=(),
+        owner_link=None,
+        to_data=lambda: data,
     )
     cases = InspectCurrentReviewCase(Mock())
     with patch.object(cases, "_read", return_value=(detail, report, ())):
@@ -1667,7 +2494,7 @@ def test_complete_evidence_projection_is_page_bounded_and_case_bound() -> None:
         )
 
     assert first["next_cursor"] == reopened["next_cursor"]
-    assert first["schema_version"] == "review-case-evidence-v5"
+    assert first["schema_version"] == REVIEW_CASE_EVIDENCE_SCHEMA
     assert first["missing_lineage_count"] == 0
     assert first["source_ledger"] == []
     assert partial["missing_lineage_count"] == 1
@@ -1722,7 +2549,7 @@ def test_automatic_history_values_require_an_exact_decision_identity(
         tmp_path, automatic=False
     )
     cases = InspectCurrentReviewCase(repository)
-    detail, report, snapshot = cases._read(binding.review_case_id, 50)
+    detail, report, snapshot, citations = cases._read_cited(binding.review_case_id, 50)
     event = next(
         value
         for value in snapshot.history
@@ -1755,12 +2582,14 @@ def test_automatic_history_values_require_an_exact_decision_identity(
             documents += (changed.to_json(),)
             event = {**event, "decision_id": changed.decision_id}
     snapshot = replace(snapshot, decision_documents=documents, history=(event, other))
-    with patch.object(cases, "_read", return_value=(detail, report, snapshot)):
+    with patch.object(
+        cases, "_read_cited", return_value=(detail, report, snapshot, citations)
+    ):
         history = cases.history(binding.review_case_id)
     expected = (
         {"kind": "text", "value": "Existing description."} if mismatch is None else None
     )
-    assert history["schema_version"] == "review-case-history-v3"
+    assert history["schema_version"] == REVIEW_CASE_HISTORY_SCHEMA
     assert history["items"][0]["previous_value"] == expected
     assert history["items"][0]["selected_value"] == expected
     assert history["items"][1]["previous_value"] is None
@@ -1857,8 +2686,8 @@ def test_provider_comparison_notices_never_create_a_permanent_case_banner(
     assert _provider_comparison_notices(report) == projected["comparison_notices"]
     unaffected = InspectCurrentReviewCase(web.repository).run(web.case.review_case_id)
     assert [] == unaffected["comparison_notices"]
-    assert "Google Books" == _provider_label("google_books")
-    assert "Provider (name unavailable)" == _provider_label(None)
+    assert "Google Books" == provider_label("google_books")
+    assert "Provider (name unavailable)" == provider_label(None)
     for spoofed_name in (
         "google-books-private-instance",
         "open-library-owner-home",
@@ -1950,6 +2779,8 @@ def test_attention_first_library_lenses_queue_and_cursor_binding(
         "no_attention_needed": 1,
         "not_matched": 0,
         "preparation_failed": 0,
+        "flagged": 0,
+        "new": 0,
     }
     assert len(body["items"]) == 1
     assert body["items"][0]["attention_state"] == "needs_attention"
@@ -2001,6 +2832,8 @@ def test_complete_library_includes_current_report_without_review_lineage(
         "no_attention_needed": 0,
         "not_matched": 1,
         "preparation_failed": 0,
+        "flagged": 0,
+        "new": 0,
     }
     item = response.json()["items"][0]
     assert item["review_case_id"] is None
@@ -2278,6 +3111,7 @@ def _decide(web: ReviewWebContext[_CloseRecordingRepository]) -> str:
             "proposal_id": field["proposal_id"],
             "selected_value": field["proposed_values"][0],
             "target_fingerprint": field["target_fingerprint"],
+            "offered_alternatives_digest": field["offer_digest"],
         },
     )
     assert recorded.status_code == 200, recorded.text
@@ -2549,7 +3383,7 @@ def test_an_audiobooks_recorded_evidence_is_reachable_from_the_library(
 
     assert detail.status_code == 200, detail.text
     body = detail.json()
-    assert body["schema_version"] == "review-report-detail-v6"
+    assert body["schema_version"] == REVIEW_REPORT_DETAIL_SCHEMA
     assert (body["connection"], body["library"], body["item"]) == (
         "primary",
         "ebooks",
@@ -2619,7 +3453,7 @@ def test_a_recordings_media_health_reaches_the_owner_with_its_bound(
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["schema_version"] == "review-report-detail-v6"
+    assert body["schema_version"] == REVIEW_REPORT_DETAIL_SCHEMA
     assert len(body["media_health"]) == 1
     stated = body["media_health"][0]
     assert stated["kind"] == "runtime_short_of_provider"
@@ -3184,7 +4018,7 @@ def test_chapter_runtime_admission_is_attributed_in_case_and_report(
     basis = response.json()["recording_identity_basis"]
     assert (basis is None) is omitted
     assert _report_detail(report.to_data(), report)["recording_identity_basis"] == basis
-    assert response.json()["schema_version"] == "review-case-detail-v7"
+    assert response.json()["schema_version"] == REVIEW_CASE_DETAIL_SCHEMA
     if basis is not None:
         assert basis == {
             "basis": "chapter_runtime_and_structure",
@@ -3234,13 +4068,13 @@ def test_an_alternative_admission_is_attributed_in_case_and_report(web) -> None:
         "provider": "enrichment",
         "candidate": "enrichment-B0LINKED01",
     }
-    assert body["schema_version"] == "review-case-detail-v7"
+    assert body["schema_version"] == REVIEW_CASE_DETAIL_SCHEMA
     assert body["recording_admission_basis"] == expected
     assert body["recording_identity_basis"] is None
     assert body["audiobook_review_scope"] == "recording"
     detail = _report_detail(report.to_data(), report)
     assert detail["recording_admission_basis"] == expected
-    assert detail["schema_version"] == "review-report-detail-v6"
+    assert detail["schema_version"] == REVIEW_REPORT_DETAIL_SCHEMA
 
     # The scope validators refuse a basis the scope cannot carry, and the two
     # notes together.
@@ -3260,7 +4094,7 @@ def test_an_alternative_admission_is_attributed_in_case_and_report(web) -> None:
     report_body = web.client.get(
         "/api/v1/library/report?connection=primary&library=audio&item=item-1"
     ).json()
-    assert report_body["schema_version"] == "review-report-detail-v6"
+    assert report_body["schema_version"] == REVIEW_REPORT_DETAIL_SCHEMA
     assert report_body["recording_admission_basis"] == expected
     _ReportDetailResponse.model_validate(report_body)
     for changed in (
@@ -3355,7 +4189,8 @@ def test_current_policy_exposes_exact_accepted_audiobook_operations(web):
     ]
     available = {entry["identity"] for entry in entries if entry["automatic_available"]}
     assert available == audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
-    assert len(available) == 71
+    # #1363 retired the audiobook cover replacement, F46's only cover option.
+    assert len(available) == 70
     assert {
         entry["destination"] for entry in entries if entry["automatic_available"]
     } == {
@@ -3366,7 +4201,6 @@ def test_current_policy_exposes_exact_accepted_audiobook_operations(web):
         "series",
         "genres",
         "asin",
-        "cover",
         "publishedDate",
         "description",
         "explicit",
@@ -3745,6 +4579,109 @@ def test_conflicting_recording_statements_remain_nonselectable_evidence(statemen
     )
 
 
+@pytest.mark.parametrize(
+    ("genres", "performance", "statement"),
+    (
+        (("Radio Drama",), None, "unabridged"),
+        (("Radio Drama",), None, "abridged"),
+        ((), "unabridged", "dramatized"),
+    ),
+    ids=("drama_genre_unabridged", "drama_genre_abridged", "reading_dramatized"),
+)
+def test_a_dramatisation_and_a_reading_are_different_recordings(
+    genres, performance, statement
+):
+    """Both directions of #1880, end to end through the stored report."""
+    from dataclasses import replace
+
+    from mechanical_librarian.application.review_web import (
+        _review_unselectable_evidence,
+    )
+    from mechanical_librarian.domain.metadata_report import (
+        ClaimScope,
+        MetadataReport,
+        ProviderEvidence,
+        ProviderEvidenceKind,
+        TargetDestination,
+        TargetField,
+        TargetFieldState,
+        recording_variant_conflict,
+        target_performance_claims,
+    )
+    from mechanical_librarian.domain.proposal_set import evaluate_report
+    from tests.support.audiobook_providers import audio_claim
+    from tests.support.audiobook_reports import admitted_audiobook_report
+
+    base = admitted_audiobook_report()
+    target = replace(
+        base.target,
+        fields=tuple(
+            TargetField(TargetDestination.GENRES, TargetFieldState.VALUE, genres)
+            if field.destination is TargetDestination.GENRES and genres
+            else field
+            for field in base.target.fields
+        ),
+    )
+    provider = base.providers[0]
+    candidate = provider.candidates[0]
+    candidate = replace(
+        candidate,
+        evidence=tuple(
+            sorted(
+                (
+                    *candidate.evidence,
+                    ProviderEvidence(
+                        ProviderEvidenceKind.EDITION_STATEMENT,
+                        statement,
+                        ClaimScope.EDITION,
+                    ),
+                ),
+                key=lambda evidence: (
+                    evidence.scope.value,
+                    evidence.kind.value,
+                    evidence.value,
+                ),
+            )
+        ),
+    )
+    report = MetadataReport.create(
+        target=target,
+        file=base.file,
+        local_claims=(
+            *target_performance_claims(target.fields),
+            *base.local_claims,
+            *(
+                ()
+                if performance is None
+                else (audio_claim(ClaimKind.PERFORMANCE_TYPE, performance, 3),)
+            ),
+        ),
+        local_reasons=base.local_reasons,
+        providers=(replace(provider, candidates=(candidate,)),),
+        audio=base.audio,
+    )
+    reopened = MetadataReport.from_json(report.to_json())
+    assert reopened == report
+    assert (
+        recording_variant_conflict(
+            candidate, reopened.local_claims, reopened.target.current_title or ""
+        )
+        == "recording_dramatization_conflict"
+    )
+    narrator = next(
+        result
+        for result in evaluate_report(reopened).results
+        if result.destination is TargetDestination.NARRATORS
+    )
+    assert narrator.alternatives == ()
+    claim = next(claim for claim in candidate.claims if claim.role == "narrator")
+    evidence = _review_unselectable_evidence(reopened, set())[claim.reference]
+    assert evidence["observation"].startswith(
+        "Narrator: Ilsa Brandt. Not offered as a choice. "
+        "That recording is a different version of this audiobook."
+    )
+
+
 def _local_language(value: str) -> LocalClaim:
     return LocalClaim.create(
         kind=ClaimKind.LANGUAGE,
@@ -3956,6 +4893,18 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 None,
             ),
         ),
+        # Only the owner's link or its anchor reached the value (#1477, S26).
+        (
+            "title",
+            "owner_link_unqualified",
+            None,
+            {"current": _EMPTY, "proposed_values": _TWO},
+            False,
+            (
+                "Only the book you linked supports this value, so it is left to you.",
+                None,
+            ),
+        ),
         (
             "title",
             "invented_reason",
@@ -3974,6 +4923,33 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
             {"current": _EMPTY, "proposed_values": _TWO},
             False,
             ("No recorded automatic evaluation is available for this field.", None),
+        ),
+        # Disagreement is stated only where a source offered another value: a
+        # series whose every source value matches the current one, unresolved
+        # with its title, has none to state (#2012).
+        (
+            "series",
+            "ambiguous_evidence",
+            None,
+            {"current": {"state": "value", "value": []}, "proposed_values": _TWO},
+            False,
+            ("The sources do not agree on one value.", None),
+        ),
+        (
+            "series",
+            "ambiguous_evidence",
+            None,
+            {"current": {"state": "value", "value": []}, "proposed_values": []},
+            False,
+            (None, None),
+        ),
+        (
+            "series",
+            "ambiguous_evidence",
+            None,
+            {"current": {"state": "value", "value": []}, "proposed_values": []},
+            True,
+            ("Changes made for you are paused for this field.", None),
         ),
         # A paused field still states the condition after its prefix (#1802).
         (
@@ -3996,7 +4972,7 @@ def test_a_withheld_reason_names_the_condition_it_states(
     option: str | None,
     fields: dict[str, object],
     paused: bool,
-    expected: tuple[str, str | None],
+    expected: tuple[str | None, str | None],
 ) -> None:
     """Library leaves out a restated notice by its code, never its words (#1802)."""
     from mechanical_librarian.application.review_web import _automatic_withheld
@@ -4131,12 +5107,12 @@ def test_activity_history_defers_permission_fields(backup_ready: bool | None) ->
     permission["backup_ready"] = backup_ready
     checked = _ActivityPermissionReadiness.model_validate(permission)
     assert checked.backup_ready is backup_ready
-    assert checked.example is not None
+    assert checked.plan.total == 2
     if backup_ready is not None:
         with pytest.raises(ValidationError):
             _ActivityResponse.model_validate({**history, "backup_ready": backup_ready})
     with pytest.raises(ValidationError):
-        _ActivityResponse.model_validate({**history, "example": permission["example"]})
+        _ActivityResponse.model_validate({**history, "plan": permission["plan"]})
     for field in ("backup_ready", "example"):
         with pytest.raises(ValidationError):
             _ActivityResponse.model_validate(
@@ -4162,7 +5138,10 @@ def test_attention_consecutive_documents_keep_row_specific_classification():
         (3, "abstention", None, True),
         (4, None, "automatic_safety_suspended", False),
     )
-    rows = tuple((case.to_json(), report.to_json(), "title", *flag) for flag in flags)
+    rows = tuple(
+        (case.to_json(), report.to_json(), "title", *flag, False, None)
+        for flag in flags
+    )
     expected = [
         item
         for count, outcome, cause, policy in flags
@@ -4222,7 +5201,8 @@ def test_attention_equal_ids_never_replace_exact_document_validation(
             )
             documents[index] = json.dumps(value)
     rows = tuple(
-        (*pair, "title", 1, None, None, False) for pair in (original, documents)
+        (*pair, "title", 1, None, None, False, False, None)
+        for pair in (original, documents)
     )
     repository = Mock()
     repository.read_review_attention.return_value = ReviewAttentionSnapshot(rows, 2)
@@ -4256,7 +5236,7 @@ def test_attention_revalidates_each_raw_page_and_fresh_request(
     case, report = canonical_attention_pair
     documents = (case.to_json(), report.to_json())
     rows = tuple(
-        (*documents, destination, 1, None, None, False)
+        (*documents, destination, 1, None, None, False, False, None)
         for destination in ("authors", "authors", "title")
     )
     repository = Mock()
@@ -4314,6 +5294,8 @@ def test_attention_nonconsecutive_pair_is_parsed_again(canonical_attention_pair)
             None,
             None,
             False,
+            False,
+            None,
         )
         for selected_case, selected_report in (
             (case, report),
@@ -4342,6 +5324,7 @@ def _throttle_row(
     reason: str | None,
     deferred: int,
     next_eligible_at: int | None = None,
+    waiting_since: int | None = None,
 ) -> dict[str, object]:
     return {
         "connection": connection,
@@ -4351,6 +5334,7 @@ def _throttle_row(
         "next_eligible_at": next_eligible_at,
         "reason": reason,
         "deferred": deferred,
+        "waiting_since": waiting_since,
     }
 
 
@@ -4479,6 +5463,33 @@ def _throttle_row(
             [],
             id="nothing-deferred-and-not-throttled-is-dropped",
         ),
+        pytest.param(
+            (
+                _throttle_row(
+                    "google", "google_books", "books", "exhausted", "rate_limited", 0
+                ),
+                _throttle_row(
+                    "hc", "hardcover", "books", "exhausted", "burst_throttled", 1
+                ),
+            ),
+            {"google": True, "hc": True},
+            [("books", "hardcover", "exhausted", 1, None, None)],
+            id="exhausted-throttle-with-nothing-deferred-is-dropped",
+        ),
+        pytest.param(
+            (
+                _throttle_row(
+                    "spent", "google_books", "books", "exhausted", "rate_limited", 0
+                ),
+                _throttle_row(
+                    "busy", "google_books", "books", "waiting", "transient", 3, 4
+                ),
+            ),
+            {"spent": False, "busy": False},
+            # The dropped throttle lends its keyless sibling no key remedy.
+            [("books", "google_books", "waiting", 3, 4, None)],
+            id="dropped-member-leaves-its-group-unchanged",
+        ),
     ),
 )
 def test_provider_throttling_view_totals_each_library_and_source(
@@ -4514,9 +5525,132 @@ def test_provider_throttling_view_totals_each_library_and_source(
             "deferred",
             "next_retry_at",
             "remedy",
+            "notice_at",
+            "untried",
         }
         for entry in cast("list[dict[str, object]]", view["entries"])
     )
+
+
+@pytest.mark.parametrize(
+    ("waiting_since", "notice_at"),
+    (
+        pytest.param((500, 200), 86_600, id="earliest-member-wait"),
+        pytest.param((None, 300), 86_700, id="member-in-a-quota-wait-is-skipped"),
+        pytest.param((None, None), None, id="every-member-in-a-quota-wait"),
+        pytest.param(
+            (8_640_000_000_000, None),
+            8_640_000_000_000,
+            id="capped-at-the-largest-timestamp",
+        ),
+    ),
+)
+def test_provider_throttling_notice_is_a_day_after_the_longest_wait(
+    waiting_since: tuple[int | None, int | None], notice_at: int | None
+) -> None:
+    from mechanical_librarian.application.review_application import (
+        provider_throttling_view,
+    )
+
+    rows = tuple(
+        _throttle_row(
+            name,
+            "google_books",
+            "books",
+            "waiting",
+            "quota_exhausted" if since is None else "burst_throttled",
+            1,
+            90,
+            since,
+        )
+        for name, since in zip(("google-a", "google-b"), waiting_since, strict=True)
+    )
+    view = provider_throttling_view(rows, {}, 1, "available")
+    assert [notice_at] == [
+        entry["notice_at"] for entry in cast("list[dict[str, object]]", view["entries"])
+    ]
+
+
+@pytest.mark.parametrize(
+    ("members", "state", "reasons", "untried"),
+    (
+        pytest.param(
+            (("waiting", "transient"), ("waiting", None)),
+            "waiting",
+            ["transient"],
+            True,
+            id="one-connection-failed-and-one-not-tried-yet",
+        ),
+        pytest.param(
+            (("waiting", "transient"), ("exhausted", None)),
+            "waiting",
+            ["transient"],
+            False,
+            id="a-connection-with-no-retry-left-is-not-waited-for",
+        ),
+        pytest.param(
+            (("waiting", "transient"), ("waiting", "rate_limited")),
+            "waiting",
+            ["rate_limited", "transient"],
+            False,
+            id="every-connection-tried",
+        ),
+        pytest.param(
+            (("waiting", "transient"), ("dormant", None)),
+            "waiting",
+            ["transient"],
+            False,
+            id="a-dormant-connection-is-not-waited-for",
+        ),
+        pytest.param(
+            (("waiting", None),), "waiting", [], True, id="one-connection-untried"
+        ),
+        pytest.param(
+            (("checking", None),), "checking", [], True, id="one-connection-checking"
+        ),
+        pytest.param(
+            (("fanout", None),), "checking", [], True, id="one-connection-in-fanout"
+        ),
+        pytest.param(
+            (("dormant", None),), "dormant", [], False, id="one-connection-dormant"
+        ),
+        pytest.param(
+            (("exhausted", None),),
+            "exhausted",
+            [],
+            False,
+            id="one-connection-exhausted",
+        ),
+    ),
+)
+def test_provider_throttling_entry_says_while_a_connection_is_untried(
+    members: tuple[tuple[str, str | None], ...],
+    state: str,
+    reasons: list[str],
+    untried: bool,
+) -> None:
+    from mechanical_librarian.application.review_application import (
+        provider_throttling_view,
+    )
+
+    rows = tuple(
+        _throttle_row(
+            f"google-{index}",
+            "google_books",
+            "books",
+            member,
+            reason,
+            1,
+            90 if member == "waiting" else None,
+        )
+        for index, (member, reason) in enumerate(members)
+    )
+    view = provider_throttling_view(rows, {}, 2, "available")
+    # The state, reasons and count the owner reads are as they were (#1494).
+    assert [(state, reasons, len(members), untried)] == [
+        (entry["state"], entry["reasons"], entry["deferred"], entry["untried"])
+        for entry in cast("list[dict[str, object]]", view["entries"])
+    ]
 
 
 def test_preparation_read_carries_value_free_provider_throttling(
@@ -4541,6 +5675,7 @@ def test_preparation_read_carries_value_free_provider_throttling(
             "burst_throttled",
             214,
             90,
+            100,
         ),
     )
     web.client = TestClient(
@@ -4550,7 +5685,11 @@ def test_preparation_read_carries_value_free_provider_throttling(
             clock=lambda: web.now,
             review_preparation=FakePreparation(),
             provider_throttling=lambda: provider_throttling_view(
-                rows, {"private-google-instance": False}, 3, "available"
+                rows,
+                {"private-google-instance": False},
+                3,
+                "available",
+                (("books", "google_books"),),
             ),
         ),
         base_url="https://review.test",
@@ -4558,7 +5697,7 @@ def test_preparation_read_carries_value_free_provider_throttling(
     web.login()
     response = web.client.get("/api/v1/review-preparation")
     assert response.status_code == 200
-    assert response.json()["schema_version"] == "review-preparation-v2"
+    assert response.json()["schema_version"] == REVIEW_PREPARATION_SCHEMA
     assert response.json()["provider_throttling"] == {
         "generation": 3,
         "retry": "available",
@@ -4571,8 +5710,11 @@ def test_preparation_read_carries_value_free_provider_throttling(
                 "deferred": 214,
                 "next_retry_at": 90,
                 "remedy": "add_api_key",
+                "notice_at": 86_500,
+                "untried": False,
             }
         ],
+        "answered": [{"library": "books", "adapter": "google_books"}],
     }
     assert "private-google-instance" not in response.text
 
@@ -4602,7 +5744,7 @@ def _retry_settings_document(generation: int):
 
     return OwnerSettingsDocument.model_validate(
         {
-            "schema_version": "owner-settings-v4",
+            "schema_version": OWNER_SETTINGS_SCHEMA,
             "revision": 1,
             "connections": [
                 {"name": "primary", "endpoint": "https://library.example.invalid"}
@@ -4741,7 +5883,6 @@ def test_provider_recovery_retry_without_settings_is_unavailable(
 
 def test_an_edition_narrator_choice_names_the_audio_edition_it_came_from() -> None:
     """Edition references reach the packet and the owner's choice (#1642)."""
-    from mechanical_librarian.application.review_web import _provider_source_labels
     from mechanical_librarian.domain.proposal_set import evaluate_report
     from mechanical_librarian.domain.review_case import ReviewCase
     from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
@@ -4804,7 +5945,7 @@ def test_an_edition_narrator_choice_names_the_audio_edition_it_came_from() -> No
         },
     ]
     assert proposed["rationale"] == "Hardcover audio edition"
-    assert _provider_source_labels(report, list(alternative.evidence_references)) == [
+    assert provider_source_labels(report, list(alternative.evidence_references)) == [
         "Hardcover audio edition"
     ]
     assert set(alternative.evidence_references) <= set(_evidence_by_reference(report))
@@ -4836,3 +5977,214 @@ def test_a_work_route_date_reads_as_the_books_first_publication() -> None:
             "source": "Hardcover",
         }
     ]
+
+
+def _retained_cover_candidate(**changed: object) -> dict[str, object]:
+    """A retained candidate the decoder refused, as the API states it (#1362)."""
+    return {
+        "artifact_id": "cover_" + "9" * 64,
+        "candidate_kind": "retained",
+        "deterministic_citations": ["cover_ref_" + "1" * 64],
+        "deterministic_rank": None,
+        "deterministic_rank_key": None,
+        "height": None,
+        "identity": None,
+        "incumbent": False,
+        "match_state": "match_not_confirmed",
+        "match_reason": None,
+        "observation": None,
+        "original_sha256": "9" * 64,
+        "ordinal": 2,
+        "preview_sha256": None,
+        "reference": "cover_ref_" + "1" * 64,
+        "selectable": True,
+        "manual_eligible": True,
+        "source_kinds": ["retained"],
+        "state": "available",
+        "transport_sha256": None,
+        "width": None,
+        **changed,
+    }
+
+
+_PREVIEW = {
+    "height": 600,
+    "preview_sha256": "a" * 64,
+    "transport_sha256": "a" * 64,
+    "width": 400,
+}
+
+
+def test_only_a_retained_cover_candidate_may_have_no_preview() -> None:
+    from mechanical_librarian.interfaces.web.app import _CoverCandidate
+
+    _CoverCandidate.model_validate(_retained_cover_candidate())
+    _CoverCandidate.model_validate(_retained_cover_candidate(**_PREVIEW))
+    for key in _PREVIEW:
+        # A partial set is never a candidate the page can show or not show.
+        with pytest.raises(ValidationError):
+            _CoverCandidate.model_validate(
+                _retained_cover_candidate(**{**_PREVIEW, key: None})
+            )
+    for kind, sources in (("candidate", ["hardcover"]), ("larger_copy", ["abs"])):
+        with pytest.raises(ValidationError):
+            _CoverCandidate.model_validate(
+                _retained_cover_candidate(candidate_kind=kind, source_kinds=sources)
+            )
+        _CoverCandidate.model_validate(
+            _retained_cover_candidate(
+                candidate_kind=kind, source_kinds=sources, **_PREVIEW
+            )
+        )
+
+
+def test_library_progress_answers_library_counts_and_attention_fields(
+    web: ReviewWebContext[_CloseRecordingRepository],
+) -> None:
+    """`GET /api/v1/library/progress` (#1335): counts and library names only."""
+    unmatched = _report(title="Private unmatched title", actionable=False)
+    web.repository.browse_without_cases.append(
+        MetadataReport.create(
+            target=TargetFacts(
+                unmatched.target.connection,
+                "audiobooks",
+                "private-item-2",
+                unmatched.target.fields,
+            ),
+            file=unmatched.file,
+            local_claims=unmatched.local_claims,
+            local_reasons=unmatched.local_reasons,
+            providers=unmatched.providers,
+        )
+    )
+    assert web.client.get("/api/v1/library/progress").status_code == 401
+    web.login()
+
+    response = web.client.get("/api/v1/library/progress")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body == {
+        "totals": {
+            "all": 2,
+            "needs_attention": 1,
+            "no_attention_needed": 0,
+            "not_matched": 1,
+            "preparation_failed": 0,
+            "flagged": 0,
+            "new": 0,
+        },
+        # No settings name either library: each reads as its stable name, and
+        # the unconfigured names come alphabetically.
+        "libraries": [
+            {
+                "connection": "primary",
+                "counts": {
+                    "all": 1,
+                    "needs_attention": 0,
+                    "no_attention_needed": 0,
+                    "not_matched": 1,
+                    "preparation_failed": 0,
+                    "flagged": 0,
+                    "new": 0,
+                },
+                "library": "audiobooks",
+                "library_display_name": "audiobooks",
+            },
+            {
+                "connection": "primary",
+                "counts": {
+                    "all": 1,
+                    "needs_attention": 1,
+                    "no_attention_needed": 0,
+                    "not_matched": 0,
+                    "preparation_failed": 0,
+                    "flagged": 0,
+                    "new": 0,
+                },
+                "library": "ebooks",
+                "library_display_name": "ebooks",
+            },
+        ],
+        "fields": [{"destination": "title", "need_you": 1}],
+    }
+    library = web.client.get("/api/v1/library?lens=all")
+    assert library.json()["counts"] == body["totals"]
+    attention = web.client.get("/api/v1/attention")
+    assert [item["destination"] for item in attention.json()["items"]] == ["title"]
+    for private in (
+        "Private unmatched title",
+        "private-item-2",
+        "item-1",
+        web.case.review_case_id,
+        "report_",
+    ):
+        assert private not in response.text
+
+    with patch.object(
+        web.repository,
+        "read_review_library_progress",
+        side_effect=MetadataReportError("review library is unavailable"),
+    ):
+        refused = web.client.get("/api/v1/library/progress")
+    assert refused.status_code == 503
+    assert refused.json() == {
+        "error": {"code": "unavailable"},
+        "schema_version": "review-error-v1",
+    }
+
+
+def test_library_progress_model_is_closed_and_bounded() -> None:
+    from mechanical_librarian.interfaces.web.app import _LibraryProgressResponse
+
+    counts = {
+        "all": 1,
+        "needs_attention": 1,
+        "no_attention_needed": 0,
+        "not_matched": 0,
+        "preparation_failed": 0,
+        "flagged": 0,
+        "new": 0,
+    }
+    valid: dict[str, Any] = {
+        "totals": counts,
+        "libraries": [
+            {
+                "connection": "primary",
+                "counts": counts,
+                "library": "ebooks",
+                "library_display_name": "Reading Room",
+            }
+        ],
+        "fields": [{"destination": "cover", "need_you": 1}],
+    }
+    assert _LibraryProgressResponse.model_validate(valid).model_dump() == valid
+    for invalid in (
+        {**valid, "run_id": "run"},
+        {**valid, "libraries": [{**valid["libraries"][0], "item": "item-1"}]},
+        {**valid, "fields": [{"destination": "cover", "need_you": 0}]},
+        {**valid, "fields": [{"destination": "shelf", "need_you": 1}]},
+        {**valid, "fields": [{"destination": "title", "need_you": 1}] * 17},
+        {**valid, "totals": {**counts, "all": -1}},
+    ):
+        with pytest.raises(ValidationError):
+            _LibraryProgressResponse.model_validate(invalid)
+
+
+@pytest.mark.parametrize("path", ("/api/v1/library/progress", "/api/v1/library"))
+def test_library_reads_answer_503_once_admission_closes(
+    web: ReviewWebContext[_CloseRecordingRepository], path: str
+) -> None:
+    """A closing application refuses a browse read as 503, never 500 (#1335)."""
+    web.login()
+    assert web.client.get(path).status_code == 200
+    # Shutdown closes admission; the read is refused before it starts.
+    web.client.app.state.review_application._admission.close()
+
+    refused = web.client.get(path)
+
+    assert refused.status_code == 503, refused.text
+    assert refused.json() == {
+        "error": {"code": "unavailable"},
+        "schema_version": "review-error-v1",
+    }

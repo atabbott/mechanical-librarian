@@ -124,12 +124,12 @@ button:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{o
 .topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem;padding:1rem clamp(1rem,3vw,2.6rem);border-bottom:1px solid var(--line);background:var(--surface)}
 .brand{display:flex;align-items:center;gap:.75rem}
 .brand span:last-child{display:grid}
-.brand-mark{display:grid;place-items:center;width:32px;height:38px;border-radius:2px 7px 7px 2px;background:var(--accent-strong);color:var(--surface);font:700 .75rem Georgia,serif}
+.brand-mark{display:grid;place-items:center;width:32px;height:38px;border-radius:2px 7px 7px 2px;background:var(--accent-strong);color:var(--surface);flex:none;font:700 clamp(12px,.75rem,14px)/1 Georgia,serif}
 .theme-toggle{display:inline-flex;align-items:center;gap:.4rem;min-height:44px;border:1px solid var(--line-strong);border-radius:999px;background:transparent;color:var(--ink);padding:.55rem .9rem;font-weight:700}
-.login-page{display:grid;place-items:center;padding:3rem 1rem}
+.login-page{display:grid;grid-template-columns:minmax(0,1fr);place-items:center;padding:3rem 1rem}
 .login-card{width:min(32rem,100%);padding:clamp(1.25rem,4vw,2rem);border:1px solid var(--line);border-radius:1rem;background:var(--surface)}
 h1{margin:0 0 .75rem;font-family:Georgia,"Times New Roman",serif;font-size:clamp(1.65rem,3vw,2.5rem);line-height:1.12;letter-spacing:-.025em}
-form{display:grid;gap:.75rem;margin-top:1.5rem}
+form{display:grid;grid-template-columns:minmax(0,1fr);gap:.75rem;margin-top:1.5rem}
 label{font-weight:800;font-size:.85rem}
 .password-row{display:flex;gap:.5rem}
 input{flex:1 1 auto;min-width:0;min-height:44px;padding:.7rem;border:1px solid var(--line-strong);border-radius:.45rem;background:var(--field);color:var(--ink)}

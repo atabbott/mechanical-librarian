@@ -3,7 +3,7 @@
 Mechanical Librarian keeps the owner's library metadata and the evidence
 needed to explain and recover every change. All of it is private application
 state under `/data`. There is no retention period, pruning, purge or selective
-export: reports, ProposalSets, cases, decisions and Activity events are
+export, except that held provider answers past a size ceiling are removed: reports, ProposalSets, cases, decisions and Activity events are
 append-only, and recovery or deletion works on whole databases. Anyone who can read the volume or a backup can read everything,
 including secrets in store mode. Store `/data` and its backups as private,
 owner-only state with encryption at rest
@@ -33,8 +33,47 @@ Where each store lives is in [SQLite topology](sqlite-topology.md).
   closed codes, and the values recorded but not believed: Libation shadow
   values and, for a sidecar that starts with a byte-order mark, what a reading
   without the mark adds. Never a path, excerpt or association text.
+- for a work its owner linked to a provider record, the link facts the
+  preparation used: medium, scope, provider, the stored record identity, the
+  closed outcome and reason, and the anchor title and creators read from that
+  record, bound by the link's digest.
 
 Cover originals and previews are stored once per digest in the artifact store.
+
+**Owner links.** Each link, replacement and withdrawal is an append-only row
+keyed by connection, library and item ID: the scope, source and record
+identity, the record's title and at most ten creators as the owner chose it,
+the acting account, the time, a request digest and the link digest. A
+withdrawal keeps no record value. Rows are never updated or deleted; a clean
+rebuild removes them with the rest of the store
+([ADR-0104](decisions/0104-owner-identity-links.md)).
+
+**Provider answers.** `/data/private/provider-responses.sqlite` keeps each
+success body a provider returned for an observation that ended clean, so a
+later preparation reuses it instead of asking again
+([ADR-0101](decisions/0101-reuse-stored-provider-answers.md)). A body is kept
+with a digest of its request and when it was fetched, never the request text,
+a header or a credential. The bodies name the owner's books, and a request
+digest can be confirmed by guessing the title it asked for, so the file is
+private evidence like the reports. No report, diagnostic or support bundle
+reads it, and the answers fetched longest ago are removed past 2 GiB.
+
+**Reviewer answers.** `/data/private/reviewer-answers.sqlite` keeps each
+answer the reviewer gave that passed admission, so a later preparation reuses
+it instead of asking again ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
+An answer is kept under a digest of its question, never the request text, a
+header or a credential. Description answers are rewritten descriptions of the
+owner's books, so the file is private evidence like the reports. No report,
+diagnostic or support bundle reads it, and the answers kept longest ago are
+removed past 512 MiB.
+
+**Cover downloads.** `/data/private/cover-downloads.sqlite` keeps the covers
+sources offered for the owner's books, and those previewed in Find this book,
+so a later read uses them instead of downloading again
+([ADR-0113](decisions/0113-keep-downloaded-covers.md)). A cover is kept under a
+digest of its address, never the address, a header or the contact email. No
+report, diagnostic or support bundle reads it, and the covers kept longest ago
+are removed past 8 GiB.
 
 **Derived records.** ProposalSets, review cases, policy-preview outcome sets
 and preparation work rows hold only bounded values, opaque identities,
@@ -46,31 +85,60 @@ are recomputed from those rows and add no new personal data.
 **Decisions and effects.** Owner and automatic decisions, cover
 considerations and field-effect plans retain the values needed for
 attribution and recovery: pre-values, desired values, owner-entered text,
-consent, state, attempts and failure codes. Activity events are append-only.
+consent, state, attempts and failure codes. Owner-entered names are kept like
+owner-entered text; a clear stores no value. A work written in the last 30
+days keeps its current case when nothing is left to decide, holding no more
+than any case
+([ADR-0105](decisions/0105-going-back-after-a-write.md)). Activity events are
+append-only.
+
+**The Library visit.** One row keeps how far Library's listing had got at the
+owner's last visit and when Library was last used, as integers
+([ADR-0103](decisions/0103-keep-the-library-visit-on-the-server.md)). The
+time is overwritten on each use; no history is kept, logged or exported.
 
 **Reviewer work.** A cover consideration keeps its packet, the request and
 profile identities, and one locally admitted closed observation or a typed,
 value-free failure. Description advice keeps each attempt and the one bounded
-description the reviewer authored. Neither keeps prompts, raw model streams,
-reasoning or unadmitted output.
+description the reviewer authored. The taste profile keeps each build's
+state and closed failure code, the daily request count, and each admitted
+profile version with its model, the counts and one digest of the inputs it
+was built from, whether each rule is the model's, edited or the owner's, and
+the texts the owner removed or replaced. Each taste judgement keeps its state
+and closed failure code, and an admitted verdict keeps only the comparison's
+own cover reference, the decision, a confidence, rule numbers and digests of
+what was sent: no rule text or image.
+None keeps prompts, raw model streams, reasoning or unadmitted output. A
+regeneration keeps the profile, its builds and the daily request count, and
+discards the judgements and verdicts with all derived state; a clean rebuild
+discards everything.
 
 **Settings and access.** In store mode the application database holds owner
 settings and their secrets: the Audiobookshelf token and provider API keys.
 In file mode those secrets stay in the files `config.json` names. In either
-mode an OpenRouter key is kept write-only in the application database. The
+mode each reviewer key (OpenRouter, Anthropic, OpenAI) is kept write-only in
+the application database, and goes only to its own engine. The
 owner password is held as a verifier. The session database holds only digests
-of session tokens and clients. A Codex sign-in is kept in the
-private `/data/reviewer/auth` directory.
+of session tokens and clients. Earlier builds kept a Codex sign-in in
+`/data/reviewer`; no reviewer uses that directory now, and the owner may
+delete it.
 
 ## What is never retained
 
 No store, log, diagnostic, support bundle or API response contains:
 
-- raw Audiobookshelf, provider or model responses, request URLs or bodies;
+- raw Audiobookshelf or model responses, provider responses outside the
+  provider-answer store above, request URLs or bodies;
 - provider cover URLs, endpoint paths or arbitrary upstream properties;
 - private filesystem paths (only the catalogue database keeps each supported
-  item's service and mount path, and no report, list or API response shows
-  one), arbitrary EPUB text or audio content;
+  item's service and mount path and its folder path in the library; the one
+  response that shows a path is the signed-in Duplicates read, which names
+  each copy's folder as Audiobookshelf sees it so the owner can move it, and
+  no report, log or other list or response shows one), arbitrary EPUB text or
+  audio content;
+- an identifiers file, its paths or its rows (its preview, held in memory for
+  15 minutes, keeps each row's number and reason and the work it would link;
+  an import keeps its counts and the links it made);
 - an inventory beyond the bounded current catalogue;
 - prior cover bytes, except in the recovery and retained directories below;
 - secrets outside the settings stores above;
@@ -78,7 +146,12 @@ No store, log, diagnostic, support bundle or API response contains:
   provider's requests (it is also kept out of every report identity and
   fingerprint);
 - reviewer job files, raw streams, reasoning or auth state outside the
-  reviewer directory.
+  reviewer directory;
+- a [Find this book](../product/find-this-book.md) search's text, results or
+  cover previews. They are held only in server memory, for the session that
+  searched, for 15 minutes, and a new search, logout or restart discards
+  them. A preview is never written to disk or the artifact store; its
+  download is kept in the cover-download store.
 
 Fixed stderr lines contain no rejected value
 ([observability](../operations/observability.md)). Diagnostic timings are off
@@ -99,7 +172,8 @@ must hash to the plan's own pre-value; it is bound to the plan in an
 append-only record and then kept under its SHA-256 in an owner-only
 `retained-covers` directory beside the recovery directory. The directory holds
 at most 2,000 originals or 2 GiB. When it is full, nothing older is dropped:
-the new switch stops and nothing is written. If the write ends any way
+a switch that would need room is suggested instead, and a write that races to
+a full store stops and writes nothing. If the write ends any way
 other than verified, or a newer switch pushes it off the list of the most
 recent 1,000 switches, a persisted, retryable obligation removes the copy,
 queued in the same transaction as that change. A retained original is never
@@ -111,6 +185,12 @@ cached, and the retained original is never served. Report assembly stores
 only the original's preview in the artifact store, so its bytes stay in the
 retained directory alone and a release leaves no copy of them. A Put back that
 verifies releases the copy in the same transaction.
+
+An original the decoder refuses is kept and put back byte for byte all the
+same, because retention never decodes it (#1362). It has no preview: report
+assembly offers it by the digest the retained store has just verified and
+stages nothing, the book page and Covers show "Image unavailable" in its
+place, and Put back uploads the exact retained bytes.
 
 ## What leaves the host
 
@@ -127,21 +207,48 @@ The product sends no telemetry. It contacts only:
   id, to list its editions' covers, and its asset host receives the cover
   image requests. Neither carries an item value. iTunes Search receives an
   audiobook's title and author once, to find its cover, and only while its
-  cover switch is on;
+  cover switch is on. Find this book sends the title and authors, ISBN or
+  ASIN the owner typed to the one source the owner picked
+  ([provider egress](provider-egress.md#owner-search));
 - **an AI reviewer**, only if the owner selected one
   ([AI trust boundary](ai-boundary.md)). Cover review sends opaque candidate
   references, re-encoded previews, incumbent state and bounded public provider
   provenance; never a target, library, path, URL, credential, raw provider
   response or private bibliographic value. Description advice sends only
-  provider-backed description texts and the three cleanup choices. OpenRouter
-  cover requests ask providers to deny data collection; description requests
-  do not. Read the model provider's data policy before enabling either.
+  provider-backed description texts and the three cleanup choices. The taste
+  profile sends up to 100 previews of covers the owner chose and passed over,
+  as JPEGs, with each cover's size, shape, same-art group and role and the
+  book's format, and the rules the owner wrote or edited and the texts the
+  owner removed; never a title, author, identifier, path or provider text.
+  The suggestion model receives one work's current and alternative covers as
+  previews with their sizes and the book's format, and the profile version's
+  rules, the owner's own included; never a title or file.
+  OpenRouter cover, taste profile and
+  suggestion requests ask providers to deny data collection; description requests do not. OpenAI requests ask not to be
+  stored; Anthropic requests carry no retention setting. Read the engine's or
+  model provider's data policy before enabling any of them.
 
 ## What surfaces show
 
 All owner surfaces need a session and are `private, no-store`.
 
 - **Library, Attention and review** show the owner's own metadata and evidence.
+- **Library progress** returns counts only: works per lens in total and per
+  library, with each library's name, and works needing the owner per field.
+  Never a title, item, path, digest or run identifier.
+- **Covers → Taste profile** shows the profile's rules, versions and build
+  state, the suggestion model's state as counts and a time, and how many
+  suggestions the owner confirmed. Rule text is model output or the owner's,
+  shown as text only, and never reaches a log, status, diagnostic or support
+  bundle.
+- **Covers → To decide** shows a suggested work's strength and, in its open
+  work, the texts of the rules the suggestion cites, read from the profile
+  version it was made under. The verdict itself still holds no rule text.
+- **Covers → Switched** shows the texts of the rules a taste switch cited, read
+  from the version it was made under, and its preview shows the same for the
+  switches it found. An automatic taste decision keeps only the verdict's
+  identifier and the version number. Activity shows that number and no rule
+  text.
 - **Preparation status** shows only connection and library names, an opaque
   scan identifier, a closed state, counts and whether a request was
   coalesced: never titles, file names, queries, failure text or values.
@@ -151,18 +258,27 @@ All owner surfaces need a session and are `private, no-store`.
   Opaque identities such as a cover token are described, not printed. It is
   not an export or a write surface. A corrupt stored row fails closed with a
   redacted diagnostic.
-- **Policy preview** samples at most 50 records, truncated at 1 MiB. Rich-field
-  draft impact shows current and desired values for at most 20 cases per
-  library and is not persisted. The `policy-preview` command prints the same
-  private projection to stdout; keep it out of public logs and support
-  artifacts.
+- **Write plan** (Activity's permission review) shows prepared changes before
+  writes are allowed: library names, work titles and authors, field names, the
+  current and new values, the reason and source names. The inline plan holds
+  at most 60 rows; its file at most 20,000 rows in 16 MiB, made on request
+  and never stored, logged or sent anywhere. Neither carries a work,
+  item or decision identity, a path, an artifact key or a cover token: a cover
+  is described in words (#1336).
+- **Policy preview** samples at most 50 records, truncated at 1 MiB. Draft
+  impact shows current and resulting values for at most 20 works across all
+  libraries and is not persisted. A cover is described in words, with no
+  reference, artifact key, digest or token. The `policy-preview` command
+  prints the same private projection to stdout; keep it out of public logs
+  and support artifacts.
 - **Support preview and export** are capped, allow-listed and re-redacted;
   databases, environment, secrets, paths, metadata, excerpts, media, covers,
   recovery bytes and retained originals are excluded.
 
 The process also keeps validated documents in memory to serve these reads:
-up to 64 MiB of Activity facts, report text for Activity bounded at 48 Mi
-characters, browse documents and up to 16,384 cover currentness documents.
+up to 64 MiB of Activity facts, report text bounded at 48 Mi characters,
+case, proposal and outcome text and evaluations bounded at 8 Mi characters,
+browse documents and up to 16,384 cover currentness documents.
 They are never persisted and disappear with the process
 ([ADR-0082](decisions/0082-runtime-activity-facts.md),
 [ADR-0083](decisions/0083-validated-browse-document-reuse.md)).

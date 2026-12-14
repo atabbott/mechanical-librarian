@@ -16,7 +16,10 @@ from mechanical_librarian.adapters.providers.audnexus_metadata import (
     AudnexusPacer,
     _candidate,
 )
-from mechanical_librarian.adapters.providers.visible_text import visible_description
+from mechanical_librarian.adapters.providers.visible_text import (
+    read_description,
+    visible_description,
+)
 from mechanical_librarian.application import metadata_report as m
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain import metadata_report as d
@@ -242,6 +245,48 @@ def test_invalid_taxonomy_type_keeps_the_book_and_valid_siblings(
     ] == [("Adventure", "tag"), ("Fantasy", "genre")]
     assert len(observation.diagnostics) == 1
     assert observation.diagnostics[0].count == 1
+
+
+_RATINGS = {
+    "value": 4.6,
+    "numRatings": 1204,
+    "numReviews": 87,
+    "distribution": {"1": 10, "2": 14, "3": 70, "4": 300, "5": 810},
+    "performanceDistribution": {"1": 8, "2": 12, "3": 60, "4": 290, "5": 834},
+    "storyDistribution": {"1": 11, "2": 15, "3": 74, "4": 310, "5": 794},
+}
+
+
+@pytest.mark.parametrize(
+    ("extra", "rejections"),
+    [
+        ({"ratings": _RATINGS}, 0),
+        ({"ratings": _RATINGS, "unexpectedMember": True}, 1),
+    ],
+    ids=["ratings-only", "ratings-and-unknown-member"],
+)
+def test_a_stated_ratings_summary_is_a_known_member_and_an_unknown_one_is_not(
+    extra: dict[str, object], rejections: int
+) -> None:
+    """The live book record carries `ratings` beside `rating` (#2014).
+
+    Read on 2026-11-20 from two live records, it is a summary with value,
+    numRatings, numReviews and three distributions. It is a known member, so
+    it records no schema rejection; a member the adapter does not know still
+    does.
+    """
+    document = {**payload("audnexus_book"), **extra}
+    _seen, handle = _recorder(book=_json(document))
+    observation = _provider(handle).observe(asin_plan()).observation
+
+    assert observation.status is ProviderStatus.CANDIDATES
+    assert [
+        (item.category, item.stage, item.count) for item in observation.diagnostics
+    ] == (
+        [(d.FailureCategory.SCHEMA_CONSTRUCTION, d.FailureStage.SCHEMA, rejections)]
+        if rejections
+        else []
+    )
 
 
 def test_partial_cast_and_malformed_release_remain_explicit_invalid_claims() -> None:
@@ -492,6 +537,10 @@ def test_a_plain_description_is_read_with_its_character_references_decoded() -> 
         claim.value for claim in _claims(candidate, ClaimKind.DESCRIPTION)
     ]
     assert () == _evidence(candidate, ProviderEvidenceKind.DESCRIPTION_TRANSFORMATION)
+    # Plain text has no formatted copy (#1995).
+    assert [None] == [
+        claim.formatted for claim in _claims(candidate, ClaimKind.DESCRIPTION)
+    ]
 
 
 def test_an_html_summary_is_read_only_when_no_plain_description_is_stated() -> None:
@@ -506,6 +555,9 @@ def test_an_html_summary_is_read_only_when_no_plain_description_is_stated() -> N
     assert "<" in stated
     assert description.value is not None
     assert "<" not in description.value and ">" not in description.value
+    # It also carries its formatted copy from the same reading (#1995).
+    assert description.formatted is not None
+    assert description.formatted == read_description(stated)[2]
     assert ("html-visible-text-v1",) == tuple(
         value.value
         for value in _evidence(

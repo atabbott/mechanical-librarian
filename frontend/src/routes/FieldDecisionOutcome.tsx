@@ -1,18 +1,28 @@
 // A Library field's settled reading: its current value, its recorded outcome
 // and the automatic statements beside it. Moved out of the Library route under
 // the route-size rule (#1571).
-import { displayValue } from '../api/http'
-import { completionOutcome, decisionValue, sameSelectedValue, valueText } from '../fieldDecision'
+import { displayValue, isClear } from '../api/http'
+import {
+  authoredOwnerRecorded,
+  completionOutcome,
+  decisionValue,
+  sameSelectedValue,
+  valueText,
+} from '../fieldDecision'
 import type { ReviewField } from '../fieldDecision'
 import {
   choiceContext,
   combinedAutomaticTags,
   fieldReason,
+  offeredAnotherValue,
   ownerContext,
   selectedAutomaticLanguageForm,
 } from '../fieldReasons'
-import { destinationLabel } from '../labels'
+import { clearedSentence, destinationLabel } from '../labels'
 import { ChoiceEvidencePanel, DescriptionText } from './FieldDecisionChoices'
+import { FormattedDescription, visibleText } from '../descriptionFormatting'
+import type { PinControl } from '../fieldPin'
+import { PinButton } from './FieldDecisionPin'
 
 // The Library field panel for a field with nothing new to choose: why it is
 // shown and its current value. Moved out of the Library route under the
@@ -23,51 +33,81 @@ export function SettledFieldContext({
   ownerEntry,
   expanded,
   toggle,
+  pin,
 }: {
   field: ReviewField
   actionable: boolean
   ownerEntry: boolean
   expanded: boolean
   toggle: () => void
+  pin?: PinControl | undefined
 }) {
+  // A pinned field says why it reads as it does at its foot, once. A field
+  // an earlier decision holds in Preview says so in the server's words, and
+  // "No source offered" shows only where none did.
+  const held = field.classificationCause === 'held_in_preview'
+  const reasonShown = field.pin
+    ? Boolean(field.earlierAutomaticValue)
+    : actionable ||
+      held ||
+      Boolean(field.earlierAutomaticValue) ||
+      (!ownerEntry && !offeredAnotherValue(field))
   return (
     <>
-      {actionable || !ownerEntry || field.earlierAutomaticValue ? (
+      {reasonShown ? (
         <p className={actionable ? 'decision-recorded' : 'decision-context'}>
           {actionable
-            ? `${fieldReason(field)}${field.humanDecision || field.automaticDecision ? ` The recorded value remains ${decisionValue(field)}.` : ''}`
-            : field.earlierAutomaticValue
-              ? 'Automatic chose a value before you entered Preview mode. Automatic doesn’t write in Preview, and turning it on decides this field again.'
-              : 'No source offered a different value.'}
+            ? `${fieldReason(field)}${field.humanDecision || field.automaticDecision ? ` ${recordedValueSentence(field)}` : ''}`
+            : held
+              ? fieldReason(field)
+              : field.earlierAutomaticValue
+                ? 'Automatic chose a value before you entered Preview mode. Automatic doesn’t write in Preview, and turning it on decides this field again.'
+                : 'No source offered a different value.'}
         </p>
       ) : null}
-      {!actionable ? <ContextValue field={field} expanded={expanded} toggle={toggle} /> : null}
+      {!actionable || field.pin ? (
+        <ContextValue field={field} expanded={expanded} toggle={toggle} pin={pin} />
+      ) : null}
     </>
   )
 }
+
+// A recorded clear has no value to remain; its sentence says what was done (#1523).
+const recordedValueSentence = (field: ReviewField) =>
+  isClear(field.humanDecision?.selected_value)
+    ? clearedSentence(field.destination)
+    : `The recorded value remains ${field.destination === 'description' ? visibleText(decisionValue(field)) : decisionValue(field)}.`
 
 export function ContextValue({
   field,
   expanded,
   toggle,
+  pin,
 }: {
   field: ReviewField
   expanded: boolean
   toggle: () => void
+  // The pin beside the current value of a field with nothing to choose.
+  pin?: PinControl | undefined
 }) {
   const context = choiceContext(field, null)
   const evidenceId = `context-evidence-${field.destination}`
+  const valueId = `context-value-${field.destination}`
+  const earlier = field.earlierAutomaticValue ? displayValue(field.earlierAutomaticValue.value) : ''
   return (
     <section
-      className="context-value"
+      className={`context-value${pin ? ' has-pin' : ''}`}
       aria-label={`${destinationLabel(field.destination)} current value`}
     >
       <dl>
         <div>
-          <dt>Current value</dt>
-          <dd>
+          <dt>{field.pin?.state === 'in_force' ? 'Current value · Pinned' : 'Current value'}</dt>
+          <dd id={valueId}>
             {field.destination === 'description' ? (
-              <DescriptionText key={field.currentValue} value={field.currentValue} />
+              <DescriptionText
+                key={field.currentValue}
+                value={field.currentFormatted ?? field.currentValue}
+              />
             ) : (
               valueText(field.destination, field.currentValue)
             )}
@@ -76,19 +116,26 @@ export function ContextValue({
         {field.earlierAutomaticValue ? (
           <div>
             <dt>Earlier automatic choice</dt>
-            <dd>{valueText(field.destination, displayValue(field.earlierAutomaticValue.value))}</dd>
+            <dd>
+              {field.destination === 'description' ? (
+                <FormattedDescription value={earlier}>{earlier}</FormattedDescription>
+              ) : (
+                valueText(field.destination, earlier)
+              )}
+            </dd>
           </div>
         ) : null}
       </dl>
       <button
         type="button"
-        className="context-evidence-toggle"
+        className="choice-evidence-toggle"
         aria-controls={evidenceId}
         aria-expanded={expanded}
         onClick={toggle}
       >
         {expanded ? 'Hide evidence' : 'Evidence'}
       </button>
+      {pin ? <PinButton {...pin} describedBy={valueId} /> : null}
       {expanded ? (
         <ChoiceEvidencePanel
           context={context}
@@ -219,11 +266,14 @@ export function RecordedOutcome({
   mediaKind,
   expanded,
   toggle,
+  pin,
 }: {
   field: ReviewField
   mediaKind: string
   expanded: boolean
   toggle: () => void
+  // The pin beside a recorded value the library already shows (#1346).
+  pin?: PinControl | undefined
 }) {
   const decision = field.humanDecision ?? field.automaticDecision
   if (!decision) return null
@@ -243,7 +293,33 @@ export function RecordedOutcome({
       : choiceContext(field, null)
   const combinedTags = combinedAutomaticTags(field, mediaKind)
   const evidenceId = `recorded-evidence-${field.destination}`
+  const valueId = `recorded-value-${field.destination}`
+  const pinned = pin && field.pin?.state === 'in_force' ? ' · Pinned' : ''
   const accepted = decision.outcome === 'accept' || decision.outcome === 'candidate'
+  // A recorded description shows the formatted copy it is written with, in
+  // place of its visible text, which names and sentences keep (#1995).
+  const recordedFormatted =
+    field.destination !== 'description'
+      ? null
+      : authoredOwnerRecorded(field) && field.descriptionAdvice?.selected_advice
+        ? (field.descriptionAdvice.selected_advice.formatted ?? null)
+        : selectedProposed
+          ? (field.proposedFormatted?.[proposed] ?? null)
+          : decision.outcome === 'keep_current'
+            ? (field.currentFormatted ?? null)
+            : null
+  const recordedDescription = recordedFormatted ?? decisionValue(field)
+  const evidenceToggle = (
+    <button
+      type="button"
+      className="choice-evidence-toggle"
+      aria-controls={evidenceId}
+      aria-expanded={expanded}
+      onClick={toggle}
+    >
+      {expanded ? 'Hide evidence' : 'Evidence'}
+    </button>
+  )
   return (
     <section
       className="recorded-outcome"
@@ -259,10 +335,10 @@ export function RecordedOutcome({
       <dl>
         {accepted ? (
           <div>
-            <dt>Chosen value</dt>
-            <dd>
+            <dt>Chosen value{pinned}</dt>
+            <dd id={valueId}>
               {field.destination === 'description' ? (
-                <DescriptionText key={decisionValue(field)} value={decisionValue(field)} />
+                <DescriptionText key={recordedDescription} value={recordedDescription} />
               ) : (
                 decisionValue(field)
               )}
@@ -272,14 +348,16 @@ export function RecordedOutcome({
           <div>
             <dt>
               {decision.outcome === 'keep_current'
-                ? 'Kept value'
+                ? `Kept value${pinned}`
                 : decision.outcome === 'owner_entered'
-                  ? 'Your value'
-                  : 'Current value'}
+                  ? field.pin && field.pin.state !== 'changed'
+                    ? 'Your value · Pinned'
+                    : 'Your value'
+                  : `Current value${pinned}`}
             </dt>
-            <dd>
+            <dd id={valueId}>
               {field.destination === 'description' ? (
-                <DescriptionText key={decisionValue(field)} value={decisionValue(field)} />
+                <DescriptionText key={recordedDescription} value={recordedDescription} />
               ) : (
                 decisionValue(field)
               )}
@@ -299,15 +377,14 @@ export function RecordedOutcome({
       <NarratorsAutomaticStatement field={field} />
       <AsinAutomaticStatement field={field} />
       <VerifiedManifestationIsbnAutomaticStatement field={field} />
-      <button
-        type="button"
-        className="context-evidence-toggle"
-        aria-controls={evidenceId}
-        aria-expanded={expanded}
-        onClick={toggle}
-      >
-        {expanded ? 'Hide evidence' : 'Evidence'}
-      </button>
+      {pin ? (
+        <div className="recorded-outcome-actions">
+          {evidenceToggle}
+          <PinButton {...pin} describedBy={valueId} />
+        </div>
+      ) : (
+        evidenceToggle
+      )}
       {expanded ? (
         combinedTags ? (
           <div id={evidenceId}>

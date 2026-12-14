@@ -10,6 +10,9 @@ from typing import Any, Callable
 
 import httpx
 
+from mechanical_librarian.adapters.providers.response_reuse import (
+    ProviderResponseReuse,
+)
 from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
@@ -20,30 +23,34 @@ from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
     ProviderClocks,
     ProviderResponseFacts,
+    SchemaRejections,
+    observed_result,
+    owner_search_page,
     provider_bounds,
     provider_client_lifetime,
+    run_owner_search,
 )
 from mechanical_librarian.adapters.providers.visible_text import stated_description
 from mechanical_librarian.application.metadata_report import (
+    OWNER_LINK_MERGED_DIAGNOSTIC,
     CoverRedirects,
     MetadataDiscoveryLane,
     MetadataDiscoveryPlan,
     MetadataLookup,
     ProviderCoverDescriptor,
-    ProviderFailureSnapshot,
     ProviderLaneResult,
     ProviderResult,
     QualifiedLaneObservation,
     identifier_suppresses_discovery,
     merge_provider_cover_descriptors,
     observe_work_ladder,
+    owner_link_lane_diagnostics,
     provider_discovery_lane_order,
     provider_isbn_applicability,
     provider_observation,
     qualify_provider_observation,
-)
-from mechanical_librarian.application.provider_evidence import (
-    ProviderOperationalEvidence,
+    record_lookup_permitted,
+    record_read_key,
 )
 from mechanical_librarian.domain.cover_evidence import (
     CoverDesignation,
@@ -55,13 +62,6 @@ from mechanical_librarian.domain.cover_evidence import (
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
-)
-from mechanical_librarian.domain.failure_diagnostics import (
-    MAX_DIAGNOSTIC_COUNT,
-    FailureCategory,
-    FailureComponent,
-    FailureDiagnostic,
-    FailureStage,
 )
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
@@ -85,6 +85,14 @@ from mechanical_librarian.domain.metadata_report import (
     normalize_date_value,
     provider_candidate_work_identity_contradiction,
     validate_observed_title,
+)
+from mechanical_librarian.domain.owner_link import (
+    OWNER_SEARCH_PAGE,
+    OWNER_SEARCH_REQUEST_LIMIT,
+    OwnerSearchAnswer,
+    OwnerSearchCover,
+    OwnerSearchQuery,
+    OwnerSearchRecord,
 )
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
@@ -111,6 +119,8 @@ _MAX_CANDIDATES = 2
 _MAX_AGGREGATE_RESPONSE_BYTES = 2_097_152
 _MAX_ATTEMPTS_PER_REQUEST = 3
 _MAX_ATTEMPTS_PER_OBSERVATION = 27
+# An owner search's one labels read names at most this many author entities.
+_MAX_OWNER_AUTHOR_LABELS = 20
 
 
 class InventairePacer(ProviderRequestPacer):
@@ -126,7 +136,7 @@ class InventairePacer(ProviderRequestPacer):
         super().__init__(minimum_interval, clock=clock, sleep=sleep)
 
 
-class InventaireMetadataProvider:
+class InventaireMetadataProvider(SchemaRejections):
     """Observe edition claims first and use work search only as fallback."""
 
     def __init__(
@@ -137,6 +147,7 @@ class InventaireMetadataProvider:
         timeout_seconds: float = 5.0,
         *,
         pacer: ProviderRequestPacer | None = None,
+        responses: ProviderResponseReuse | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
@@ -159,6 +170,7 @@ class InventaireMetadataProvider:
             _DiscoveryRequestLedger("inventaire", "entities-v5.1.1"),
             pacer=active_pacer,
             clocks=ProviderClocks(clock, wall_clock, sleep, jitter),
+            responses=responses,
         )
         self._called = False
         self._schema_rejections = 0
@@ -171,28 +183,10 @@ class InventaireMetadataProvider:
         *,
         deadline: float | None = None,
     ) -> ProviderResult:
-        failure: BaseException | None = None
-        try:
-            observation = self._observe(plan, deadline=deadline)
-        except BaseException as error:
-            failure = error
-        try:
-            snapshot = ProviderFailureSnapshot(
-                self._cover_descriptors,
-                ProviderOperationalEvidence(
-                    self._session.accessed_at,
-                    self._session.attempt_records,
-                    self._session.incomplete_causes,
-                ),
-            )
-        except BaseException:
-            if failure is not None:
-                raise failure from None
-            raise
-        if failure is not None:
-            snapshot.raise_from(failure)
-        return ProviderResult(
-            observation, snapshot.cover_descriptors, snapshot.evidence
+        return observed_result(
+            lambda: self._observe(plan, deadline=deadline),
+            self._session,
+            lambda: self._cover_descriptors,
         )
 
     def _observe(
@@ -225,7 +219,7 @@ class InventaireMetadataProvider:
                     title=plan.title,
                     authors=plan.authors,
                     projection="entities-v5.1.1",
-                    execute=lambda: self._observe_lookup(plan, deadline=deadline),
+                    execute=lambda: self._observe_kind(plan, deadline=deadline),
                 )
                 return replace(
                     observation,
@@ -248,7 +242,10 @@ class InventaireMetadataProvider:
         results: list[ProviderLaneResult] = []
         with provider_client_lifetime(self._client):
             for lane in provider_discovery_lane_order(plan):
-                if identifier_suppresses_discovery(plan, results, lane):
+                if identifier_suppresses_discovery(plan, results, lane) or (
+                    lane.kind is ProviderQueryKind.RECORD
+                    and not record_lookup_permitted(plan, results)
+                ):
                     ledger.suppress(
                         kind=lane.kind.value,
                         matched_family=lane.matched_family,
@@ -263,6 +260,12 @@ class InventaireMetadataProvider:
                     lane.title,
                     lane.authors,
                     lane.matched_family,
+                    owner_link=plan.owner_link,
+                    carried_record=(
+                        plan.carried_record
+                        if lane.kind is ProviderQueryKind.RECORD
+                        else None
+                    ),
                 )
                 lane_result, _ = ledger.resolve(
                     kind=lookup.kind.value,
@@ -279,10 +282,15 @@ class InventaireMetadataProvider:
                         qualified.status,
                         qualified.candidates,
                         qualified.accessed_at,
-                        diagnostics=lane_result.diagnostics,
+                        diagnostics=owner_link_lane_diagnostics(
+                            qualified, lane_result.diagnostics
+                        ),
                         dispatch_lineage=qualified.dispatch_lineage,
                         transformation_lineage=qualified.transformation_lineage,
                         exhausted_dispatch=lane_result.exhausted_dispatch,
+                        identity_refused_candidates=(
+                            lane_result.identity_refused_candidates
+                        ),
                     )
                 )
         return provider_observation(
@@ -340,7 +348,7 @@ class InventaireMetadataProvider:
             )
         return QualifiedLaneObservation(
             qualify_provider_observation(
-                self._observe_lookup(lookup, deadline=deadline), lookup
+                self._observe_kind(lookup, deadline=deadline), lookup
             )
         )
 
@@ -356,6 +364,15 @@ class InventaireMetadataProvider:
             query_retry=True,
         )
 
+    def _observe_kind(
+        self, lookup: MetadataLookup, *, deadline: float | None
+    ) -> ProviderObservation:
+        """A key lookup, an owner link's (#1477) or a carried record's
+        (#1353), or any other lane's lookup."""
+        if lookup.kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}:
+            return self._observe_link(lookup, deadline=deadline)
+        return self._observe_lookup(lookup, deadline=deadline)
+
     def _observe_lookup(
         self, lookup: MetadataLookup, *, deadline: float | None
     ) -> ProviderObservation:
@@ -363,10 +380,11 @@ class InventaireMetadataProvider:
             family = lookup.matched_family or _single_isbn_family(lookup.local_claims)
             if family is None:
                 return self._result(lookup, ProviderStatus.INSUFFICIENT_INPUT)
+            # An owner-link ISBN is asked on its own lane, never compared.
             references = tuple(
                 sorted(
                     claim.reference
-                    for claim in lookup.local_claims
+                    for claim in lookup.query_claims
                     if claim.kind is ClaimKind.ISBN
                     and claim.canonical is not None
                     and isbn_family(claim.canonical) == family
@@ -433,6 +451,74 @@ class InventaireMetadataProvider:
             if last.status is not ProviderStatus.NO_MATCH:
                 return last
         return last
+
+    def _observe_link(
+        self, lookup: MetadataLookup, *, deadline: float | None
+    ) -> ProviderObservation:
+        """Read the one work entity an owner's link, or a carried record,
+        names (#1477, ADR-0104; #1353, ADR-0111).
+
+        An entity the answer does not hold is `missing`; one it redirects was
+        merged into another, and the redirect is never followed. The work is
+        shaped exactly as a search's work is.
+        """
+        key, _expected = record_read_key(lookup)
+        try:
+            payload = self._request(
+                INVENTAIRE_ENTITIES_URL,
+                httpx.QueryParams(
+                    [
+                        ("uris", key),
+                        *(("attributes", value) for value in _ENTITY_ATTRIBUTES),
+                        ("lang", "en"),
+                    ]
+                ),
+                deadline=deadline,
+            )
+            entities = payload.get("entities")
+            redirects = payload.get("redirects", {})
+            missing = payload.get("notFound", [])
+            if (
+                type(entities) is not dict
+                or type(redirects) is not dict
+                or type(missing) is not list
+                or len(entities) > 1
+            ):
+                raise ValueError("provider entities are malformed")
+            if key in redirects:
+                return replace(
+                    self._result(lookup, ProviderStatus.NO_MATCH),
+                    diagnostics=(
+                        *self._schema_diagnostics(),
+                        OWNER_LINK_MERGED_DIAGNOSTIC,
+                    ),
+                )
+            if key in missing or key not in entities:
+                return self._result(lookup, ProviderStatus.NO_MATCH)
+            work = entities[key]
+            if type(work) is not dict or _entity_uri(work) != key:
+                raise ValueError("provider entity identity is inconsistent")
+            labels = self._resolve_labels((work,), deadline=deadline)
+            candidate = _work_candidate(self._name, work, lookup.local_claims, labels)
+            descriptor = _work_cover_descriptor(self._name, work, self._pacer.wait)
+            merged = merge_provider_cover_descriptors(
+                self._cover_descriptors, () if descriptor is None else (descriptor,)
+            )
+            if merged is None:
+                raise ValueError("provider cover descriptors conflict")
+            self._cover_descriptors = merged
+        except ProviderFailure as error:
+            return self._result(lookup, error.status)
+        except (
+            EvidenceValueError,
+            KeyError,
+            TypeError,
+            ValueError,
+            UnicodeError,
+            RecursionError,
+        ):
+            return self._result(lookup, ProviderStatus.MALFORMED)
+        return self._candidates_result(lookup, (candidate,))
 
     def _observe_work_query(
         self,
@@ -725,8 +811,9 @@ class InventaireMetadataProvider:
         *,
         deadline: float | None,
         query_retry: bool = False,
+        session: BoundedProviderSession | None = None,
     ) -> dict[str, Any]:
-        return self._session.request_json(
+        return (session or self._session).request_json(
             url,
             params=params,
             headers={"Accept": "application/json", "Accept-Encoding": "identity"},
@@ -734,6 +821,163 @@ class InventaireMetadataProvider:
             query_retry=query_retry,
             classify=_classify_response,
         )
+
+    def owner_search(
+        self, query: OwnerSearchQuery, *, deadline: float
+    ) -> OwnerSearchAnswer:
+        """One owner search, one attempt per request (#1477 S8).
+
+        A title search is one work search, one read of the first ten works it
+        names and one labels read of at most twenty of their authors; an ISBN
+        search is one read of that ISBN, whose edition names its work. A work
+        the read redirects or does not hold is dropped and counted.
+        """
+        session = self._session.owner_search(
+            _DiscoveryRequestLedger("inventaire", "entities-v5.1.1"),
+            requests=3 if query.lane == "title_authors" else 1,
+        )
+
+        def search() -> OwnerSearchAnswer:
+            if query.lane == "isbn":
+                return self._owner_isbn(session, query.isbn or "", deadline)
+            payload = self._request(
+                INVENTAIRE_SEARCH_URL,
+                {
+                    "search": " ".join((query.title or "", *query.authors)),
+                    "types": "works",
+                    "limit": str(OWNER_SEARCH_REQUEST_LIMIT),
+                    "lang": "en",
+                },
+                deadline=deadline,
+                session=session,
+            )
+            rows = payload.get("results")
+            if type(rows) is not list or len(rows) > OWNER_SEARCH_REQUEST_LIMIT:
+                raise ValueError("provider search results are malformed")
+            uris = [_owner_row_uri(row) for row in rows[:OWNER_SEARCH_PAGE]]
+            wanted = tuple(dict.fromkeys(uri for uri in uris if uri is not None))
+            works = self._owner_entities(session, wanted, _ENTITY_ATTRIBUTES, deadline)
+            labels = self._owner_labels(session, works, deadline)
+
+            def project(uri: str | None) -> OwnerSearchRecord | None:
+                work = None if uri is None else works.get(uri)
+                if uri is None or work is None:
+                    return None
+                return OwnerSearchRecord(
+                    _work_candidate(self._name, work, (), labels),
+                    uri,
+                    cover=_owner_cover(work),
+                )
+
+            return owner_search_page([*uris, *rows[OWNER_SEARCH_PAGE:]], project)
+
+        return run_owner_search(session, search)
+
+    def _owner_isbn(
+        self, session: BoundedProviderSession, isbn: str, deadline: float
+    ) -> OwnerSearchAnswer:
+        uri = "isbn:" + isbn
+        payload = self._request(
+            INVENTAIRE_ENTITIES_URL,
+            httpx.QueryParams(
+                [
+                    ("uris", uri),
+                    *(("attributes", value) for value in _ENTITY_ATTRIBUTES),
+                    ("lang", "en"),
+                ]
+            ),
+            deadline=deadline,
+            session=session,
+        )
+        entities = payload.get("entities")
+        redirects = payload.get("redirects", {})
+        if type(entities) is not dict or type(redirects) is not dict:
+            raise ValueError("provider entities are malformed")
+        target = redirects.get(uri)
+        edition = entities.get(target) if type(target) is str else None
+        if edition is None:
+            return OwnerSearchAnswer()
+
+        def project(entity: object) -> OwnerSearchRecord | None:
+            if type(entity) is not dict or _entity_uri(entity) != target:
+                return None
+            if isbn not in _isbn_families(entity):
+                return None
+            return OwnerSearchRecord(
+                _edition_candidate(self._name, entity, None, (), {}),
+                _one_optional_uri(entity, "wdt:P629"),
+                isbn,
+                cover=_owner_cover(entity),
+            )
+
+        return owner_search_page([edition], project)
+
+    def _owner_entities(
+        self,
+        session: BoundedProviderSession,
+        uris: tuple[str, ...],
+        attributes: tuple[str, ...],
+        deadline: float,
+    ) -> dict[str, dict[str, Any]]:
+        """One by-uris read; an entity it redirects or misnames is left out."""
+        if not uris:
+            return {}
+        payload = self._request(
+            INVENTAIRE_ENTITIES_URL,
+            httpx.QueryParams(
+                [
+                    *(("uris", uri) for uri in uris),
+                    *(("attributes", value) for value in attributes),
+                    ("lang", "en"),
+                ]
+            ),
+            deadline=deadline,
+            session=session,
+        )
+        entities = payload.get("entities")
+        if type(entities) is not dict or len(entities) > len(uris):
+            raise ValueError("provider entities are malformed")
+        admitted: dict[str, dict[str, Any]] = {}
+        for uri in uris:
+            entity = entities.get(uri)
+            if type(entity) is dict and entity.get("uri") == uri:
+                admitted[uri] = entity
+        return admitted
+
+    def _owner_labels(
+        self,
+        session: BoundedProviderSession,
+        works: dict[str, dict[str, Any]],
+        deadline: float,
+    ) -> dict[str, str]:
+        """The works' own labels, then their authors' from one optional read.
+
+        A work with no title claim is named by its label, as preparation's
+        `_resolve_labels` names it; a failed authors read names no author.
+        """
+        labels: dict[str, str] = {}
+        for uri, work in works.items():
+            label = _optional_entity_label(work, lambda _count: None)
+            if label is not None:
+                labels[uri] = label
+        authors: list[str] = []
+        for work in works.values():
+            try:
+                authors.extend(_claim_strings(work, "wdt:P50"))
+            except (EvidenceValueError, TypeError, ValueError):
+                continue
+        wanted = tuple(
+            uri for uri in dict.fromkeys(authors) if _ENTITY_URI.fullmatch(uri)
+        )[:_MAX_OWNER_AUTHOR_LABELS]
+        try:
+            entities = self._owner_entities(session, wanted, ("labels",), deadline)
+        except (ProviderFailure, TypeError, ValueError):
+            return labels
+        for uri, entity in entities.items():
+            label = _optional_entity_label(entity, lambda _count: None)
+            if label is not None:
+                labels[uri] = label
+        return labels
 
     def _candidates_result(
         self,
@@ -785,23 +1029,6 @@ class InventaireMetadataProvider:
             accessed_at=self._session.accessed_at,
             diagnostics=self._schema_diagnostics(),
             dispatch_lineage=dispatch_lineage,
-        )
-
-    def _reject_schema_members(self, count: int = 1) -> None:
-        self._schema_rejections = min(
-            MAX_DIAGNOSTIC_COUNT, self._schema_rejections + max(0, count)
-        )
-
-    def _schema_diagnostics(self) -> tuple[FailureDiagnostic, ...]:
-        if not self._schema_rejections:
-            return ()
-        return (
-            FailureDiagnostic(
-                FailureCategory.SCHEMA_CONSTRUCTION,
-                FailureComponent.PROVIDER,
-                FailureStage.SCHEMA,
-                count=self._schema_rejections,
-            ),
         )
 
 
@@ -1298,6 +1525,27 @@ def _image_path(entity: dict[str, Any]) -> str | None:
     if type(value) is not str or _IMAGE_PATH.fullmatch(value) is None:
         raise ValueError("provider cover path is malformed")
     return value
+
+
+def _owner_row_uri(row: object) -> str | None:
+    """A work search row's entity URI, or `None` for a row outside the grammar."""
+    if type(row) is not dict or row.get("type") != "works":
+        return None
+    uri = row.get("uri")
+    if type(uri) is not str or _ENTITY_URI.fullmatch(uri) is None:
+        return None
+    return uri
+
+
+def _owner_cover(entity: dict[str, Any]) -> OwnerSearchCover | None:
+    """Where a card's preview may come from: the entity's own image path."""
+    try:
+        path = _image_path(entity)
+    except (TypeError, ValueError):
+        return None
+    if path is None:
+        return None
+    return OwnerSearchCover(INVENTAIRE_ORIGIN + path, user_agent=INVENTAIRE_USER_AGENT)
 
 
 def _overflow_candidate(index: int) -> ProviderCandidate:

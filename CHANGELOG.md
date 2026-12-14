@@ -7,11 +7,376 @@ start at the first release, 1.0.0 (#1349, #94).
 
 An entry marked **Clean rebuild required** changes persisted state, so an
 existing `/data` volume must be rebuilt; [upgrades](docs/operations/upgrades.md)
-says how. Sections marked "in progress" are still open. The numbers in
+says how. An entry marked **Derived regeneration required** changes only what
+preparation rebuilds, and the container rebuilds it when it starts. An entry
+marked **Ledger migration** also changes the format your answers, settings and
+write history are stored in, and the same start converts them. An entry marked
+**Index update** changes only the indexes the database is read through, and
+the start updates them in place. To see an open Resume request or policy
+check before a regeneration closes it, run `regenerate-derived` first, as
+[Upgrades](docs/operations/upgrades.md) says: it stops at its report only
+for those.
+Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
+
+## 0.40.0 — Upgrades without a command (in progress)
+
+- **Ledger migration.** Building the new release and starting it is the
+  whole upgrade. When the database needs a regeneration or a ledger
+  migration, the container runs it before the server starts, keeping a
+  restore point, and lists in Activity what it set aside. A write that may have reached
+  Audiobookshelf makes it wait on a page instead. `regenerate-derived` still
+  reads the report first (#2155).
+- **Derived regeneration required.** The upgrade notice says how many
+  questions the reviewer was asked that it had not answered before, only when
+  there are some (#2155).
+- A database whose setup was not finished is no longer refused after an
+  upgrade regenerates it (#2155).
+- An upgrade that changes only the database's indexes is applied when the
+  container starts: answers, writes and prepared work are kept, no library is
+  read again and no notice is shown. When an upgrade cannot go ahead, the
+  container no longer exits and restarts: it stays up, reports not ready and
+  shows a page that says why and what to do. A database that needs a clean
+  rebuild, or whose ledger was altered, still stops the start (#2163).
+- Settings can delete the restore point an upgrade keeps in
+  `/data/regeneration-backup`, under Access and diagnostics, only while one is
+  kept. Unused cover files are then removed as usual: released originals
+  within seconds, other unused files at the next start or, in store mode,
+  settings save. Nothing deletes it on a timer (#2164).
+- **Ledger migration.** A cover you chose that is not yet written is kept
+  across an upgrade when the work's new covers include the same picture, and
+  is written once you allow it. Otherwise the cover is asked again and says
+  when you chose it. `regenerate-derived` no longer stops for cover choices
+  (#2154).
+- **Derived regeneration required.** A cover asked again after an upgrade is
+  listed in Attention (#2154).
+- **Ledger migration.** A description you chose from the adviser and not yet
+  written is kept when the book is read again, after an upgrade or an ordinary
+  read, while its sources offer the same descriptions under the same cleanup
+  choices and Audiobookshelf still shows what you saw. A new reviewer model
+  does not ask it again; one chosen before this version is asked again once.
+  `regenerate-derived` no longer stops for them (#2153).
+- After an upgrade or a `regenerate-derived` run, the reviewer is not asked
+  again for an answer it has kept. Its description rewrites, cover
+  observations and taste suggestions are kept in
+  `/data/private/reviewer-answers.sqlite`, checked again before each use, and
+  a kept suggestion does not count toward the daily limit (#2150).
+- `regenerate-derived` no longer stops for a write waiting to be sent or a
+  write stopped for your decision. It closes the waiting write and keeps your
+  answer, which the next read writes once if it asks the same question, as an
+  ordinary read does; the field of a write stopped for your decision is asked
+  again. An open Resume automatic handling or a policy change still checking
+  works still needs `--retire-pending` (#2162).
+- A retry interrupted when the server stopped no longer forgets that its
+  earlier request may have reached Audiobookshelf, so a value already there
+  is recorded as written (#2162).
+- A library read again no longer downloads the covers it already has.
+  Downloaded covers are kept in `/data/private/cover-downloads.sqlite`, up
+  to 8 GiB, checked again before each use, and fetched again when their
+  book is searched again (#2151).
+- Find this book shows Open Library cover previews (#2151).
+- When Audiobookshelf does not answer, preparation checks the connection
+  again by itself after 1 minute, then 5 and 15 minutes apart, then every
+  hour, and starts again after a restart. The notice says when the next check is due; Check
+  connection again still checks at once. A refused key, access or
+  certificate still waits for you (#2186).
+
+## 0.39.0 — Owner trust (in progress)
+
+- **Clean rebuild required.** The application database keeps the owner's
+  decisions, choices, controls and write plans apart from what preparation
+  rebuilds. One record of each field's latest answer keeps Automatic off it on
+  every later read until Resume automatic handling, which a field set to
+  Automatic offers while Automatic is on; a new read asks again a field you
+  made a choice on, where it offers a choice. Withdraw works beside
+  Automatic's decision (#2038).
+- A field asked again says why, with your earlier answer and its day, on the
+  field, in Attention and in Activity's Details. An answer kept from an
+  earlier read adds no Activity row, and History names the day it was kept
+  from. After an upgrade, a notice on Activity and in Attention counts the
+  answers kept and asked again until you dismiss it. A failed Resume automatic
+  handling is said even where Resume is not offered, and Retry failed works
+  shows only while failed works remain (#2039).
+  Automatic offers while Automatic is on. Withdraw works beside Automatic's
+  decision (#2038).
+- **Clean rebuild required.** After this rebuild, an upgrade that changes only
+  what preparation rebuilds keeps your settings, consents and write history,
+  and each answer and cover choice as its report lists. Startup says when one
+  is needed: stop the container and run
+  `docker compose run --rm mechanical-librarian regenerate-derived` (#2040).
+- A later read, an upgrade included, keeps your answer when it asks the same
+  question and writes a choice not yet written once; it asks again when the
+  choices or the value in Audiobookshelf changed (#2038, #2040).
+- A library whose write was stopped while SQLite was still writing its journal
+  now starts again, and a partly written store is rolled back. Before, it
+  refused with "database recovery state is unsupported" (#2052).
+- In Library, the line saying a work is being checked against a new Book
+  matching setting, or could not be checked, now sits above the field tabs
+  with the comparison notice, spaced from them, instead of touching the tabs
+  between the selected tab and its field. Evidence and Find this book now
+  line up under Needs you and Automatic (#2057).
+- With enlarged text on a wide window, a work's Evidence, Find this book and
+  More now start in line with the cover's left edge, without a stray line and
+  indent before them (#2071).
+- A screen reader now hears each cover card's title, its reason line when it
+  shows one, and Recommended or Suggested when the card is, as well as the
+  action the card's name already gave (#1837).
+- A screen reader now hears what each metadata choice card shows besides its
+  value: Recommended, Your choice, Automatic's choice or Pinned, and its source
+  and recommendation lines, as well as the action the card's name already gave
+  (#2069).
+- **Derived regeneration required.** When one source names an audiobook's
+  authors in their stored order and another names the same people in another
+  order, or two sources each reorder them, Authors is kept instead of asking
+  you to choose between two identical values (#2074).
+- **Derived regeneration required.** Open Library covers now offer the cover
+  Open Library lists first on the record, which is the one it shows, instead
+  of the record's oldest (#1757).
+- **Derived regeneration required.** When a scheduled search no longer lists
+  a book Hardcover, Open Library or Inventaire had matched, that source is
+  asked for the record directly, and the match stays if the record is
+  unchanged, so the book is not asked about again (#1353).
+- A field Automatic decided says "You can change it here." only where the field
+  offers a choice or a value of your own, as your own decisions already do
+  (#2034).
+- A pinned field whose value changed elsewhere is now asked even when nothing
+  else about the book is left to decide. The book keeps its review open while
+  the pin reads changed, instead of closing it and never asking, including
+  once the 30 days after a write have passed (#2035).
+- Policy › Curation's Current covers, Description advice and Book matching
+  now line up with the policy fields: one width, one control column, labels
+  level with their controls and one heading and text size. Each Save sits
+  inside its section and looks ready only when something changed (#2015).
+- A checkout now pins Python 3.15, the image's version, so `uv run` reads a
+  copy of the install's database with the same Unicode data. When a script
+  still runs under another Python, the description advice labels, cover
+  observation smoke and reviewer cost tools name both Unicode versions and the
+  Python to run with, instead of asking for a copy you already have (#2018).
+- Preparation tries a book up to three times, at least 10 seconds apart, when
+  Mechanical Librarian's catalogue or application database is briefly busy,
+  instead of failing it as Preparation failed. A lasting storage failure now
+  shows Progress could not be saved, and the container log records the SQLite
+  error code (#2024).
+- Choosing a description adviser, changing Book matching or changing the
+  policy now prepares the books it affects after a library's newer scan has
+  finished, instead of leaving them queued while Activity said Preparation
+  idle. A library with a book that could not finish, other than one with no
+  file in Audiobookshelf, now says Preparation needs attention and is not
+  scanned again automatically until Retry or Scan now (#2023).
+- **Clean rebuild required.** One book Audiobookshelf cannot give, such as a
+  book with no audio or ebook file, no longer stops its whole library: it is
+  listed under Could not finish with its reason and next step, and every other
+  book is prepared. When a whole library cannot be read, Background activity
+  says why (#2013).
+- In setup, the three "Get a key" links open in a new tab. After Check key and
+  use OpenRouter the card shows the chosen model with the form folded, or a
+  refusal under the button that keeps the typed key. Sign in with ChatGPT
+  always ends; on a host whose sandbox cannot run, setup and Settings say so
+  and the container log names the failed check (#2011).
+- The Policy preview reads a field whose sources only repeat its current
+  value as No change under both policies. It no longer lists such a field as
+  left to you with the sources said to disagree, or counts it as affected
+  (#2021).
+- Guided setup, and switching a source on in Settings, now turn on cover
+  evidence for Audible, iTunes, Hardcover, Open Library and Inventaire, so
+  their covers are offered for each book. Settings shows the Cover evidence
+  switch for all five so you can turn any of them off. Covers already saved
+  off stay off until you change them (#2014).
+- Audnexus lookups no longer report a dropped field for its ratings summary,
+  which no choice uses (#2014).
+- A field whose sources only repeat its current value no longer says the
+  sources disagree or shows a warning about combining details; it says no
+  source offered a different value. Evidence on a field's current or recorded
+  value is the same link the choices use, and the spacing above and inside
+  Recording match is even (#2012).
+- After you pin a field and take the pin back on a work Automatic had not
+  decided yet, turning on Automatic now shows that your earlier decision holds
+  the field, with Automatic's choice and Resume automatic handling, on the
+  same work. A field set to Ignore says "Set to Ignore in Policy." with a
+  link, instead of claiming no source offered a value (#2009).
+- In Preview, a field your earlier answer or a taken-back pin still holds
+  reads Decided and says turning on Automatic leaves it as it is. A field
+  no longer says no source offered a different value when one did (#2007).
+- Activity marks an automatic choice your earlier decision keeps unwritten
+  "Held by you" until you choose Resume automatic handling (#2007).
+- History and Activity show a description's paragraphs, bold, italics and
+  lists as it was chosen and written. Description advice there reads as the
+  text that is written, not the adviser's own markup (#2003).
+- **Clean rebuild required.** A chosen description is written to
+  Audiobookshelf with its paragraphs, bold, italics and lists instead of as
+  one line joined by dots. Before your change can put back a formatted
+  description unless it has a link or formatting Mechanical Librarian can't
+  write (#1995).
+- In Preview, a field your answer, hold or pin keeps Automatic off no longer
+  shows Automatic's earlier choice or says turning on Automatic decides it
+  again. That includes an answer given before the work was changed and
+  changed back (#1996).
+- After you leave Automatic and turn it on again, a field your earlier
+  decision holds still says so and offers Resume automatic handling. Before,
+  it could read No change with no way to hand it back to Automatic (#1999).
+- After you leave Automatic, Withdraw works on a field you answered while
+  Automatic was on, instead of being refused with a line pointing to a Resume
+  the field no longer showed. A withdrawal says only "Withdrawn." when
+  nothing will ask about the field again (#1997).
+- A description's bold, italics, paragraphs and lists now show as
+  formatting, not as tags, wherever the workspace shows a description.
+  Markup that cannot be read safely is still shown as written (#1992).
+- After you choose Resume automatic handling, a field no longer tells you
+  to use Resume to release your decision, and its pin line says to choose a
+  value and then pin it, since choosing alone doesn't pin (#1988).
+- After a write over a description stored with formatting, the field no
+  longer offers Before your change, which was recorded and then never
+  written. It says to restore the earlier description in Audiobookshelf. The
+  pin line after a write now says you can pin after the next scan, and the recorded line
+  names the genres or names you chose (#1984).
+- Activating a policy, or leaving Automatic, no longer reports a work the
+  app has just written as failed. The work is read again from
+  Audiobookshelf, so its new case starts from the written value (#1986).
+- A library whose books once took part in a policy change can again be
+  prepared after one of those books leaves Audiobookshelf. Before, every
+  later look for new books in that library failed (#1986).
+- Pressing your written choice again no longer leaves the field waiting for
+  a write that never comes: it does nothing, and from another open tab it is
+  refused as already current (#1980).
+- Choosing the value Automatic or the description adviser already wrote
+  records your choice and holds the field without waiting for a write: the
+  field says No change needed, and Activity lists it (#1991).
+- **Clean rebuild required.** A write that lands after a work returns to an
+  earlier case counts as that case's own, and one still waiting holds off a
+  pin. History shows what each decision replaced, even within a second (#1973).
+- Attention now opens when pressed just as Library's first work is selected.
+  Search keeps the cursor when a preparation run opened from setup loads after
+  you click into it. In Covers, the selected tab stays in view when its counts
+  arrive (#1959).
+- **Clean rebuild required.** When a refresh or a changed file leaves a book
+  unidentified, its old case now closes too: it no longer accepts choices,
+  and a change waiting on it for Audiobookshelf is dropped rather than
+  written later. Once the book is identified again, its case opens afresh
+  (#1953).
+- Policy's finish tray no longer covers the end of the chapter index, so its
+  last controls stay in reach. Keyboard focus outlines on value choices, field
+  tabs and phone-width controls are no longer cut off, and Settings keeps focus
+  on Change password and Sign out other browsers while they send (#1960).
+- When a choice is refused or can't be confirmed, the reason now shows right
+  under the choices, with Try the same decision again or Reload current case,
+  and the page scrolls just far enough to show it. Before, it appeared below
+  the source values, out of view. When the work can't be reloaded after a
+  choice, the page's button now says Reload current case (#1944).
+- In store mode, Settings can change the owner password. It asks for the
+  current password, keeps this browser signed in and signs out every other
+  browser (#1385).
+- Settings can sign out every other browser from Access and diagnostics, in
+  store and file mode, and keeps this browser signed in (#1385).
+- **Clean rebuild required.** Straight after a write, Enter a value offers the
+  value it replaced, and a work written in the last 30 days stays in Library
+  with nothing to decide. You can clear a subtitle, publisher, genres or
+  narrators, and enter authors and narrators by name. A cleared field stays out
+  of automatic handling until you choose Resume automatic handling. A character
+  or name count shows only once a value is over its limit (#1523).
+- After the description adviser's text is written, the description's first
+  card reads Before your change and writes back the description it replaced.
+  Once you keep the value a field had before your change, its card reads Keep
+  current value again (#1976).
+- Description advice asked for while preparation runs, or together with a Book
+  matching change, now reaches every work. Before, a work that Book matching's
+  check projected again, or whose scan ended with failures, kept its request
+  waiting with no scan to serve it, and a request for a case since replaced, or
+  for a work with no description to advise on, was never cleared. Scan now
+  pressed during a run's third rediscovery waits for the next poll (#2062).
+- Saving Current covers while a library's scan runs now compares its covers
+  again even when that scan ends with failures. Before, the scan the save asked
+  for was dropped and the covers waited for Retry or Scan now (#2078).
+- Library and Attention wait about a second, not a quarter of a minute, while
+  a 10,000-book library's scan finishes finding its works. Startup recovery and
+  a Book matching change no longer spend the same time on that library (#919).
+- Choosing the description adviser, or a description it finishes, no longer
+  fails with "review preparation producer changed during active work" when an
+  earlier scan of the library ran under different settings (#2080).
+- Codex is gone. Cover review, description advice, taste profiles and
+  suggestions use an OpenRouter model or none; a task that used Codex is off
+  until you choose an OpenRouter model for it in Settings. The image no longer
+  carries Codex or Bubblewrap, Compose uses Docker's default seccomp profile,
+  and `/data/reviewer` is unused and may be deleted (#2056).
+- A maintainer-run model qualifier scores a candidate reviewer model on a
+  private case pack against your frozen answers, task by task, beside today's
+  recommended model. A preflight prints the requests and the most the run can
+  cost before anything is sent, and the run stops under a spending cap
+  (ADR-0110, #2092, #2094).
+- **Ledger migration.** Through the reviewer access API, each AI task can use
+  a pinned Claude or GPT model family directly, with a write-only key per
+  service; OpenRouter choices stay and a saved Codex choice turns off (#2097).
+- **Derived regeneration required.** Description advice and taste suggestions
+  can record Anthropic or OpenAI as the service that wrote them (#2097).
+- Setup's reviewer step is now AI advice (optional): one box for an
+  Anthropic, OpenAI or OpenRouter key. Setup names the service from the key,
+  checks it and points all four tasks at that service's recommended models
+  (on OpenRouter, GPT-6 Luna, with Claude Sonnet 5.5 for the taste profile),
+  so advice preparation starts for all four tasks after Start. Skip for now
+  turns all four off and keeps saved keys. Settings → Reviewer lists Services,
+  one key each, and Tasks, one model choice each: off, a Claude or GPT family
+  with its model and prices, or an OpenRouter model (#2056).
+- A library whose Activity history takes more than five seconds to load starts
+  normally; startup no longer fails with "book matching alignment failed"
+  (#2122).
+- In a contributor `batch-run`, an ebook whose report is too large to hold
+  its evidence now fails on its own and the run carries on, as an audiobook
+  already does, instead of stopping the run. A provider that refused access
+  while such an ebook or audiobook was prepared still stops it (#2129).
+- A work's Recorded evidence reads a performance as Unabridged, Abridged,
+  Dramatised or Full cast, and shows rows that read the same once, so an
+  audiobook its record marks as a drama twice lists one Dramatised row
+  (#2073).
+- A single-file audiobook whose facts do not all fit in its report is now
+  prepared with the facts that fit, leaving out the ones read last, its sidecar
+  files' before its own, instead of failing as too large to read as one book.
+  A book of several files still fails that way (#2130).
+- An audiobook with more files, audio or tag text than Mechanical Librarian
+  reads as one book now says "Audiobook too large to read", not "Too many
+  audio files", and asks for fewer or smaller files or shorter tags (#2136).
+- Tooling: a read-only workbench script measures, per source, how often a
+  record that matched a book is still matched, listed but not admitted, no
+  longer listed or replaced when the book is searched again, with what each
+  book kept, the evidence for which sources get a direct lookup of a dropped
+  match. The rebuild checks run it too (#1353).
+
+## 0.38.0 — Owner-directed matching (in progress)
+
+- **Clean rebuild required.** Find this book, in a work's header in Library,
+  searches one source by title and authors, ISBN or ASIN and links the work to
+  the record that is its book. Preparation then reads that record first and
+  asks the other sources about that book. Evidence only the link supports is
+  never decided automatically. History moves under More (#1477).
+- **Clean rebuild required.** Import identifiers, at the foot of each library
+  in Settings › Libraries, previews a file of works and their ISBN or ASIN and
+  links every row it can in one import. The import's Activity row offers
+  Withdraw this import (#1478).
+- A book link whose next preparation could not finish now says "Link not used
+  yet", and its link view gives the work's next step, instead of saying it is
+  being prepared (#1941).
+
+## 0.37.0 — Provider economy (in progress)
+
+- Mechanical Librarian keeps each source's answers and reuses them when it asks
+  the same question again, so preparing a book again sends far fewer requests.
+  A failed lookup keeps nothing and is asked again, and the weekly search for
+  an unmatched audiobook always asks live. The answers are kept in
+  `/data/private/provider-responses.sqlite`; losing it only means asking again
+  (#1064).
+- A clean rebuild can keep those answers, so a rebuilt library does not ask
+  every source again for every book.
+  [Upgrades](docs/operations/upgrades.md#keeping-provider-answers) says how
+  (#1064).
+- Every finished book is searched again every 90 days, spread evenly across
+  the library. Its review case changes only when the new answers would propose
+  something different, and a failed search changes nothing (#1916).
 
 ## 0.36.1 — Persistence health (in progress)
 
+- Your decision on a field now keeps Automatic off that field on every later
+  read of the work until you choose Resume automatic handling, including a
+  correction made after Automatic's own change and answers given in Preview,
+  while paused or under Ask me. Before, Automatic could write over them.
+  Withdrawing a decision removes the hold it set (ADR-0085 Amendment 1).
 - Stopping writes for a library, or granting them again for a changed set of
   fields, now closes a change that was waiting for Audiobookshelf to come back,
   instead of leaving it waiting beside a new one, and a cover's restore point
@@ -58,9 +423,145 @@ brackets are GitHub issues.
   and their response versions start with `preview-`. A script that calls the
   old paths gets 404. Stored outcome sets keep `shadow-outcome-set-v11`; no
   rebuild is needed (#1739).
+- Every request but `GET`, `HEAD` and `OPTIONS` now has its body size limited
+  before sign-in, at 2 KiB unless its route needs more, with `413
+  body_too_large` above it, and a body that has not arrived 30 seconds after
+  its headers closes the connection. The Google Books key now travels in a
+  header instead of the address, and the dependency audit also runs weekly on
+  `main` (#1887).
+- Library, Policy and Activity share one page header and heading scale. A
+  field's choices sit in one panel under Keep current value and Choose a new
+  value, without queue position, choice count or the one-tap hint. Covers adds
+  Open in Works, Policy says what Automatic does on ebooks and audiobooks, and
+  Activity hides a one-page pager. Phones get a 16 px margin, and the masthead
+  scrolls away when taller than a sixth of the window (#1894).
+
+## 0.36.0 — Standing owner instructions (in progress)
+
+- **Clean rebuild required.** Each value in a field's choices has a pin. Pressing
+  it chooses that value and pins it: while Audiobookshelf shows the pinned value,
+  Mechanical Librarian does not ask about the field again and Automatic leaves it
+  alone. If the value changes there, the field asks again and shows what you
+  pinned. A field with nothing to decide is pinned in the `No change:` panel.
+  Covers have no pin. Library counts pinned fields; the guide shows a pin (#1346).
+
+## 0.33.0 — First library (in progress)
+
+- **Clean rebuild required** only for an install whose setup was interrupted.
+  Setup now asks for libraries before sources, so its stored state is
+  `setup-state-v5`, and startup refuses an unfinished `setup-state-v4` setup. A
+  finished install is unaffected (#1516).
+- First-run setup has six steps. Every book library and the sources that suit
+  it start ticked, setup checks each library's folder itself and asks only
+  about folders it cannot find, and Start opens Library signed in. Google Books
+  needs an API key while it is on, in setup and Settings: an install that has
+  Google Books on with no key must add a key or turn Google Books off before
+  Settings can be saved (#1516, #1765).
+- After setup, a guide on an example field opens in Library when your first
+  field needs a decision, then opens that field. It records nothing and does
+  not come back (#1338).
+- Library's preparation panel moves less. Its status line plays its wipe only
+  when the run's state changes, and its stage bars glide to each new count
+  unless reduced motion is set. Each recent completion is one row: the title
+  is the link, labelled Prepared or Couldn't finish. The rate reads in works a
+  minute (#1516).
+- Settings → Reviewer counts its example costs and cover requests in works, as
+  setup does (#1852).
+- Setup and Settings round the cover cost the same way and count in works
+  (#1863).
+- The preparation detail fits a 320 px window at 200% text (#1864).
+- Checking write permissions now shows the write plan under each library's
+  fields: each prepared change's current and new value, who chose it and why.
+  Download CSV and Download JSON save the whole plan, up to 20,000 changes, as
+  it is made; nothing is stored or granted (#1336).
+- The policy preview now covers title, authors, narrators, publication date,
+  publisher, language and cover. Each changed work shows its current value
+  beside the active policy's and the draft's, grouped by what the draft does.
+  A cover is described in words (#1524).
+- The masthead shows background work as an icon that fills while libraries are
+  prepared and marks what needs you, and the theme switch and Sign out are
+  icons. Its popover lists source lookups waiting to retry, with Retry now and
+  what it did. Library and Settings show a notice only when a source needs you:
+  nothing will retry it until you act, or it has waited 24 hours (#1494).
+- A finished run's box in Library says where the whole library stands, such as
+  "1,840 of 2,026 works settled · 174 need you", each count linked to its
+  lens, until you dismiss the run. Activity has a Library progress card with
+  the same counts per library and the works that need you per field. Counts of
+  works group their digits (#1335).
+- **Clean rebuild required.** Library has a Looks wrong lens, after All,
+  for works whose current title, authors or narrators have a shape that is
+  usually a mistake, such as a title that is only "Disc 1" or in capitals. Each
+  row names what was found, and the count follows the Works count as "37 look
+  wrong". Nothing is changed. The findings are stored with each report, so the
+  database records `value-flag-rules-v1` (#1334).
+- **Clean rebuild required.** While works have arrived since your last visit,
+  Library has a New lens after All, with their count. Every device shares the
+  same last visit (#1351).
+- Library takes single keys for review: J and K move between fields and works,
+  1 to 3 choose a value, E enters your own value, U withdraws your decision on
+  the open field and ? lists the keys. Keys in the Library toolbar turns them
+  off in this browser. A phone or tablet shows neither the numbers nor Keys
+  (#1337).
+- Settings → Appearance has a Theme choice: Follow system, Light or Dark. It
+  applies at once and is saved in this browser. Follow system returns to the
+  system theme after a choice here or with the theme switch (#1341).
+- When setup refuses an owner password the moment its step opens, focus stays
+  in the password field instead of moving to the step's heading (#1934).
+- Library has a Duplicates view: works Audiobookshelf holds more than once,
+  including copies not prepared such as an AZW3, each copy's details and
+  path, and the copy to keep with the reason. It is
+  read-only. The catalogue now keeps each item's size and added date, so move
+  `/data/catalogue.sqlite3` aside and restart; the next scan refills it
+  (#1342).
 
 ## 0.31.0 — Coverage: admission rules and reviewer-informed covers (in progress)
 
+- **Clean rebuild required.** With Book matching set to "Same title and any
+  author", a source record that lists only some of the book's authors, or all
+  of them and others, now counts as the same book. One that leaves out one of
+  the book's authors and names another still does not (#1355).
+- **Clean rebuild required.** Covers has a Taste profile tab. Once you have
+  chosen 25 covers, an OpenRouter vision model you pick in Settings → Reviewer
+  writes rules about the covers you choose and pass over. The profile changes
+  nothing yet. `review.cover_taste_build_daily_requests` (default 8) caps its
+  requests a day (#1372).
+- **Clean rebuild required.** Codex can write the taste profile too: choose it
+  or an OpenRouter model in Settings → Reviewer › Taste profile (#1372).
+- **Clean rebuild required.** You can edit, add and remove taste profile
+  rules. Your rules stay as you wrote them through rebuilds, and rules you
+  removed are not written again (#1372).
+- Covers offers 25 guided picks while no taste profile exists, and explains
+  itself on a first visit (#1372).
+- **Clean rebuild required.** Mechanical Librarian can compare each work's
+  covers with your taste profile, through Codex or an OpenRouter model.
+  Nothing shows its answers yet. `review.cover_taste_judge_daily_requests`
+  (default 5,000) caps its requests (#1372).
+- To decide suggests cover switches from your taste profile under Switch
+  suggested, Strong first, each with the rules behind it and Edit taste
+  profile. Settings › Suggestions chooses the model, and Taste profile counts
+  the suggestions you confirmed (#1372).
+- **Clean rebuild required.** Taste profile can switch covers automatically
+  once its check passes; until then Automatic only suggests switches. Switched
+  names the profile version behind each switch. A cover you took over from
+  Automatic offers Resume when the measured rules would fix a fault in it on a
+  later check (#1372).
+- Taste profile has Switching: Suggest only or Automatic. Choosing Automatic
+  first shows up to 5 switches it would make, from at most 100 covers, to mark
+  Looks right or Keep current. Switched filters by profile version. Setting
+  Current covers to Never also sets Switching to Suggest only (#1372).
+- **Clean rebuild required.** Choosing, putting back or automatically
+  switching a cover over one Audiobookshelf already holds no longer fails
+  before it writes. The write binds the current cover's exact bytes, even when
+  they are not a readable image (#1853).
+- **Clean rebuild required.** A replaced cover that is not a readable image can
+  be put back, and reads "Image unavailable". A current cover that is not
+  confirmed, or has no readable image, is suggested for replacement when it
+  has a fault. One whose source names another book is held for you, and one
+  Audiobookshelf did not return is kept until the next scan (#1362).
+- Keeping a current cover Mechanical Librarian could not read is recorded, and
+  like any kept cover it is never switched automatically (#1865).
+- Covers lists a cover you chose but not yet written under All as Your choice,
+  and its wording, thumbnails and counts match the book page (#1866).
 - **Clean rebuild required.** A book Hardcover finds now offers its editions'
   covers in review. Only editions in the library's languages, with at least
   300 px on the short side, are fetched, so a library with no languages gets
@@ -204,6 +705,10 @@ brackets are GitHub issues.
   preparation resumes. Before, it waited for the next library poll, and a
   library whose last scan had failures was not polled at all. Resuming also
   retries that library's failed items (#1785).
+- Description advice asked for during the first preparation, and a Current
+  covers save, now start the scan of a library whose first scan has ended.
+  Before, that library waited for the whole first preparation and the next
+  poll, or for Retry when its first scan had failures (#1816).
 - Library has a Covers view beside Works for going through every book's
   cover: To decide, Kept, Switched (automatic switches, with the cover before
   and now) and All, 50 books at a time. One tap records a choice and opens the
@@ -212,6 +717,17 @@ brackets are GitHub issues.
 - Tooling: a read-only workbench script lists Library links to the ebook
   series fields where only Hardcover names a series and it differs from yours,
   so you can label them in the qualification run (#1811).
+- Tooling: two more read-only workbench scripts list Library links to fields
+  you can label. One lists the fields each ADR-0092 relaxation would fill. The
+  other lists empty description, genres and narrators fields that Hardcover or
+  Open Library offers a value for. The admission-rule ledger's A6 analysis now
+  counts your decisions on each relaxation's fields (#1876).
+- Tooling: a read-only workbench script lists Library links to the
+  descriptions where the adviser's text could be written automatically, and
+  scores your decisions on them per adviser against your bar of a Wilson 95%
+  lower limit of 0.90. ADR-0099 proposes using automatic description advice
+  only once an adviser passes (#1886). It also reads an install whose
+  settings come from `config.json`, given a copy of that file (#1898).
 - **Clean rebuild required.** Nothing is taken from Audiobookshelf's own
   `metadata.json` or `metadata.abs`. A sidecar is set aside if its folder holds
   another audio or ebook file, or it lacks the audiobook's title and an author
@@ -238,8 +754,57 @@ brackets are GitHub issues.
   or not an image, reads **Image unavailable** instead of **No cover** in
   Covers and on the book page, and a rotated cover reports the size it is
   shown at (#1363).
+- **Clean rebuild required.** Policy has a Book matching setting. Set wider
+  than "Confirmed matches only", a cover from a source record with the book's
+  title and author is labelled "Same title and author", and one whose author's
+  initials are written differently, such as "R.F." for "R. F.", can be chosen.
+  None is chosen automatically. The default changes nothing (#1355).
+- A cover you cannot choose because a source says it belongs to a different
+  book or edition, or names a different author or contributor, now reads
+  "Contradicts this book" with that reason, instead of "Match not confirmed"
+  or "Same book". The Other covers gallery now counts its covers instead of
+  calling them all available (#1790).
+- **Clean rebuild required.** With Book matching set wider than "Confirmed
+  matches only", a field that needs you also offers values, such as a
+  description or series, from source records with the book's title and author.
+  None is chosen automatically. A work whose check against a new setting could
+  not run says so in Library, with how to retry. Each report now keeps the
+  records a title and author search found but did not match, so they can be
+  offered (#1355, #1780).
+- **Clean rebuild required.** Covers follow measured rules: a readable cover
+  with no fault is kept without asking, and a cover with a fault (wrong shape,
+  under 300 px, unreadable, a sharper copy, another language's edition) is
+  suggested in Covers with that fault named. A larger copy of the same picture,
+  such as the one in the book's EPUB, can replace a cover that is under 300 px
+  or much smaller. Policy's new Current covers says when a cover may be replaced; the
+  replace-if-larger cover option is gone. A configuration file must be
+  rewritten as `config-v11` (#1363).
+- With automatic description advice on, a description whose sources all
+  repeat the current text is no longer replaced by the adviser's result,
+  which you could not have chosen or reversed there. The result stays shown
+  for reference, and the review API refuses choosing it directly too (#1892).
+- Automatically apply ready description advice now only suggests until a
+  release shows, from your decisions, that the adviser is right often enough
+  with those cleanup choices. No release does yet, so the adviser's text is
+  offered on the work's page as with the switch off, and an automatic choice
+  stored before this change is not written (ADR-0099, #1886).
+- A description whose sources all repeat the current text now offers the
+  adviser's text and Keep current while description advice is shown for it.
+  The field reads Optional and stays out of Attention, Keep current undoes
+  your choice of the adviser's text, and once an adviser qualifies Automatic
+  may write it there too (#1905).
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
+
+- **Derived regeneration required.** An audiobook whose author in
+  Audiobookshelf ends in a producer credit such as " - Graphic Audio", or whose
+  genre is Radio Drama, Audio Drama or Hörspiel, counts as a dramatisation.
+  Matching compares the author without the credit and never pairs a
+  dramatisation with a recording listed as unabridged or abridged, or the
+  reverse (#1880).
+
+- Find this book says a linked or withheld recording is a different version of
+  this audiobook, where it said abridged for every kind of version (#1880).
 
 - **Clean rebuild required.** When an audiobook's recording was matched by a
   title other than its own, the book's page now says how: by this folder's
@@ -296,6 +861,11 @@ brackets are GitHub issues.
   often Hardcover's and Open Library's exact book matches agree with admitted
   recordings and owner decisions, the evidence for letting the work route fill
   empty fields without asking (#1642).
+- Tooling: the cold-start report also reads an install whose settings are
+  saved in the app, given a copy of its `review-bootstrap.json`, and a new
+  read-only workbench script runs the cold-start report, the work-route
+  measurement and the Hardcover series sample over one folder of copies,
+  saving each result in a new owner-only folder (#1875).
 - **Clean rebuild required.** An audiobook asks AudioSilo only when neither
   Audible nor Audnexus has already matched its recording by running time;
   otherwise Sources shows AudioSilo as **Not needed**. Open Library gets one
@@ -354,9 +924,32 @@ brackets are GitHub issues.
 - When setup's step list is too narrow to hold a step's name beside its Change
   button, as it is beside the steps with 200% text, the button moves under the
   name, so words such as "Audiobookshelf" stay whole (#1508).
+- An audiobook whose own ASIN (in a tag, a sidecar or a bracketed file or
+  folder name) names a recording that doesn't match is also searched on Audible
+  by title and author, so it can still match its real recording. An audiobook
+  whose own ASIN matches sends no extra request. A tagged or bracketed value
+  with no digit, such as `[UNABRIDGED]`, is no longer read as an ASIN (#1879).
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Starting an earlier build over a database a newer build upgraded now says
+  so: "This database was upgraded by a newer build. Start that build again, or
+  put back the restore point." It no longer asks for a clean rebuild (#2152).
+- Covers no longer flashes "The server couldn't answer" while a library is
+  prepared: a cover page and a taste profile read now wait their turn
+  instead of refusing each other (#2158).
+- A Series choice states each evidence fact once and each source's series
+  with its position, `The Cosmere (35)`, on the card and in Evidence. The chosen card's
+  edge stays whole with Evidence open, and says `Chosen automatically` (#2112).
+- The masthead stays on one row above 760px. Every Attention row has the
+  same edge, and the open one is marked by an accent edge and its work's
+  filled number. Retry description advice and a cover card's visual checks
+  no longer touch the edges around them (#2143).
+- **Derived regeneration required.** When only the database's indexes differ
+  from the new build, `regenerate-derived` now updates them in place in
+  seconds. Your answers, settings, write history and prepared work are kept,
+  and no library is read again. Later changes to indexes alone are marked
+  **Index update** (#2149).
 - Activity notes when a row's result no longer tells the whole story. An
   owner choice the field is asking about again reads "Asked again", and a
   planned automatic write reads "Held back" while Automatic is off, so it
@@ -537,6 +1130,52 @@ brackets are GitHub issues.
   longer reads as having no other value: the case shows that earlier choice
   beside the current value and says Automatic doesn’t write in Preview and
   decides the field again when you turn it on (#1575).
+- Remote cover downloads now refuse a host whose IPv6 answer carries a
+  private, loopback or link-local IPv4 address, such as a NAT64 address, or
+  lies outside public unicast space (#1758).
+- On an ebook, a field set to Ask me with a proposed value the queue does not
+  ask about, such as an ASIN or a tag list for empty Tags, is now an optional
+  choice you can take, as on an audiobook, instead of reading "Nothing to
+  decide for this field." (#1707).
+- Setup now dims a button while its step runs without fading its focus
+  outline, and tells screen readers "Selecting Codex…", "Starting sign-in…" or
+  "Cancelling sign-in…" while the reviewer step's Codex buttons work. Pending
+  buttons in Settings, Policy, a field's own value and Activity keep a
+  full-strength focus outline too (#1698).
+- When an audiobook file's chapters, tags and sidecar files are too large for
+  the inspector's answer, the facts read last are now left out until it fits,
+  instead of the file failing as an internal error. An audiobook whose report
+  still cannot hold its facts fails on its own, as too large to read as one
+  book, instead of stopping the run (#1798).
+- The source-limit notice no longer lists a source with no automatic retry
+  left and nothing waiting, never says "0 lookups waiting", offers Retry now
+  only while lookups wait, and names each reason after the source without
+  "It" (#2111).
+- With writes off, the write worker reads pending decisions a hundred at a
+  time, rests once it has read them all, then checks only the works you
+  decide on, so Library reads no longer wait behind it (#2115).
+- **Derived regeneration required.** Opening a work, Library, Attention and
+  Library's progress now read only the rows they show instead of every cover
+  comparison, cover event and description suggestion in the library, so they
+  stay quick as the library grows (#2116).
+- Library, Attention, Library's progress, an opened work and the motion
+  setting no longer count how far Book matching has come on every read; only
+  Settings and Policy, which show it, do (#2116).
+- Opening a work now asks for that work first, so its field choice no longer
+  waits behind Library and Attention, and the next work in a run of decisions
+  is fetched ahead so it opens at once. A page load no longer reads the open
+  work twice (#2117).
+- Opening a work, and the write worker's check of a waiting automatic
+  decision, now reuse a stored report, case, proposal set or outcome set they
+  have already validated instead of validating it again at each step, so
+  both take less time (#2115).
+- Library, Attention, Library's progress, Settings and Policy can now reuse
+  up to 64 MiB of the database held in memory between requests, where 2 MiB
+  sent most of each read back to the filesystem. This helps while nothing is
+  being prepared (#2116).
+- A workspace link opened from another site, a local file or a chat opens
+  signed in instead of asking for the password again; a change sent from
+  another site is still refused (#2109).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

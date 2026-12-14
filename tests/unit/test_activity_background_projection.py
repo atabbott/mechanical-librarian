@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import cast
 from unittest.mock import Mock, patch
 
@@ -29,6 +29,7 @@ import pytest
 from mechanical_librarian.adapters.persistence import field_effect_activity
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ACTIVITY_DOCUMENT_CHARACTERS,
+    REVIEW_DOCUMENT_CHARACTERS,
     ActivityDocuments,
 )
 from mechanical_librarian.adapters.persistence.activity_facts import (
@@ -49,6 +50,7 @@ from mechanical_librarian.application.configuration import (
     ReviewWebConfiguration,
     TargetConnectionConfiguration,
 )
+from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operation_admission import OperationAdmission
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.bootstrap.composition import (
@@ -56,20 +58,33 @@ from mechanical_librarian.bootstrap.composition import (
 )
 from mechanical_librarian.domain.description_advice import AuthoredDescriptionDecision
 from mechanical_librarian.domain.field_effect import FieldEffectError
+from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
-    ReportValueError,
 )
-from mechanical_librarian.domain.proposal_set import ProposalSet
-from mechanical_librarian.domain.review_case import ReviewCase, ReviewCaseValueError
+from mechanical_librarian.domain.proposal_set import (
+    ProposalSet,
+    ProposalValueError,
+    evaluate_report,
+)
+from mechanical_librarian.domain.review_case import (
+    ReviewCase,
+    ReviewCaseValueError,
+    _FrozenJsonDict,
+    _FrozenJsonList,
+)
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 from mechanical_librarian.infrastructure.first_boot import FirstBootMode
-from mechanical_librarian.infrastructure.settings_authority import ReviewBootstrap
+from mechanical_librarian.infrastructure.settings_authority import (
+    REVIEW_BOOTSTRAP_SCHEMA,
+    ReviewBootstrap,
+)
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.description_advice import _prepared
 from tests.support.field_effects import _EffectEnvironment, effects  # noqa: F401
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
+from tests.support.store_runtime import quiet_store_runtime
 from tests.unit.test_activity_catch_up import (
     _bound,
     _page,
@@ -209,7 +224,7 @@ def test_the_first_read_after_a_large_change_performs_no_catch_up(
     _bound(monkeypatch, 2)
     _poll(monkeypatch)
     facts = ActivityFactStore()
-    history, _, close = open_field_effect_activity_readers(
+    history, _, _, close = open_field_effect_activity_readers(
         _configuration(), ledger.path, ledger.root.authority, None, facts
     )
     reader = cast("SQLiteMetadataReportRepository", history._repository)
@@ -340,39 +355,101 @@ def test_an_unreadable_document_stops_projection_and_refuses_as_canonical(
         borrower.close()
 
 
-def test_a_tampered_report_refuses_and_no_refusal_is_retained(
+_KINDS: dict[str, tuple[str, type[object]]] = {
+    "report": ("metadata_reports", MetadataReport),
+    "case": ("review_cases", ReviewCase),
+    "proposal": ("proposal_sets", ProposalSet),
+    "outcome": ("shadow_decision_outcomes", ShadowOutcomeSet),
+}
+
+
+@pytest.fixture(scope="module")
+def stored(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[str, ...]]:
+    """Every stored document of each kind in a small synthetic library."""
+    root = tmp_path_factory.mktemp("stored") / "owner"
+    root.mkdir(mode=0o700)
+    fixture = OwnerResponsivenessFixture(root, 4, mixed=True)
+    try:
+        fixture.repository.enter_shadow_preview(1, ())
+        for index, case in enumerate(fixture.cases):
+            fixture.repository.persist_shadow_outcome(case.review_case_id, index + 2)
+        connection = fixture.repository._connection
+        return {
+            kind: tuple(
+                row[0]
+                for row in connection.execute(
+                    f"SELECT document FROM {table} ORDER BY rowid"
+                )
+            )
+            for kind, (table, _) in _KINDS.items()
+        }
+    finally:
+        fixture.close()
+        fixture.repository.close()
+
+
+def _case_for(stored: dict[str, tuple[str, ...]], report: MetadataReport) -> ReviewCase:
+    (case,) = (
+        value
+        for value in map(ReviewCase.from_json, stored["case"])
+        if value.report_id == report.report_id
+    )
+    return case
+
+
+@pytest.mark.parametrize("kind", list(_KINDS))
+def test_a_tampered_document_refuses_and_no_refusal_is_retained(
+    kind: str,
     ledger: _Ledger,  # noqa: F811
+    stored: dict[str, tuple[str, ...]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reuse is keyed by exact bytes; a document that refused parses again."""
-    reuse = ledger.reader._field_effect_activity._reused_report
-    assert reuse is not None
-    (document,) = ledger.root._connection.execute(
-        "SELECT document FROM metadata_reports ORDER BY report_id DESC LIMIT 1"
-    ).fetchone()
-    parse = MetadataReport.from_json
-    parsed: list[str] = []
+    """Reuse is keyed by exact text; a document that refused parses again."""
+    if kind == "report":
+        documents = ledger.reader._field_effect_activity._documents
+        assert type(documents) is ActivityDocuments
+        (document,) = ledger.root._connection.execute(
+            "SELECT document FROM metadata_reports ORDER BY report_id DESC LIMIT 1"
+        ).fetchone()
+    else:
+        documents = ActivityDocuments()
+        document = stored[kind][0]
+    reuse = getattr(documents, kind)
+    owner = _KINDS[kind][1]
+    parse = owner.from_json
+    parsed: list[object] = []
 
-    def counted(value: str) -> MetadataReport:
+    def counted(value: object) -> object:
         parsed.append(value)
         return parse(value)
 
-    monkeypatch.setattr(MetadataReport, "from_json", counted)
+    monkeypatch.setattr(owner, "from_json", counted)
     value = json.loads(document)
-    value["report_id"] = value["report_id"] + "\x00"
-    tampered = (document[:-1], json.dumps(value), document + "\x00", document[1:])
+    value["schema_version"] = str(value["schema_version"]) + "\x00"
+    # A value that is not a str bypasses the store and refuses as before.
+    tampered = (
+        document[:-1],
+        json.dumps(value),
+        document + "\x00",
+        document[1:],
+        document.encode(),
+    )
     for candidate in tampered:
         for attempt in range(2):
-            with pytest.raises(ReportValueError) as refused:
+            with pytest.raises(Exception) as refused:
                 reuse(candidate)
-            with pytest.raises(ReportValueError) as canonical:
+            with pytest.raises(Exception) as canonical:
                 parse(candidate)
+            assert type(refused.value) is type(canonical.value)
             assert str(refused.value) == str(canonical.value)
-            assert parsed.count(candidate) == attempt + 1
+            assert sum(item == candidate for item in parsed) == attempt + 1
     first = reuse(document)
     assert reuse(document) is first
     assert first == parse(document)
     assert parsed.count(document) <= 1
+    if kind == "case":
+        # The case's own proposal set is held under that set's exact text.
+        assert documents.proposal(first.proposal_document) is first.proposal_set
 
 
 @pytest.mark.parametrize(
@@ -389,7 +466,7 @@ def test_a_kept_report_still_answers_to_its_row(
 ) -> None:
     """A row whose digest or envelope no longer matches its bytes refuses alike."""
     reader = ledger.reader
-    assert reader._field_effect_activity._reused_report is not None
+    assert type(reader._field_effect_activity._documents) is ActivityDocuments
     before = _pages(reader)
     connection = ledger.root._connection
     connection.execute("DROP TRIGGER metadata_reports_no_update")
@@ -437,7 +514,7 @@ def test_the_document_store_keeps_its_character_bound(
     )
     documents.report(rows[0])
     documents.report(rows[2])
-    assert documents._characters <= bound
+    assert documents._reports.characters <= bound
     # The least recently used entry went first.
     assert documents.report(rows[0]) is held[0]
     assert documents.report(rows[1]) is not held[1]
@@ -448,8 +525,191 @@ def test_the_document_store_keeps_its_character_bound(
     kept = narrow.report(small)
     assert narrow.report(large) is not narrow.report(large)
     assert narrow.report(small) is kept
-    assert narrow._characters == len(small)
+    assert narrow._reports.characters == len(small)
     assert ACTIVITY_DOCUMENT_CHARACTERS == 48 * 1024 * 1024
+
+
+def test_review_documents_keep_their_own_bound_and_never_evict_reports(
+    stored: dict[str, tuple[str, ...]],
+) -> None:
+    """Cases, proposals, outcomes and evaluations share a second bound (#2115)."""
+    assert REVIEW_DOCUMENT_CHARACTERS == 8 * 1024 * 1024
+    reports, proposals = stored["report"], stored["proposal"]
+    bound = max(len(document) for document in proposals[:2])
+    documents = ActivityDocuments(len(reports[0]), bound)
+    report = documents.report(reports[0])
+    first = documents.proposal(proposals[0])
+    assert documents.proposal(proposals[0]) is first
+    documents.proposal(proposals[1])
+    assert documents._reviewed.characters <= bound
+    # The least recently used review document went; the report stayed.
+    assert documents.proposal(proposals[0]) is not first
+    assert documents.report(reports[0]) is report
+    # An evaluation counts its held text against the review bound alone.
+    policy = _case_for(stored, report).proposal_set.resolved_policy_id
+    assert (
+        documents.evaluation(reports[0], report, policy, None, derived_epoch=0)
+        == evaluate_report(report, policy, None, derived_epoch=0).to_json()
+    )
+    assert documents._reviewed.characters <= bound
+    assert documents.report(reports[0]) is report
+    assert documents._reports.characters == len(reports[0])
+    # A case over the whole bound is not kept and seeds nothing.
+    narrow = ActivityDocuments(0, len(stored["case"][0]) - 1)
+    assert narrow.case(stored["case"][0]) is not narrow.case(stored["case"][0])
+    assert narrow._reviewed.characters == 0
+    assert not narrow._reviewed.entries
+
+
+def test_the_shared_store_answers_threads_as_fresh_parses_within_its_bounds(
+    stored: dict[str, tuple[str, ...]],
+) -> None:
+    """Eight threads mixing every kind see what a fresh parse would return."""
+    expected = {
+        (kind, document): _KINDS[kind][1].from_json(document)
+        for kind in _KINDS
+        for document in stored[kind]
+    }
+    reports = {
+        document: MetadataReport.from_json(document) for document in stored["report"]
+    }
+    evaluations = {
+        (document, epoch): evaluate_report(
+            report, None, None, derived_epoch=epoch
+        ).to_json()
+        for document, report in reports.items()
+        for epoch in (0, 1)
+    }
+    report_bound = 2 * max(map(len, stored["report"]))
+    review_bound = 2 * max(
+        len(document)
+        for kind in ("case", "proposal", "outcome")
+        for document in stored[kind]
+    )
+    documents = ActivityDocuments(report_bound, review_bound)
+    items = list(expected)
+    failures: list[BaseException] = []
+    start = threading.Barrier(8)
+
+    def work(seed: int) -> None:
+        try:
+            start.wait(10)
+            for step in range(200):
+                kind, document = items[(seed * 7 + step * 3) % len(items)]
+                assert getattr(documents, kind)(document) == expected[(kind, document)]
+                text = stored["report"][step % len(stored["report"])]
+                epoch = (seed + step) % 2
+                assert (
+                    documents.evaluation(
+                        text, reports[text], None, None, derived_epoch=epoch
+                    )
+                    == evaluations[(text, epoch)]
+                )
+        except BaseException as error:  # reported on the test's own thread
+            failures.append(error)
+
+    threads = [threading.Thread(target=work, args=(seed,)) for seed in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert not failures
+    for bucket, bound in (
+        (documents._reports, report_bound),
+        (documents._reviewed, review_bound),
+    ):
+        assert bucket.characters <= bound
+        assert bucket.characters == sum(size for _, size in bucket.entries.values())
+
+
+def test_an_evaluation_is_held_by_every_input_it_depends_on(
+    stored: dict[str, tuple[str, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each changed input evaluates again; a refusal is never held (#2115)."""
+    from mechanical_librarian.adapters.persistence import activity_documents
+
+    original = activity_documents.evaluate_report
+    calls: list[object] = []
+
+    def counted(*args: object, **kwargs: object) -> ProposalSet:
+        calls.append(args)
+        return original(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(activity_documents, "evaluate_report", counted)
+
+    def direct(
+        report: MetadataReport, policy: str | None, destinations: object, epoch: object
+    ) -> str:
+        return original(
+            report,
+            policy,
+            destinations,  # type: ignore[arg-type]
+            derived_epoch=epoch,  # type: ignore[arg-type]
+        ).to_json()
+
+    first, second = stored["report"][:2]
+    report, other = MetadataReport.from_json(first), MetadataReport.from_json(second)
+    policy = _case_for(stored, report).proposal_set.resolved_policy_id
+    destinations = {name: "ask" for name in OPTION_CATALOGUE}
+    ignored = {**destinations, next(iter(destinations)): "ignore"}
+    documents = ActivityDocuments()
+    expected = direct(report, policy, destinations, 0)
+    for order in (destinations, dict(reversed(list(destinations.items())))):
+        for _ in range(2):
+            assert (
+                documents.evaluation(first, report, policy, order, derived_epoch=0)
+                == expected
+            )
+    # Identical inputs, in any key order, evaluate once.
+    assert len(calls) == 1
+    for changed in (
+        (second, other, policy, destinations, 0),
+        (first, report, None, destinations, 0),
+        (first, report, policy, None, 0),
+        (first, report, policy, ignored, 0),
+        (first, report, policy, destinations, 1),
+    ):
+        text, value, policy_id, policy_destinations, epoch = changed
+        before = len(calls)
+        assert documents.evaluation(
+            text,
+            value,
+            policy_id,
+            policy_destinations,
+            derived_epoch=epoch,
+        ) == direct(value, policy_id, policy_destinations, epoch)
+        assert len(calls) == before + 1
+    # A non-dict mapping or bad values refuse as the direct call does, every
+    # time, and nothing is held for them.
+    held = len(documents._reviewed.entries)
+    for refused in (
+        MappingProxyType(destinations),
+        {**destinations, next(iter(destinations)): 1},
+        dict.fromkeys(destinations, "nonsense"),
+    ):
+        for _ in range(2):
+            before = len(calls)
+            with pytest.raises(ProposalValueError) as raised:
+                documents.evaluation(
+                    first,
+                    report,
+                    policy,
+                    refused,  # type: ignore[arg-type]
+                    derived_epoch=0,
+                )
+            with pytest.raises(ProposalValueError) as canonical:
+                direct(report, policy, refused, 0)
+            assert str(raised.value) == str(canonical.value)
+            assert len(calls) == before + 1
+    # An epoch that is not exactly an int bypasses the memo and refuses alike.
+    for _ in range(2):
+        before = len(calls)
+        with pytest.raises(ProposalValueError):
+            documents.evaluation(
+                first, report, policy, destinations, derived_epoch=True
+            )
+        assert len(calls) == before + 1
+    assert len(documents._reviewed.entries) == held
 
 
 def test_a_case_hands_out_the_proposal_set_it_validated(tmp_path: Path) -> None:
@@ -487,6 +747,14 @@ def _immutable(value: object, seen: set[int]) -> bool:
     seen.add(id(value))
     if isinstance(value, (str, int, float, bytes, enum.Enum)):
         return True
+    # A case's JSON content, whose every mutator raises (review_case.py).
+    if type(value) is _FrozenJsonDict:
+        return all(
+            _immutable(key, seen) and _immutable(item, seen)
+            for key, item in value.items()
+        )
+    if type(value) is _FrozenJsonList:
+        return all(_immutable(item, seen) for item in value)
     if type(value) in {tuple, frozenset}:
         return all(_immutable(item, seen) for item in value)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
@@ -509,6 +777,7 @@ def test_reused_kinds_are_deeply_immutable(tmp_path: Path) -> None:
         connection = fixture.repository._connection
         for table, parse in (
             ("metadata_reports", MetadataReport.from_json),
+            ("review_cases", ReviewCase.from_json),
             ("proposal_sets", ProposalSet.from_json),
             ("shadow_decision_outcomes", ShadowOutcomeSet.from_json),
         ):
@@ -573,7 +842,7 @@ def test_restart_parses_each_document_once_and_projects_as_a_cold_reader(
     try:
         validated = set(parsed)
         assert bool(validated) is (history == "covers")
-        readers, _, close = open_field_effect_activity_readers(
+        readers, _, _, close = open_field_effect_activity_readers(
             configuration, path, owner.authority, None, facts, documents
         )
         try:
@@ -697,7 +966,7 @@ def test_a_cutover_hands_the_store_to_the_next_generation_exactly(
     _bound(monkeypatch, 2)
     _poll(monkeypatch)
     configuration = _configuration()
-    first, _, close_first = open_field_effect_activity_readers(
+    first, _, _, close_first = open_field_effect_activity_readers(
         configuration, ledger.path, ledger.root.authority, None, ledger.store
     )
     activity = first._repository._field_effect_activity
@@ -712,7 +981,7 @@ def test_a_cutover_hands_the_store_to_the_next_generation_exactly(
     for index in range(12):
         _record_decision(ledger.root, index)
     assert stepped.wait(15)
-    second, _, close_second = open_field_effect_activity_readers(
+    second, _, _, close_second = open_field_effect_activity_readers(
         configuration, ledger.path, ledger.root.authority, None, ledger.store
     )
     try:
@@ -734,10 +1003,13 @@ def test_a_step_reads_no_authority_composition_binds_later(
     accepts, yet a store stepped to completion without it consults it nowhere,
     stays admitted, and serves the pages of a bound reader without a store.
     """
+    from tests.support.description_advice import qualify_description_advice
+
+    qualify_description_advice(monkeypatch)
     repository, advice, binding, candidate, _ = _prepared(tmp_path)
     advice.admit(candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11)
     (document,) = repository._connection.execute(
-        "SELECT document FROM description_decisions"
+        "SELECT document FROM automatic_description_decisions"
     ).fetchone()
     authored = AuthoredDescriptionDecision.from_json(document)
     path = tmp_path / "reports.sqlite"
@@ -798,7 +1070,7 @@ def test_the_projector_starts_only_after_composition_binds_authority(
 
     monkeypatch.setattr(composition, "_bind_description_authority", bound)
     monkeypatch.setattr(threading.Thread, "start", started)
-    history, _, close = open_field_effect_activity_readers(
+    history, _, _, close = open_field_effect_activity_readers(
         _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     try:
@@ -818,7 +1090,7 @@ def test_shutdown_stops_the_projector_before_its_admission_closes(
     """Close waits for the one step in progress, then nothing runs again."""
     _bound(monkeypatch, 2)
     _poll(monkeypatch)
-    history, _, close = open_field_effect_activity_readers(
+    history, _, _, close = open_field_effect_activity_readers(
         _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     repository = cast("SQLiteMetadataReportRepository", history._repository)
@@ -891,7 +1163,7 @@ def test_readiness_never_waits_for_a_request_holding_the_history_reader(
     of whatever history request held the cache lock.
     """
     _poll(monkeypatch)
-    history, permissions, close = open_field_effect_activity_readers(
+    history, permissions, _, close = open_field_effect_activity_readers(
         _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     reader = cast("SQLiteMetadataReportRepository", history._repository)
@@ -935,7 +1207,7 @@ def test_the_consent_read_never_waits_for_the_history_reader(
     """
     _poll(monkeypatch)
     recovery = ({"state": "dormant", "affected_count": 2, "next_eligible_at": None},)
-    history, permissions, close = open_field_effect_activity_readers(
+    history, permissions, _, close = open_field_effect_activity_readers(
         _configuration(),
         ledger.path,
         ledger.root.authority,
@@ -1003,7 +1275,7 @@ def test_readiness_and_stop_never_wait_for_a_request_holding_admission(
     out the request, and so did the projector's stop.
     """
     _poll(monkeypatch)
-    history, permissions, close = open_field_effect_activity_readers(
+    history, permissions, _, close = open_field_effect_activity_readers(
         _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     reader = cast("SQLiteMetadataReportRepository", history._repository)
@@ -1062,7 +1334,7 @@ def test_readiness_never_waits_behind_a_revision_probe(
     step only.
     """
     _poll(monkeypatch)
-    history, permissions, close = open_field_effect_activity_readers(
+    history, permissions, _, close = open_field_effect_activity_readers(
         _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     reader = cast("SQLiteMetadataReportRepository", history._repository)
@@ -1134,17 +1406,17 @@ def test_a_locked_revision_probe_is_skipped_and_the_projector_continues(
 def test_both_readers_of_a_generation_share_one_window_and_one_store(
     ledger: _Ledger,  # noqa: F811
 ) -> None:
-    history, permissions, close = open_field_effect_activity_readers(
+    history, permissions, _, close = open_field_effect_activity_readers(
         _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     try:
         first = history._repository._field_effect_activity
         second = permissions._repository._field_effect_activity
         assert first._readiness_window is second._readiness_window
-        assert first._reused_report.__self__ is second._reused_report.__self__
+        assert first._documents is second._documents
     finally:
         close()
-    _, other, close_other = open_field_effect_activity_readers(
+    _, other, _, close_other = open_field_effect_activity_readers(
         _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     try:
@@ -1159,7 +1431,7 @@ def test_the_projector_steps_as_background_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _poll(monkeypatch)
-    history, _, close = open_field_effect_activity_readers(
+    history, _, _, close = open_field_effect_activity_readers(
         _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     repository = cast("SQLiteMetadataReportRepository", history._repository)
@@ -1290,7 +1562,7 @@ def test_close_waits_out_the_step_in_progress_past_its_join_bound(
     """
     _poll(monkeypatch)
     monkeypatch.setattr(composition, "_ACTIVITY_PROJECTOR_JOIN_SECONDS", 0.1)
-    history, _, close = open_field_effect_activity_readers(
+    history, _, _, close = open_field_effect_activity_readers(
         _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     repository = cast("SQLiteMetadataReportRepository", history._repository)
@@ -1348,7 +1620,7 @@ def test_close_returns_promptly_when_no_step_is_in_progress(
     ledger: _Ledger,  # noqa: F811
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    history, _, close = open_field_effect_activity_readers(
+    history, _, _, close = open_field_effect_activity_readers(
         _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     assert _settled(cast("SQLiteMetadataReportRepository", history._repository))
@@ -1539,6 +1811,8 @@ def test_a_store_root_hands_what_it_validated_to_its_activity_readers(
 
     def opened(*_args: object, **kwargs: object) -> object:
         seen["root"] = kwargs["activity_documents"]
+        # The control connection serves no browse read (#2116).
+        assert "request_cache" not in kwargs
         if mode is not None:
             raise Stop
         return Mock()
@@ -1548,7 +1822,7 @@ def test_a_store_root_hands_what_it_validated_to_its_activity_readers(
         return Mock()
 
     bootstrap = ReviewBootstrap(
-        schema_version="review-bootstrap-v2",
+        schema_version=REVIEW_BOOTSTRAP_SCHEMA,
         tls_certificate_file="/synthetic/certificate",
         tls_private_key_file="/synthetic/private-key",
         canonical_origin="https://library.invalid",
@@ -1582,6 +1856,116 @@ def test_a_store_root_hands_what_it_validated_to_its_activity_readers(
         assert seen["activation"] is seen["root"]
     else:
         assert seen == {"root": None}
+
+
+@pytest.mark.parametrize("activated", [True, False])
+def test_a_store_generation_reuses_its_activations_documents(
+    tmp_path: Path, activated: bool
+) -> None:
+    """The worker and case reads share the process store across cutovers (#2115)."""
+
+    class Stop(Exception):
+        pass
+
+    seen: dict[str, object] = {}
+
+    def opened(*_args: object, **kwargs: object) -> object:
+        seen.update(kwargs)
+        raise Stop
+
+    documents = ActivityDocuments()
+    activation = SimpleNamespace(activity_documents=documents)
+    (tmp_path / "private").mkdir(mode=0o700)
+    with (
+        patch.object(composition, "open_repository", side_effect=opened),
+        pytest.raises(Stop),
+    ):
+        composition.compose_store_runtime_generation(
+            cast("ReviewBootstrap", Mock()),
+            tmp_path / "application.sqlite3",
+            tmp_path / "catalogue.sqlite3",
+            tmp_path / "artifacts",
+            repository_authority=object(),
+            operation_admission=OperationAdmission(),
+            activation=cast("composition._StoreRuntimeActivation", activation)
+            if activated
+            else None,
+        )
+    assert seen["activity_documents"] is (documents if activated else None)
+    assert seen["request_cache"] is True
+
+
+def test_a_file_root_holds_one_store_for_the_process(tmp_path: Path) -> None:
+    """File mode creates the store its root and Activity readers share (#2115)."""
+
+    class Stop(Exception):
+        pass
+
+    seen: dict[str, object] = {}
+
+    def opened(*_args: object, **kwargs: object) -> object:
+        seen["root"] = kwargs["activity_documents"]
+        seen["request_cache"] = kwargs["request_cache"]
+        return Mock()
+
+    def readers(*_args: object, **kwargs: object) -> object:
+        seen["readers"] = kwargs.get("documents")
+        raise Stop
+
+    review = SimpleNamespace(
+        tls_certificate_file=None,
+        tls_private_key_file=None,
+        diagnostic_timings_enabled=False,
+        owner_password_hash_file="/synthetic/owner.hash",
+    )
+    configuration = SimpleNamespace(
+        review=review, connections=(), providers=(), libraries=("books",)
+    )
+    (tmp_path / "private").mkdir(mode=0o700)
+    # Everything between the root and its Activity readers is a stand-in.
+    stand_ins = {
+        name: Mock()
+        for name in (
+            "CoverArtifactStore",
+            "open_catalogue",
+            "_open_review_session_store",
+            "batch_catalogue_fingerprint",
+            "_load_batch_credentials",
+            "file_settings_projection",
+            "FileOwnerSettingsRepository",
+            "OwnerSettingsOperations",
+            "load_owner_password_binding",
+            "SQLiteProviderRecoveryStore",
+            "_compose_reviewer_access",
+            "_store_first_preparation",
+            "_provider_pacers",
+            "create_review_pipeline",
+            "compose_continuous_guarded_application",
+            "_compose_cover_considerations",
+        )
+    }
+    with (
+        patch.object(
+            composition, "load_configuration_file", return_value=configuration
+        ),
+        patch.multiple(composition, **stand_ins),
+        patch.object(composition, "open_repository", side_effect=opened),
+        patch.object(
+            composition, "open_field_effect_activity_readers", side_effect=readers
+        ),
+        pytest.raises(Stop),
+    ):
+        composition.run_review_server(
+            tmp_path / "config.json",
+            tmp_path / "application.sqlite3",
+            tmp_path / "catalogue.sqlite3",
+            tmp_path / "artifacts",
+            "127.0.0.1",
+            18444,
+        )
+    assert type(seen["root"]) is ActivityDocuments
+    assert seen["readers"] is seen["root"]
+    assert seen["request_cache"] is True
 
 
 def _whole_history(repository: SQLiteMetadataReportRepository) -> object:
@@ -1632,3 +2016,132 @@ def test_a_proposal_row_unlike_its_cases_bytes_is_parsed_on_its_own(
     # It refuses exactly as the cold canonical path does.
     assert refused == _whole_history(owner)
     assert refused == ("refused", FieldEffectError, "persistence")
+
+
+def _held_first_read(
+    monkeypatch: pytest.MonkeyPatch, order: list[str]
+) -> tuple[threading.Event, threading.Event]:
+    """Hold the projector's read open once entered, as a long first witness does."""
+    entered, release = threading.Event(), threading.Event()
+    refresh = ActivityFactStore.refresh
+
+    def held(store: ActivityFactStore, *args: object, **kwargs: object) -> object:
+        if threading.current_thread().name == "activity-fact-projector":
+            order.append("step")
+            entered.set()
+            release.wait(30)
+        return refresh(store, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ActivityFactStore, "refresh", held)
+    return entered, release
+
+
+def test_the_projector_steps_only_after_its_generation_is_admitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Alignment commits before the projector's first read (#2122).
+
+    A first full witness longer than the busy timeout once held its read
+    across admission, so Book matching alignment failed as locked and the
+    store never started.
+    """
+    _poll(monkeypatch)
+    order: list[str] = []
+    entered, release = _held_first_read(monkeypatch, order)
+    align = SQLiteMetadataReportRepository.align_book_matching
+    waited: list[bool] = []
+
+    def aligning(repository: SQLiteMetadataReportRepository, *args: object) -> None:
+        order.append("align")
+        # Long enough for an ungated projector to enter its first read.
+        waited.append(entered.wait(1))
+        try:
+            align(repository, *args)  # type: ignore[arg-type]
+        finally:
+            release.set()
+
+    monkeypatch.setattr(SQLiteMetadataReportRepository, "align_book_matching", aligning)
+    with quiet_store_runtime(tmp_path, 1) as runtime:
+        runtime.start()
+        assert waited == [False]
+        assert entered.wait(10)
+        assert order[:2] == ["align", "step"]
+
+
+def test_an_unadmitted_projector_takes_no_step_and_stops_at_once(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Waiting for admission it takes no lock, lease, window or read (#2122)."""
+    _poll(monkeypatch)
+    reader = _reader(ledger)
+    activity = reader._field_effect_activity
+    leases: list[None] = []
+    lease = activity._operation_lease
+
+    def leased() -> object:
+        leases.append(None)
+        return lease()
+
+    monkeypatch.setattr(activity, "_operation_lease", leased)
+    steps: list[None] = []
+    monkeypatch.setattr(activity, "_activity_fact_step", lambda: steps.append(None))
+    ledger.commit()
+    stop, admitted = threading.Event(), threading.Event()
+    thread = threading.Thread(
+        target=reader.run_activity_fact_projector, args=(stop, admitted), daemon=True
+    )
+    try:
+        thread.start()
+        time.sleep(0.2)
+        assert activity._readiness_window.acquire(blocking=False)
+        activity._readiness_window.release()
+        capsys.readouterr()
+        stopped = time.monotonic()
+        stop.set()
+        thread.join(1)
+        assert not thread.is_alive()
+        assert time.monotonic() - stopped < 0.5
+        assert (steps, leases) == ([], [])
+        assert _events(capsys) == [
+            {"code": "stopped", "event": "activity_projector", "level": "info"}
+        ]
+    finally:
+        stop.set()
+        thread.join(10)
+        reader.close()
+
+
+def test_a_generation_never_admitted_stops_its_projector_without_a_step(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A failed alignment leaves no projector behind, nor any step it took."""
+    _poll(monkeypatch)
+    order: list[str] = []
+    _held_first_read(monkeypatch, order)
+    failure = MetadataReportError("book matching alignment failed")
+
+    def failing(*_args: object) -> None:
+        # Long enough for an ungated projector to step.
+        time.sleep(0.2)
+        raise failure
+
+    monkeypatch.setattr(SQLiteMetadataReportRepository, "align_book_matching", failing)
+    with quiet_store_runtime(tmp_path, 1) as runtime:
+        capsys.readouterr()
+        started = time.monotonic()
+        with pytest.raises(MetadataReportError) as raised:
+            runtime.start()
+        assert raised.value is failure
+        assert time.monotonic() - started < 5
+        assert order == []
+        assert not any(
+            thread.name == "activity-fact-projector" and thread.is_alive()
+            for thread in threading.enumerate()
+        )
+        assert _events(capsys) == [
+            {"code": "stopped", "event": "activity_projector", "level": "info"}
+        ]

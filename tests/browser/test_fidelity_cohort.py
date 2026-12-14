@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -12,11 +14,30 @@ from starlette.testclient import TestClient
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
+from mechanical_librarian.domain.metadata_report import (
+    TargetDestination,
+    TargetFieldState,
+    default_target_fields,
+)
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
+from mechanical_librarian.domain.value_flags import value_flags
+from mechanical_librarian.interfaces.web.app import (
+    _DuplicatesResponse,
+    _LibraryProgressResponse,
+    _LibraryResponse,
+    _PreparationResponse,
+    _UpgradeNoticeResponse,
+)
+from mechanical_librarian.interfaces.web.find_this_book import _OwnerLinkView
+from tests.browser import fidelity_cohort
 from tests.browser.fidelity_cohort import (
+    COHORT_WRITE_PLANS,
+    LIBRARY_PROGRESS_STATES,
     LIBRARY_WORKS,
     THROTTLE_LONG_LIBRARY,
     RichFidelityApiMiddleware,
+    finished_preparation,
     rich_payload,
 )
 from tests.browser.test_review_browser import _report
@@ -57,6 +78,86 @@ def test_held_case_carries_a_manual_hold() -> None:
     # so the journey can request one (#1755).
     assert not any(field["manual_return_requested"] for field in held["fields"])
     assert not any(field["manual_return_failed"] for field in held["fields"])
+
+
+def test_pins_case_carries_every_pin_state_and_a_row_counts_pins() -> None:
+    pins = rich_payload("/api/v1/review-cases/case-pins")
+    assert isinstance(pins, dict)
+    fields = {field["destination"]: field for field in pins["fields"]}
+    assert {
+        name: field["pin"] and field["pin"]["state"] for name, field in fields.items()
+    } == {
+        "title": "in_force",
+        "authors": "waiting",
+        "genres": "changed",
+        "publisher": None,
+        "language": "in_force",
+    }
+    # The No change panel holds a field that can be pinned and one pinned there.
+    assert {
+        name: field["pin_control"]
+        for name, field in fields.items()
+        if field["inventory_role"] == "contextual"
+    } == {
+        "publisher": {"pin": "available", "unpin": False},
+        "language": {"pin": "available", "unpin": True},
+    }
+    # The pin in force sits beside a value with nothing to choose, the waiting
+    # pin on the value the owner chose, and only the changed pin asks.
+    assert fields["title"]["decision_actions"] == []
+    assert (
+        fields["authors"]["human_decision"]["selected_value"]["value"]
+        == (fields["authors"]["pin"]["value"]["value"])
+    )
+    assert [name for name, field in fields.items() if field["needs_attention"]] == [
+        "genres"
+    ]
+    assert all(
+        field["pin_control"] == {"pin": "available", "unpin": True}
+        for field in fields.values()
+        if field["pin"]
+    )
+    assert [work["pinned_count"] for work in LIBRARY_WORKS].count(3) == 1
+    assert sum(1 for work in LIBRARY_WORKS if work["pinned_count"]) == 1
+
+
+@pytest.mark.parametrize(
+    "state", tuple(COHORT_WRITE_PLANS), ids=tuple(COHORT_WRITE_PLANS)
+)
+def test_permission_readiness_agrees_with_each_write_plan(
+    state: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every planned field is listed, and its count is its groups' count (#1336)."""
+    plan = COHORT_WRITE_PLANS[state]
+    monkeypatch.setattr(fidelity_cohort, "_COHORT_WRITE_PLAN", plan)
+    readiness = rich_payload("/api/v1/activity/permission-readiness")
+    assert isinstance(readiness, dict)
+    assert readiness["plan"] is plan
+    groups = cast("list[dict[str, object]]", plan["groups"])
+    planned: dict[tuple[str, str], int] = {}
+    for group in groups:
+        key = (cast("str", group["library"]), cast("str", group["destination"]))
+        planned[key] = planned.get(key, 0) + cast("int", group["count"])
+    fields = {
+        (library["library"], field["destination"]): field["prepared"]
+        for library in readiness["capabilities"]
+        for field in library["destinations"]
+    }
+    assert set(planned) <= set(fields)
+    assert {key: count for key, count in fields.items() if count} == planned
+    assert sum(planned.values()) == plan["total"] == readiness["prepared"]["total"]
+    for library in readiness["configured_libraries"]:
+        assert library["prepared"]["total"] == sum(
+            count for (name, _), count in planned.items() if name == library["library"]
+        )
+
+
+def test_the_cohort_answers_the_upgrade_notice_with_none() -> None:
+    """Activity and the Attention rail read the notice; the cohort's library
+    has had no regeneration, so the wire answers no notice (#2039)."""
+    notice = rich_payload("/api/v1/upgrade-notice")
+    assert _UpgradeNoticeResponse.model_validate(notice).notice is None
+    assert notice == {"schema_version": UPGRADE_NOTICE_SCHEMA, "notice": None}
 
 
 def test_activity_carries_a_future_origin_and_every_cover_state() -> None:
@@ -276,6 +377,7 @@ def test_preparation_carries_three_throttled_sources_and_every_remedy() -> None:
         ("Synthetic ebooks", "google_books"),
         ("Synthetic ebooks", "hardcover"),
         (THROTTLE_LONG_LIBRARY, "open_library"),
+        ("Synthetic ebooks", "inventaire"),
     ]
     assert {entry["remedy"] for entry in entries} == {
         "add_api_key",
@@ -283,4 +385,107 @@ def test_preparation_carries_three_throttled_sources_and_every_remedy() -> None:
         None,
     }
     assert {entry["state"] for entry in entries} == {"waiting", "dormant", "exhausted"}
-    assert sorted(entry["deferred"] for entry in entries) == [1, 214, 10_000]
+    assert sorted(entry["deferred"] for entry in entries) == [1, 12, 214, 10_000]
+    # The needs-you set (#1494): every entry but the routine Inventaire wait,
+    # which has no remedy, is waiting and has not yet waited a day.
+    routine = [
+        entry["adapter"]
+        for entry in entries
+        if entry["state"] == "waiting"
+        and entry["remedy"] is None
+        and entry["notice_at"] > time.time()
+    ]
+    assert routine == ["inventaire"]
+
+
+def test_library_progress_states_are_ones_the_server_could_answer() -> None:
+    """The cohort's progress and finished-run states pass the wire models (#1335)."""
+    library = rich_payload("/api/v1/library?lens=all")
+    assert isinstance(library, dict)
+    default = rich_payload("/api/v1/library/progress")
+    assert isinstance(default, dict)
+    # The cohort's own progress agrees with its Library counts.
+    assert default["totals"] == library["counts"]
+    for state in (default, *LIBRARY_PROGRESS_STATES.values()):
+        _LibraryProgressResponse.model_validate(state)
+        libraries = state["libraries"]
+        assert isinstance(libraries, list)
+        totals = state["totals"]
+        assert isinstance(totals, dict)
+        for key, total in totals.items():
+            assert total == sum(row["counts"][key] for row in libraries)
+    for run, failed in (("completed_clean", 0), ("completed_with_failures", 2)):
+        _PreparationResponse.model_validate(finished_preparation(run, failed=failed))
+
+
+def test_each_works_findings_are_what_the_looks_wrong_rules_find() -> None:
+    """The cohort's flagged rows are ones the server could answer (#1334)."""
+    for work in LIBRARY_WORKS:
+        authors = tuple(cast("list[str]", work["authors"]))
+        fields = tuple(
+            replace(field, state=TargetFieldState.VALUE, value=authors)
+            if authors and field.destination is TargetDestination.AUTHORS
+            else field
+            for field in default_target_fields(cast(str, work["title"]))
+        )
+        assert work["value_flags"] == [
+            {"destination": destination, "rule": rule}
+            for destination, rule in value_flags(fields, ())
+        ], work["title"]
+    flagged = rich_payload("/api/v1/library?lens=flagged")
+    _LibraryResponse.model_validate(flagged)
+    assert isinstance(flagged, dict)
+    items = cast("list[dict[str, object]]", flagged["items"])
+    assert flagged["counts"]["flagged"] == 6 == len(items)
+    assert {len(cast(list, item["value_flags"])) for item in items} == {1, 3}
+    assert {item["attention_state"] for item in items} == {
+        "needs_attention",
+        "no_attention_needed",
+        "not_matched",
+    }
+    assert rich_payload("/api/v1/library?lens=flagged&q=absent-term")["items"] == []
+
+
+def test_the_cohort_link_view_is_one_the_server_could_answer() -> None:
+    """Every cohort work's header reads its book link (#1477)."""
+    view = rich_payload(
+        "/api/v1/library/link?connection=primary&library=Household+ebooks"
+        "&item=internal-case-1"
+    )
+    _OwnerLinkView.model_validate(view)
+
+
+def test_the_cohort_duplicates_are_ones_the_server_could_answer() -> None:
+    """The Duplicates view's read passes the wire model at both levels (#1342)."""
+    for target in (
+        "/api/v1/library/duplicates",
+        "/api/v1/library/duplicates?match=title_and_creator_exact",
+    ):
+        read = _DuplicatesResponse.model_validate(rich_payload(target))
+        assert read.match == (
+            "title_and_creator_exact" if "match=" in target else "title_and_creator"
+        )
+        # Every tier is shown, a copy is in one group only, and a
+        # recommendation names a copy of its own group.
+        assert {group.tier for group in read.groups} == {
+            "same_file",
+            "same_edition",
+            "same_work",
+        }
+        keys = [member.key for group in read.groups for member in group.members]
+        assert len(keys) == len(set(keys))
+        assert len({group.key for group in read.groups}) == len(read.groups)
+        for group in read.groups:
+            assert group.recommended in {None, *(m.key for m in group.members)}
+            assert (group.recommended is None) == (
+                group.reason in {"unread", "languages", "identical_none", "tie"}
+            )
+            # Nothing is recommended exactly when a copy was not read.
+            assert (group.reason == "unread") == (
+                not all(member.read for member in group.members)
+            )
+            assert (group.format_reason is None) == (group.reason != "format")
+            assert {
+                "audiobook" if member.running_seconds is not None else "ebook"
+                for member in group.members
+            } == {group.kind}

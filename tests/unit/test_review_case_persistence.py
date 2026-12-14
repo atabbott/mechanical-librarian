@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import schema as persistence_schema
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     MetadataReportError,
     open_repository,
@@ -194,6 +196,57 @@ def test_transition_rejects_impossible_predecessor_pointers(
             successor,
             reason,
         )
+
+
+@pytest.mark.parametrize(
+    ("kind", "predecessor", "actor", "accepted"),
+    (
+        ("retired", _CASE_ID, "review-preparation-v1", True),
+        ("retired", None, "review-preparation-v1", False),
+        ("retired", _CASE_ID, "review-admission-v1", False),
+        ("retired", _CASE_ID, "policy-activation-v1", False),
+        ("tombstoned", _CASE_ID, "review-preparation-v1", False),
+        ("no_case", None, "review-admission-v1", False),
+    ),
+)
+def test_unidentified_is_only_a_preparation_retirement_of_a_case(
+    kind: str, predecessor: str | None, actor: str, accepted: bool
+) -> None:
+    transition = (
+        "primary",
+        "ebooks",
+        "item-1",
+        2,
+        "proposal_set_" + "a" * 64,
+        "report_" + "b" * 64,
+        kind,
+        predecessor,
+        None,
+        "unidentified",
+        actor,
+    )
+    if accepted:
+        assert ReviewTransition(*transition).reason == "unidentified"
+    else:
+        with pytest.raises(ReviewCaseValueError):
+            ReviewTransition(*transition)
+    # The table's own CHECK agrees (foreign keys are off on a bare connection).
+    database = sqlite3.connect(":memory:")
+    database.execute(persistence_schema._REVIEW_TRANSITIONS_SQL)
+    row = ("review_transition_" + "c" * 64, *transition[:4], actor, predecessor)
+    insert = (
+        "INSERT INTO review_case_transitions(transition_id,connection_name,"
+        "library_name,item_id,checkpoint,actor,from_review_case_id,"
+        "to_review_case_id,proposal_set_id,report_id,kind,reason) "
+        "VALUES(?,?,?,?,?,?,?,NULL,?,?,?,'unidentified')"
+    )
+    values = (*row, transition[4], transition[5], kind)
+    if accepted:
+        database.execute(insert, values)
+    else:
+        with pytest.raises(sqlite3.IntegrityError):
+            database.execute(insert, values)
+    database.close()
 
 
 def test_case_projections_are_detached_from_content_identity() -> None:
@@ -870,6 +923,63 @@ def test_transition_failure_rolls_back_case_and_pointer() -> None:
         )
         assert (
             "admitted" == json.loads(repository.admit_review_case(proposal))["status"]
+        )
+        repository.close()
+
+
+def test_an_unmapped_admission_error_rolls_back_and_releases_the_admission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import mechanical_librarian.adapters.persistence.review_cases as review_cases
+    from mechanical_librarian.application.operation_admission import (
+        OperationAdmission,
+    )
+
+    with tempfile.TemporaryDirectory() as directory:
+        repository = open_repository(Path(directory) / "reports.sqlite")
+        first = _report()
+        repository.publish(first, lambda: True)
+        first_set = _actionable(first)
+        repository.publish_proposal(first_set)
+        first_case = json.loads(repository.admit_review_case(first_set))[
+            "review_case_id"
+        ]
+        # An error none of the mapped ones names escapes once the successor
+        # case is written: a document that does not decode, say.
+        connection = repository._connection
+
+        def undecodable(*_: object) -> None:
+            raise json.JSONDecodeError("not json", "{not json", 1)
+
+        monkeypatch.setattr(
+            review_cases, "reconcile_case_level_in_transaction", undecodable
+        )
+        successor = _report("Changed", "c", "d")
+        repository.publish(successor, lambda: True)
+        successor_set = _actionable(successor)
+        repository.publish_proposal(successor_set)
+        admission = OperationAdmission()
+        lock = threading.RLock()
+        repository.bind_operation_admission(admission, lock)
+
+        with pytest.raises(json.JSONDecodeError):
+            repository.admit_review_case(successor_set)
+
+        # The scope unwound: nothing it wrote survives, and no transaction,
+        # serialization lock or admission is left held.
+        assert not connection.in_transaction
+        assert not lock._is_owned()
+        assert not admission.held
+        assert (1,) == connection.execute(
+            "SELECT COUNT(*) FROM review_cases"
+        ).fetchone()
+        assert (first_case,) == connection.execute(
+            "SELECT review_case_id FROM current_review_case_lineages"
+        ).fetchone()
+        monkeypatch.undo()
+        assert (
+            "superseded"
+            == json.loads(repository.admit_review_case(successor_set))["status"]
         )
         repository.close()
 

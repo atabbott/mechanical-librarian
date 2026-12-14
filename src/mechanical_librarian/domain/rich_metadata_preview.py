@@ -60,12 +60,13 @@ from mechanical_librarian.domain.metadata_report import (
     normalize_title,
     provider_candidate_work_identity_contradiction,
     echoed_target_values,
-    target_work_identity_context,
+    report_work_identity_context,
 )
 from mechanical_librarian.domain.proposal_set import (
     RECORDING_ASSOCIATED_ISBN_REASON,
     VERIFIED_MANIFESTATION_ISBN_REASON,
     BibliographicSelectionKind,
+    LevelEvidence,
     ProposalAlternative,
     ProposalAssessment,
     ProposalOutcome,
@@ -73,6 +74,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
     ProposalValueKind,
     case_series_names,
+    level_evidence,
     ordinary_provider_description_source_is_safe,
     provider_candidate_represents_target_series_work,
     provider_candidate_represents_target_work,
@@ -83,8 +85,9 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_PASSING_AUTOMATIC_OPTIONS,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
-_DESTINATIONS: Final = {
+RICH_PREVIEW_DESTINATIONS: Final = {
     "subtitle": TargetDestination.SUBTITLE,
     "series": TargetDestination.SERIES,
     "genres": TargetDestination.GENRES,
@@ -127,13 +130,21 @@ class _AutomaticWorkEvidence:
     language_withheld: bool = False
 
 
-def _retained_claims(report: MetadataReport) -> dict[str, _RetainedClaim]:
-    """Index only evidence retained by this exact report; opaque IDs never infer."""
+def _retained_claims(
+    report: MetadataReport, level: LevelEvidence | None = None
+) -> dict[str, _RetainedClaim]:
+    """Index only evidence retained by this exact report; opaque IDs never infer.
+
+    The level derivation also indexes the retained refused answers its level
+    admits (#1355, S10), so their claims back the level set's alternatives.
+    """
     values: dict[str, _RetainedClaim] = {}
     for claim in report.local_claims:
         _remember_claim(values, claim.reference, _RetainedClaim(claim, None, None))
     for provider in field_evidence_providers(report):
-        for candidate in provider.candidates:
+        for candidate in (
+            provider.candidates if level is None else level.candidates(provider)
+        ):
             for claim in candidate.claims:
                 _remember_claim(values, claim.reference, _RetainedClaim(claim, provider, candidate))
     return values
@@ -149,8 +160,19 @@ def _automatic_work_evidence(
     report: MetadataReport,
     result: ProposalResult,
     retained_claims: dict[str, _RetainedClaim],
+    level: LevelEvidence | None = None,
 ) -> _AutomaticWorkEvidence:
-    """Keep automatic field evidence backed by the exact target work."""
+    """Keep automatic field evidence backed by the exact target work.
+
+    In the level derivation a level admission counts as the target work
+    (#1355, S10); the live derivation passes no level.
+    """
+
+    def represents(provider: ProviderObservation, candidate: ProviderCandidate) -> bool:
+        if level is None:
+            return provider_candidate_represents_target_work(report, provider, candidate)
+        return level.represents(provider, candidate)
+
     alternatives: list[ProposalAlternative] = []
     references: dict[str, tuple[str, ...]] = {}
     for alternative in result.alternatives:
@@ -160,9 +182,7 @@ def _automatic_work_evidence(
             if (retained := retained_claims.get(reference)) is not None
             and type(retained.provider) is ProviderObservation
             and type(retained.candidate) is ProviderCandidate
-            and provider_candidate_represents_target_work(
-                report, retained.provider, retained.candidate
-            )
+            and represents(retained.provider, retained.candidate)
         )
         if admitted:
             alternatives.append(alternative)
@@ -174,8 +194,10 @@ def _automatic_work_evidence(
         tuple(
             candidate
             for provider in field_evidence_providers(report)
-            for candidate in provider.candidates
-            if provider_candidate_represents_target_work(report, provider, candidate)
+            for candidate in (
+                provider.candidates if level is None else level.candidates(provider)
+            )
+            if represents(provider, candidate)
         ),
     )
     if result.destination is TargetDestination.DESCRIPTION:
@@ -187,9 +209,14 @@ def _automatic_genre_evidence(
     report: MetadataReport,
     result: ProposalResult,
     retained_claims: dict[str, _RetainedClaim],
+    level: LevelEvidence | None = None,
 ) -> _AutomaticWorkEvidence:
-    """Remove only genre evidence that explicitly contradicts the target work."""
-    context = target_work_identity_context(report.target)
+    """Remove only genre evidence that explicitly contradicts the target work.
+
+    The level derivation classifies through its level's initials fold
+    (#1355, S10); the live derivation keeps the classifier's default.
+    """
+    context = report_work_identity_context(report)
     alternatives: list[ProposalAlternative] = []
     references: dict[str, tuple[str, ...]] = {}
     for alternative in result.alternatives:
@@ -200,8 +227,12 @@ def _automatic_genre_evidence(
             or type(retained.provider) is not ProviderObservation
             or type(retained.candidate) is not ProviderCandidate
             or context is None
-            or provider_candidate_work_identity_contradiction(
-                retained.candidate, *context
+            or (
+                provider_candidate_work_identity_contradiction(
+                    retained.candidate, *context
+                )
+                if level is None
+                else level.contradiction(retained.candidate, *context)
             )
             is not WorkIdentityContradiction.EXPLICIT
         )
@@ -363,8 +394,18 @@ class RichMetadataPreview:
         return {"fields": [field.to_data() for field in self.fields], "proposal_set_id": self.proposal_set_id, "report_id": self.report_id, "resolved_policy_id": self.resolved_policy_id}
 
 
-def compile_rich_metadata_preview(policy: ResolvedMetadataPolicy, report: MetadataReport, proposal: ProposalSet) -> RichMetadataPreview:
-    """Compile a no-effect preview from one exact, already-admitted pair."""
+def compile_rich_metadata_preview(
+    policy: ResolvedMetadataPolicy,
+    report: MetadataReport,
+    proposal: ProposalSet,
+    *,
+    work_identity_level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
+) -> RichMetadataPreview:
+    """Compile a no-effect preview from one exact, already-admitted pair.
+
+    A wider ``work_identity_level`` projects a level set (#1355, S10): its
+    level admissions back their alternatives. The live projection passes none.
+    """
     if (
         type(policy) is not ResolvedMetadataPolicy
         or type(report) is not MetadataReport
@@ -379,9 +420,10 @@ def compile_rich_metadata_preview(policy: ResolvedMetadataPolicy, report: Metada
     results = {result.destination: result for result in proposal.results}
     options = dict(policy.options)
     destinations = dict(policy.destinations)
-    retained_claims = _retained_claims(report)
+    level = level_evidence(report, work_identity_level)
+    retained_claims = _retained_claims(report, level)
     previews = tuple(
-        _project(
+        _project_at(
             field,
             options[field],
             destinations[field],
@@ -390,21 +432,26 @@ def compile_rich_metadata_preview(policy: ResolvedMetadataPolicy, report: Metada
             proposal,
             report,
             retained_claims,
+            level,
         )
-        for field, destination in _DESTINATIONS.items()
+        for field, destination in RICH_PREVIEW_DESTINATIONS.items()
     )
     return RichMetadataPreview(report.report_id, proposal.proposal_set_id, policy.resolved_id, previews)
 
 
 def select_automatic_taxonomy_candidate(
-    report: MetadataReport, result: ProposalResult, field: str, option: str,
+    report: MetadataReport,
+    result: ProposalResult,
+    field: str,
+    option: str,
+    level: LevelEvidence | None = None,
 ) -> tuple[ProposalAlternative | None, _AutomaticWorkEvidence]:
     """Select qualified taxonomy evidence without changing a preserved target."""
-    retained = _retained_claims(report)
+    retained = _retained_claims(report, level)
     evidence = (
-        _automatic_genre_evidence(report, result, retained)
+        _automatic_genre_evidence(report, result, retained, level)
         if field == "genres"
-        else _automatic_work_evidence(report, result, retained)
+        else _automatic_work_evidence(report, result, retained, level)
     )
     candidate = (
         audiobook_tag_union_candidate(report, result, option)
@@ -437,6 +484,23 @@ def _project(
     report: MetadataReport,
     retained_claims: dict[str, _RetainedClaim],
 ) -> RichFieldPreview:
+    """One field's live projection; replay tools pin this signature."""
+    return _project_at(
+        field, option, destination, target, result, proposal, report, retained_claims, None
+    )
+
+
+def _project_at(
+    field: str,
+    option: str,
+    destination: str,
+    target: TargetField,
+    result: ProposalResult,
+    proposal: ProposalSet,
+    report: MetadataReport,
+    retained_claims: dict[str, _RetainedClaim],
+    level: LevelEvidence | None,
+) -> RichFieldPreview:
     if report.audio is not None and not admitted_audiobook_identity(report) and destination == "automatic":
         destination = "ask"
     current = _data_value(target.value)
@@ -447,6 +511,130 @@ def _project(
         and proposal.media_kind == "audiobook"
         and audiobook_format_only_genres(current)
     )
+    preview = _unprojectable_preview(
+        field, option, destination, target, result, proposal, current, format_only_genres
+    )
+    if preview is not None:
+        return preview
+    automatic_work = None
+    taxonomy_candidate = None
+    if destination == "automatic":
+        if field in {"genres", "tags"}:
+            taxonomy_candidate, automatic_work = select_automatic_taxonomy_candidate(
+                report, result, field, option, level
+            )
+        elif field == "description_fill":
+            automatic_work = _automatic_work_evidence(
+                report, result, retained_claims, level
+            )
+    if (
+        automatic_work is not None
+        and result.alternatives
+        and not automatic_work.alternatives
+    ):
+        return _abstain(
+            field,
+            option,
+            target,
+            current,
+            (
+                "candidate_language_differs"
+                if automatic_work.language_withheld
+                else "target_work_contradicted"
+                if field == "genres"
+                else "target_work_applicability_unproved"
+            ),
+        )
+    if field == "subtitle" and option == "corroborated_split":
+        return _subtitle_bundle(field, option, target, result, proposal, report)
+    if field == "description_fill":
+        return _description_fill_preview(
+            field, option, target, result, proposal, retained_claims, automatic_work, current
+        )
+    if field == "explicit":
+        return _explicit_preview(field, option, target, result, proposal, current)
+    if field == "isbn_form":
+        return _isbn(field, option, target, result, report)
+    if field == "asin":
+        return _asin(field, option, target, result, retained_claims)
+    candidate = (
+        _combination_member(proposal, TargetDestination.SERIES)
+        if field == "series" and option == "primary_narrative"
+        else _series_candidate(
+            result,
+            audiobook=proposal.media_kind == "audiobook",
+            current=current,
+            option=option,
+            destination=destination,
+        )
+        if field == "series"
+        else taxonomy_candidate
+        if field in {"genres", "tags"} and destination == "automatic"
+        else _one_list_candidate(result)
+        if field in {"genres", "tags"}
+        else _descriptive_audiobook_subtitle(result, report)
+        if field == "subtitle" and proposal.media_kind == "audiobook"
+        else _candidate(result)
+    )
+    if field == "series" and destination == "automatic":
+        reason = _automatic_series_abstention(
+            report, result, candidate, retained_claims
+        )
+        if reason is not None:
+            return _abstain(field, option, target, current, reason)
+    if field == "subtitle" and destination == "automatic":
+        reason = _automatic_subtitle_abstention(report, candidate)
+        # A value that only restates the series is never written for the
+        # owner, filled or replaced; it stays a choice (#1616).
+        if (
+            reason is None
+            and candidate is not None
+            and subtitle_restates_series(
+                candidate.value.value, case_series_names(report, proposal)
+            )
+        ):
+            reason = "subtitle_restates_series"
+        if reason is not None:
+            return _abstain(field, option, target, current, reason)
+    if candidate is None:
+        reason = _no_candidate_reason(field, destination, result, proposal, automatic_work)
+        return RichFieldPreview(
+            field, option, target.state.value, current, "abstain", None, reason
+        )
+    references = (
+        candidate.evidence_references
+        if automatic_work is None
+        else automatic_work.references.get(
+            candidate.alternative_id, candidate.evidence_references
+        )
+    )
+    if field == "subtitle" and destination == "automatic":
+        # The corroborating local claim is the decisive eligibility evidence;
+        # the durable record cites it alongside the provider claim.
+        references = tuple(
+            sorted(
+                {
+                    *references,
+                    *_corroborating_subtitle_references(report, candidate),
+                }
+            )
+        )
+    return _candidate_preview(
+        field, option, destination, target, proposal, candidate, references, current, format_only_genres
+    )
+
+
+def _unprojectable_preview(
+    field: str,
+    option: str,
+    destination: str,
+    target: TargetField,
+    result: ProposalResult,
+    proposal: ProposalSet,
+    current: object,
+    format_only_genres: bool,
+) -> RichFieldPreview | None:
+    """The abstain or preserved preview for a field that never projects; None goes on."""
     if field == "explicit" and option == "unsupported":
         return RichFieldPreview(
             field,
@@ -536,188 +724,143 @@ def _project(
         )
     ):
         return _preserved(field, option, target, current)
-    automatic_work = None
-    taxonomy_candidate = None
-    if destination == "automatic":
-        if field in {"genres", "tags"}:
-            taxonomy_candidate, automatic_work = select_automatic_taxonomy_candidate(report, result, field, option)
-        elif field == "description_fill":
-            automatic_work = _automatic_work_evidence(report, result, retained_claims)
+    return None
+
+
+def _description_fill_preview(
+    field: str,
+    option: str,
+    target: TargetField,
+    result: ProposalResult,
+    proposal: ProposalSet,
+    retained_claims: dict[str, _RetainedClaim],
+    automatic_work: _AutomaticWorkEvidence | None,
+    current: object,
+) -> RichFieldPreview:
+    """The whole description-fill decision, the #1317 rules included."""
+    if proposal.media_kind != "audiobook" or target.state is not TargetFieldState.VALUE:
+        return _description(
+            field, option, target, result, retained_claims, automatic_work
+        )
+    cut_off = cut_off_synopsis(current)
     if (
-        automatic_work is not None
-        and result.alternatives
-        and not automatic_work.alternatives
+        not plain_audiobook_synopsis(current)
+        and not _markup_only_synopsis(current)
+        and not cut_off
     ):
-        return _abstain(
-            field,
-            option,
-            target,
-            current,
-            (
-                "candidate_language_differs"
-                if automatic_work.language_withheld
-                else "target_work_contradicted"
-                if field == "genres"
-                else "target_work_applicability_unproved"
-            ),
+        return _abstain(field, option, target, current, "target_state_unusable")
+    if automatic_work is not None:
+        refusal = _description_source_refusal(automatic_work, retained_claims)
+        if refusal is not None:
+            return _abstain(field, option, target, current, refusal)
+    # A placeholder incumbent is missing knowledge under either option
+    # (#1317).
+    if recognized_synopsis_placeholder(current):
+        return _description(
+            field, option, target, result, retained_claims, automatic_work
         )
-    if field == "subtitle" and option == "corroborated_split":
-        return _subtitle_bundle(field, option, target, result, proposal, report)
-    if field == "description_fill":
-        if proposal.media_kind != "audiobook" or target.state is not TargetFieldState.VALUE:
-            return _description(
-                field, option, target, result, retained_claims, automatic_work
-            )
-        cut_off = cut_off_synopsis(current)
-        if (
-            not plain_audiobook_synopsis(current)
-            and not _markup_only_synopsis(current)
-            and not cut_off
+    # A cut-off incumbent gives way only to the synopsis it opens (#1317).
+    if cut_off:
+        projection = _description(
+            field, option, target, result, retained_claims, automatic_work
+        )
+        if projection.outcome == "projected" and description_extends(
+            current, projection.desired_value
         ):
-            return _abstain(field, option, target, current, "target_state_unusable")
-        if automatic_work is not None:
-            refusal = _description_source_refusal(automatic_work, retained_claims)
-            if refusal is not None:
-                return _abstain(field, option, target, current, refusal)
-        # A placeholder incumbent is missing knowledge under either option
-        # (#1317).
-        if recognized_synopsis_placeholder(current):
-            return _description(
-                field, option, target, result, retained_claims, automatic_work
-            )
-        # A cut-off incumbent gives way only to the synopsis it opens (#1317).
-        if cut_off:
-            projection = _description(
-                field, option, target, result, retained_claims, automatic_work
-            )
-            if projection.outcome == "projected" and description_extends(
-                current, projection.desired_value
-            ):
-                return projection
-            return _abstain(field, option, target, current, "target_state_unusable")
-        # "Replace safe plain text" drops a boilerplate header the same
-        # synopsis follows; comparison already reads past it (#1317).
-        if option == "replace_safe_plain_text" and synopsis_header(current):
-            projection = _description(
-                field, option, target, result, retained_claims, automatic_work
-            )
-            if projection.outcome == "projected" and values_match(
-                TargetDestination.DESCRIPTION, current, projection.desired_value
-            ):
-                return projection
+            return projection
+        return _abstain(field, option, target, current, "target_state_unusable")
+    # "Replace safe plain text" drops a boilerplate header the same
+    # synopsis follows; comparison already reads past it (#1317).
+    if option == "replace_safe_plain_text" and synopsis_header(current):
+        projection = _description(
+            field, option, target, result, retained_claims, automatic_work
+        )
+        if projection.outcome == "projected" and values_match(
+            TargetDestination.DESCRIPTION, current, projection.desired_value
+        ):
+            return projection
+    return _preserved(field, option, target, current)
+
+
+def _explicit_preview(
+    field: str,
+    option: str,
+    target: TargetField,
+    result: ProposalResult,
+    proposal: ProposalSet,
+    current: object,
+) -> RichFieldPreview:
+    if proposal.media_kind != "audiobook" or option != "adult_product":
+        return _abstain(field, option, target, current, "explicit_unsupported")
+    candidates = tuple(
+        a
+        for a in result.alternatives
+        if a.value.kind is ProposalValueKind.BOOLEAN and a.value.value is True
+    )
+    if len(candidates) != 1:
         return _preserved(field, option, target, current)
-    if field == "explicit":
-        if proposal.media_kind != "audiobook" or option != "adult_product":
-            return _abstain(field, option, target, current, "explicit_unsupported")
-        candidates = tuple(
-            a
-            for a in result.alternatives
-            if a.value.kind is ProposalValueKind.BOOLEAN and a.value.value is True
-        )
-        if len(candidates) != 1:
-            return _preserved(field, option, target, current)
-        candidate = candidates[0]
-        if current is True:
-            return _preserved(field, option, target, current)
-        if current is not None and type(current) is not bool:
-            return _abstain(field, option, target, current, "target_state_unusable")
-        return RichFieldPreview(
-            field,
-            option,
-            target.state.value,
-            current,
-            "projected",
-            True,
-            "adult_product",
-            False,
-            None,
-            candidate.alternative_id,
-            candidate.evidence_references,
-        )
-    if field == "isbn_form":
-        return _isbn(field, option, target, result, report)
-    if field == "asin":
-        return _asin(field, option, target, result, retained_claims)
-    candidate = (
-        _combination_member(proposal, TargetDestination.SERIES)
-        if field == "series" and option == "primary_narrative"
-        else _series_candidate(
-            result,
-            audiobook=proposal.media_kind == "audiobook",
-            current=current,
-            option=option,
-            destination=destination,
-        )
-        if field == "series"
-        else taxonomy_candidate
-        if field in {"genres", "tags"} and destination == "automatic"
-        else _one_list_candidate(result)
-        if field in {"genres", "tags"}
-        else _descriptive_audiobook_subtitle(result, report)
-        if field == "subtitle" and proposal.media_kind == "audiobook"
-        else _candidate(result)
+    candidate = candidates[0]
+    if current is True:
+        return _preserved(field, option, target, current)
+    if current is not None and type(current) is not bool:
+        return _abstain(field, option, target, current, "target_state_unusable")
+    return RichFieldPreview(
+        field,
+        option,
+        target.state.value,
+        current,
+        "projected",
+        True,
+        "adult_product",
+        False,
+        None,
+        candidate.alternative_id,
+        candidate.evidence_references,
     )
-    if field == "series" and destination == "automatic":
-        reason = _automatic_series_abstention(
-            report, result, candidate, retained_claims
-        )
-        if reason is not None:
-            return _abstain(field, option, target, current, reason)
-    if field == "subtitle" and destination == "automatic":
-        reason = _automatic_subtitle_abstention(report, candidate)
-        # A value that only restates the series is never written for the
-        # owner, filled or replaced; it stays a choice (#1616).
-        if (
-            reason is None
-            and candidate is not None
-            and subtitle_restates_series(
-                candidate.value.value, case_series_names(report, proposal)
-            )
-        ):
-            reason = "subtitle_restates_series"
-        if reason is not None:
-            return _abstain(field, option, target, current, reason)
-    if candidate is None:
-        lists = (
-            ()
-            if automatic_work is None
-            else tuple(
-                alternative.value.value
-                for alternative in automatic_work.alternatives
-                if alternative.value.kind is ProposalValueKind.LIST
-            )
-        )
-        # Only format-only audiobook genre lists: each is no candidate (#1250).
-        reason = (
-            "no_candidate"
-            if field == "genres"
-            and destination == "automatic"
-            and proposal.media_kind == "audiobook"
-            and lists
-            and all(audiobook_format_only_genres(value) for value in lists)
-            else _candidate_reason(result)
-        )
-        return RichFieldPreview(
-            field, option, target.state.value, current, "abstain", None, reason
-        )
-    references = (
-        candidate.evidence_references
+
+
+def _no_candidate_reason(
+    field: str,
+    destination: str,
+    result: ProposalResult,
+    proposal: ProposalSet,
+    automatic_work: _AutomaticWorkEvidence | None,
+) -> str:
+    """The abstention reason when no candidate exists (#1250)."""
+    lists = (
+        ()
         if automatic_work is None
-        else automatic_work.references.get(
-            candidate.alternative_id, candidate.evidence_references
+        else tuple(
+            alternative.value.value
+            for alternative in automatic_work.alternatives
+            if alternative.value.kind is ProposalValueKind.LIST
         )
     )
-    if field == "subtitle" and destination == "automatic":
-        # The corroborating local claim is the decisive eligibility evidence;
-        # the durable record cites it alongside the provider claim.
-        references = tuple(
-            sorted(
-                {
-                    *references,
-                    *_corroborating_subtitle_references(report, candidate),
-                }
-            )
-        )
+    # Only format-only audiobook genre lists: each is no candidate (#1250).
+    reason = (
+        "no_candidate"
+        if field == "genres"
+        and destination == "automatic"
+        and proposal.media_kind == "audiobook"
+        and lists
+        and all(audiobook_format_only_genres(value) for value in lists)
+        else _candidate_reason(result)
+    )
+    return reason
+
+
+def _candidate_preview(
+    field: str,
+    option: str,
+    destination: str,
+    target: TargetField,
+    proposal: ProposalSet,
+    candidate: ProposalAlternative,
+    references: tuple[str, ...],
+    current: object,
+    format_only_genres: bool,
+) -> RichFieldPreview:
+    """The chosen candidate as the projected, no-op or abstain preview."""
     desired = _data_value(candidate.value.value)
     if field in {"genres", "tags"}:
         if candidate.value.kind is not ProposalValueKind.LIST or (
@@ -1099,43 +1242,65 @@ def _automatic_series_abstention(
     return None
 
 
-def _series_membership_positions(
-    claims: tuple[ProviderClaim, ...],
-) -> tuple[tuple[str, FieldState | None], ...]:
-    """Pair each series name with only its adjacent sequence slot."""
-    values: list[tuple[str, FieldState | None]] = []
+def series_claim_pairs(
+    kinds: tuple[ClaimKind, ...],
+) -> tuple[tuple[int, int | None], ...]:
+    """Pair each series name with only its adjacent sequence slot.
+
+    ``kinds`` are one candidate's series and sequence claim kinds in raw
+    order. Each pair indexes a name and the sequence directly before it, else
+    the one directly after, or None. The slot directly after a name is its
+    own even when it already has one before it, so in ``seq, name, seq,
+    name`` the second name pairs with nothing.
+    """
+    pairs: list[tuple[int, int | None]] = []
     index = 0
-    while index < len(claims):
-        prior = claims[index] if claims[index].kind is ClaimKind.SERIES_SEQUENCE else None
+    while index < len(kinds):
+        prior = index if kinds[index] is ClaimKind.SERIES_SEQUENCE else None
         if prior is not None:
             index += 1
-        if index >= len(claims) or claims[index].kind is not ClaimKind.SERIES:
+        if index >= len(kinds) or kinds[index] is not ClaimKind.SERIES:
             index += 1
             continue
-        series = claims[index]
+        series = index
         index += 1
         following = (
-            claims[index]
-            if index < len(claims) and claims[index].kind is ClaimKind.SERIES_SEQUENCE
+            index
+            if index < len(kinds) and kinds[index] is ClaimKind.SERIES_SEQUENCE
             else None
         )
         if following is not None:
             index += 1
-        sequence = prior or following
-        if series.state is FieldState.VALID and series.value is not None:
-            values.append(
-                (
-                    series_name_equivalence_key(series.value),
-                    (
-                        FieldState.VALID
-                        if sequence is not None
-                        and sequence.state is FieldState.VALID
-                        and sequence.value is not None
-                        else None if sequence is None else sequence.state
-                    ),
-                )
+        pairs.append((series, following if prior is None else prior))
+    return tuple(pairs)
+
+
+def _series_membership_positions(
+    claims: tuple[ProviderClaim, ...],
+) -> tuple[tuple[str, FieldState | None], ...]:
+    """Each valid series name with the state of its paired sequence slot."""
+    return tuple(
+        (
+            series_name_equivalence_key(series.value),
+            (
+                FieldState.VALID
+                if sequence is not None
+                and sequence.state is FieldState.VALID
+                and sequence.value is not None
+                else None if sequence is None else sequence.state
+            ),
+        )
+        for series_index, sequence_index in series_claim_pairs(
+            tuple(claim.kind for claim in claims)
+        )
+        for series, sequence in [
+            (
+                claims[series_index],
+                None if sequence_index is None else claims[sequence_index],
             )
-    return tuple(values)
+        ]
+        if series.state is FieldState.VALID and series.value is not None
+    )
 
 
 def audiobook_tag_union_candidate(
@@ -2038,4 +2203,5 @@ __all__ = [
     "compile_rich_metadata_preview",
     "project_f20_automatic_decision_value",
     "select_isbn_representation",
+    "series_claim_pairs",
 ]

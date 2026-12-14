@@ -1,25 +1,42 @@
-// Reviewer access's controller: the access read, the device sign-in poll, the
-// owner's draft key and model, the confirmation steps, and the one command
-// they all share, with the words for its failure. Split out of the reviewer
-// access panel under the function-size rule (#1571).
+// Reviewer access's controller: both access reads, the revision gate between
+// them, and the one command every Services and Tasks control shares, with the
+// words for its failure. Split out of the reviewer access panel under the
+// function-size rule (#1571).
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
-import type { RefObject } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { ApiError, CsrfRenewedError, sessionRefreshedCopy, uncertainWriteOutcome } from './api/http'
-import type { ReviewHttp, ReviewerAccessView } from './api/http'
+import type {
+  LabEngine,
+  ModelFamily,
+  ReviewHttp,
+  ReviewerAccessView,
+  ReviewerLabAccessView,
+  ReviewerTask,
+} from './api/http'
+import { modelFamilyLabels } from './labels'
 import { queryWorkClass, useRequiredQuery as useQuery } from './queryWork'
 
-type Action =
-  | { kind: 'without'; revision: number }
-  | { kind: 'codex'; revision: number }
-  | { kind: 'codex-start'; revision: number }
-  | { kind: 'codex-recheck' }
-  | { kind: 'codex-cancel' }
-  | { kind: 'codex-clear'; revision: number }
-  | { kind: 'openrouter'; revision: number; key: string; model: string }
-  | { kind: 'openrouter-clear'; revision: number }
-  | { kind: 'openrouter-refresh' }
+export type ReviewerService = LabEngine | 'openrouter'
+export const reviewerServiceNames = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  openrouter: 'OpenRouter',
+} satisfies Record<ReviewerService, string>
+// Each task's choice is one of these; `openrouter` opens the task's own
+// OpenRouter controls.
+export type TaskChoice = 'off' | 'openrouter' | ModelFamily
+
+export type Action =
+  | { kind: 'key'; service: ReviewerService; key: string }
+  | { kind: 'remove'; service: ReviewerService }
+  | { kind: 'family'; task: ReviewerTask; engine: LabEngine; family: ModelFamily }
+  | { kind: 'off'; task: ReviewerTask }
+
+export const labsKey = ['reviewer-access', 'labs'] as const
+// Covers → Taste profile reads whether a model is chosen, so a change to
+// either taste task makes its cached view stale.
+export const tasteProfileKey = ['covers', 'taste'] as const
 
 export const failureCopy: Readonly<Record<string, string>> = {
   invalid_key: 'OpenRouter rejected this key. Replace it and validate again.',
@@ -37,39 +54,71 @@ export const failureCopy: Readonly<Record<string, string>> = {
     'No provider for this model accepts your OpenRouter data policy. Change your privacy settings on OpenRouter, or choose another model.',
   image_limit_exceeded:
     'That model accepts fewer images than a cover review sends. Choose another vision model.',
-  credential_clear_failed: 'The OpenRouter key was not cleared. Try again.',
-  not_provisioned: 'Codex is not set up on this host. Reload the page to see what to fix.',
-  host_unsupported: 'Codex is not supported on this host. Reload the page to see what to fix.',
-  credential_unavailable:
-    'Codex sign-in is unavailable. Check or replace the sign-in, then try again.',
   access_changed: 'Reviewer settings changed elsewhere. Reload, then try again.',
   reviewer_access_stale: 'Reviewer settings changed elsewhere. Reload, then try again.',
 }
 
-// A refused Codex selection: the server records the failed sign-in into
-// reviewer access, so the refusing page reads access again (#1617).
-export const credentialRefused = (error: unknown) =>
-  error instanceof ApiError && error.code === 'credential_unavailable'
+// A lab's refusal of a key check, naming the lab and, where it is about the
+// model, the family that was checked.
+const labFailureCopy = (code: string, service: string, family: string) =>
+  ({
+    invalid_key: `${service} rejected this key. Replace it and check it again.`,
+    quota_exhausted: `${service} credits are used up. Add credits, then check the key again.`,
+    rate_limited: `${service} is rate limited. Wait, then try again.`,
+    model_unavailable: `${service} does not offer ${family} to this key. Choose another model.`,
+    unreachable: `${service} could not be reached. Check network access, then retry.`,
+    timed_out: `${service} did not answer in time. Check network access, then retry.`,
+    malformed_response: `${service}’s answer could not be read. Retry later.`,
+    response_too_large: `${service} returned an answer too large to read. Retry later.`,
+  })[code]
 
-// The words for a failed reviewer command, in precedence order: a renewed
-// session, an uncertain credential command, OpenRouter's pre-save probe, an
-// uncertain write, then the server's refusal code. Split out of the hook under
-// the function-size rule (#1617).
-const reviewerMutationFailure = (error: Error | null, action: Action | undefined) =>
-  error instanceof CsrfRenewedError
-    ? sessionRefreshedCopy
-    : action?.kind === 'codex-clear' || action?.kind === 'codex-start'
-      ? 'The Codex sign-in change was not confirmed. Check whether the sign-in changed before trying again.'
-      : // OpenRouter's probe raises these before anything is saved.
-        error instanceof ApiError &&
-          action?.kind === 'openrouter' &&
-          (error.code === 'unreachable' || error.code === 'timed_out')
-        ? (failureCopy[error.code] ?? 'The reviewer change was refused. Reload and try again.')
-        : uncertainWriteOutcome(error)
-          ? 'No answer came back. Check whether the reviewer change was saved before trying again.'
-          : error instanceof ApiError
-            ? (failureCopy[error.code] ?? 'The reviewer change was refused. Reload and try again.')
-            : 'The reviewer change was not applied. Reload and try again.'
+export const staleCopy =
+  'Reviewer settings changed elsewhere. Check the choices shown, then try again.'
+const lostCopy =
+  'No answer came back. Check whether the reviewer change was saved before trying again.'
+
+// The family a lab's key is checked on: the family named, else one a task
+// already uses on that lab, else the lab's setup family (as the server picks).
+export const checkedFamily = (labs: ReviewerLabAccessView, action: Action): ModelFamily => {
+  if (action.kind === 'family') return action.family
+  const engine = action.kind === 'key' || action.kind === 'remove' ? action.service : null
+  const used = Object.values(labs.mappings).find((mapping) => mapping?.engine === engine)
+  return used?.family ?? (engine === 'anthropic' ? 'claude_sonnet' : 'gpt_luna')
+}
+
+// The words for a failed command, in precedence order: a renewed session, a
+// stale revision, an uncertain write, then the service's refusal (#1617).
+export const reviewerMutationFailure = (
+  error: Error | null,
+  action: Action | undefined,
+  labs: ReviewerLabAccessView | undefined,
+) => {
+  if (error instanceof CsrfRenewedError) return sessionRefreshedCopy
+  if (error instanceof ApiError && error.code === 'reviewer_access_stale') return staleCopy
+  const service =
+    action?.kind === 'family'
+      ? action.engine
+      : action?.kind === 'key' || action?.kind === 'remove'
+        ? action.service
+        : 'openrouter'
+  // A key check raises these before anything is saved.
+  const checked =
+    error instanceof ApiError &&
+    (action?.kind === 'key' || action?.kind === 'family') &&
+    (error.code === 'unreachable' || error.code === 'timed_out')
+  if (!checked && uncertainWriteOutcome(error)) return lostCopy
+  if (!(error instanceof ApiError))
+    return 'The reviewer change was not applied. Reload and try again.'
+  const lab =
+    service !== 'openrouter' && labs !== undefined && action !== undefined
+      ? labFailureCopy(
+          error.code,
+          reviewerServiceNames[service],
+          modelFamilyLabels[checkedFamily(labs, action)],
+        )
+      : undefined
+  return lab ?? failureCopy[error.code] ?? 'The reviewer change was refused. Reload and try again.'
+}
 
 export const useReviewerAccess = (http: ReviewHttp) => {
   const queryClient = useQueryClient()
@@ -79,197 +128,92 @@ export const useReviewerAccess = (http: ReviewHttp) => {
       http.getReviewerAccess(queryContext.signal, queryWorkClass(queryContext)),
     retry: false,
   })
-  const [model, setModel] = useState('')
-  const [key, setKey] = useState('')
-  const [deviceActive, setDeviceActive] = useState(false)
-  const [confirmClear, setConfirmClear] = useState<'codex' | 'openrouter' | null>(null)
-  const [confirmReplace, setConfirmReplace] = useState<'codex' | 'openrouter' | null>(null)
-  const codexClearTrigger = useRef<HTMLButtonElement>(null)
-  const openrouterClearTrigger = useRef<HTMLButtonElement>(null)
-  const codexReplaceTrigger = useRef<HTMLButtonElement>(null)
-  const openrouterReplaceTrigger = useRef<HTMLButtonElement>(null)
-  const codexStartTrigger = useRef<HTMLButtonElement>(null)
-  const codexCancelTrigger = useRef<HTMLButtonElement>(null)
-  const codexCheckTrigger = useRef<HTMLButtonElement>(null)
-  const accessRetryTrigger = useRef<HTMLButtonElement>(null)
-  // A pressed sign-in button unmounts, or becomes natively disabled, on success;
-  // move focus to the next control unless the owner already moved it (#1607).
-  // Every caller ends with Try again, the only control when a read fails (#1617).
-  const focusIfLost = (...targets: RefObject<HTMLButtonElement | null>[]) => {
-    window.setTimeout(() => {
-      const active = document.activeElement
-      if (active !== null && active !== document.body && !active.matches(':disabled')) return
-      targets.find((target) => target.current !== null)?.current?.focus()
-    }, 0)
-  }
-  // Read the recorded refusal, with no cached device result masking it.
-  const refreshAfterCodexRefusal = async () => {
-    queryClient.removeQueries({ queryKey: ['reviewer-access', 'codex-device'], exact: true })
-    await query.refetch({ cancelRefetch: false })
-    focusIfLost(codexCancelTrigger, codexStartTrigger, codexReplaceTrigger, accessRetryTrigger)
-  }
-  const cancelClear = (engine: 'codex' | 'openrouter') => {
-    setConfirmClear(null)
-    window.setTimeout(() => {
-      const trigger = engine === 'codex' ? codexClearTrigger : openrouterClearTrigger
-      trigger.current?.focus()
-    }, 0)
-  }
-  const cancelReplace = (engine: 'codex' | 'openrouter') => {
-    setConfirmReplace(null)
-    window.setTimeout(() => {
-      const trigger = engine === 'codex' ? codexReplaceTrigger : openrouterReplaceTrigger
-      trigger.current?.focus()
-    }, 0)
-  }
-  const mutation = useMutation({
-    mutationFn: async (action: Action): Promise<ReviewerAccessView | null> => {
-      if (action.kind === 'without') return http.selectReviewer(null, action.revision)
-      if (action.kind === 'codex') return http.selectReviewer('codex', action.revision)
-      if (action.kind === 'codex-start') {
-        const started = await http.startCodexDevice(action.revision)
-        queryClient.setQueryData(['reviewer-access'], started.access)
-        queryClient.setQueryData(['reviewer-access', 'codex-device'], started.device)
-        return null
-      }
-      if (action.kind === 'codex-recheck') {
-        const checked = await http.recheckCodex()
-        // The check records its outcome into access, or meets a flow another tab
-        // started; read that first, so the row changes once (#1617, #1663).
-        await query.refetch({ cancelRefetch: false })
-        queryClient.setQueryData(['reviewer-access', 'codex-device'], checked)
-        return null
-      }
-      if (action.kind === 'codex-cancel') {
-        queryClient.setQueryData(
-          ['reviewer-access', 'codex-device'],
-          await http.cancelCodexDevice(),
-        )
-        // The start seeded access in an in-progress state; read the outcome
-        // before the button settles, so the waiting branch closes (#1607).
-        await query.refetch({ cancelRefetch: false })
-        return null
-      }
-      if (action.kind === 'codex-clear') return http.clearCodex(action.revision)
-      if (action.kind === 'openrouter-clear') return http.clearOpenRouter(action.revision)
-      if (action.kind === 'openrouter-refresh') return http.refreshOpenRouter()
-      return http.configureOpenRouter({
-        expected_revision: action.revision,
-        api_key: action.key,
-        model: action.model,
-      })
-    },
-    onError: async (error, action) => {
-      if (action.kind === 'codex' && credentialRefused(error)) return refreshAfterCodexRefusal()
-      if (action.kind !== 'codex-clear' && action.kind !== 'codex-start') {
-        // The change may have been saved; reload the authoritative access.
-        if (uncertainWriteOutcome(error)) await query.refetch()
-        return
-      }
-      // A credential side effect may have completed before mapping publication failed.
-      // Reconcile read-only state before another owner command can be submitted.
-      await Promise.allSettled([
-        query.refetch(),
-        http.getCodexDevice().then((device) => {
-          queryClient.setQueryData(['reviewer-access', 'codex-device'], device)
-          setDeviceActive(['starting', 'issued', 'waiting', 'validating'].includes(device.state))
-        }),
-      ])
-    },
-    onSuccess: (result, action) => {
-      setKey('')
-      setConfirmClear(null)
-      setConfirmReplace(null)
-      if (action.kind === 'codex-start') {
-        setDeviceActive(true)
-        focusIfLost(codexCancelTrigger, accessRetryTrigger)
-      }
-      if (action.kind === 'codex-cancel' || action.kind === 'codex-clear') setDeviceActive(false)
-      if (action.kind === 'codex-cancel')
-        focusIfLost(codexStartTrigger, codexReplaceTrigger, accessRetryTrigger)
-      if (action.kind === 'codex-recheck')
-        focusIfLost(codexCancelTrigger, codexCheckTrigger, accessRetryTrigger)
-      if (action.kind === 'codex-clear') {
-        queryClient.removeQueries({ queryKey: ['reviewer-access', 'codex-device'] })
-      }
-      if (action.kind === 'codex') {
-        queryClient.removeQueries({ queryKey: ['reviewer-access', 'codex-device'] })
-      }
-      if (result !== null) queryClient.setQueryData(['reviewer-access'], result)
-    },
-  })
-  const accessInProgress =
-    query.data !== undefined &&
-    ['starting', 'issued', 'waiting', 'validating'].includes(query.data.codex.state)
-  const waiting = deviceActive || accessInProgress
-  const deviceQuery = useQuery({
-    queryKey: ['reviewer-access', 'codex-device'] as const,
+  const labs = useQuery({
+    queryKey: labsKey,
     queryFn: (queryContext) =>
-      http.getCodexDevice(queryContext.signal, queryWorkClass(queryContext)),
-    enabled: waiting,
+      http.getReviewerLabAccess(queryContext.signal, queryWorkClass(queryContext)),
     retry: false,
-    refetchInterval: (result) =>
-      result.state.data &&
-      ['starting', 'issued', 'waiting', 'validating'].includes(result.state.data.state)
-        ? 1_000
-        : false,
   })
-  // The query's refetch is rewrapped on every render; read it through a ref so
-  // the effect below reruns only when the flow or the access state changes.
-  const refetchAccess = useRef(query.refetch)
-  refetchAccess.current = query.refetch
-  // The terminal device result already refreshed, so a failed read waits for
-  // an explicit retry instead of repeating on every render (#1607).
-  const refreshedFor = useRef<object | null>(null)
-  const device = deviceQuery.data
+  const accessRetryTrigger = useRef<HTMLButtonElement>(null)
+  // Writes are offered only while both views read the same revision. The
+  // older one is read again while they differ and nothing is reading, once
+  // for each pair of revisions, so a server that keeps answering the same
+  // pair cannot start a loop.
+  const viewRevision = query.data?.revision
+  const labsRevision = labs.data?.revision
+  const reading = query.isFetching || labs.isFetching
+  const reread = useRef('')
   useEffect(() => {
-    if (!device || ['starting', 'issued', 'waiting', 'validating'].includes(device.state)) {
-      return undefined
-    }
-    const task = window.setTimeout(() => {
-      // Only a shown waiting branch hands focus on; a page that loads with a
-      // finished flow leaves focus where it is.
-      const closing = codexCancelTrigger.current !== null
-      const settle = () => {
-        if (closing) focusIfLost(codexStartTrigger, codexReplaceTrigger, accessRetryTrigger)
+    if (viewRevision === undefined || labsRevision === undefined) return
+    const pair = `${String(viewRevision)}:${String(labsRevision)}`
+    if (viewRevision === labsRevision || reading || reread.current === pair) return
+    reread.current = pair
+    void (viewRevision < labsRevision ? query.refetch() : labs.refetch())
+  }, [viewRevision, labsRevision, reading, query, labs])
+  const inSync = viewRevision !== undefined && viewRevision === labsRevision
+  const readBoth = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['reviewer-access'] }),
+      queryClient.invalidateQueries({ queryKey: tasteProfileKey }),
+    ])
+  const mutation = useMutation({
+    mutationFn: async (
+      action: Action,
+    ): Promise<{ view: ReviewerAccessView } | { labs: ReviewerLabAccessView }> => {
+      const revision = viewRevision ?? 0
+      if (action.kind === 'off')
+        return { view: await http.selectReviewer(null, revision, undefined, action.task) }
+      if (action.kind === 'family')
+        return {
+          labs: await http.configureLab(action.engine, {
+            expected_revision: revision,
+            api_key: '',
+            family: action.family,
+            task: action.task,
+          }),
+        }
+      if (action.service === 'openrouter')
+        return {
+          view: await (action.kind === 'remove'
+            ? http.clearOpenRouter(revision)
+            : http.configureOpenRouter({ expected_revision: revision, api_key: action.key })),
+        }
+      return {
+        labs: await (action.kind === 'remove'
+          ? http.clearLab(action.service, revision)
+          : http.configureLab(action.service, {
+              expected_revision: revision,
+              api_key: action.key,
+            })),
       }
-      setDeviceActive(false)
-      // A finished flow leaves access in progress until it is read again; its
-      // Cancel button then unmounts, so focus moves to the outcome's control.
-      if (accessInProgress && refreshedFor.current !== device) {
-        refreshedFor.current = device
-        void refetchAccess.current({ cancelRefetch: false }).then(settle)
+    },
+    retry: false,
+    // A stale refusal or a lost answer reads both views again.
+    onError: async (error) => {
+      if (
+        uncertainWriteOutcome(error) ||
+        (error instanceof ApiError && error.code === 'reviewer_access_stale')
+      )
+        await readBoth()
+    },
+    onSuccess: (result) => {
+      if ('view' in result) {
+        queryClient.setQueryData(['reviewer-access'], result.view)
+        void queryClient.invalidateQueries({ queryKey: labsKey })
       } else {
-        settle()
+        queryClient.setQueryData(labsKey, result.labs)
+        void queryClient.invalidateQueries({ queryKey: ['reviewer-access'], exact: true })
       }
-    }, 0)
-    return () => window.clearTimeout(task)
-  }, [device, accessInProgress])
+      void queryClient.invalidateQueries({ queryKey: tasteProfileKey })
+    },
+  })
   return {
     query,
-    deviceQuery,
+    labs,
+    inSync,
     mutation,
-    mutationFailure: reviewerMutationFailure(mutation.error, mutation.variables),
-    waiting,
-    model,
-    setModel,
-    key,
-    setKey,
-    confirmClear,
-    setConfirmClear,
-    confirmReplace,
-    setConfirmReplace,
-    cancelClear,
-    cancelReplace,
-    codexClearTrigger,
-    openrouterClearTrigger,
-    codexReplaceTrigger,
-    openrouterReplaceTrigger,
-    codexStartTrigger,
-    codexCancelTrigger,
-    codexCheckTrigger,
+    mutationFailure: reviewerMutationFailure(mutation.error, mutation.variables, labs.data),
     accessRetryTrigger,
-    refreshAfterCodexRefusal,
   }
 }
 export type ReviewerAccessController = ReturnType<typeof useReviewerAccess>

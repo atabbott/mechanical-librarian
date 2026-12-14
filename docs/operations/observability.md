@@ -13,14 +13,14 @@ database; see [SQLite topology](../architecture/sqlite-topology.md).
 | Endpoint | Credential | Meaning |
 | --- | --- | --- |
 | `GET /health/live` | None | The process responds. |
-| `GET /health/ready` | None | `200 ready` once the stores are open and Activity's history is loaded; `503 draining` before that and from the start of shutdown. |
+| `GET /health/ready` | None | `200 ready` once the stores are open and Activity's history is loaded; `503 draining` before that and from the start of shutdown; `503 upgrade_waiting` while a start waits on the [waiting page](upgrades.md#the-waiting-page). |
 
 The container's own health check reads `/health/ready`; see
 [deployment](deployment.md#starting-stopping-and-restarting).
 
 ## Operational status
 
-`GET /api/v1/operations/status` (signed in) returns `operational-status-v1`:
+`GET /api/v1/operations/status` (signed in) returns `operational-status-v2`:
 readiness, aggregate counts, bounded stage timing and typed incidents. An
 incident is one of healthy activity, owner action needed, automatic recovery,
 field or category suspension, authentication failure, backup failure or service
@@ -41,11 +41,19 @@ A ledger row's result is history and never changes. A row can carry a note
 from current state under it, read for the returned page only and never
 cached, searched or filtered (#1711):
 
-- **Asked again**: an owner choice made before the book last came back for
-  review (its content returned, or a policy change brought the case back), so
-  it no longer counts and the field is asking again.
+- **Asked again**: the owner choice the field's record holds, or the one a
+  carried answer was kept from, while the work's current case asks the field
+  again. Details says why: the choices or the value in Audiobookshelf changed,
+  a later choice was withdrawn, Resume automatic handling did not finish, the
+  choice was not written before the upgrade, Book matching changed what the
+  field offers, or the choice no longer counts. When Book matching asked again
+  over a choice already written and verified, Details adds that Audiobookshelf
+  keeps the value already written. A carried answer has no row of its own.
 - **Held back**: a planned automatic write while the posture is not Automatic;
   it will not be written unless Automatic is turned back on.
+- **Held by you**: an automatic choice on a field your earlier decision holds,
+  or on the title or subtitle written with one; it is not written until you
+  choose Resume automatic handling.
 
 The Activity ledger is read-only. Activity offers no queue administration,
 blind retry or export. Its only actions are the existing server-checked
@@ -85,13 +93,29 @@ text, credential or path.
 | `event` | Written when |
 | --- | --- |
 | `preparation_unknown_failure` | An unclassified preparation exception is observed (WARNING). |
+| `preparation_storage_failure` | Extraction could not open or read the catalogue, or could not publish its report (WARNING). `store` is `catalogue` or `reports`; `code` is `transient` when the book is tried again at least 10 seconds later (three tries in all, then it fails as `transient`) or `persistence` when it fails; `sqlite_error_code` is the SQLite error code or null; `attempt` and `recovery_attempt` are the claim's. `reference` matches the work's preparation reference if this attempt ends it. |
 | `preparation_claim_contended` | A preparation claim, or a claimed stage's target-connection check, lost the write lock and will retry (WARNING, `code: contention`). |
+| `preparation_discovery_failed` | A library's discovery stopped (WARNING). `code` is the stored reason. Neither this event nor `preparation_items_unread` names the connection or library; Background activity shows which library it was. |
+| `preparation_items_unread` | A completed discovery left items it could not read (WARNING). `changed`, `no_media`, `oversized` and `unreadable` count them, up to 10,000 each. |
+| `field_application_walk` | The write worker finished reading every pending decision (info). `cause` is what started the read: `start`, `wake` (a policy, consent or pause change, or a capability check clearing), `connection`, `cleanup`, `resume`, `notice` (a changed case it could not read alone, or any notice that arrived while a lost connection or a cover revive held state it had to clear, or while a capability check or a revive was being recorded) or `revision` (its unprompted read after the database changed); `pages` and `decisions` count what it read, up to 1,000,000 each. |
 | `activity_projector` | The background Activity projector stopped. `code` is `stopped`, `released` or `admission_closed` (info), or `unexpected` (WARNING, with the exception type in `error`). Shutdown adds `join_timeout` (WARNING) if the projector's current step outlasts the join bound; closing still waits for that step. |
 | `provider_recovery_schedule` | The review library cannot read the recovery schedule, so it withdraws the retry promise (WARNING, `code: unavailable`). |
-| `provider_request_failed`, `provider_throttled`, `provider_deadline_stop`, `provider_adapter_fault`, `provider_recovery_job` | See [provider logs](#provider-logs). |
+| `owner_password_change` | An owner password change reached the sign-in throttle. `outcome` is `changed` or the refusal code; `sessions_ended` counts the other session rows removed, or is null when nothing changed or their removal failed. Info, or WARNING for `persistence`, `runtime` or a failed removal. |
+| `owner_sign_out_others` | Sign out other browsers reached the session store. `outcome` is `signed_out`, `csrf`, `unauthorized` or `persistence`; `sessions_ended` counts the other session rows removed, or is null for a refusal or a failure. Info, or WARNING for `persistence`. |
+| `identifier_import` | An identifiers file preview, import or withdrawal finished. `action` is `preview`, `import` or `withdraw`; `outcome` is `previewed`, `recorded`, `replayed`, a refusal code or `failed`; `rows` counts the file's rows and `linked` the links made or withdrawn. Never a path, row, title or item ID. |
+| `derived_index_update` | `regenerate-derived` or a container start met a database whose only difference is its plain indexes on derived tables. `outcome` is `updated`, with `tables` counting the derived tables updated, up to 1,000, or `full` when the volume or temporary space filled and the change was undone. The run then goes on as a regeneration, unless something stops one: a start logs `upgrade_waiting` when a write may have reached Audiobookshelf. Never a table or index name. |
+| `derived_regeneration` | `regenerate-derived` or a container start regenerated the database's derived state, migrating an earlier ledger in the same run. `outcome` is `started`, before the run's transaction (and before its restore point, except when an index update fell back to a full run and has already taken it), or `regenerated`, once the run is saved. An interrupted run logs only `started`. Never a count, title or path. |
+| `upgrade_waiting` | A container start could not go ahead and is showing the [waiting page](upgrades.md#the-waiting-page). `reason` is `no_space`, `integrity`, `backup_unsafe`, `in_use`, `newer_build`, `may_have_received` (a write the previous build sent may have reached Audiobookshelf) or `stopped`. |
+| `restore_point_delete` | Delete restore point in Settings passed the Host, Origin, session, build and CSRF checks and reached the delete; a request those checks refuse writes none. `outcome` is `deleted`, `absent` (nothing was kept), `changed` (the restore point changed since the page read it), `unsafe` (the folder is not a private folder Mechanical Librarian made, or holds something it did not make) or `failed`. |
+| `reviewer_answer_store` | The reviewer-answer store could not be used, so a request was sent or an answer was not kept (WARNING). `store_fault` is `unavailable` (not opened), `read_failed`, `write_failed`, `row_corrupt` (a kept answer failed its check and was deleted) or `answer_refused` (a kept answer failed admission, was deleted and the request was sent). It carries only `reviewer_task`, when known. |
+| `cover_download_store` | The cover-download store could not be used, so a cover was downloaded or a download was not kept (WARNING). `store_fault` is `unavailable` (not opened), `read_failed`, `write_failed`, `row_corrupt` (a kept cover failed its check and was deleted) or `copy_refused` (the decoder refused a kept cover, which was deleted and downloaded). |
+| `provider_request_failed`, `provider_throttled`, `provider_deadline_stop`, `provider_adapter_fault`, `provider_recovery_job`, `provider_response_store` | See [provider logs](#provider-logs). |
 
-`preparation_unknown_failure` holds only validated code identities and
-application frame locations. Match its `reference` to the preparation reference
+`preparation_unknown_failure` holds only validated code identities,
+application frame locations and `sqlite_error_code`: the first SQLite error code
+on the exception chain, such as 5 for a busy database or 11 for a corrupt one,
+or null when there is none. Only SQLite's documented error codes are recorded,
+never the error's text. Match its `reference` to the preparation reference
 in status or support evidence when the failure was recorded, or its
 `restart_reference` to a **Preparation stopped** reference when it was not.
 `observation: before_fail` means the exception was seen, not that an outcome
@@ -109,6 +133,7 @@ dispatch writes nothing.
 | `provider_deadline_stop` | `stop: before_dispatch` when the deadline left a request unsent; `stop: in_flight` when it ended a retry. |
 | `provider_adapter_fault` | The adapter itself failed the lookup (`outcome_class: adapter_fault`). `fault_class` is `report_validation` when the report refused what the adapter built from a response, or `programming` for an error in the adapter; never the exception's text. |
 | `provider_recovery_job` | A recovery job changed state; `transition` is below. |
+| `provider_response_store` | The [provider-response store](metadata-report.md#held-provider-answers) could not be used, so a request went live or an answer was not kept (WARNING). `store_fault` is `unavailable` (not opened), `read_failed`, `write_failed` or `row_corrupt` (a held answer failed its check and was deleted). It carries only `adapter`, when known. |
 
 | `transition` | Written after |
 | --- | --- |
@@ -120,8 +145,8 @@ dispatch writes nothing.
 
 A recovery line is written only after its store change commits.
 
-Dispatch events are de-duplicated per lookup, with a `count`. Every provider
-line carries:
+Dispatch events are de-duplicated per lookup, with a `count`. Every dispatch
+and recovery line carries:
 
 - `adapter`, `provider`;
 - `item_ref`: `item-` plus 16 hex characters of a SHA-256 over connection,

@@ -12,8 +12,8 @@
 # exchange this project owns the pin: a CVE in FFmpeg is answered by bumping
 # `FFMPEG_VERSION` and `FFMPEG_SHA256` here, not by a base-image rebuild.
 FROM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171 AS probe-build
-ARG FFMPEG_VERSION=7.1.5
-ARG FFMPEG_SHA256=de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f
+ARG FFMPEG_VERSION=9.0.2
+ARG FFMPEG_SHA256=8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
         ca-certificates curl gcc libc6-dev make pkg-config xz-utils \
@@ -25,24 +25,26 @@ RUN curl -fsSLO "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
 WORKDIR /src/ffmpeg-${FFMPEG_VERSION}
 # `--disable-x86asm` keeps an assembler out of the build's supply chain: reading
 # container headers uses no SIMD decode path, and the flag is a no-op on arm64,
-# so both architectures build from the same inputs.
+# so both architectures build from the same inputs. There is no PNG decoder: it
+# needs zlib, which `--disable-autodetect` leaves out, and reading a cover's
+# codec name needs no decoder. The PNG parser needs neither.
 RUN ./configure \
         --disable-everything --disable-network --disable-autodetect --disable-doc \
         --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample \
-        --disable-postproc --disable-encoders --disable-muxers --disable-filters \
+        --disable-encoders --disable-muxers --disable-filters \
         --disable-indevs --disable-outdevs --disable-hwaccels --disable-bsfs \
         --disable-ffmpeg --disable-ffplay \
         --disable-x86asm \
         --enable-ffprobe \
         --enable-demuxer=mov,mp3 \
-        --enable-decoder=aac,mp3,mjpeg,png \
+        --enable-decoder=aac,mp3,mjpeg \
         --enable-parser=aac,mpegaudio,mjpeg,png \
         --enable-protocol=file,pipe,fd \
     && make -j"$(nproc)" ffprobe \
     && strip ffprobe \
     && install -m 0755 ffprobe /usr/local/bin/ffprobe
 
-FROM node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c AS frontend-build
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS frontend-build
 WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./frontend/
 RUN cd frontend \
@@ -58,90 +60,25 @@ RUN cd frontend \
     && npm run typecheck \
     && npm run build
 
-FROM node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c AS reviewer-build
-ARG TARGETARCH
-RUN set -eu; \
-    case "$TARGETARCH" in \
-      amd64) \
-        package_version="0.147.0-linux-x64"; \
-        archive="openai-codex-0.147.0-linux-x64.tgz"; \
-        triple="x86_64-unknown-linux-musl"; \
-        expected_sha256="c969740cf8297e4c31905cd551efeb2c99af5080c12c236bdf825598b250139a" \
-        ;; \
-      arm64) \
-        package_version="0.147.0-linux-arm64"; \
-        archive="openai-codex-0.147.0-linux-arm64.tgz"; \
-        triple="aarch64-unknown-linux-musl"; \
-        expected_sha256="4d09bf000597768dfa070b0e7c612f0fc258ac7fab364e570104ea625f918546" \
-        ;; \
-      *) echo "unsupported reviewer architecture: $TARGETARCH" >&2; exit 1 ;; \
-    esac; \
-    mkdir -p /tmp/codex /reviewer/bin /reviewer/metadata; \
-    npm pack "@openai/codex@$package_version" \
-      --ignore-scripts --no-audit --no-fund --pack-destination /tmp/codex \
-      >/dev/null; \
-    echo "$expected_sha256  /tmp/codex/$archive" | sha256sum -c -; \
-    tar -xzf "/tmp/codex/$archive" -C /tmp/codex; \
-    test "$(node -p "require('/tmp/codex/package/package.json').version")" = "$package_version"; \
-    test "$(node -p "require('/tmp/codex/package/vendor/$triple/codex-package.json').version")" = "0.147.0"; \
-    install -m 0555 "/tmp/codex/package/vendor/$triple/bin/codex" /reviewer/bin/codex; \
-    install -m 0555 "/tmp/codex/package/vendor/$triple/codex-resources/bwrap" /reviewer/bin/bwrap; \
-    install -m 0444 /tmp/codex/package/package.json /reviewer/metadata/npm-package.json; \
-    install -m 0444 "/tmp/codex/package/vendor/$triple/codex-package.json" /reviewer/metadata/codex-package.json; \
-    test "$(/reviewer/bin/codex --version)" = "codex-cli 0.147.0"; \
-    /reviewer/bin/bwrap --version > /reviewer/metadata/bubblewrap-version.txt
-ADD --checksum=sha256:f0513d22bd932c53dd4eb267cc30d24b75c6dd6a72865178f092fb8913b9d6f1 \
-    --chmod=0444 \
-    https://codeload.github.com/openai/codex/tar.gz/be6e8eac029b183056b7e4402879f15d2c85f61b \
-    /reviewer/source/codex-be6e8eac029b183056b7e4402879f15d2c85f61b.tar.gz
-RUN set -eu; \
-    source_root="codex-be6e8eac029b183056b7e4402879f15d2c85f61b"; \
-    tar -xOf /reviewer/source/codex-be6e8eac029b183056b7e4402879f15d2c85f61b.tar.gz \
-      "$source_root/LICENSE" > /reviewer/LICENSE.codex; \
-    tar -xOf /reviewer/source/codex-be6e8eac029b183056b7e4402879f15d2c85f61b.tar.gz \
-      "$source_root/codex-rs/vendor/bubblewrap/COPYING" > /reviewer/LICENSE.bubblewrap; \
-    chmod 0555 /reviewer/source; \
-    chmod 0444 /reviewer/LICENSE.codex /reviewer/LICENSE.bubblewrap; \
-    echo "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc  /reviewer/LICENSE.codex" | sha256sum -c -; \
-    echo "b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c  /reviewer/LICENSE.bubblewrap" | sha256sum -c -; \
-    cd /reviewer; \
-    sha256sum \
-      bin/codex \
-      bin/bwrap \
-      LICENSE.codex \
-      LICENSE.bubblewrap \
-      source/codex-be6e8eac029b183056b7e4402879f15d2c85f61b.tar.gz \
-      > metadata/SHA256SUMS
-
-FROM python:3.15.2-slim-bookworm@sha256:4e03260adeeebafccd084f3584e6b84823aba5651cfb53ef8a078ed441ddf9cd AS build
+FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c AS build
 COPY --from=ghcr.io/astral-sh/uv:0.12.23@sha256:61d393e44e249f2e4b526b6c7ddcecce245946826e608e11c93ad4f5bba55b21 /uv /usr/local/bin/uv
 WORKDIR /build
 COPY pyproject.toml setup.py uv.lock README.md LICENSE ./
 COPY LICENSES ./LICENSES
 COPY scripts/build_frontend.py ./scripts/build_frontend.py
-COPY scripts/verify_contained_reviewer_tool_inventory.py ./scripts/verify_contained_reviewer_tool_inventory.py
-COPY scripts/generate_contained_reviewer_profile.py ./scripts/generate_contained_reviewer_profile.py
 COPY src ./src
 COPY --from=frontend-build /build/frontend/dist /frontend-dist
 RUN ML_FRONTEND_PREBUILT_DIR=/frontend-dist \
     UV_PROJECT_ENVIRONMENT=/opt/mechanical-librarian \
     uv sync --frozen --no-dev --no-editable
-COPY --from=reviewer-build /reviewer /reviewer-proof
-RUN /opt/mechanical-librarian/bin/python \
-    scripts/verify_contained_reviewer_tool_inventory.py \
-    /reviewer-proof/bin/codex
-RUN /opt/mechanical-librarian/bin/python scripts/generate_contained_reviewer_profile.py /reviewer-proof \
-    && chown 65532:65532 /reviewer-proof/profile.json \
-    && chmod 0400 /reviewer-proof/profile.json
 
-FROM python:3.15.2-slim-bookworm@sha256:4e03260adeeebafccd084f3584e6b84823aba5651cfb53ef8a078ed441ddf9cd
+FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
 COPY --from=probe-build /usr/local/bin/ffprobe /usr/local/bin/ffprobe
 RUN /usr/local/bin/ffprobe -version \
     && groupadd --system --gid 65532 librarian \
     && useradd --system --uid 65532 --gid librarian --home-dir /nonexistent --shell /usr/sbin/nologin librarian \
     && install -d -o librarian -g librarian -m 0700 /data
 COPY --from=build /opt/mechanical-librarian /opt/mechanical-librarian
-COPY --from=build /reviewer-proof /opt/mechanical-librarian/reviewer
 USER 65532:65532
 EXPOSE 8443
 VOLUME ["/data"]

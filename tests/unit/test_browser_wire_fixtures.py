@@ -11,6 +11,12 @@ Server-generated random identifiers (attempt and candidate identities and what
 derives from them) are committed as stable placeholders and substituted from
 the live scenario before each comparison, as the identifier-evidence capture
 in `test_review_web_read_models.py` does.
+
+Nothing edits these files by hand. After a response changes, or after taking
+in `main` with a conflict in one of them, regenerate them all from the server
+(keys sorted, formatted by the frontend's Prettier) and review the diff:
+
+    ML_WRITE_WIRE_FIXTURES=1 uv run pytest tests/unit/test_browser_wire_fixtures.py
 """
 
 from __future__ import annotations
@@ -18,11 +24,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
@@ -44,35 +51,45 @@ from mechanical_librarian.application.contained_reviewer_contract import (
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
+from mechanical_librarian.application.cover_taste_build import CoverTasteBuildService
 from mechanical_librarian.application.description_advice import DescriptionAdviceService
 from mechanical_librarian.application.review_pipeline import ReviewPipelineError
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
-from mechanical_librarian.application.reviewer_contracts import (
-    ReviewerProvisioningStatus,
-)
-from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
+from mechanical_librarian.application.reviewer_contracts import openrouter_profile
+from mechanical_librarian.domain.cover_taste import TasteProfile
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceBinding,
     DescriptionAdviceSettings,
 )
-from mechanical_librarian.domain.metadata_report import MetadataReport
-from tests.support.automatic_no_change import _automatic_no_change_inputs
-from tests.support.description_advice import _prepared
+from mechanical_librarian.domain.metadata_report import (
+    FileFacts,
+    MetadataReport,
+    TargetDestination,
+    TargetFacts,
+    default_target_fields,
+)
+from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.support.cover_taste import record_owner_cover_decisions
+from tests.support.description_advice import _prepared, _preserved_description_report
+from tests.support.duplicate_library import MOUNTS, Copy, DuplicateLibrary
 from tests.support.field_effects import _EffectEnvironment, _plan
 from tests.support.field_effects import effects as effects
-from tests.support.proposal_evidence import _report
+from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakePreparation
+from tests.support.set_aside import set_aside_of_each_kind
 from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
 )
-from tests.unit.test_reviewer_access_application import _Auth, _OpenRouter
+from tests.unit.test_identifier_import_web import identifier_web
+from tests.unit.test_reviewer_access_application import _Lab, _OpenRouter
 
 FIXTURES = Path("frontend/tests")
 WIRE = FIXTURES / "wire"
 ORIGIN = "https://review.test"
-IDENTITY = ("gpt-5.6-sol", b"synthetic-contained-profile")
 NOW = 1_000
+WRITE = os.environ.get("ML_WRITE_WIRE_FIXTURES") == "1"
+PRETTIER = "frontend/node_modules/.bin/prettier"
 
 
 def _runner(
@@ -82,7 +99,7 @@ def _runner(
     schema: bytes,
     _images: tuple[tuple[str, str, bytes], ...],
 ) -> str:
-    """The contained reviewer's answer: the authored synthetic description."""
+    """The reviewer's answer: the authored synthetic description."""
     request = ContainedReviewRequest(
         instruction.decode(), inputs.decode(), schema.decode()
     )
@@ -141,7 +158,8 @@ class _Live:
         # An authored decision's identity binds the random candidate it chose.
         for index, (value,) in enumerate(
             self.repository._connection.execute(
-                "SELECT decision_id FROM description_decisions ORDER BY rowid"
+                "SELECT decision_id FROM owner_authored_descriptions UNION ALL "
+                "SELECT decision_id FROM automatic_description_decisions"
             ).fetchall(),
             start=1,
         ):
@@ -196,16 +214,18 @@ def _access(repository: SQLiteMetadataReportRepository) -> ReviewerAccessOperati
     """Reviewer access as `_prepared` binds it, with a fake OpenRouter."""
     return ReviewerAccessOperations(
         repository.reviewer_access_store(),
-        codex_auth=_Auth("usable"),
-        codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-            True, None, model=IDENTITY[0]
-        ),
-        codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-        codex_identity=lambda: IDENTITY,
-        codex_binding=lambda: (*IDENTITY, _runner),
-        codex_description_binding=lambda: (*IDENTITY, _runner),
-        openrouter_factory=lambda key, model: _OpenRouter(key, model, []),
+        openrouter_factory=lambda key, model: _WireOpenRouter(key, model, []),
+        lab_factory=lambda engine, key, model: cast(Any, _Lab(engine, key, model, [])),
     )
+
+
+class _WireOpenRouter(_OpenRouter):
+    """The fake OpenRouter, whose description requests `_runner` answers."""
+
+    def run_description(
+        self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
+    ) -> str:
+        return _runner(profile, instruction, packet, schema, ())
 
 
 @contextmanager
@@ -224,9 +244,12 @@ def _description_case(
     store.bind_settings(
         DescriptionAdviceSettings(automatic_application=prepared.get("automatic", True))
     )
-    profile = hashlib.sha256(IDENTITY[1]).hexdigest()
     store.bind_identity(
-        lambda engine, _model: (IDENTITY[0], profile) if engine == "codex" else None
+        lambda engine, model: (
+            (model, hashlib.sha256(openrouter_profile(model)).hexdigest())
+            if engine == "openrouter" and model is not None
+            else None
+        )
     )
     activity = ContinuousGuardedApplication(
         repository,
@@ -291,6 +314,23 @@ def _report_of(live: _Live, case_id: str) -> MetadataReport:
 
 
 def _expect(name: Path, actual: object, placeholders: dict[str, str]) -> None:
+    if WRITE:
+        text = json.dumps(actual, indent=2, sort_keys=True, ensure_ascii=False)
+        # Longest first, so no identity is replaced inside a longer one.
+        for placeholder, value in sorted(
+            placeholders.items(), key=lambda item: -len(item[1])
+        ):
+            text = text.replace(value, placeholder)
+        name.write_text(
+            subprocess.run(
+                [PRETTIER, "--stdin-filepath", str(name)],
+                input=text,
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout,
+            encoding="utf-8",
+        )
     text = name.read_text(encoding="utf-8")
     for placeholder, value in placeholders.items():
         text = text.replace(placeholder, value)
@@ -351,8 +391,11 @@ def test_description_advice_detail_retry_and_reviewer_access(tmp_path) -> None:
         revision = lambda: live.client.get("/api/v1/reviewer-access").json()[  # noqa: E731
             "revision"
         ]
-        key = {"api_key": "synthetic-key", "model": "example/vision"}
-        reviewer: tuple[tuple[str, str, str, dict[str, str] | None], ...] = (
+        key: dict[str, str | None] = {
+            "api_key": "synthetic-key",
+            "model": "example/vision",
+        }
+        reviewer: tuple[tuple[str, str, str, dict[str, str | None] | None], ...] = (
             ("put-reviewer-access-openrouter", "PUT", "openrouter", key),
             (
                 "post-reviewer-access-openrouter-refresh",
@@ -367,9 +410,19 @@ def test_description_advice_detail_retry_and_reviewer_access(tmp_path) -> None:
                 {**key, "task": "description_rewrite"},
             ),
             ("delete-reviewer-access-openrouter", "DELETE", "openrouter", {}),
-            ("put-reviewer-access-selection", "PUT", "selection", {"engine": "codex"}),
-            ("post-reviewer-access-codex-device", "POST", "codex/device", {}),
-            ("delete-reviewer-access-codex", "DELETE", "codex", {}),
+            ("put-reviewer-access-selection", "PUT", "selection", {"engine": None}),
+            ("get-reviewer-access-labs", "GET", "labs", None),
+            (
+                "put-reviewer-access-anthropic",
+                "PUT",
+                "anthropic",
+                {
+                    "api_key": "synthetic-key",
+                    "family": "claude_sonnet",
+                    "task": "cover_taste_build",
+                },
+            ),
+            ("delete-reviewer-access-anthropic", "DELETE", "anthropic", {}),
         )
         for slug, method, suffix, body in reviewer:
             payload = (
@@ -517,20 +570,21 @@ def test_description_advice_activity(tmp_path) -> None:
     _expect_wire("get-attention", attention, placeholders)
 
 
-def test_description_advice_preservation(tmp_path) -> None:
-    """Retained automatic advice on a preservation-only field during a retry."""
-    source, *_ = _automatic_no_change_inputs("description_preserved")
-    preserved = _report(
-        fields=tuple(
-            replace(field, value="A qualified description.")
-            if field.destination.value == "description"
-            else field
-            for field in source.target.fields
-        ),
-        local_claims=source.local_claims,
-        providers=source.providers,
-    )
-    with _description_case(tmp_path, report_override=preserved) as (live, binding):
+def test_description_advice_preservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retained automatic advice on a preservation-only field during a retry.
+
+    Every source repeats the current description, so the field offers the
+    adviser's text and Keep current while its advice is shown (#1905): the
+    retained selection keeps both available during the retry.
+    """
+    from tests.support.description_advice import qualify_description_advice
+
+    qualify_description_advice(monkeypatch)
+    with _description_case(
+        tmp_path, report_override=_preserved_description_report()
+    ) as (live, binding):
         store = live.repository.description_advice_store()
         advice = _advice(live, binding.review_case_id)
         assert isinstance(advice, dict) and advice["candidate"] is not None
@@ -553,6 +607,30 @@ def test_description_advice_preservation(tmp_path) -> None:
     )
 
 
+def test_description_advice_repeated(tmp_path: Path) -> None:
+    """Advice on a description every source repeats, with no decision on it.
+
+    The field offers the adviser's text and Keep current as an optional
+    choice that never enters Attention (#1905).
+    """
+    with _description_case(
+        tmp_path,
+        automatic=False,
+        report_override=_preserved_description_report(),
+        ask_only_policy=True,
+        automatic_policy=("cover_order", "fixed_source_order"),
+    ) as (live, binding):
+        detail = live.call("GET", f"/api/v1/review-cases/{binding.review_case_id}")[3]
+        placeholders = live.placeholders()
+    assert isinstance(detail, dict)
+    description = next(
+        field for field in detail["fields"] if field["destination"] == "description"
+    )
+    assert description["classification"] == "owner_choosable"
+    assert description["decision_actions"] == ["keep_current", "accept"]
+    _expect(FIXTURES / "descriptionAdviceRepeatedFixture.json", detail, placeholders)
+
+
 def test_policy_documents_and_automatic_confirmation(tmp_path) -> None:
     """One document per policy response the browser reads, then Automatic."""
     repository = open_repository(tmp_path / "policy.sqlite", cross_thread=True)
@@ -562,7 +640,6 @@ def test_policy_documents_and_automatic_confirmation(tmp_path) -> None:
         ) as live:
             state = live.call("GET", "/api/v1/metadata-policy/state")
             profile = dict(state[3]["profile"])
-            del profile["schema_version"]
             profile["name"] = "Synthetic automatic covers"
             profile["destinations"] = {
                 **profile["destinations"],
@@ -623,3 +700,272 @@ def test_field_effect_reconciliation(effects: _EffectEnvironment, tmp_path) -> N
         capture = live.call("POST", f"{path}/reconcile")
     assert isinstance(capture[3], dict) and capture[3]["state"] == "verified"
     _expect_wire("post-field-effects-reconcile", capture, {})
+
+
+def test_taste_profile(tmp_path) -> None:
+    """Covers → Taste profile with one version written from 25 choices (#1372)."""
+    repository = open_repository(tmp_path / "reports.sqlite", cross_thread=True)
+    try:
+        record_owner_cover_decisions(tmp_path, repository, 25)
+        access = _access(repository)
+        access.configure_openrouter(
+            expected_revision=access.read().revision,
+            api_key="synthetic-key",
+            model="example/vision",
+            task="cover_taste_build",
+        )
+        store = repository.cover_taste_store()
+        store.schedule(NOW, True, 8)
+        build = store.pending()
+        assert build is not None
+        assert store.claim(build, NOW, "example/vision", 8) is None
+        store.succeed(
+            build,
+            NOW,
+            TasteProfile.from_output(
+                {
+                    "sections": {
+                        "drawn_to": ["Bold illustrated art over photography."],
+                        "avoid": ["Covers whose title is hard to read at a glance."],
+                        "trade_offs": ["Takes a sharper copy of the same art."],
+                        "keep_or_switch": [],
+                    }
+                }
+            ),
+            {
+                "corrections": 0,
+                "dropped": 0,
+                "eligible": 25,
+                "images": 50,
+                "included": 25,
+                "input_sha256": "0" * 64,
+                "truncated": False,
+            },
+            failure="invalid_output",
+        )
+        service = CoverTasteBuildService(
+            repository.cover_taste_store,
+            access,
+            lambda _digest: b"",
+            daily_limit=8,
+            clock=lambda: NOW,
+        )
+        with _signed_in(tmp_path, repository, access, cover_taste=service) as live:
+            capture = live.call("GET", "/api/v1/covers/taste")
+            # An owner edit writes version 2 at once (#1372 PR 2).
+            edited = live.call(
+                "POST",
+                "/api/v1/covers/taste/rules",
+                {
+                    "version": 1,
+                    "action": "edit",
+                    "number": 1,
+                    "text": "Bold illustrated art, never photography.",
+                },
+            )
+            # Nothing is judged under version 2 yet (#1372 PR 5, K7).
+            preview = live.call(
+                "GET", "/api/v1/covers/taste/preview?protection=protected"
+            )
+    finally:
+        repository.close()
+    _expect_wire("get-covers-taste", capture, {})
+    _expect_wire("post-covers-taste-rules", edited, {})
+    _expect_wire("get-covers-taste-preview", preview, {})
+
+
+def test_library_progress(tmp_path) -> None:
+    """Library progress over a work needing the owner and one not matched (#1335)."""
+    repository = open_repository(tmp_path / "reports.sqlite", cross_thread=True)
+    try:
+        for report in (
+            _report("Synthetic attention work"),
+            MetadataReport.create(
+                target=TargetFacts(
+                    "primary",
+                    "audiobooks",
+                    "item-2",
+                    default_target_fields("Synthetic unmatched work"),
+                ),
+                file=FileFacts(0, "c" * 64, "d" * 64),
+                local_claims=(),
+                local_reasons=("no_opening_claims",),
+                providers=(),
+            ),
+        ):
+            repository.publish(report, lambda: True)
+            proposal = evaluate_report(report)
+            repository.publish_proposal(proposal)
+            repository.admit_review_case(proposal)
+        with _signed_in(tmp_path, repository) as live:
+            capture = live.call("GET", "/api/v1/library/progress")
+    finally:
+        repository.close()
+    _expect_wire("get-library-progress", capture, {})
+
+
+def test_library_duplicates(tmp_path: Path) -> None:
+    """#1342: one group per tier, one with a copy not read, a pair, a resolved
+    work and a left-out copy."""
+    library = DuplicateLibrary(tmp_path)
+    resolved = (
+        Copy("resolved-1", title="Synthetic resolved work"),
+        Copy("resolved-2", title="Synthetic resolved work"),
+    )
+    copies = (
+        Copy("same-1", title="Synthetic identical work", content="same", added_at=1),
+        Copy("same-2", title="Synthetic identical work", content="same", added_at=2),
+        *(
+            Copy(
+                item,
+                title="Synthetic edition work",
+                library=shelf,
+                fields={
+                    TargetDestination.ISBN: "9780306406157",
+                    TargetDestination.PUBLISHER: "Synthetic Press",
+                    TargetDestination.PUBLISHED_YEAR: "2001",
+                    TargetDestination.LANGUAGE: "English",
+                },
+                size=size,
+            )
+            for item, shelf, size in (
+                ("edition-1", "ebooks", 6_400_000),
+                ("edition-2", "shelf", 6_500_000),
+            )
+        ),
+        Copy(
+            "recording-1",
+            title="Synthetic recorded work",
+            duration="42120",
+            size=412_000_000,
+            fields={TargetDestination.NARRATORS: ("Nia Reader",)},
+            library="audiobooks",
+            audio=True,
+            format="mp3",
+        ),
+        Copy(
+            "recording-2",
+            title="Synthetic recorded work",
+            duration="26100",
+            size=250_000_000,
+            fields={TargetDestination.NARRATORS: ("Omar Reader",)},
+            library="audiobooks",
+            audio=True,
+            format="m4b",
+        ),
+        Copy("paired", title="Synthetic paired work"),
+        Copy(
+            "paired-recording",
+            title="Synthetic paired work",
+            library="audiobooks",
+            audio=True,
+            format="m4b",
+        ),
+        Copy("unread-1", title="Synthetic unread work"),
+        Copy(
+            "unread-2",
+            title="Synthetic unread work",
+            format="azw3",
+            classification="needs-attention",
+        ),
+        Copy(
+            "unmounted",
+            title="Synthetic unseen work",
+            mounted=False,
+            classification="needs-attention",
+        ),
+    )
+    try:
+        library.scan(*copies, *resolved)
+        with _signed_in(tmp_path, library.repository, mount_paths=MOUNTS) as live:
+            live.call("GET", "/api/v1/library/duplicates")
+            library.scan(*copies, resolved[0])
+            capture = live.call("GET", "/api/v1/library/duplicates")
+    finally:
+        library.close()
+    _expect_wire("get-library-duplicates", capture, {})
+
+
+def test_identifier_import(tmp_path: Path) -> None:
+    """#1478: a preview, its import and status, and Withdraw this import."""
+
+    def capture(response: Any, method: str) -> tuple[str, str, int, object]:
+        assert 200 <= response.status_code < 300, response.text
+        return method, response.request.url.path, response.status_code, response.json()
+
+    with identifier_web(tmp_path) as live:
+        previewed = capture(live.preview(), "POST")
+        preview_id = cast("dict[str, Any]", previewed[3])["preview_id"]
+        imported = capture(live.confirm(preview_id), "POST")
+        import_id = cast("dict[str, Any]", imported[3])["import_id"]
+        captures = {
+            "post-libraries-identifier-previews": previewed,
+            "post-identifier-previews-import": imported,
+            "get-identifier-previews": capture(
+                live.client.get(f"/api/v1/identifier-previews/{preview_id}"), "GET"
+            ),
+            "get-identifier-imports": capture(
+                live.client.get(f"/api/v1/identifier-imports/{import_id}"), "GET"
+            ),
+            "post-identifier-imports-withdraw": capture(
+                live.withdraw(import_id), "POST"
+            ),
+        }
+    placeholders = {
+        "identifier-preview-placeholder-000000000000": preview_id,
+        "identifier_import_" + "0" * 63 + "1": import_id,
+    }
+    for slug, wire in captures.items():
+        _expect_wire(slug, wire, placeholders)
+
+
+def test_upgrade_notice(tmp_path: Path) -> None:
+    """#2039: the notice read; no regeneration is recorded until #2040."""
+    repository = open_repository(tmp_path / "reports.sqlite", cross_thread=True)
+    try:
+        with _signed_in(tmp_path, repository) as live:
+            capture = live.call("GET", "/api/v1/upgrade-notice")
+    finally:
+        repository.close()
+    _expect_wire("get-upgrade-notice", capture, {})
+
+
+def test_upgrade_notice_after_a_start_that_set_aside_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2155: the notice after a start regenerated a store, closing a Resume
+    request and a policy check and asking a description and a cover again."""
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    path = set_aside_of_each_kind(root, monkeypatch)
+    repository = open_repository(path, cross_thread=True)
+    try:
+        with _signed_in(tmp_path, repository) as live:
+            capture = live.call("GET", "/api/v1/upgrade-notice")
+    finally:
+        repository.close()
+    body = cast("dict[str, Any]", capture[3])["notice"]
+    assert [item["kind"] for item in body["set_aside"]] == [
+        "resume_closed",
+        "description_asked",
+        "cover_asked",
+    ]
+    assert (body["set_aside_total"], body["policy_check_settled"]) == (3, True)
+    _expect_wire("get-upgrade-notice-set-aside", capture, {})
+
+
+def test_restore_point(tmp_path: Path) -> None:
+    """#2164: the read while `regenerate-derived` keeps a restore point."""
+    path = tmp_path / "reports.sqlite"
+    repository = open_repository(path, cross_thread=True)
+    try:
+        folder = tmp_path / "regeneration-backup"
+        folder.mkdir(mode=0o700)
+        (folder / "epoch-0.sqlite3").write_bytes(b"a verified copy")
+        revision = repository.restore_point_revision()
+        assert revision is not None
+        with _signed_in(tmp_path, repository) as live:
+            capture = live.call("GET", "/api/v1/restore-point")
+    finally:
+        repository.close()
+    _expect_wire("get-restore-point", capture, {"f" * 64: revision})

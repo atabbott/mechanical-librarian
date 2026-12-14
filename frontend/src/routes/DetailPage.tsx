@@ -1,4 +1,5 @@
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
+import { FormattedDescription } from '../descriptionFormatting'
 import { RecordingIdentityBasis } from '../components/RecordingIdentityBasis'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
@@ -12,18 +13,22 @@ import type {
   HistoryView,
   TargetDestination,
 } from '../api/http'
-import { BuildMismatchError, displayValue } from '../api/http'
+import { BuildMismatchError, CLEARED_TEXT, displayValue, isClear } from '../api/http'
+import { humanReasons, keptFromSentence } from '../fieldReasons'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { railOffers } from '../reviewChoiceCounts'
+import { ObservationValue } from './FieldDecisionChoices'
 import { RecordedTime } from '../components/RecordedTime'
 import {
+  clearedSentence,
+  namesEnteredSentence,
   coverHistoryLabels,
   coverNoteLabel,
   coverReviewerLabel,
   destinationLabel,
   evidenceRoleLabel,
   languageName,
-  observationText,
+  fieldObservationText,
   sourceLookupLabel,
   mediaKindLabels,
   previewDispositionLabels,
@@ -31,14 +36,22 @@ import {
   transitionLabels,
 } from '../labels'
 import { detailRoute, normalizeDetailSearch, useReviewContext } from '../router'
+import { linkName, sourceName } from '../findThisBook'
 
-// A recorded value, a language read by its name (#1286).
-const historyValue = (destination: TargetDestination, value: HistoryValueView | null) =>
+// A recorded value, a language read by its name (#1286). `empty` is what an
+// empty field reads as where the item's null is known to mean empty (#1523).
+const historyValue = (
+  destination: TargetDestination,
+  value: HistoryValueView | null,
+  empty = 'No value is recorded.',
+) =>
   value === null
-    ? 'No value is recorded.'
-    : destination === 'language' && typeof value.value === 'string'
-      ? languageName(value.value)
-      : displayValue(value.value)
+    ? empty
+    : isClear(value)
+      ? CLEARED_TEXT
+      : destination === 'language' && typeof value.value === 'string'
+        ? languageName(value.value)
+        : displayValue(value.value)
 const reviewerStatusWords = {
   completed: 'looked at',
   failed: 'failed on',
@@ -81,6 +94,48 @@ const coverPolicySentences = {
   abstained: 'The policy recommended no cover.',
 } as const
 
+const ownerLinkAs = { work: 'this book', edition: 'this edition', recording: 'this recording' }
+// A link from an identifiers file reads by its ISBN or ASIN (#1478).
+const ownerLinkSentence = (
+  item: Extract<HistoryView['items'][number], { category: 'owner_link' }>,
+) => {
+  const name = linkName(item)
+  if (item.kind === 'link_withdrawn')
+    return item.withImport
+      ? `You withdrew the link to ${name} with its identifiers file import.`
+      : `You withdrew the link to ${name}.`
+  const verb = item.kind === 'linked' ? 'You linked this work to' : 'You changed the link to'
+  const source =
+    item.source === 'file' ? 'from an identifiers file' : `on ${sourceName(item.provider)}`
+  return `${verb} ${name} ${source}, as ${ownerLinkAs[item.scope]}.`
+}
+
+// A recorded value beside its label. A description value with a formatted
+// copy shows the copy, in a div, since a paragraph cannot hold its paragraphs
+// and lists; any other value is text, whatever it holds (#2003).
+function HistoryValue({
+  label,
+  text,
+  formatted,
+}: {
+  label: string
+  text: string
+  formatted: string | null
+}) {
+  return formatted ? (
+    <div className="diagnostic-value">
+      <span>{label}</span>{' '}
+      <FormattedDescription value={formatted}>
+        <p>{text}</p>
+      </FormattedDescription>
+    </div>
+  ) : (
+    <p className="diagnostic-value">
+      <span>{label}</span> {text}
+    </p>
+  )
+}
+
 function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
   if (item.category === 'description')
     return (
@@ -99,7 +154,19 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
               : (descriptionAdviceSentences[item.state] ?? 'Advice was recorded.')}
         </p>
         {item.candidate ? (
-          <p className="description-advice-text">{item.candidate.output.description}</p>
+          // The advice as it is written, never the adviser's own markup: its
+          // copy, else its visible text, else, unreadable, its text as written.
+          item.formatted ? (
+            <FormattedDescription value={item.formatted} className="description-advice-text">
+              <p className="description-advice-text">
+                {item.visibleText ?? item.candidate.output.description}
+              </p>
+            </FormattedDescription>
+          ) : (
+            <p className="description-advice-text">
+              {item.visibleText ?? item.candidate.output.description}
+            </p>
+          )
         ) : item.state === 'requested' || item.state === 'running' ? null : (
           // Only once advice has stopped is "no text" news.
           <p>No description was written.</p>
@@ -109,23 +176,36 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
   if (item.category === 'owner' || item.category === 'automatic') {
     // A withdrawal selects nothing, so it has no value to change to; its
     // sentence says what happened.
-    const withdrawn = item.category === 'owner' && item.outcome === 'withdraw'
+    // A pin or an unpin carries no value either (ADR-0085, Amendment 2).
+    const valueless =
+      item.category === 'owner' &&
+      (item.outcome === 'withdraw' || item.outcome === 'pin' || item.outcome === 'unpin')
+    // A keep after the case's own write wrote back what the case read before
+    // it, so its From and To differ; a plain keep's match (#1523).
     const action =
       item.category === 'owner'
         ? item.outcome === 'accept'
           ? 'You chose a proposed value.'
           : item.outcome === 'keep_current'
-            ? 'You kept the current value.'
+            ? !isRetention(item)
+              ? 'You went back to the value before your change.'
+              : 'You kept the current value.'
             : item.outcome === 'owner_entered'
-              ? 'You entered a value.'
+              ? isClear(item.selectedValue)
+                ? clearedSentence(item.destination)
+                : enteredSentence(item.destination, item.selectedValue)
               : item.outcome === 'withdraw'
                 ? 'You withdrew your choice.'
-                : 'You declined the proposed change.'
+                : item.outcome === 'pin' || item.outcome === 'unpin'
+                  ? humanReasons[item.outcome]
+                  : 'You declined the proposed change.'
         : item.outcome === 'candidate'
           ? 'Automatic chose a proposed value.'
           : item.outcome === 'keep_current'
             ? 'Automatic kept the current value.'
             : 'Automatic left this field unchanged.'
+    const previousFormatted = item.previousFormatted ?? null
+    const selectedFormatted = item.selectedFormatted ?? null
     return (
       <article className="diagnostic-entry">
         <h3>{destinationLabel(item.destination)}</h3>
@@ -133,18 +213,36 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
         {item.category === 'owner' && item.applicationReason ? (
           <p className="diagnostic-note">{item.applicationReason}</p>
         ) : null}
+        {item.category === 'owner' && item.keptFrom != null ? (
+          // A carried answer keeps the choice it was carried from (#2039).
+          <p className="diagnostic-note">{keptFromSentence(item.keptFrom, item.destination)}</p>
+        ) : null}
         {isRetention(item) ? (
-          <p className="diagnostic-value">
-            <span>Kept</span> {displayRetainedHistoryValue(item)}
-          </p>
-        ) : withdrawn ? null : (
+          <HistoryValue
+            label="Kept"
+            text={displayRetainedHistoryValue(item)}
+            // The library keeps the value it had, with its own copy: a
+            // choice that differs only in formatting is never written.
+            formatted={previousFormatted}
+          />
+        ) : valueless ? null : (
           <>
-            <p className="diagnostic-value">
-              <span>From</span> {historyValue(item.destination, item.previousValue)}
-            </p>
-            <p className="diagnostic-value">
-              <span>To</span> {historyValue(item.destination, item.selectedValue)}
-            </p>
+            <HistoryValue
+              label="From"
+              text={historyValue(item.destination, item.previousValue, emptyWords(item, NOT_SET))}
+              formatted={previousFormatted}
+            />
+            <HistoryValue
+              label="To"
+              text={historyValue(
+                item.destination,
+                item.selectedValue,
+                // A keep that went back to an empty field restores Not set,
+                // as its card said; only a clear reads Cleared (#1523).
+                emptyWords(item, item.outcome === 'keep_current' ? NOT_SET : CLEARED_TEXT),
+              )}
+              formatted={selectedFormatted}
+            />
           </>
         )}
       </article>
@@ -165,6 +263,23 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
             ))}
           </ul>
         ) : null}
+      </article>
+    )
+  // Book matching changed what the field offers, so the earlier choice no
+  // longer counts; the owner withdrew nothing (#1355).
+  if (item.category === 'matching_changed')
+    return (
+      <article className="diagnostic-entry">
+        <h3>{destinationLabel(item.destination)}</h3>
+        <p>Asked again because Book matching changed what this field offers.</p>
+      </article>
+    )
+  // A book link the owner made, changed or withdrew (#1477).
+  if (item.category === 'owner_link')
+    return (
+      <article className="diagnostic-entry">
+        <h3>Book link</h3>
+        <p>{ownerLinkSentence(item)}</p>
       </article>
     )
   // The heading says what happened; a sentence under it would only repeat it
@@ -214,6 +329,14 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
   )
 }
 
+// Names say how many were entered, as where they were recorded (#1523).
+function enteredSentence(destination: TargetDestination, value: HistoryValueView | null) {
+  const count = Array.isArray(value?.value) ? value.value.length : null
+  return count !== null && (destination === 'authors' || destination === 'narrators')
+    ? namesEnteredSentence(count)
+    : 'You entered a value.'
+}
+
 function isRetention(
   item: Extract<HistoryView['items'][number], { category: 'owner' | 'automatic' }>,
 ) {
@@ -229,7 +352,26 @@ function isRetention(
 function displayRetainedHistoryValue(
   item: Extract<HistoryView['items'][number], { category: 'owner' | 'automatic' }>,
 ) {
-  return historyValue(item.destination, item.selectedValue ?? item.previousValue)
+  return historyValue(
+    item.destination,
+    item.selectedValue ?? item.previousValue,
+    emptyWords(item, NOT_SET),
+  )
+}
+
+// An empty field before a change reads as Activity says it, and a change that
+// ends in an empty field reads as a clear does, unless a keep restored it
+// (#1523).
+const NOT_SET = 'Not set'
+// An owner item's null is always an empty field. An automatic item with
+// neither value was not matched to its outcome, so its null is unknown.
+function emptyWords(
+  item: Extract<HistoryView['items'][number], { category: 'owner' | 'automatic' }>,
+  words: string,
+) {
+  return item.category === 'owner' || item.previousValue !== null || item.selectedValue !== null
+    ? words
+    : undefined
 }
 
 function historyValuesMatch(previous: HistoryValueView | null, selected: HistoryValueView | null) {
@@ -322,9 +464,8 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
       </nav>
       {search.subview === 'evidence' ? (
         <section className="diagnostic-sheet evidence-sheet" aria-label="Evidence">
-          <header>
-            <h2>Evidence</h2>
-          </header>
+          {/* The tab above names this view, so its heading is for assistive technology only. */}
+          <h2 className="sr-only">Evidence</h2>
           {evidence.isPending ? (
             <p role="status">Loading evidence…</p>
           ) : evidence.error instanceof BuildMismatchError ? (
@@ -364,7 +505,10 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
                         <ul className="evidence-values">
                           {fieldObservations.map((item, index) => (
                             <li key={`${item.source}-${String(index)}-${item.observation}`}>
-                              <p>{observationText(item)}</p>
+                              <ObservationValue
+                                text={fieldObservationText(item, field.destination)}
+                                description={field.destination === 'description'}
+                              />
                               <small>
                                 {item.source} · {evidenceRoleLabel(item.role)}
                               </small>
@@ -417,9 +561,8 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
         </section>
       ) : (
         <section className="diagnostic-sheet" aria-label="History">
-          <header>
-            <h2>History</h2>
-          </header>
+          {/* The tab above names this view, so its heading is for assistive technology only. */}
+          <h2 className="sr-only">History</h2>
           {history.isPending ? (
             <p role="status">Loading history…</p>
           ) : history.error instanceof BuildMismatchError ? (

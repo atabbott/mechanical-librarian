@@ -165,3 +165,65 @@ owner decisions:
   about 1.07 KiB an entry, so about 17 MiB when full. Steady resident memory
   moved within run-to-run noise: 350-379 MiB before and 355-377 MiB after at
   2,300 works, 435-477 and 438-479 MiB at 8,000 decisions.
+
+## Amendment: detail and write authority reuse validated documents (#2115)
+
+On a 1,700-work library the write worker and opening a work each parsed and
+re-validated the same stored documents several times per decision or
+request. The worker resolves a waiting automatic decision once inside its
+no-change transaction and again for its plan; each resolution parsed the case
+three times, the report two or three times and the proposal set twice as
+often as the case, and evaluated the report against its proposal set again.
+This replaces the statements above that detail and every write path still
+parse canonically and that work detail parses on every request, the
+memoised-parser alternative's reason that canonical parsing is the contract
+for writers and detail, and ADR-0082's statement that cases and outcomes keep #1218's reuse within one
+projection and are not held across steps.
+
+**What is reused.** The ADR-0082 `ActivityDocuments` store, one per process,
+now also serves the root repository the review application and the write
+worker share, in store and file mode alike; in store mode it is the
+activation's, so it outlives Settings cutovers. Its report bucket is
+unchanged. A second bucket holds review cases, proposal sets, outcome sets
+and evaluations, each keyed by the SHA-256 of its exact text. A case also
+holds the proposal set it validated, under that set's own text. Case reads,
+the authority read's report, proposal and outcome parses, the current case it
+rebuilds, and detail's case, proposal and outcome parses go through it. A
+repository given no store, such as the pipeline's or a command's, holds
+nothing, as before.
+
+**The evaluation.** The case read compares the stored proposal set with
+`evaluate_report` over its report. That comparison is held as the evaluation's
+canonical text, keyed by the report's exact text, the resolved policy id, the
+policy destinations as sorted pairs, and the derived epoch. The destinations
+and the epoch are read from the database on every call; the evaluator is a
+pure domain function with no clock, environment or I/O; and the work identity
+level is always the default identifier level, so the store takes no level and
+holds only for that one. Inputs of any other type are evaluated without the
+store and refuse as before.
+
+**What is never reused.** A refusal, as before; a value that is not a string;
+the row, digest, schema, envelope and identity checks around every parse; the
+review pointer and its transition; the current-package lookup and the
+`current` flag; whether the case accepts authority; the decision document's
+equality with its row; the choice of outcome row; owner decisions; and the
+case-read envelope itself. A writer therefore reads every commit: other
+bytes miss, and every database check runs on each call. Two direct case
+builds stay outside the store: the owner-decision read, whose malformed
+envelope refuses with another error than a canonical parse, and detail's
+cited read, which the application layer owns. So do the report checks a
+cover consideration makes of its own.
+
+**Concurrency and memory.** The store's one lock guards lookup, insertion and
+eviction; parsing happens outside it, and concurrent misses for the same text
+may each parse, keeping the first. Held values are deeply immutable and shared
+as they are between request threads, the projector and the writer. The second
+bucket holds at most 8 Mi characters of document text, least recently used
+first, apart from reports so that a worker's walk never evicts what Activity
+reuses; a held case's own proposal set is counted again, which over-counts.
+At the 2.4 to 3.8 times document size measured above, that is about 20 to 30
+MiB when full. The report bucket's bound is unchanged, but the worker and
+detail now feed it too, so it fills sooner.
+
+Results, refusals and their messages are unchanged. Schema, the derived
+digest, the ledger and every write gate are unchanged.

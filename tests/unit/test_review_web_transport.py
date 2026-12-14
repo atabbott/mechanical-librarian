@@ -20,7 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 import pytest
 from argon2 import PasswordHasher
@@ -45,6 +45,13 @@ from mechanical_librarian.application.configuration import (
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationError,
 )
+from mechanical_librarian.application.duplicate_works import (
+    DuplicateCandidate,
+    DuplicateCandidates,
+)
+from mechanical_librarian.application.metadata_policy import PolicyTransition
+from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.operation_admission import AdmissionClosedError
 from mechanical_librarian.application.operations import (
     OperationalStatus,
     support_preparation_incidents,
@@ -53,7 +60,18 @@ from mechanical_librarian.application.owner_settings import (
     FileOwnerSettingsRepository,
     OwnerSettingsOperations,
 )
+from mechanical_librarian.application.regeneration_notice import (
+    RegenerationNotice,
+    RegenerationNoticeDismissalInvalid,
+    SetAsideWork,
+)
+from mechanical_librarian.application.review_application import (
+    REVIEW_PREPARATION_SCHEMA,
+    ReviewApplication,
+)
 from mechanical_librarian.application.review_web import (
+    REVIEW_CASE_EVIDENCE_SCHEMA,
+    REVIEW_CASE_HISTORY_SCHEMA,
     BrowseReviewLibrary,
     OwnerSessionService,
     ReviewWebError,
@@ -67,8 +85,13 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceState,
     cover_source_id,
 )
+from mechanical_librarian.domain.cover_taste import TasteProfile, apply_taste_edit
 from mechanical_librarian.domain.field_effect import FieldEffectError
-from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
+from mechanical_librarian.domain.library_visit import ListingPositions
+from mechanical_librarian.domain.owner_settings import (
+    OWNER_SETTINGS_SCHEMA,
+    OwnerSettingsDocument,
+)
 from mechanical_librarian.domain.preparation_presentation import (
     PreparationActiveBook,
     PreparationCompletion,
@@ -91,10 +114,17 @@ from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.rich_metadata_qualification import (
     F20_OPTION_DISPOSITIONS,
 )
-from mechanical_librarian.interfaces.web.app import owner_password_binding
+from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
+from mechanical_librarian.interfaces.web.app import (
+    _BODY_PATH_LIMITS,
+    METADATA_POLICY_TRANSITION_SCHEMA,
+    REVIEW_TASTE_PROFILE_SCHEMA,
+    owner_password_binding,
+)
 from tests.support.proposal_evidence import _report as _proposal_report
 from tests.support.review_web_doubles import (
     FakeActivityApplication,
+    FakePreparation,
     FakeReviewRepository,
     ReviewWebContext,
     review_web_context,
@@ -108,6 +138,40 @@ from tests.unit.review_app_fixture import (
 @pytest.fixture
 def web() -> Iterator[ReviewWebContext[FakeReviewRepository]]:
     yield from review_web_context(FakeReviewRepository)
+
+
+def test_policy_transition_says_whether_failed_works_are_left_to_retry(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """The transition carries `items_present` to the wire (#2039).
+
+    A regeneration keeps the header's failed count and removes the per-work
+    rows, so the browser hides Retry when none are left.
+    """
+
+    web.login()
+    left = PolicyTransition(
+        "policy_transition_" + "b" * 64,
+        "policy_" + "0" * 64,
+        "policy_" + "1" * 64,
+        2,
+        "completed_with_failures",
+        0,
+        1,
+        1,
+        False,
+        items_present=True,
+    )
+    for transition in (left, replace(left, items_present=False)):
+        web.repository.policy_transition = transition
+        response = web.client.get("/api/v1/metadata-policy/transition")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["schema_version"] == METADATA_POLICY_TRANSITION_SCHEMA
+        assert (body["failed"], body["items_present"]) == (
+            1,
+            transition.items_present,
+        )
 
 
 def test_library_cover_serves_only_the_preview_its_current_report_binds(
@@ -250,7 +314,7 @@ def test_settings_file_authority_transport_is_private_and_locked(
 ) -> None:
     document = OwnerSettingsDocument.model_validate(
         {
-            "schema_version": "owner-settings-v4",
+            "schema_version": OWNER_SETTINGS_SCHEMA,
             "revision": 1,
             "connections": [
                 {"name": "primary", "endpoint": "https://library.example.invalid"}
@@ -297,7 +361,8 @@ def test_settings_file_authority_transport_is_private_and_locked(
         "/api/v1/settings",
         json={
             "expected_revision": 1,
-            "document": document.model_dump() | {"revision": 2},
+            "document": document.model_dump(exclude={"schema_version"})
+            | {"revision": 2},
             "secrets": [],
         },
         headers={
@@ -322,7 +387,7 @@ def test_settings_store_transport_redacts_secret_and_derives_effects(
 ) -> None:
     document = OwnerSettingsDocument.model_validate(
         {
-            "schema_version": "owner-settings-v4",
+            "schema_version": OWNER_SETTINGS_SCHEMA,
             "revision": 1,
             "connections": [
                 {"name": "primary", "endpoint": "https://library.example.invalid"}
@@ -370,7 +435,7 @@ def test_settings_store_transport_redacts_secret_and_derives_effects(
     web.cleanup.enter_context(web.client)
     valid = {
         "expected_revision": 1,
-        "document": document.model_dump() | {"revision": 2},
+        "document": document.model_dump(exclude={"schema_version"}) | {"revision": 2},
         "secrets": [],
     }
     unauthenticated = web.client.patch(
@@ -456,7 +521,9 @@ def test_settings_store_transport_redacts_secret_and_derives_effects(
             {"options": {"date_precision": "full_date"}, "destinations": {}},
         ),
     ):
-        forbidden_document = document.model_dump() | {"revision": 2}
+        forbidden_document = document.model_dump(exclude={"schema_version"}) | {
+            "revision": 2
+        }
         forbidden_document["libraries"][0][field] = changed
         forbidden = web.client.patch(
             "/api/v1/settings",
@@ -483,7 +550,9 @@ def test_settings_store_transport_redacts_secret_and_derives_effects(
         ["de", "en", "fr", "es", "it", "nl", "pt", "sv", "da"],
         [1],
     ):
-        invalid_document = document.model_dump() | {"revision": 2}
+        invalid_document = document.model_dump(exclude={"schema_version"}) | {
+            "revision": 2
+        }
         invalid_document["libraries"][0]["languages"] = languages
         refused = web.client.patch(
             "/api/v1/settings",
@@ -497,11 +566,27 @@ def test_settings_store_transport_redacts_secret_and_derives_effects(
         assert refused.status_code == 422
         assert refused.json()["error"]["code"] == "invalid"
         assert OwnerSettingsStore(connection).read().document.revision == 1
+    # The browser's body has no storage version, so the document's own
+    # cross-field checks run on the request body itself and refuse it before
+    # anything is stored (#1847).
+    base = document.model_dump(exclude={"schema_version"}) | {"revision": 2}
+    for broken in (
+        base | {"connections": [*base["connections"], *base["connections"]]},
+        base | {"libraries": [base["libraries"][0] | {"connection": "absent"}]},
+    ):
+        refused = web.client.patch(
+            "/api/v1/settings",
+            json={"expected_revision": 1, "document": broken, "secrets": []},
+            headers={**web.origin, "x-csrf-token": session["csrf_token"]},
+        )
+        assert refused.status_code == 422
+        assert refused.json()["error"]["code"] == "invalid"
+        assert OwnerSettingsStore(connection).read().document.revision == 1
     response = web.client.patch(
         "/api/v1/settings",
         json={
             "expected_revision": 1,
-            "document": document.model_dump()
+            "document": document.model_dump(exclude={"schema_version"})
             | {
                 "revision": 2,
                 "provider_recovery_generation": 2,
@@ -544,6 +629,102 @@ def test_settings_store_transport_redacts_secret_and_derives_effects(
     unavailable = web.client.get("/api/v1/settings")
     assert unavailable.status_code == 503
     assert unavailable.json()["error"]["code"] == "settings_unavailable"
+
+
+def test_book_matching_saves_only_through_the_guarded_settings_write(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """Book matching (#1355) saves through the CSRF-, Origin- and revision-bound
+    settings write like every other group, and reads back as saved."""
+    document = OwnerSettingsDocument.model_validate(
+        {
+            "schema_version": OWNER_SETTINGS_SCHEMA,
+            "revision": 1,
+            "connections": [
+                {"name": "primary", "endpoint": "https://library.example.invalid"}
+            ],
+            "libraries": [
+                {
+                    "name": "books",
+                    "connection": "primary",
+                    "library_id": "library-1",
+                    "media_kind": "ebook",
+                }
+            ],
+        }
+    )
+    connection = sqlite3.connect(":memory:", check_same_thread=False)
+    connection.execute(
+        "CREATE TABLE owner_settings (singleton INTEGER PRIMARY KEY,revision INTEGER NOT NULL,document TEXT NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE owner_setting_secrets (field_id TEXT PRIMARY KEY,value TEXT NOT NULL)"
+    )
+    connection.execute(
+        "INSERT INTO owner_settings VALUES(1,1,?)",
+        (_canonical_json(document.model_dump()),),
+    )
+    connection.execute(
+        "INSERT INTO owner_setting_secrets VALUES('connection.primary.key','synthetic-key-1234')"
+    )
+    connection.commit()
+    web.client.close()
+    web.client = TestClient(
+        create_transport_test_app(
+            web.repository,
+            ReviewWebConfiguration(
+                tls_certificate_file="/synthetic/review.crt",
+                tls_private_key_file="/synthetic/review.key",
+                canonical_origin="https://review.test",
+                owner_password_hash_file=str(web.hash_path),
+            ),
+            clock=lambda: web.now,
+            settings=OwnerSettingsOperations(OwnerSettingsStore(connection)),
+        ),
+        base_url="https://review.test",
+    )
+    web.cleanup.enter_context(web.client)
+    wider = document.model_dump(exclude={"schema_version"}) | {
+        "revision": 2,
+        "matching": {"work_identity": "title_and_creator"},
+    }
+    write = {"expected_revision": 1, "document": wider, "secrets": []}
+    session = web.login()
+    build = {"x-ml-build-identity": TEST_REACT_BUILD_IDENTITY}
+    missing_csrf = web.client.patch(
+        "/api/v1/settings", json=write, headers={**web.origin, **build}
+    )
+    assert missing_csrf.status_code == 422
+    foreign = web.client.patch(
+        "/api/v1/settings",
+        json=write,
+        headers={
+            "Origin": "https://elsewhere.invalid",
+            "x-csrf-token": session["csrf_token"],
+            **build,
+        },
+    )
+    assert foreign.status_code == 403
+    assert foreign.json()["error"]["code"] == "origin"
+    assert web.client.get("/api/v1/settings").json()["document"]["matching"] == {
+        "work_identity": "identifier"
+    }
+    saved = web.client.patch(
+        "/api/v1/settings",
+        json=write,
+        headers={**web.origin, "x-csrf-token": session["csrf_token"], **build},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["document"]["matching"] == {
+        "work_identity": "title_and_creator"
+    }
+    stale = web.client.patch(
+        "/api/v1/settings",
+        json=write,
+        headers={**web.origin, "x-csrf-token": session["csrf_token"], **build},
+    )
+    assert stale.status_code == 409
+    assert web.client.get("/api/v1/settings").json()["document"]["revision"] == 2
 
 
 def test_operational_status_and_support_are_authenticated_bounded_surfaces(
@@ -1270,7 +1451,7 @@ def test_login_case_evidence_history_and_logout_round_trip(
     )
     history = web.client.get(f"/api/v1/review-cases/{web.case.review_case_id}/history")
     assert evidence.status_code == 200
-    assert evidence.json()["schema_version"] == "review-case-evidence-v5"
+    assert evidence.json()["schema_version"] == REVIEW_CASE_EVIDENCE_SCHEMA
     assert evidence.json()["items"][0]["source"] == "Local library record"
     assert evidence.json()["items"][0]["destinations"] == ["title"]
     assert "Exact evaluator candidate" in evidence.json()["items"][0]["observation"]
@@ -1282,7 +1463,7 @@ def test_login_case_evidence_history_and_logout_round_trip(
     assert invalid_cursor.status_code == 400
     assert invalid_cursor.json()["error"]["code"] == "request"
     assert history.json()["items"][0]["kind"] == "admitted"
-    assert history.json()["schema_version"] == "review-case-history-v3"
+    assert history.json()["schema_version"] == REVIEW_CASE_HISTORY_SCHEMA
     assert history.headers["cache-control"] == "no-store, private"
     assert "default-src 'none'" in detail.headers["content-security-policy"]
     missing = web.client.post(
@@ -1315,7 +1496,7 @@ def test_session_cookie_lifetime_and_logout_deletion_attributes_match(
     assert "Max-Age=600" in created
     assert "Path=/" in created
     assert "HttpOnly" in created
-    assert "SameSite=strict" in created
+    assert "SameSite=lax" in created
     assert "Secure" in created
     session = web.client.cookies.get("ml_session")
     assert session is not None
@@ -1333,8 +1514,80 @@ def test_session_cookie_lifetime_and_logout_deletion_attributes_match(
     assert "Max-Age=0" in deleted
     assert "Path=/" in deleted
     assert "HttpOnly" in deleted
-    assert "SameSite=strict" in deleted
+    assert "SameSite=lax" in deleted
     assert "Secure" in deleted
+
+
+# A top-level navigation from another site, a local file or a chat, as the
+# browser sends it: no Origin, no page-set header, a foreign Referer.
+_CROSS_SITE_NAVIGATION = {
+    "Sec-Fetch-Site": "cross-site",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Dest": "document",
+    "Referer": "https://chat.elsewhere.invalid/thread",
+}
+
+
+@pytest.mark.parametrize(
+    "path", ["/library", "/review/{case}", "/settings", "/policy", "/activity"]
+)
+def test_a_link_from_another_site_opens_the_workspace_page_signed_in(
+    web: ReviewWebContext[FakeReviewRepository], path: str
+) -> None:
+    # #2109: the session cookie is Lax so the browser sends it on this GET,
+    # and nothing on the server gates a page read on where the link was.
+    # TestClient ignores SameSite, so this guards only against a server-side
+    # site gate; the browser test proves the cookie is sent.
+    web.login()
+    del web.client.headers["x-ml-build-identity"]
+    page = web.client.get(
+        path.format(case=web.case.review_case_id),
+        headers=_CROSS_SITE_NAVIGATION,
+        follow_redirects=False,
+    )
+    assert page.status_code == 200, page.text
+    assert re.search(r'data-csrf-token="[A-Za-z0-9_-]{32,128}"', page.text)
+    root = web.client.get("/", headers=_CROSS_SITE_NAVIGATION, follow_redirects=False)
+    assert (root.status_code, root.headers["location"]) == (303, "/library")
+
+
+@pytest.mark.parametrize(
+    ("origin", "csrf", "build", "refusal"),
+    [
+        ("https://elsewhere.invalid", True, True, (403, "origin")),
+        ("null", True, True, (403, "origin")),
+        ("https://review.test", False, True, (403, "csrf")),
+        ("https://review.test", True, False, (409, "browser_build_mismatch")),
+    ],
+    ids=["foreign-origin", "null-origin", "wrong-csrf", "no-build-identity"],
+)
+def test_a_cross_site_write_carrying_the_session_is_still_refused(
+    web: ReviewWebContext[FakeReviewRepository],
+    origin: str,
+    csrf: bool,
+    build: bool,
+    refusal: tuple[int, str],
+) -> None:
+    # #2109: Lax sends the cookie on a cross-site top-level GET only, and no
+    # forgery defence relies on SameSite: Origin, the CSRF token and the build
+    # identity each refuse a write that does carry the session.
+    login = web.login()
+    del web.client.headers["x-ml-build-identity"]
+    sessions = set(web.repository.sessions)
+    assert len(sessions) == 1
+    refused = web.client.post(
+        "/api/v1/session/logout",
+        headers={
+            **_CROSS_SITE_NAVIGATION,
+            "Sec-Fetch-Mode": "cors",
+            "Origin": origin,
+            "X-CSRF-Token": str(login["csrf_token"]) if csrf else "x" * 32,
+            **({"x-ml-build-identity": TEST_REACT_BUILD_IDENTITY} if build else {}),
+        },
+    )
+    assert (refused.status_code, refused.json()["error"]["code"]) == refusal
+    assert set(web.repository.sessions) == sessions
+    assert web.client.get("/api/v1/library").status_code == 200
 
 
 def test_case_detail_orders_selectable_contexts_before_preservation_contexts(
@@ -1492,6 +1745,7 @@ def test_absent_decision_case_is_not_a_persistence_outage(
         "proposal_id": field["proposal_id"],
         "selected_value": field["proposed_values"][0],
         "target_fingerprint": field["target_fingerprint"],
+        "offered_alternatives_digest": field["offer_digest"],
     }
     url = "/api/v1/review-cases/review_case_" + "f" * 64 + "/decisions"
     headers = {
@@ -1543,6 +1797,7 @@ def test_one_explicit_decision_requires_csrf_and_is_server_authoritative(
         "proposal_id": field["proposal_id"],
         "selected_value": field["proposed_values"][0],
         "target_fingerprint": field["target_fingerprint"],
+        "offered_alternatives_digest": field["offer_digest"],
     }
     denied = web.client.post(
         f"/api/v1/review-cases/{web.case.review_case_id}/decisions",
@@ -1632,6 +1887,7 @@ def test_decision_replay_after_post_commit_failure_confirms_the_recorded_decisio
         "proposal_id": field["proposal_id"],
         "selected_value": field["proposed_values"][0],
         "target_fingerprint": field["target_fingerprint"],
+        "offered_alternatives_digest": field["offer_digest"],
     }
     headers = {
         **web.origin,
@@ -1830,6 +2086,461 @@ def test_preparation_dismissal_is_authenticated_guarded_and_stale_safe(
     assert current.json()["presentation"] is None
 
 
+def _regeneration(
+    *, kept: int, asked_again: int, not_yet_checked: int = 0
+) -> RegenerationNotice:
+    return RegenerationNotice(
+        regeneration_id=7,
+        derived_epoch=2,
+        finished_at=900,
+        kept=kept,
+        asked_again=asked_again,
+        not_yet_checked=not_yet_checked,
+        dismissed=False,
+    )
+
+
+def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
+    tmp_path: Path,
+) -> None:
+    """The real repository's store: no regeneration has run in a new store,
+    so there is no notice and no regeneration to dismiss."""
+    repository = open_repository(tmp_path / "application.sqlite3")
+    try:
+        store = repository.regeneration_notice_store()
+        assert store.read_regeneration_notice(frozenset()) is None
+        with pytest.raises(RegenerationNoticeDismissalInvalid):
+            store.dismiss_regeneration_notice(1, 10)
+    finally:
+        repository.close()
+
+
+_NOTHING_SET_ASIDE: dict[str, object] = {
+    "set_aside": [],
+    "set_aside_total": 0,
+    "policy_check_settled": False,
+    "reviewer_requests": 0,
+}
+
+
+@pytest.mark.parametrize(
+    ("regeneration", "notice"),
+    [
+        (None, None),
+        (
+            _regeneration(kept=12, asked_again=3),
+            {
+                "regeneration_id": "7",
+                "preparing": False,
+                "kept": 12,
+                "asked_again": 3,
+                "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
+            },
+        ),
+        (
+            _regeneration(kept=0, asked_again=0),
+            {
+                "regeneration_id": "7",
+                "preparing": False,
+                "kept": 0,
+                "asked_again": 0,
+                "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
+            },
+        ),
+        # Answers not yet checked can stay so for good, so they never make it
+        # preparing: only preparation running does (below). The count is
+        # sent, so an idle notice can say no total.
+        (
+            _regeneration(kept=1, asked_again=1, not_yet_checked=4),
+            {
+                "regeneration_id": "7",
+                "preparing": False,
+                "kept": 1,
+                "asked_again": 1,
+                "not_yet_checked": 4,
+                **_NOTHING_SET_ASIDE,
+            },
+        ),
+        # What the run set aside, in its order, with the record's title and
+        # the work's case where there are any (#2155).
+        (
+            replace(
+                _regeneration(kept=2, asked_again=1),
+                set_aside=(
+                    SetAsideWork(
+                        "resume_closed",
+                        "primary",
+                        "fiction",
+                        "item-1",
+                        "authors",
+                        "Dune",
+                        "case-1",
+                    ),
+                    SetAsideWork(
+                        "cover_asked",
+                        "primary",
+                        "fiction",
+                        "item-2",
+                        "cover",
+                        None,
+                        None,
+                    ),
+                ),
+                set_aside_total=2,
+                policy_check_settled=True,
+                reviewer_requests=5,
+            ),
+            {
+                "regeneration_id": "7",
+                "preparing": False,
+                "kept": 2,
+                "asked_again": 1,
+                "not_yet_checked": 0,
+                "set_aside": [
+                    {
+                        "kind": "resume_closed",
+                        "connection": "primary",
+                        "library": "fiction",
+                        "item_id": "item-1",
+                        "destination": "authors",
+                        "title": "Dune",
+                        "review_case_id": "case-1",
+                    },
+                    {
+                        "kind": "cover_asked",
+                        "connection": "primary",
+                        "library": "fiction",
+                        "item_id": "item-2",
+                        "destination": "cover",
+                        "title": None,
+                        "review_case_id": None,
+                    },
+                ],
+                "set_aside_total": 2,
+                "policy_check_settled": True,
+                "reviewer_requests": 5,
+            },
+        ),
+        (replace(_regeneration(kept=2, asked_again=1), dismissed=True), None),
+    ],
+)
+def test_upgrade_notice_reads_the_latest_regeneration_until_dismissed(
+    web: ReviewWebContext[FakeReviewRepository],
+    regeneration: RegenerationNotice | None,
+    notice: dict[str, object] | None,
+) -> None:
+    path = "/api/v1/upgrade-notice"
+    web.repository.regeneration_notice = regeneration
+    anonymous = web.client.get(path)
+    assert anonymous.status_code == 401
+    assert anonymous.headers["cache-control"] == "no-store, private"
+
+    web.login()
+    response = web.client.get(path)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store, private"
+    assert response.json() == {
+        "schema_version": UPGRADE_NOTICE_SCHEMA,
+        "notice": notice,
+    }
+
+    web.repository.upgrade_notice_error = MetadataReportError(
+        "regeneration notice is unavailable"
+    )
+    unavailable = web.client.get(path)
+    assert unavailable.status_code == 503
+    assert unavailable.json()["error"]["code"] == "persistence"
+
+
+@pytest.mark.parametrize(
+    ("state", "recovery_required", "preparing"),
+    [
+        ("processing", False, True),
+        ("queued", False, True),
+        ("discovering", False, True),
+        ("completed", False, False),
+        ("completed_with_failures", False, False),
+        ("processing", True, False),
+    ],
+)
+def test_upgrade_notice_is_preparing_only_while_preparation_runs(
+    state: str, recovery_required: bool, preparing: bool
+) -> None:
+    """`preparing` is the preparation read's `active`: a library queued,
+    discovering or processing, with no recovery required. The notice's own
+    not-yet-checked count does not decide it."""
+    lane = FakePreparation()
+    lane.recovery_required = recovery_required
+    running = lane.progress("primary", "fiction")
+    assert running is not None
+    lane.progress = lambda *_: replace(running, state=state)  # type: ignore[method-assign]
+    contexts = review_web_context(FakeReviewRepository, review_preparation=lane)
+    web = next(contexts)
+    try:
+        web.repository.regeneration_notice = _regeneration(
+            kept=3, asked_again=2, not_yet_checked=0
+        )
+        web.login()
+        notice = web.client.get("/api/v1/upgrade-notice").json()["notice"]
+        assert notice["preparing"] is preparing
+        assert (notice["kept"], notice["asked_again"]) == (3, 2)
+        # The read is told the libraries preparation reads now.
+        assert web.repository.notice_configured == frozenset(
+            (connection, library) for connection, library, *_ in lane.libraries
+        )
+        assert (
+            web.client.get("/api/v1/review-preparation").json()["active"] is preparing
+        )
+    finally:
+        next(contexts, None)
+
+
+def test_upgrade_notice_dismissal_is_authenticated_guarded_and_stale_safe(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    path = "/api/v1/upgrade-notice/7/dismiss"
+    anonymous = web.client.post(path, headers=web.origin)
+    assert anonymous.status_code == 401
+    assert anonymous.headers["cache-control"] == "no-store, private"
+
+    login = web.login()
+    headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
+    missing_csrf = web.client.post(path, headers=web.origin)
+    assert missing_csrf.status_code == 422
+    bad_csrf = web.client.post(path, headers={**web.origin, "x-csrf-token": "wrong"})
+    assert bad_csrf.status_code == 403
+    bad_origin = web.client.post(
+        path,
+        headers={
+            "Origin": "https://elsewhere.invalid",
+            "x-csrf-token": login["csrf_token"],
+        },
+    )
+    assert bad_origin.status_code == 403
+    assert bad_origin.json()["error"]["code"] == "origin"
+
+    # No regeneration has run: the store refuses the id, so it is stale.
+    nothing = web.client.post(path, headers=headers)
+    assert nothing.status_code == 409
+    assert nothing.json()["error"]["code"] == "stale"
+
+    web.repository.regeneration_notice = _regeneration(kept=12, asked_again=3)
+    # An id the store does not know, or a segment that names no ledger id
+    # (zero, a leading zero, beyond a SQLite integer, not decimal).
+    for unknown in ("6", "0", "07", "9" * 19, "regeneration_1", "7.0", "-7"):
+        stale = web.client.post(
+            f"/api/v1/upgrade-notice/{unknown}/dismiss", headers=headers
+        )
+        assert stale.status_code == 409, unknown
+        assert stale.json()["error"]["code"] == "stale"
+
+    # A dismissal before the regeneration finished is refused as stale.
+    web.repository.regeneration_notice = replace(
+        _regeneration(kept=12, asked_again=3), finished_at=web.now + 1
+    )
+    early = web.client.post(path, headers=headers)
+    assert (early.status_code, early.json()["error"]["code"]) == (409, "stale")
+    web.repository.regeneration_notice = _regeneration(kept=12, asked_again=3)
+
+    web.repository.upgrade_notice_error = MetadataReportError(
+        "regeneration notice is unavailable"
+    )
+    unavailable = web.client.post(path, headers=headers)
+    assert unavailable.status_code == 503
+    assert unavailable.json()["error"]["code"] == "persistence"
+    # The facade maps the store's refusal by its type, not its text: a plain
+    # MetadataReportError is the store being unavailable, whatever it says.
+    web.repository.upgrade_notice_error = MetadataReportError(
+        "regeneration notice dismissal is invalid"
+    )
+    plain = web.client.post(path, headers=headers)
+    assert (plain.status_code, plain.json()["error"]["code"]) == (503, "persistence")
+    web.repository.upgrade_notice_error = RegenerationNoticeDismissalInvalid()
+    typed = web.client.post(path, headers=headers)
+    assert (typed.status_code, typed.json()["error"]["code"]) == (409, "stale")
+    web.repository.upgrade_notice_error = None
+    assert web.repository.dismissed_regenerations == []
+
+    accepted = web.client.post(path, headers=headers)
+    assert accepted.status_code == 204
+    assert accepted.content == b""
+    assert web.client.get("/api/v1/upgrade-notice").json()["notice"] is None
+    # One dismissal per regeneration: dismissing it again is accepted and
+    # records nothing more.
+    again = web.client.post(path, headers=headers)
+    assert again.status_code == 204
+    assert web.repository.dismissed_regenerations == [7]
+
+
+def test_library_visit_is_guarded_and_publishes_only_a_moved_boundary(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """The visit command is an ordinary owner command (#1351, AC6)."""
+    path = "/api/v1/library/visit"
+    listing = {"packages": 7, "reports": 9, "works": 8}
+    anonymous = web.client.post(path, headers=web.origin, json={"listing": None})
+    assert anonymous.status_code == 401
+    login = web.login()
+    assert (
+        web.client.post(path, headers=web.origin, json={"listing": None}).status_code
+        == 422
+    )
+    bad_csrf = web.client.post(
+        path, headers={**web.origin, "x-csrf-token": "wrong"}, json={"listing": None}
+    )
+    assert bad_csrf.status_code == 403
+    headers = {**web.origin, "x-csrf-token": str(login["csrf_token"])}
+    foreign = web.client.post(
+        path, headers={**headers, "Origin": "https://x.test"}, json={"listing": None}
+    )
+    assert (foreign.status_code, foreign.json()["error"]["code"]) == (403, "origin")
+    stale_build = web.client.post(
+        path,
+        headers={**headers, "x-ml-build-identity": "b" * 64},
+        json={"listing": None},
+    )
+    assert (stale_build.status_code, stale_build.json()["error"]["code"]) == (
+        409,
+        "browser_build_mismatch",
+    )
+    for invalid in (
+        {},
+        {"listing": listing, "seen": listing},
+        {"listing": {**listing, "works": -1}},
+        {"listing": {**listing, "works": True}},
+        {"listing": {**listing, "works": "8"}},
+        {"listing": {**listing, "works": 2**53}},
+        {"listing": {"packages": 7, "reports": 9}},
+        {"listing": {**listing, "active_at": 1}},
+    ):
+        refused = web.client.post(path, headers=headers, json=invalid)
+        assert refused.status_code == 422, invalid
+    oversized = web.client.post(
+        path,
+        headers={**headers, "content-type": "application/json"},
+        content=b'{"listing":null' + b" " * 2048 + b"}",
+    )
+    assert oversized.status_code == 413
+    assert web.repository.library_visits == []
+
+    updates = web.client.app.state.review_application.updates
+    before = updates.sequence
+    kept_alive = web.client.post(path, headers=headers, json={"listing": None})
+    assert kept_alive.status_code == 204
+    assert kept_alive.content == b""
+    assert kept_alive.headers["cache-control"] == "no-store, private"
+    shown = web.client.post(path, headers=headers, json={"listing": listing})
+    assert shown.status_code == 204
+    assert web.repository.library_visits == [
+        (None, web.now),
+        (ListingPositions(7, 8, 9), web.now),
+    ]
+    # Neither changed what counts as new, so no other tab is told to read.
+    assert updates.sequence == before
+
+    web.repository.library_visit_moves = True
+    assert (
+        web.client.post(path, headers=headers, json={"listing": None}).status_code
+        == 204
+    )
+    assert updates.sequence == before + 1
+
+    web.repository.library_visit_moves = MetadataReportError("unavailable")
+    failed = web.client.post(path, headers=headers, json={"listing": None})
+    assert failed.status_code == 503
+    assert failed.json()["error"]["code"] == "persistence"
+    assert updates.sequence == before + 1
+
+    # Only a store failure is a 503; a programming error is not hidden as one.
+    web.repository.library_visit_moves = RuntimeError("defect")
+    with pytest.raises(RuntimeError):
+        web.client.post(path, headers=headers, json={"listing": None})
+
+
+def test_library_reads_are_given_the_application_clock(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """Both Library reads see the clock, so New can end at the gap (#1351, AC4).
+
+    A read left without it would fall back to time zero and keep the last
+    boundary for good, on every device, until a visit was posted.
+    """
+    web.login()
+    web.now += 123
+    assert web.client.get("/api/v1/library").status_code == 200
+    assert web.client.get("/api/v1/library/progress").status_code == 200
+    assert web.repository.library_read_clocks == [web.now]
+    assert web.repository.progress_read_clocks == [web.now]
+
+
+def _duplicate(item: str, **facts: Any) -> DuplicateCandidate:
+    return DuplicateCandidate(
+        "primary",
+        "ebooks",
+        item,
+        "Synthetic duplicated work",
+        ("Ada Example",),
+        False,
+        "epub",
+        7,
+        None,
+        "books",
+        f"Shelf/{item}",
+        **facts,
+    )
+
+
+def test_duplicates_are_read_only_signed_in_and_default_to_any_author(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """#1342: a signed-in GET at the default level; a closed `match`."""
+    web.repository.duplicate_candidates = DuplicateCandidates(
+        (_duplicate("item-1", isbn="9780306406157"), _duplicate("item-2")),
+        (),
+        (("primary", "ebooks", "unread"),),
+    )
+    assert web.client.get("/api/v1/library/duplicates").status_code == 401
+    web.login()
+    response = web.client.get("/api/v1/library/duplicates")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["schema_version"], body["match"], body["left_out"]) == (
+        "review-duplicates-v1",
+        "title_and_creator",
+        1,
+    )
+    (group,) = body["groups"]
+    assert (group["tier"], group["reason"]) == ("same_work", "fullest_edition")
+    assert group["recommended"] == group["members"][0]["key"]
+    assert [member["path"] for member in group["members"]] == [
+        "Shelf/item-1",
+        "Shelf/item-2",
+    ]
+    exact = web.client.get(
+        "/api/v1/library/duplicates", params={"match": "title_and_creator_exact"}
+    )
+    assert exact.json()["match"] == "title_and_creator_exact"
+    refused = web.client.get(
+        "/api/v1/library/duplicates", params={"match": "identifier"}
+    )
+    assert refused.status_code == 422
+
+
+def test_duplicates_answer_unavailable_when_the_store_fails(
+    web: ReviewWebContext[FakeReviewRepository], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web.login()
+    monkeypatch.setattr(
+        web.repository,
+        "read_duplicate_candidates",
+        lambda: (_ for _ in ()).throw(MetadataReportError("unavailable")),
+    )
+    response = web.client.get("/api/v1/library/duplicates")
+    assert response.status_code == 503
+
+
 def _locked_read(*_args: object, **_kwargs: object) -> object:
     raise sqlite3.OperationalError("database is locked")
 
@@ -1951,7 +2662,13 @@ def test_confirm_automatic_read_back_failure_is_uncertain_not_refused(
             "/api/v1/reviewer-access/selection",
             {"engine": None, "expected_revision": 1},
         ),
-        ("delete", "/api/v1/reviewer-access/codex", {"expected_revision": 1}),
+        ("get", "/api/v1/reviewer-access/labs", None),
+        (
+            "put",
+            "/api/v1/reviewer-access/openai",
+            {"api_key": "synthetic", "expected_revision": 1, "family": "gpt_luna"},
+        ),
+        ("delete", "/api/v1/reviewer-access/anthropic", {"expected_revision": 1}),
     ),
 )
 def test_closed_admission_on_reviewer_routes_is_a_structured_unavailability(
@@ -1968,7 +2685,14 @@ def test_closed_admission_on_reviewer_routes_is_a_structured_unavailability(
     )
 
     access = Mock(spec=ReviewerAccessOperations)
-    for name in ("read", "configure_openrouter", "select_none", "clear_codex"):
+    for name in (
+        "read",
+        "configure_openrouter",
+        "select_none",
+        "read_labs",
+        "configure_lab",
+        "clear_lab",
+    ):
         getattr(access, name).side_effect = ReviewApplicationError("unavailable")
     web.client.close()
     web.client = TestClient(
@@ -2026,28 +2750,19 @@ class _SavedKeyOpenRouter:
 def _real_reviewer_access_client(
     web: ReviewWebContext[FakeReviewRepository],
     root: Path,
-    passive_status: Mock,
+    lab_factory: object | None = None,
 ) -> tuple[TestClient, object, object]:
     """Serve real reviewer access over a real store; 500s are answered, not raised."""
     from mechanical_librarian.application.reviewer_access import (
         ReviewerAccessOperations,
     )
-    from mechanical_librarian.application.reviewer_contracts import (
-        ReviewerProvisioningStatus,
-    )
-    from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
 
     repository = open_repository(root / "reviewer.sqlite", cross_thread=True)
     store = repository.reviewer_access_store()
     access = ReviewerAccessOperations(
         store,
-        codex_auth=Mock(passive_status=passive_status),
-        codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-            True, None, model="gpt-5.6-sol"
-        ),
-        codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-        codex_binding=Mock(),
         openrouter_factory=_SavedKeyOpenRouter,
+        lab_factory=lab_factory,
     )
     web.client.close()
     web.client = TestClient(
@@ -2069,43 +2784,27 @@ def _real_reviewer_access_client(
     return web.client, store, repository
 
 
-@pytest.mark.parametrize(
-    "failure",
-    ("view_validation", "codex_status_value_error"),
-    ids=["view_validation", "codex_status_value_error"],
-)
 def test_committed_openrouter_key_with_a_failed_view_is_a_server_error(
     web: ReviewWebContext[FakeReviewRepository],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    failure: str,
 ) -> None:
-    from mechanical_librarian.adapters.reviewers.codex_device_auth import (
-        CodexDeviceAuthState,
-    )
     from mechanical_librarian.application import reviewer_access as module
 
-    passive_status = Mock(return_value=CodexDeviceAuthState("ready"))
-    client, store, repository = _real_reviewer_access_client(
-        web, tmp_path, passive_status
-    )
+    client, store, repository = _real_reviewer_access_client(web, tmp_path)
     try:
         login = web.login()
         headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
-        # Both faults fire only after `replace` committed the key: the view's
-        # own status construction, and a plain `ValueError` from the passive
-        # Codex status read the view makes.
-        if failure == "view_validation":
-            real_status = module.ReviewerEngineStatus
+        # The fault fires only after `replace` committed the key: the view's
+        # own status construction.
+        real_status = module.ReviewerEngineStatus
 
-            def status(**fields: object) -> object:
-                if fields.get("state") == "usable":
-                    return real_status.model_validate({**fields, "engine": "unknown"})
-                return real_status(**fields)
+        def status(**fields: object) -> object:
+            if fields.get("state") == "usable":
+                return real_status.model_validate({**fields, "engine": "unknown"})
+            return real_status(**fields)
 
-            monkeypatch.setattr(module, "ReviewerEngineStatus", status)
-        else:
-            passive_status.side_effect = ValueError("embedded null character")
+        monkeypatch.setattr(module, "ReviewerEngineStatus", status)
 
         refused = client.put(
             "/api/v1/reviewer-access/openrouter",
@@ -2118,8 +2817,8 @@ def test_committed_openrouter_key_with_a_failed_view_is_a_server_error(
         )
         assert refused.status_code == 422, refused.text
         assert refused.json()["error"]["code"] == "reviewer_access_invalid"
-        document, key = store.snapshot()
-        assert (document.revision, key) == (1, None)
+        document, keys = store.snapshot()
+        assert (document.revision, keys) == (1, {})
 
         response = client.put(
             "/api/v1/reviewer-access/openrouter",
@@ -2128,10 +2827,273 @@ def test_committed_openrouter_key_with_a_failed_view_is_a_server_error(
         )
 
         assert response.status_code == 500, response.text
-        document, key = store.snapshot()
-        assert (document.revision, key) == (2, "synthetic-key")
+        document, keys = store.snapshot()
+        assert (document.revision, keys) == (2, {"openrouter": "synthetic-key"})
         assert document.cover_observation is not None
         assert document.cover_observation.model == "a/b"
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    "task",
+    ("cover_observation", "description_rewrite", "cover_taste_build"),
+)
+def test_a_codex_selection_is_refused_before_any_write(
+    web: ReviewWebContext[FakeReviewRepository], tmp_path: Path, task: str
+) -> None:
+    """Codex is no longer a reviewer: the selection accepts only no reviewer,
+    so a Codex choice is refused and nothing is written (#2056 A1)."""
+    client, store, repository = _real_reviewer_access_client(web, tmp_path)
+    try:
+        login = web.login()
+        headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
+        before = store.snapshot()
+
+        refused = client.put(
+            "/api/v1/reviewer-access/selection",
+            headers=headers,
+            json={"engine": "codex", "expected_revision": 1, "task": task},
+        )
+
+        assert refused.status_code == 422, refused.text
+        assert store.snapshot() == before
+        for method, path in (
+            ("post", "/api/v1/reviewer-access/codex/device"),
+            ("post", "/api/v1/reviewer-access/codex/recheck"),
+            ("delete", "/api/v1/reviewer-access/codex"),
+            ("post", "/api/v1/reviewer-access/description-model/contained"),
+        ):
+            gone = client.request(method, path, headers=headers, json={})
+            assert gone.status_code in {404, 405}, (method, path)
+        assert store.snapshot() == before
+        accepted = client.put(
+            "/api/v1/reviewer-access/selection",
+            headers=headers,
+            json={"engine": None, "expected_revision": 1, "task": task},
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert store.snapshot()[0].revision == 2
+    finally:
+        repository.close()
+
+
+class _CheckedLab:
+    """A lab adapter whose key check passes unless its key says otherwise."""
+
+    checks: list[tuple[str, str]] = []
+
+    def __init__(self, engine: str, key: str, model: str) -> None:
+        self.engine, self.key, self.model = engine, key, model
+
+    def check(self) -> None:
+        from mechanical_librarian.application.reviewer_contracts import (
+            OpenRouterReviewerError,
+        )
+
+        _CheckedLab.checks.append((self.engine, self.model))
+        if self.key == "refused-key":
+            raise OpenRouterReviewerError("invalid_key")
+
+    def close(self) -> None:
+        return None
+
+
+def test_lab_routes_check_save_read_and_clear_each_labs_key(
+    web: ReviewWebContext[FakeReviewRepository], tmp_path: Path
+) -> None:
+    """PUT checks the family's pinned model and saves the task's choice and
+    the key; GET reads without any adapter; DELETE forgets the key and its
+    tasks. The key never comes back (ADR-0109 s5)."""
+    _CheckedLab.checks = []
+    client, store, repository = _real_reviewer_access_client(web, tmp_path, _CheckedLab)
+    try:
+        login = web.login()
+        headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
+        read = client.get("/api/v1/reviewer-access/labs", headers=web.origin)
+        assert read.status_code == 200, read.text
+        from mechanical_librarian.application.reviewer_access import (
+            REVIEWER_LAB_ACCESS_VIEW_SCHEMA,
+        )
+
+        assert read.json()["schema_version"] == REVIEWER_LAB_ACCESS_VIEW_SCHEMA
+        assert [family["family"] for family in read.json()["families"]] == [
+            "claude_haiku",
+            "claude_sonnet",
+            "claude_opus",
+            "gpt_luna",
+            "gpt_terra",
+            "gpt_sol",
+        ]
+        assert _CheckedLab.checks == []
+        for path, body in (
+            # The other lab's family, a model in place of a family, a field
+            # the request does not have.
+            ("/api/v1/reviewer-access/anthropic", {"family": "gpt_luna"}),
+            ("/api/v1/reviewer-access/openai", {"family": "claude_opus"}),
+            ("/api/v1/reviewer-access/openai", {"model": "gpt-6-luna"}),
+            (
+                "/api/v1/reviewer-access/openai",
+                {"family": "gpt_luna", "base_url": "https://example.test"},
+            ),
+            # A family and a task go together or not at all.
+            ("/api/v1/reviewer-access/openai", {"family": "gpt_luna"}),
+            ("/api/v1/reviewer-access/anthropic", {"task": "cover_observation"}),
+        ):
+            refused = client.put(
+                path,
+                headers=headers,
+                json={"api_key": "lab-key", "expected_revision": 1, **body},
+            )
+            assert refused.status_code == 422, (path, body, refused.text)
+        no_csrf = client.put(
+            "/api/v1/reviewer-access/openai",
+            headers={**web.origin, "x-csrf-token": "not-the-token"},
+            json={"api_key": "lab-key", "expected_revision": 1, "family": "gpt_luna"},
+        )
+        assert no_csrf.status_code == 403
+        assert _CheckedLab.checks == []
+        failed = client.put(
+            "/api/v1/reviewer-access/openai",
+            headers=headers,
+            json={
+                "api_key": "refused-key",
+                "expected_revision": 1,
+                "family": "gpt_luna",
+                "task": "cover_observation",
+            },
+        )
+        assert failed.status_code == 422
+        assert failed.json()["error"]["code"] == "invalid_key"
+        assert store.snapshot()[1] == {}
+        saved = client.put(
+            "/api/v1/reviewer-access/openai",
+            headers=headers,
+            json={
+                "api_key": "lab-key",
+                "expected_revision": 1,
+                "family": "gpt_terra",
+                "task": "description_rewrite",
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        assert "lab-key" not in saved.text
+        assert saved.json()["keys_configured"] == {
+            "anthropic": False,
+            "openai": True,
+            "openrouter": False,
+        }
+        assert saved.json()["mappings"]["description_rewrite"] == {
+            "engine": "openai",
+            "family": "gpt_terra",
+        }
+        assert _CheckedLab.checks[-1] == ("openai", "gpt-6.1-terra")
+        stale = client.put(
+            "/api/v1/reviewer-access/anthropic",
+            headers=headers,
+            json={
+                "api_key": "other-key",
+                "expected_revision": 1,
+                "family": "claude_haiku",
+                "task": "cover_observation",
+            },
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "reviewer_access_stale"
+        assert store.snapshot()[1] == {"openai": "lab-key"}
+        # Replace key: no family or task, so only the key is checked, on the
+        # family a task already uses, and saved; every choice stays.
+        replaced = client.put(
+            "/api/v1/reviewer-access/openai",
+            headers=headers,
+            json={"api_key": "new-lab-key", "expected_revision": 2},
+        )
+        assert replaced.status_code == 200, replaced.text
+        assert "new-lab-key" not in replaced.text
+        assert _CheckedLab.checks[-1] == ("openai", "gpt-6.1-terra")
+        assert replaced.json()["mappings"]["description_rewrite"] == {
+            "engine": "openai",
+            "family": "gpt_terra",
+        }
+        assert store.snapshot()[1] == {"openai": "new-lab-key"}
+        # Check and save on a lab no task uses checks its setup family.
+        added = client.put(
+            "/api/v1/reviewer-access/anthropic",
+            headers=headers,
+            json={"api_key": "anthropic-key", "expected_revision": 3},
+        )
+        assert added.status_code == 200, added.text
+        assert _CheckedLab.checks[-1] == ("anthropic", "claude-sonnet-5-5")
+        assert added.json()["keys_configured"]["anthropic"] is True
+        assert added.json()["mappings"]["cover_observation"] is None
+        # Choosing a family for a task sends no key: the saved one is reused.
+        chosen = client.put(
+            "/api/v1/reviewer-access/anthropic",
+            headers=headers,
+            json={
+                "api_key": "",
+                "expected_revision": 4,
+                "family": "claude_opus",
+                "task": "cover_observation",
+            },
+        )
+        assert chosen.status_code == 200, chosen.text
+        assert _CheckedLab.checks[-1] == ("anthropic", "claude-opus-5-5")
+        assert store.snapshot()[1]["anthropic"] == "anthropic-key"
+        cleared = client.request(
+            "DELETE",
+            "/api/v1/reviewer-access/openai",
+            headers=headers,
+            json={"expected_revision": 5},
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["keys_configured"]["openai"] is False
+        assert cleared.json()["mappings"]["description_rewrite"] is None
+        assert cleared.json()["mappings"]["cover_observation"] == {
+            "engine": "anthropic",
+            "family": "claude_opus",
+        }
+        assert store.snapshot()[1] == {"anthropic": "anthropic-key"}
+    finally:
+        repository.close()
+
+
+def test_openrouter_put_without_a_model_saves_only_the_key_and_reuses_it(
+    web: ReviewWebContext[FakeReviewRepository], tmp_path: Path
+) -> None:
+    """Check and save on the OpenRouter row sends a key and no model; a later
+    cover choice sends a model and no key, which reuses the saved one."""
+    client, store, repository = _real_reviewer_access_client(web, tmp_path)
+    try:
+        login = web.login()
+        headers = {**web.origin, "x-csrf-token": login["csrf_token"]}
+        empty = client.put(
+            "/api/v1/reviewer-access/openrouter",
+            headers=headers,
+            json={"api_key": "", "expected_revision": 1},
+        )
+        assert empty.status_code == 422
+        assert empty.json()["error"]["code"] == "reviewer_access_invalid"
+        saved = client.put(
+            "/api/v1/reviewer-access/openrouter",
+            headers=headers,
+            json={"api_key": "openrouter-key", "expected_revision": 1},
+        )
+        assert saved.status_code == 200, saved.text
+        assert "openrouter-key" not in saved.text
+        assert saved.json()["openrouter_key_configured"] is True
+        assert saved.json()["mapping"] is None
+        chosen = client.put(
+            "/api/v1/reviewer-access/openrouter",
+            headers=headers,
+            json={"api_key": "", "expected_revision": 2, "model": "example/vision"},
+        )
+        assert chosen.status_code == 200, chosen.text
+        assert chosen.json()["mapping"] == {
+            "engine": "openrouter",
+            "model": "example/vision",
+        }
+        assert store.snapshot()[1] == {"openrouter": "openrouter-key"}
     finally:
         repository.close()
 
@@ -2171,7 +3133,7 @@ def test_review_page_rotates_one_memory_only_csrf_token(
     inactive = web.client.get("/api/v1/review-preparation")
     assert inactive.status_code == 200, inactive.text
     assert inactive.json() == {
-        "schema_version": "review-preparation-v2",
+        "schema_version": REVIEW_PREPARATION_SCHEMA,
         "recovery_required": False,
         "libraries": [],
         "paused": False,
@@ -2203,6 +3165,7 @@ def test_review_page_rotates_one_memory_only_csrf_token(
         "proposal_id": field["proposal_id"],
         "selected_value": None,
         "target_fingerprint": field["target_fingerprint"],
+        "offered_alternatives_digest": field["offer_digest"],
     }
     stale = web.client.post(
         f"/api/v1/review-cases/{web.case.review_case_id}/decisions",
@@ -2461,11 +3424,11 @@ _REVIEWER_MUTATIONS = (
     ("post", "/api/v1/reviewer-access/openrouter/refresh"),
     ("put", "/api/v1/reviewer-access/openrouter"),
     ("delete", "/api/v1/reviewer-access/openrouter"),
+    ("put", "/api/v1/reviewer-access/anthropic"),
+    ("delete", "/api/v1/reviewer-access/anthropic"),
+    ("put", "/api/v1/reviewer-access/openai"),
+    ("delete", "/api/v1/reviewer-access/openai"),
     ("put", "/api/v1/reviewer-access/selection"),
-    ("post", "/api/v1/reviewer-access/codex/device"),
-    ("post", "/api/v1/reviewer-access/codex/recheck"),
-    ("post", "/api/v1/reviewer-access/codex/device/cancel"),
-    ("delete", "/api/v1/reviewer-access/codex"),
 )
 
 
@@ -2773,7 +3736,6 @@ def test_openapi_is_deterministic_and_secret_free(
     assert {
         **dict(F20_OPTION_DISPOSITIONS),
         "cover_order:fixed_source_order": "pass",
-        "cover_order:replace_if_strictly_better": "pass",
         **{
             key: "pass"
             for key in (
@@ -2838,36 +3800,58 @@ def test_openapi_is_deterministic_and_secret_free(
         if operation.get("security") == [{"OwnerSession": []}]
     }
     assert protected_operations == {
-        ("post", "/api/v1/reviewer-access/description-model/contained"),
         ("post", "/api/v1/reviewer-access/description-model/test"),
+        ("post", "/api/v1/reviewer-access/taste-model/test"),
+        ("post", "/api/v1/reviewer-access/judge-model/test"),
         ("post", "/api/v1/review-cases/{review_case_id}/description-advice/retry"),
         ("post", "/api/v1/review-cases/{review_case_id}/description-advice/selection"),
         ("get", "/api/v1/appearance"),
         ("get", "/api/v1/reviewer-access"),
-        ("delete", "/api/v1/reviewer-access/codex"),
-        ("get", "/api/v1/reviewer-access/codex/device"),
-        ("post", "/api/v1/reviewer-access/codex/device"),
-        ("post", "/api/v1/reviewer-access/codex/device/cancel"),
-        ("post", "/api/v1/reviewer-access/codex/recheck"),
         ("delete", "/api/v1/reviewer-access/openrouter"),
         ("put", "/api/v1/reviewer-access/openrouter"),
         ("post", "/api/v1/reviewer-access/openrouter/refresh"),
         ("put", "/api/v1/reviewer-access/selection"),
+        ("get", "/api/v1/reviewer-access/labs"),
+        ("put", "/api/v1/reviewer-access/anthropic"),
+        ("delete", "/api/v1/reviewer-access/anthropic"),
+        ("put", "/api/v1/reviewer-access/openai"),
+        ("delete", "/api/v1/reviewer-access/openai"),
         ("get", "/api/v1/settings"),
         ("patch", "/api/v1/settings"),
         ("post", "/api/v1/provider-recovery/retry"),
         ("get", "/api/v1/activity"),
         ("get", "/api/v1/activity/permission-readiness"),
         ("get", "/api/v1/activity/consent-state"),
+        ("get", "/api/v1/activity/write-plan"),
         ("get", "/api/v1/activity/{event_id}/transitions"),
         ("post", "/api/v1/activity/consent"),
         ("post", "/api/v1/activity/{connection}/{library}/revoke"),
         ("get", "/api/v1/attention"),
         ("get", "/api/v1/library"),
         ("get", "/api/v1/library/cover"),
+        ("get", "/api/v1/library/duplicates"),
+        ("get", "/api/v1/library/progress"),
         ("get", "/api/v1/library/report"),
+        ("post", "/api/v1/library/visit"),
+        ("get", "/api/v1/library/link"),
+        ("post", "/api/v1/library/link/withdraw"),
+        ("post", "/api/v1/library/find/searches"),
+        ("post", "/api/v1/libraries/{connection}/{library}/identifier-previews"),
+        ("get", "/api/v1/identifier-previews/{preview_id}"),
+        ("post", "/api/v1/identifier-previews/{preview_id}/import"),
+        ("get", "/api/v1/identifier-imports/{import_id}"),
+        ("post", "/api/v1/identifier-imports/{import_id}/withdraw"),
+        ("get", "/api/v1/library/find/searches/{search_id}/previews/{position}"),
+        ("post", "/api/v1/library/find/searches/{search_id}/choice"),
         ("get", "/api/v1/covers"),
+        ("get", "/api/v1/covers/calibration"),
         ("get", "/api/v1/covers/replaced"),
+        ("get", "/api/v1/covers/earlier-choice"),
+        ("get", "/api/v1/covers/taste"),
+        ("get", "/api/v1/covers/taste/preview"),
+        ("post", "/api/v1/covers/taste/retry"),
+        ("post", "/api/v1/covers/taste/suggestions/retry"),
+        ("post", "/api/v1/covers/taste/rules"),
         ("get", "/api/v1/operations/status"),
         ("get", "/api/v1/operations/support/preview"),
         ("post", "/api/v1/operations/support/export"),
@@ -2907,6 +3891,10 @@ def test_openapi_is_deterministic_and_secret_free(
         ("get", "/api/v1/review-preparation"),
         ("post", "/api/v1/review-preparation/dismiss"),
         ("post", "/api/v1/review-preparation/first-boot/acknowledge"),
+        ("get", "/api/v1/upgrade-notice"),
+        ("post", "/api/v1/upgrade-notice/{regeneration_id}/dismiss"),
+        ("get", "/api/v1/restore-point"),
+        ("delete", "/api/v1/restore-point"),
         # The live invalidation stream is a protected read like any other.
         ("get", "/api/v1/updates"),
         ("get", "/api/v1/review-cases/{review_case_id}"),
@@ -2934,11 +3922,27 @@ def test_openapi_is_deterministic_and_secret_free(
         ("post", "/api/v1/review-preparation/pause"),
         ("post", "/api/v1/review-preparation/resume"),
         ("post", "/api/v1/session/logout"),
+        ("post", "/api/v1/session/logout-others"),
+        ("post", "/api/v1/session/password"),
     }
     response_statuses = {
         (method, path): set(operation["responses"])
         for path, path_item in expected["paths"].items()
         for method, operation in path_item.items()
+    }
+    assert response_statuses[("get", "/api/v1/restore-point")] == {
+        "200",
+        "401",
+        "503",
+    }
+    assert response_statuses[("delete", "/api/v1/restore-point")] == {
+        "204",
+        "401",
+        "403",
+        "409",
+        "413",
+        "422",
+        "503",
     }
     assert response_statuses[("post", "/api/v1/session/login")] == {
         "200",
@@ -2951,6 +3955,26 @@ def test_openapi_is_deterministic_and_secret_free(
         "503",
     }
     assert response_statuses[("post", "/api/v1/session/logout")] == {
+        "204",
+        "400",
+        "401",
+        "403",
+        "409",
+        "422",
+        "503",
+    }
+    assert response_statuses[("post", "/api/v1/session/password")] == {
+        "204",
+        "400",
+        "401",
+        "403",
+        "409",
+        "413",
+        "422",
+        "429",
+        "503",
+    }
+    assert response_statuses[("post", "/api/v1/session/logout-others")] == {
         "204",
         "400",
         "401",
@@ -3076,20 +4100,14 @@ def _shadow_mentions(value: object, pointer: str = "") -> Iterator[tuple[str, st
         yield pointer, value
 
 
-def test_openapi_names_shadow_only_in_the_stored_outcome_set_version() -> None:
-    # The read-time API says "preview". The one "shadow" left is the stored,
-    # hashed outcome-set version, which the browser receives unchanged.
+def test_openapi_never_names_shadow() -> None:
+    # The read-time API says "preview". The stored outcome set's version, the
+    # last "shadow", stays in the store (#1847).
     document = json.loads(
         Path("docs/reference/review-openapi-v1.json").read_text(encoding="utf-8")
     )
 
-    assert set(_shadow_mentions(document)) == {
-        (
-            "/components/schemas/_PreviewOutcomeSetResponse/properties"
-            "/schema_version/const",
-            "shadow-outcome-set-v11",
-        )
-    }
+    assert set(_shadow_mentions(document)) == set()
 
 
 def test_openrouter_request_validation_redacts_the_write_only_key() -> None:
@@ -3179,11 +4197,11 @@ def test_composition_uses_one_application_owner_for_worker_threads(
     repository.operation_lock = RLock()
     repository.reviewer_access_store.return_value.read.return_value = (
         SimpleNamespace(cover_observation=None),
-        False,
+        frozenset(),
     )
     repository.reviewer_access_store.return_value.snapshot.return_value = (
         SimpleNamespace(cover_observation=None),
-        None,
+        {},
     )
     database = Path(web.temporary.name) / "application.sqlite3"
     certificate, private_key = synthetic_tls_identity(Path(web.temporary.name))
@@ -3245,6 +4263,8 @@ def test_composition_uses_one_application_owner_for_worker_threads(
             cross_thread=True,
             admission=admission,
             recover_stale_bindings=True,
+            activity_documents=ANY,
+            request_cache=True,
         ),
     ]
 
@@ -3451,9 +4471,7 @@ def test_browser_transport_cookie_hsts_and_session_contract(mode: str) -> None:
         assert response.status_code == 200
         cookie = response.headers["set-cookie"]
         assert ("; Secure" in cookie) is secure
-        assert (
-            "HttpOnly" in cookie and "SameSite=strict" in cookie and "Path=/" in cookie
-        )
+        assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Path=/" in cookie
         assert "Max-Age=600" in cookie
         # A real TLS proxy forwards this Secure cookie to its HTTP backend.
         web.client.headers["cookie"] = cookie.split(";", 1)[0]
@@ -3662,27 +4680,19 @@ def test_current_audiobook_qualification_inventory_crosses_closed_api_contract()
             _AudiobookQualification.model_validate({**records[0], "identity": identity})
 
 
-def test_preview_sample_response_refuses_genuine_predecessor_outcome():
-    from pydantic import ValidationError
-
-    from mechanical_librarian.interfaces.web.app import _PreviewSampleResponse
+def test_preview_sample_refuses_genuine_predecessor_outcome_before_the_browser():
+    # The browser's copy carries no storage version (#1847), so the stored
+    # outcome set's parser is what refuses a predecessor, before any response.
+    from mechanical_librarian.domain.shadow_outcome import (
+        ShadowOutcomeError,
+        ShadowOutcomeSet,
+    )
 
     document = Path("tests/support/audiobook_predecessors/outcome.json").read_bytes()
     outcome = json.loads(document)
     assert outcome["schema_version"] == "shadow-outcome-set-v5"
-    sample = {
-        "authority": "none",
-        "items": [{**outcome, "evaluated_at": 2000}],
-        "next_cursor": None,
-        "schema_version": "preview-outcome-sample-v1",
-    }
-    with pytest.raises(ValidationError) as failure:
-        _PreviewSampleResponse.model_validate(sample)
-    assert any(
-        error["loc"] == ("items", 0, "schema_version")
-        and error["type"] == "literal_error"
-        for error in failure.value.errors()
-    )
+    with pytest.raises(ShadowOutcomeError):
+        ShadowOutcomeSet.from_json(document.decode("utf-8"))
     assert (
         Path("tests/support/audiobook_predecessors/outcome.json").read_bytes()
         == document
@@ -3768,3 +4778,753 @@ def test_owner_title_recovery_route_requeues_actual_completed_work(
         assert len(repository.get_review_case_decisions(case_id)) == 1
     finally:
         repository.close()
+
+
+def test_taste_profile_routes_are_owner_only_no_store_and_csrf_bound(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """Covers → Taste profile is a protected read and a CSRF-bound retry (#1372)."""
+    retry = {"build_id": "taste_build_" + "0" * 32}
+    signed_out = web.client.get("/api/v1/covers/taste")
+    assert signed_out.status_code == 401
+    assert signed_out.headers["cache-control"] == "no-store, private"
+    signed_out_retry = web.client.post(
+        "/api/v1/covers/taste/retry",
+        json=retry,
+        headers={**web.origin, "x-csrf-token": "any"},
+    )
+    assert signed_out_retry.status_code == 401
+    session = web.login()
+    missing_csrf = web.client.post(
+        "/api/v1/covers/taste/retry", json=retry, headers=web.origin
+    )
+    assert missing_csrf.status_code == 422
+    bad_csrf = web.client.post(
+        "/api/v1/covers/taste/retry",
+        json=retry,
+        headers={**web.origin, "x-csrf-token": "bad"},
+    )
+    assert bad_csrf.status_code == 403
+    assert bad_csrf.headers["cache-control"] == "no-store, private"
+    # This app has no taste profile service wired, so both answer unavailable.
+    unwired = web.client.get("/api/v1/covers/taste")
+    assert unwired.status_code == 503
+    assert unwired.json()["error"]["code"] == "unavailable"
+    assert unwired.headers["cache-control"] == "no-store, private"
+    unwired_retry = web.client.post(
+        "/api/v1/covers/taste/retry",
+        json=retry,
+        headers={**web.origin, "x-csrf-token": session["csrf_token"]},
+    )
+    assert unwired_retry.status_code == 503
+    malformed = web.client.post(
+        "/api/v1/covers/taste/retry",
+        json={"build_id": "not-a-build"},
+        headers={**web.origin, "x-csrf-token": session["csrf_token"]},
+    )
+    assert malformed.status_code == 422
+    # Try again for suggestions is bound the same way (#1372 PR 4b).
+    suggestions = "/api/v1/covers/taste/suggestions/retry"
+    assert (
+        web.client.post(
+            suggestions, json={"version": 1}, headers=web.origin
+        ).status_code
+        == 422
+    )
+    assert (
+        web.client.post(
+            suggestions,
+            json={"version": 1},
+            headers={**web.origin, "x-csrf-token": "bad"},
+        ).status_code
+        == 403
+    )
+    assert (
+        web.client.post(
+            suggestions,
+            json={"version": 1},
+            headers={"x-csrf-token": session["csrf_token"]},
+        ).status_code
+        == 403
+    )
+    for body, status in (({"version": 0}, 422), ({"version": 1}, 503)):
+        assert (
+            web.client.post(
+                suggestions,
+                json=body,
+                headers={**web.origin, "x-csrf-token": session["csrf_token"]},
+            ).status_code
+            == status
+        )
+
+
+class _TasteEdits:
+    """A taste service whose edits run the real domain edit over one profile
+    held in memory, so each closed refusal is the application's own."""
+
+    def __init__(self, rules: list[str]) -> None:
+        self.profile = TasteProfile.from_output(
+            {
+                "sections": {
+                    "drawn_to": rules,
+                    "avoid": [],
+                    "trade_offs": [],
+                    "keep_or_switch": [],
+                }
+            }
+        )
+        self.saved: list[tuple[object, ...]] = []
+
+    def read(self) -> dict[str, object]:
+        document = {
+            "source": "build",
+            "built_at": 900,
+            "input": {"included": 25},
+            "rules": self.profile.rules_data(),
+        }
+        return {
+            "eligible": 25,
+            "since_upgrade": False,
+            "build": None,
+            "versions": [(1, 900, document)],
+            "configured": True,
+            "daily_limit": 8,
+            "judge": {
+                "configured": False,
+                "daily_limit": 5000,
+                "stopped": None,
+                "retry_after": None,
+                "failed": 0,
+            },
+            "confirmed": {"confirmed": 0, "suggested": 0},
+            "automatic_available": False,
+        }
+
+    def edit(self, version, action, number, section, text) -> None:
+        edited = apply_taste_edit(
+            self.profile if version == 1 else None, (), action, number, section, text
+        )
+        self.saved.append((action, number, section, text, edited is not None))
+
+
+_TASTE_RULES = "/api/v1/covers/taste/rules"
+_MARKER = "MarkerRuleText"
+
+
+def _taste_client(
+    web: ReviewWebContext[FakeReviewRepository], service: _TasteEdits
+) -> TestClient:
+    return TestClient(
+        create_transport_test_app(
+            web.repository,
+            ReviewWebConfiguration(
+                tls_certificate_file="/synthetic/review.crt",
+                tls_private_key_file="/synthetic/review.key",
+                canonical_origin="https://review.test",
+                owner_password_hash_file=str(web.hash_path),
+            ),
+            clock=lambda: web.now,
+            cover_taste=service,
+        ),
+        base_url="https://review.test",
+    )
+
+
+class _RefusedTaste(_TasteEdits):
+    """A taste service whose every read and retry meets a refused store."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(["Bold art."])
+        self.error = error
+
+    def read(self) -> dict[str, object]:
+        raise self.error
+
+    def preview(self, _protection: str) -> dict[str, object]:
+        raise self.error
+
+    def retry_judge(self, _version: int) -> None:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        MetadataReportError("review snapshot is unavailable"),
+        AdmissionClosedError("database admission is closed"),
+    ],
+    ids=["refused_read", "admission_closed"],
+)
+def test_a_refused_taste_read_or_retry_answers_unavailable(
+    web: ReviewWebContext[FakeReviewRepository], error: Exception
+) -> None:
+    """A store refusal on the three taste routes is a handled 503, never an
+    unhandled 500 (#2158)."""
+    web.client.close()
+    web.client = _taste_client(web, _RefusedTaste(error))
+    web.cleanup.enter_context(web.client)
+    session = web.login()
+    responses = (
+        web.client.get("/api/v1/covers/taste"),
+        web.client.get("/api/v1/covers/taste/preview?protection=protected"),
+        web.client.post(
+            "/api/v1/covers/taste/suggestions/retry",
+            json={"version": 1},
+            headers={**web.origin, "x-csrf-token": str(session["csrf_token"])},
+        ),
+    )
+    for response in responses:
+        assert response.status_code == 503, response.text
+        assert response.json()["error"] == {"code": "unavailable"}
+        assert response.headers["cache-control"] == "no-store, private"
+
+
+def test_the_taste_preview_is_an_owner_only_no_store_read(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """The preview reads what Automatic would switch by taste; it takes one
+    of the two protections and nothing else (#1372 PR 5, K7)."""
+    route = "/api/v1/covers/taste/preview?protection=protected"
+    signed_out = web.client.get(route)
+    assert signed_out.status_code == 401
+    assert signed_out.headers["cache-control"] == "no-store, private"
+    web.login()
+    for query in ("", "?protection=everything", "?protection=Protected"):
+        refused = web.client.get("/api/v1/covers/taste/preview" + query)
+        assert refused.status_code == 422, query
+    unwired = web.client.get(route)
+    assert unwired.status_code == 503
+    assert unwired.json()["error"]["code"] == "unavailable"
+    document = {
+        "schema_version": "review-taste-preview-v1",
+        "version": 2,
+        "checked": 7,
+        "found": [
+            {
+                "review_case_id": "review_case_" + "a" * 64,
+                "title": "Example Title",
+                "authors": ["Example Author"],
+                "media_kind": "epub",
+                "current": None,
+                "new": {
+                    "height": 300,
+                    "preview_sha256": "b" * 64,
+                    "url": "/api/v1/review-cases/review_case_"
+                    + "a" * 64
+                    + "/cover-considerations/cover_consideration_"
+                    + "c" * 64
+                    + "/images/cover_ref_"
+                    + "d" * 64,
+                    "width": 200,
+                },
+                "reason": "wrong_shape",
+                "rules": [
+                    {"number": 1, "section": "drawn_to", "text": "Example rule."}
+                ],
+                "answer": "looks_right",
+            }
+        ],
+        "state": "checking",
+        "rerun": False,
+    }
+    asked: list[str] = []
+
+    def preview(_self: object, protection: str) -> dict[str, object]:
+        asked.append(protection)
+        return document
+
+    with patch.object(ReviewApplication, "taste_preview", preview):
+        wired = web.client.get(route.replace("=protected", "=unprotected"))
+    assert wired.status_code == 200, wired.text
+    assert wired.headers["cache-control"] == "no-store, private"
+    assert wired.json() == document
+    assert asked == ["unprotected"]
+
+
+def test_taste_rule_edits_are_owner_only_csrf_bound_and_answer_closed_codes(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """#1372 PR 2 S10: session, CSRF, Origin and build identity, then the
+    application's closed codes; an error body never echoes the rule text."""
+    service = _TasteEdits(["Bold art."])
+    web.client.close()
+    web.client = _taste_client(web, service)
+    web.cleanup.enter_context(web.client)
+    body = {"version": 1, "action": "edit", "number": 1, "text": f"{_MARKER} art."}
+    signed_out = web.client.post(
+        _TASTE_RULES, json=body, headers={**web.origin, "x-csrf-token": "any"}
+    )
+    assert signed_out.status_code == 401
+    session = web.login()
+    headers = {**web.origin, "x-csrf-token": str(session["csrf_token"])}
+    assert (
+        web.client.post(_TASTE_RULES, json=body, headers=web.origin).status_code == 422
+    )
+    bad_csrf = web.client.post(
+        _TASTE_RULES, json=body, headers={**web.origin, "x-csrf-token": "bad"}
+    )
+    assert bad_csrf.status_code == 403
+    no_origin = web.client.post(
+        _TASTE_RULES, json=body, headers={"x-csrf-token": str(session["csrf_token"])}
+    )
+    assert no_origin.status_code == 403
+    mismatch = web.client.post(
+        _TASTE_RULES,
+        json=body,
+        headers={**headers, "x-ml-build-identity": "b" * 64},
+    )
+    assert mismatch.status_code == 409
+    assert mismatch.json()["error"]["code"] == "browser_build_mismatch"
+    assert service.saved == []
+
+    def refused(change: dict[str, object]) -> tuple[int, str]:
+        response = web.client.post(
+            _TASTE_RULES, json={**body, **change}, headers=headers
+        )
+        assert _MARKER not in response.text
+        assert response.headers["cache-control"] == "no-store, private"
+        return response.status_code, response.json()["error"]["code"]
+
+    assert refused({"text": "   "}) == (422, "rule_empty")
+    assert refused({"text": _MARKER * 30}) == (422, "rule_too_long")
+    assert refused({"text": f"{_MARKER} https://example.invalid"}) == (422, "rule_text")
+    assert refused({"version": 2}) == (409, "stale")
+    assert refused({"number": 7}) == (409, "stale")
+    assert refused({"text": "   ", "version": 2}) == (422, "rule_empty")
+    # Shape is refused before the handler, with no text echoed.
+    assert refused({"action": "rename"}) == (422, "invalid")
+    assert refused({"version": True}) == (422, "invalid")
+    assert refused({"section": "avoid"}) == (422, "invalid")
+    assert refused({"text": _MARKER * 300}) == (422, "invalid")
+    saved = web.client.post(_TASTE_RULES, json=body, headers=headers)
+    assert saved.status_code == 200
+    assert saved.json()["schema_version"] == REVIEW_TASTE_PROFILE_SCHEMA
+    assert saved.headers["cache-control"] == "no-store, private"
+    added = web.client.post(
+        _TASTE_RULES,
+        json={"version": 1, "action": "add", "section": "avoid", "text": "Busy type."},
+        headers=headers,
+    )
+    removed = web.client.post(
+        _TASTE_RULES,
+        json={"version": 1, "action": "remove", "number": 1},
+        headers=headers,
+    )
+    unchanged = web.client.post(
+        _TASTE_RULES, json={**body, "text": "Bold art."}, headers=headers
+    )
+    assert (added.status_code, removed.status_code, unchanged.status_code) == (
+        200,
+        200,
+        200,
+    )
+    assert service.saved == [
+        ("edit", 1, None, f"{_MARKER} art.", True),
+        ("add", None, "avoid", "Busy type.", True),
+        ("remove", 1, None, None, True),
+        ("edit", 1, None, "Bold art.", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rules", "change", "code"),
+    [
+        ([f"Rule {index}." for index in range(40)], {}, "rule_limit"),
+        (["a " * 39 + "a"] * 30, {"text": "word " * 9 + "word"}, "profile_full"),
+    ],
+    ids=["rule-limit", "profile-full"],
+)
+def test_taste_rule_limits_answer_422(
+    web: ReviewWebContext[FakeReviewRepository], rules, change, code
+) -> None:
+    web.client.close()
+    web.client = _taste_client(web, _TasteEdits(rules))
+    web.cleanup.enter_context(web.client)
+    session = web.login()
+    response = web.client.post(
+        _TASTE_RULES,
+        json={
+            "version": 1,
+            "action": "add",
+            "section": "avoid",
+            "text": "Thin type.",
+            **change,
+        },
+        headers={**web.origin, "x-csrf-token": str(session["csrf_token"])},
+    )
+    assert (response.status_code, response.json()["error"]["code"]) == (422, code)
+
+
+def test_a_400_code_point_rule_fits_the_body_cap_in_any_json_encoding(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """Dry proof d: 400 astral code points as escaped surrogate pairs (about
+    4.9 KB) are admitted at 8,192 bytes, refused at 4,096, and 8,193 is 413."""
+    text = "".join(chr(0x20000 + index) for index in range(400))
+    payload = json.dumps(
+        {"version": 1, "action": "edit", "number": 1, "text": text}
+    ).encode()
+    assert 4_096 < len(payload) < 8_192
+    service = _TasteEdits(["Bold art."])
+    web.client.close()
+    web.client = _taste_client(web, service)
+    web.cleanup.enter_context(web.client)
+    session = web.login()
+    headers = {
+        **web.origin,
+        "x-csrf-token": str(session["csrf_token"]),
+        "content-type": "application/json",
+    }
+    admitted = web.client.post(_TASTE_RULES, content=payload, headers=headers)
+    assert admitted.status_code == 200, admitted.text
+    assert service.saved == [("edit", 1, None, text, True)]
+    padded = payload[:-1] + b" " * (8_193 - len(payload)) + b"}"
+    assert len(padded) == 8_193
+    too_large = web.client.post(_TASTE_RULES, content=padded, headers=headers)
+    assert too_large.status_code == 413
+    # The middleware reads the limits when the first request builds it.
+    with (
+        patch.dict(_BODY_PATH_LIMITS, {_TASTE_RULES: 4_096}),
+        _taste_client(web, _TasteEdits(["Bold art."])) as narrow,
+    ):
+        login = narrow.post(
+            "/api/v1/session/login",
+            headers=web.origin,
+            json={"password": "correct horse"},
+        ).json()
+        refused = narrow.post(
+            _TASTE_RULES,
+            content=payload,
+            headers={
+                **headers,
+                "x-csrf-token": login["csrf_token"],
+                "x-ml-build-identity": TEST_REACT_BUILD_IDENTITY,
+            },
+        )
+    assert refused.status_code == 413
+
+
+def _decision_poster(web: Any, login: dict[str, Any], case_id: str, prefix: str):
+    """Post owner decisions on the case's fields as the page shows them now."""
+    keys = iter(f"{prefix}-{index:04d}" for index in range(10))
+
+    def decide(destination: str, outcome: str, selected_value: object = None):
+        field = next(
+            field
+            for field in web.client.get(f"/api/v1/review-cases/{case_id}").json()[
+                "fields"
+            ]
+            if field["destination"] == destination
+        )
+        return web.client.post(
+            f"/api/v1/review-cases/{case_id}/decisions",
+            headers={
+                **web.origin,
+                "X-CSRF-Token": login["csrf_token"],
+                "Idempotency-Key": next(keys),
+            },
+            json={
+                "destination": destination,
+                "outcome": outcome,
+                "proposal_id": field["proposal_id"],
+                "selected_value": selected_value,
+                "target_fingerprint": field["target_fingerprint"],
+                "offered_alternatives_digest": field["offer_digest"],
+            },
+        )
+
+    return decide
+
+
+def test_pin_and_unpin_through_the_decision_route(tmp_path: Path) -> None:
+    """Pin and unpin are owner decisions on the guarded route, and each store
+    refusal is a conflict (#1346, AC1, AC12-AC14)."""
+    from tests.unit.test_owner_answer_holds import _queued, _store
+
+    store, report, _ = _store(tmp_path)
+    store.publish(report)
+    context = review_web_context(lambda *_: cast(Any, store.repository))
+    web = next(context)
+    try:
+        decide = _decision_poster(
+            web, web.login(), store.case.review_case_id, "pin-request"
+        )
+        # Automatic's planned change to the title waits to be written.
+        queued = _queued(store)
+        assert queued is not None
+        store.plan(queued)
+        waiting = decide("title", "pin")
+        assert (waiting.status_code, waiting.json()["error"]["code"]) == (
+            409,
+            "pin_change_waiting",
+        )
+        pinned = decide("subtitle", "pin")
+        assert pinned.status_code == 200, pinned.text
+        assert (pinned.json()["outcome"], pinned.json()["selected_value"]) == (
+            "pin",
+            None,
+        )
+        repeated = decide("subtitle", "pin")
+        assert (repeated.status_code, repeated.json()["error"]["code"]) == (
+            409,
+            "already_pinned",
+        )
+        unpinned = decide("subtitle", "unpin")
+        assert unpinned.status_code == 200, unpinned.text
+        assert unpinned.json()["outcome"] == "unpin"
+        again = decide("subtitle", "unpin")
+        assert (again.status_code, again.json()["error"]["code"]) == (
+            409,
+            "not_pinned",
+        )
+        assert store.repository._connection.execute(
+            "SELECT outcome FROM human_decisions ORDER BY ordinal"
+        ).fetchall() == [("pin",), ("unpin",)]
+    finally:
+        next(context, None)
+        store.close()
+
+
+@pytest.mark.parametrize(
+    "destination,selected",
+    [
+        ("genres", {"kind": "list", "value": ["Fantasy"]}),
+        ("explicit", {"kind": "boolean", "value": True}),
+    ],
+    ids=["list", "boolean"],
+)
+def test_choose_then_pin_through_the_decision_route(
+    tmp_path: Path, destination: str, selected: dict[str, Any]
+) -> None:
+    """The one press is two requests: the value command, then the pin, each
+    accepted before the write lands; the answer then cannot be withdrawn
+    while its field is pinned. The pinned value is read back with its own
+    JSON type, in the acknowledgement and the case (#1346, KC9, K-D18)."""
+    from tests.support.audiobook_reports import (
+        synthetic_audiobook_bibliographic_report,
+    )
+    from tests.support.genre_reports import genre_report
+    from tests.support.owner_values import OwnerStore
+
+    store = OwnerStore(
+        tmp_path,
+        genre_report()
+        if destination == "genres"
+        else synthetic_audiobook_bibliographic_report(adult_product=True),
+    )
+    context = review_web_context(lambda *_: cast(Any, store.repository))
+    web = next(context)
+    try:
+        case_id = store.case.review_case_id
+        decide = _decision_poster(web, web.login(), case_id, "choose-pin-request")
+        chosen = decide(destination, "accept", selected)
+        assert chosen.status_code == 200, chosen.text
+        pinned = decide(destination, "pin")
+        assert pinned.status_code == 200, pinned.text
+        read = web.client.get(f"/api/v1/review-cases/{case_id}")
+        assert read.status_code == 200, read.text
+        field = next(
+            field
+            for field in read.json()["fields"]
+            if field["destination"] == destination
+        )
+        assert field["pin"] == {
+            "state": "waiting",
+            "value": {
+                "destination": destination,
+                "state": "value",
+                "value": selected["value"],
+                # Only a description carries a formatted copy (#1995).
+                "formatted": None,
+            },
+        }
+        assert type(field["pin"]["value"]["value"]) is type(selected["value"])
+        assert field["pin_control"] == {"pin": "available", "unpin": True}
+        assert field["human_decision"]["decision_id"] == chosen.json()["decision_id"]
+        assert (field["owner_control"] or {"withdraw": None})["withdraw"] is None
+        withdrawn = decide(destination, "withdraw")
+        assert (withdrawn.status_code, withdrawn.json()["error"]["code"]) == (
+            409,
+            "pinned",
+        )
+        assert store.repository._connection.execute(
+            "SELECT outcome FROM human_decisions ORDER BY ordinal"
+        ).fetchall() == [("accept",), ("pin",)]
+    finally:
+        next(context, None)
+        store.close()
+
+
+def test_keeping_a_formatted_description_the_case_wrote_over_is_a_conflict(
+    tmp_path: Path,
+) -> None:
+    """The description the case read was stored with formatting a restore
+    from here would lose: Keep current is refused before anything is recorded
+    or planned (#1424)."""
+    from tests.support.genre_reports import genre_report
+    from tests.support.owner_values import OwnerStore, rewritten
+
+    # `rewritten` reads the text back as Audiobookshelf stored it with markup.
+    store = OwnerStore(
+        tmp_path, rewritten(genre_report(), description="Fish & chips, formatted.")
+    )
+    store.write(
+        store.decide(
+            "accept",
+            {"kind": "text", "value": "A qualified description."},
+            destination="description",
+        )
+    )
+    context = review_web_context(lambda *_: cast(Any, store.repository))
+    web = next(context)
+    try:
+        decide = _decision_poster(
+            web, web.login(), store.case.review_case_id, "keep-formatted-request"
+        )
+
+        def counts() -> tuple[int, int]:
+            return store.repository._connection.execute(
+                "SELECT (SELECT count(*) FROM human_decisions),"
+                "(SELECT count(*) FROM field_effects)"
+            ).fetchone()
+
+        before = counts()
+        kept = decide("description", "keep_current")
+        assert (kept.status_code, kept.json()["error"]["code"]) == (
+            409,
+            "restore_unavailable",
+        )
+        assert counts() == before
+        assert store.repository.pending_field_effect_decision_documents(10) == ()
+    finally:
+        next(context, None)
+        store.close()
+
+
+def test_keep_and_empty_values_the_route_refuses_append_nothing(
+    tmp_path: Path,
+) -> None:
+    """On the case that wrote an ISBN it read empty, Keep current would go
+    back to empty, which an ISBN cannot be: a mapped refusal. An empty value
+    carrying text is refused as a choice and as an entry. None appends a
+    decision or plans a write (#1523)."""
+    from tests.support.genre_reports import genre_report
+    from tests.support.owner_values import OwnerStore
+
+    store = OwnerStore(tmp_path, genre_report())
+    store.write(
+        store.decide(
+            "accept", {"kind": "text", "value": "9780306406157"}, destination="isbn"
+        )
+    )
+    context = review_web_context(lambda *_: cast(Any, store.repository))
+    web = next(context)
+    try:
+        case_id = store.case.review_case_id
+        decide = _decision_poster(web, web.login(), case_id, "keep-empty-request")
+
+        def counts() -> tuple[int, int]:
+            return store.repository._connection.execute(
+                "SELECT (SELECT count(*) FROM human_decisions),"
+                "(SELECT count(*) FROM field_effects)"
+            ).fetchone()
+
+        before = counts()
+        kept = decide("isbn", "keep_current")
+        assert (kept.status_code, kept.json()["error"]["code"]) == (
+            422,
+            "owner_value_required",
+        )
+        carried = {"kind": "empty", "value": "Fantasy"}
+        chosen = decide("genres", "accept", carried)
+        assert chosen.status_code == 422, chosen.text
+        assert chosen.json()["error"]["code"] == "invalid_selection"
+        entered = decide("genres", "owner_entered", carried)
+        assert (entered.status_code, entered.json()["error"]["code"]) == (
+            422,
+            "owner_value_invalid",
+        )
+        assert counts() == before
+        assert store.repository.pending_field_effect_decision_documents(10) == ()
+    finally:
+        next(context, None)
+        store.close()
+
+
+def test_a_description_card_carries_its_formatted_copy(tmp_path: Path) -> None:
+    """Each proposed description and the stored one carry their formatted
+    copy beside the visible text; every other field's are null (#1995)."""
+    from tests.support.genre_reports import (
+        OFFERED_DESCRIPTION_COPY as offered,
+    )
+    from tests.support.genre_reports import (
+        STORED_DESCRIPTION_COPY as stored,
+    )
+    from tests.support.genre_reports import formatted_description_report
+    from tests.support.owner_values import OwnerStore
+
+    report = formatted_description_report()
+    store = OwnerStore(tmp_path, report)
+    context = review_web_context(lambda *_: cast(Any, store.repository))
+    web = next(context)
+    try:
+        web.login()
+        detail = web.client.get(f"/api/v1/review-cases/{store.case.review_case_id}")
+        assert detail.status_code == 200, detail.text
+        fields_by_destination = {
+            field["destination"]: field for field in detail.json()["fields"]
+        }
+        description = fields_by_destination["description"]
+        assert description["current"]["value"] == "Fish & chips. • Formatted."
+        assert description["current"]["formatted"] == stored
+        assert [value["value"] for value in description["proposed_values"]] == [
+            "A qualified description."
+        ]
+        assert description["proposed_formatted"] == [offered]
+        assert all(
+            field["proposed_formatted"] == [None] * len(field["proposed_values"])
+            and field["current"].get("formatted") is None
+            for destination, field in fields_by_destination.items()
+            if destination != "description"
+        )
+    finally:
+        next(context, None)
+        store.close()
+
+
+def test_history_carries_each_description_values_copy(tmp_path: Path) -> None:
+    """An accepted formatted description's History item carries the copy of
+    each value beside it, through the response model (#2003)."""
+    from tests.support.genre_reports import (
+        OFFERED_DESCRIPTION_COPY,
+        STORED_DESCRIPTION_COPY,
+        formatted_description_report,
+    )
+    from tests.support.owner_values import OwnerStore
+
+    store = OwnerStore(tmp_path, formatted_description_report())
+    store.decide(
+        "accept",
+        {"kind": "text", "value": "A qualified description."},
+        destination="description",
+    )
+    context = review_web_context(lambda *_: cast(Any, store.repository))
+    web = next(context)
+    try:
+        web.login()
+        response = web.client.get(
+            f"/api/v1/review-cases/{store.case.review_case_id}/history"
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["schema_version"] == REVIEW_CASE_HISTORY_SCHEMA
+        (item,) = (
+            item for item in body["items"] if item["kind"] == "human_decision_recorded"
+        )
+        assert (item["previous_formatted"], item["selected_formatted"]) == (
+            STORED_DESCRIPTION_COPY,
+            OFFERED_DESCRIPTION_COPY,
+        )
+    finally:
+        next(context, None)
+        store.close()

@@ -8,11 +8,18 @@ under a tab. A work's group is decided by the store from persisted facts:
 - ``auto``: its current cover is an automatic write that the owner has not
   answered since, listed while the replaced original is still retained
   (ADR-0093, Amendment 6) or when the write filled an empty cover;
+- ``chosen``: the owner chose a proposed cover over the current comparison
+  and its write has not verified yet; listed only under All, its thumbnail is
+  still the cover Audiobookshelf holds (#1866);
 - ``kept``: the current cover stays and other covers can still be chosen;
 - ``none``: there is only the one cover.
 
 Decisions are not made here: each goes through the work's existing decision
 command, so this module only reads. A page names covers by preview only.
+
+Calibration (#1372 PR 3) reads up to 25 works the owner can pick a cover for
+while no taste profile exists. The set is computed on each read and never
+stored.
 """
 
 from __future__ import annotations
@@ -20,8 +27,9 @@ from __future__ import annotations
 import base64
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Final, Literal, Protocol
 from urllib.parse import urlencode
 
 from mechanical_librarian.application.review_web import (
@@ -31,21 +39,44 @@ from mechanical_librarian.application.review_web import (
     _report_authors,
     _report_facts,
 )
+from mechanical_librarian.domain.review_browse import LibraryReportFacts
 
+# v2: a suggestion carries the taste judge's strength beside the measured
+# rule's reason, either of which may be absent (#1372 PR 4b).
+# v3: a switch names the taste profile version and rules that made it, or
+# null for a measured switch or fill (#1372 PR 5, K10).
+ReviewCoversSchemaVersion = Literal["review-covers-v3"]
+REVIEW_COVERS_SCHEMA: Final[ReviewCoversSchemaVersion] = "review-covers-v3"
+ReviewCoverCalibrationSchemaVersion = Literal["review-cover-calibration-v3"]
+REVIEW_COVER_CALIBRATION_SCHEMA: Final[ReviewCoverCalibrationSchemaVersion] = (
+    "review-cover-calibration-v3"
+)
 CoverView = Literal["decide", "kept", "switched", "all"]
-CoverGroup = Literal["proposal", "choice", "kept", "auto", "none"]
+TasteStrength = Literal["strong", "likely"]
+CoverGroup = Literal["proposal", "choice", "kept", "chosen", "auto", "none"]
 COVER_VIEWS: tuple[CoverView, ...] = ("decide", "kept", "switched", "all")
-COVER_GROUPS: tuple[CoverGroup, ...] = ("proposal", "choice", "kept", "auto", "none")
+COVER_GROUPS: tuple[CoverGroup, ...] = (
+    "proposal",
+    "choice",
+    "kept",
+    "chosen",
+    "auto",
+    "none",
+)
 # Pages of 50 books, with "Show more covers" for the next (#1363 Q9).
 COVER_PAGE_SIZE = 50
+# One calibration session's picks (#1372 S3), and how many of them may share
+# a first author, or a series.
+CALIBRATION_SIZE = 25
+_CALIBRATION_SHARE = 2
 # A row's place in its tab's order, as the store sorts it: decide by
-# (choice, title, item, case), kept and all by (title, item, case), switched
+# (choice, taste rank, title, item, case), kept and all by (title, item, case), switched
 # by (verified at, listing sequence, plan), newest first. A page resumes after
 # the last row's key, so a decision on an earlier page never shifts the next
 # one (#1633 review B1).
 CoverKey = tuple[int | str, ...]
 _KEY_TYPES: dict[CoverView, tuple[type, ...]] = {
-    "decide": (int, str, str, str),
+    "decide": (int, int, str, str, str),
     "kept": (str, str, str),
     "switched": (int, int, str),
     "all": (str, str, str),
@@ -67,6 +98,15 @@ class SwitchCover:
     preview_digest: str
     width: int
     height: int
+
+
+@dataclass(frozen=True, slots=True)
+class SwitchTaste:
+    """The taste profile version a switch was made under, and the rules its
+    verdict cited, each as (number, section, text) in that version."""
+
+    version: int
+    rules: tuple[tuple[int, str, str], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +141,28 @@ class CoverRow:
     # Whether the work's current comparison offers the original, so Put back
     # can be recorded now (#1363).
     put_back_offered: bool = False
+    # The measured rule's reason an automatic switch recorded, and the edition
+    # language that reason names; a fill has neither (#1363).
+    switch_reason: str | None = None
+    switch_language: str | None = None
+    # Why the measured rules suggest switching this cover, for a suggestion.
+    suggestion_reason: str | None = None
+    # Why the measured rules hold this cover's switch, for a hold.
+    hold_reason: str | None = None
+    # The taste judge's suggestion, for a suggestion it made (J8).
+    taste_strength: TasteStrength | None = None
+    # The taste profile behind an automatic switch, for a taste switch only.
+    switch_taste: SwitchTaste | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CalibrationRow:
+    """A work calibration may offer, with the report facts its caps count,
+    read by the store so a report is parsed only for a work that is kept."""
+
+    row: CoverRow
+    first_author: str | None
+    series: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +180,8 @@ class CoverBrowseStore(Protocol):
         review_case_id: str | None = None,
     ) -> CoverPageSnapshot: ...
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]: ...
+    def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None: ...
+    def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
 
 
 def _preview(
@@ -131,8 +195,11 @@ def _preview(
     }
 
 
-def _cover_item(row: CoverRow) -> dict[str, object]:
-    report = _report_facts(row.report_document)
+def _cover_item(
+    row: CoverRow, report: LibraryReportFacts | None = None
+) -> dict[str, object]:
+    if report is None:
+        report = _report_facts(row.report_document)
     target = report.target
     identity = {
         "connection": target.connection,
@@ -184,6 +251,17 @@ def _cover_item(row: CoverRow) -> dict[str, object]:
             if row.put_back is None
             else {"failure": row.put_back.failure, "state": row.put_back.state},
             "put_back_offered": row.put_back_offered,
+            "reason": row.switch_reason,
+            "language": row.switch_language,
+            "taste": None
+            if row.switch_taste is None
+            else {
+                "version": row.switch_taste.version,
+                "rules": [
+                    {"number": number, "section": section, "text": text}
+                    for number, section, text in row.switch_taste.rules
+                ],
+            },
         }
     return {
         "authors": _report_authors(target),
@@ -192,6 +270,15 @@ def _cover_item(row: CoverRow) -> dict[str, object]:
         "group": row.group,
         "media_kind": report.file.format,
         "review_case_id": row.review_case_id,
+        "hold": None if row.hold_reason is None else {"reason": row.hold_reason},
+        "suggestion": None
+        if row.suggestion_reason is None and row.taste_strength is None
+        else {
+            "reason": row.suggestion_reason,
+            "taste": None
+            if row.taste_strength is None
+            else {"strength": row.taste_strength},
+        },
         "switched": switched,
         "title": target.current_title or "Untitled",
         "unreadable_cover": cover is None and report.cover_unreadable,
@@ -275,9 +362,61 @@ def cover_page(
         "next_cursor": _encode_cover_cursor(page[-1].key, view)
         if len(snapshot.rows) > COVER_PAGE_SIZE
         else None,
-        "schema_version": "review-covers-v1",
+        "schema_version": REVIEW_COVERS_SCHEMA,
         "view": view,
     }
+
+
+def select_calibration(
+    rows: Iterable[CalibrationRow],
+) -> list[tuple[CoverRow, LibraryReportFacts]]:
+    """Walk the store's order and keep a work unless two kept works already
+    share its first author, or one of its series (#1372 S3).
+
+    Names are compared case-folded. A work with no author or no series has no
+    cap on that fact. The store leaves out a work whose current cover could
+    not be read, so a report is read only for a work the caps keep, and at
+    most 25 are read.
+    """
+    kept: list[tuple[CoverRow, LibraryReportFacts]] = []
+    authors: dict[str, int] = {}
+    series: dict[str, int] = {}
+    for candidate in rows:
+        if len(kept) == CALIBRATION_SIZE:
+            break
+        author = (
+            None
+            if candidate.first_author is None
+            else candidate.first_author.casefold()
+        )
+        names = {name.casefold() for name in candidate.series}
+        if (author is not None and authors.get(author, 0) >= _CALIBRATION_SHARE) or any(
+            series.get(name, 0) >= _CALIBRATION_SHARE for name in names
+        ):
+            continue
+        report = _report_facts(candidate.row.report_document)
+        if author is not None:
+            authors[author] = authors.get(author, 0) + 1
+        for name in names:
+            series[name] = series.get(name, 0) + 1
+        kept.append((candidate.row, report))
+    return kept
+
+
+def cover_calibration(store: CoverBrowseStore) -> dict[str, object]:
+    """The works calibration offers now, at most 25, in the order to pick."""
+    try:
+        items = [
+            _cover_item(row, report)
+            for row, report in select_calibration(store.read_cover_calibration())
+        ]
+    except ReviewWebError:
+        raise
+    except Exception as error:
+        # As a page: the store declares no error type, and a set this view
+        # cannot render fails whole.
+        raise ReviewWebError("unavailable") from error
+    return {"items": items, "schema_version": REVIEW_COVER_CALIBRATION_SCHEMA}
 
 
 def replaced_cover_preview(store: CoverBrowseStore, plan: str, preview: str) -> str:
@@ -302,5 +441,30 @@ def replaced_cover_preview(store: CoverBrowseStore, plan: str, preview: str) -> 
     except Exception as error:
         raise ReviewWebError("unavailable") from error
     if preview not in bound:
+        raise ReviewWebError("missing")
+    return preview
+
+
+def earlier_choice_preview(store: CoverBrowseStore, review_case: str) -> str:
+    """Name the preview of the earlier cover choice a case asks again.
+
+    The request names only the case: the store finds the record's cover
+    answer the case asks again, unwritten, and the preview its own selection
+    names (#2154, Q2 B). A case that asks no cover again, one not current, a
+    written answer, a choice that kept no preview or a guessed id is missing,
+    as on the other cover routes.
+    """
+    if (
+        type(review_case) is not str
+        or not review_case.startswith("review_case_")
+        or len(review_case) != 76
+        or _PREVIEW_DIGEST.fullmatch(review_case.removeprefix("review_case_")) is None
+    ):
+        raise ReviewWebError("missing")
+    try:
+        preview = store.read_earlier_cover_choice_preview(review_case)
+    except Exception as error:
+        raise ReviewWebError("unavailable") from error
+    if preview is None or _PREVIEW_DIGEST.fullmatch(preview) is None:
         raise ReviewWebError("missing")
     return preview

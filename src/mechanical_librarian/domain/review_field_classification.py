@@ -38,6 +38,10 @@ ReviewFieldClassificationCause = Literal[
     "review_needed",
     "owner_choosable",
     "nothing_to_decide",
+    "pinned",
+    "pin_changed",
+    "held_in_preview",
+    "asked_again",
 ]
 _CAUSE_GUIDANCE: dict[ReviewFieldCause, str] = {
     "unsupported": "Your library service cannot change this field.",
@@ -93,11 +97,16 @@ def classify_review_field(
     kept_by_fill_policy: bool = False,
     kept_by_tags_off: bool = False,
     single_source: bool = False,
+    pin: Literal["in_force", "changed"] | None = None,
+    repeated_description: bool = False,
+    held_in_preview: bool = False,
+    asked_again: bool = False,
 ) -> ReviewFieldClassification:
     """Classify a field consistently for queue, detail, and navigation use.
 
     `owner_choosable` is an undecided choice that no shared reason queues: a
-    recording's fill (#1249) or a kept readable cover (#1310). It stays
+    recording's fill (#1249), a kept readable cover (#1310), or a field set to
+    Ask me (#1707). It stays
     editable in its case but is never attention.
     Every other input decides first. `changeable` says whether any owner
     control could replace a recorded decision, and `owner_entry` whether the
@@ -110,12 +119,26 @@ def classify_review_field(
     optional because the owner's setting only fills empty fields and the
     current value passes the floor, `kept_by_tags_off` because the owner's
     tags setting is off, and `single_source` because only one uncorroborated
-    source proposes a value (#1310).
+    source proposes a value (#1310). `pin` says the owner pinned the field:
+    in force it is recorded and never attention, and changed it asks again
+    unless the field is suspended (ADR-0085, Amendment 2).
+    `repeated_description` says it is a description every source repeats,
+    offered beside description advice (#1905).
+    `held_in_preview` says that, in Preview, an earlier answer or a taken-back
+    pin still holds the field; it changes only a field that would otherwise
+    have nothing to decide while a source offers a different value.
+    `asked_again` says the record holds the owner's earlier answer against
+    Automatic and asks the field again over it (ADR-0108): it asks ahead of
+    Automatic's abstention or decision, which the answer keeps off the field.
     """
     preservation_only = bool(proposed_values) and all(
         _canonical_value(value) == _canonical_value(current_value)
         for value in proposed_values
     )
+    differing = bool(proposed_values) and not preservation_only
+    pinned = _pinned_classification(pin, current_value, suspended, preservation_only)
+    if pinned is not None:
+        return pinned
     if has_human_decision:
         # A recorded decision stays revisable for exactly as long as the store
         # will supersede it. `record_human_decision` refuses only while an
@@ -148,32 +171,24 @@ def classify_review_field(
             "inspect",
             preservation_only,
         )
-    if automatic_outcome == "abstention":
+    if asked_again and not suspended:
+        # The server's sentence is the review one; the page says why from
+        # the field's `asked_again` document.
         return ReviewFieldClassification(
-            "manual_fallback",
-            "This field needs your choice.",
-            "automatic_abstained",
+            "needs_attention",
+            "This field needs your review.",
+            "asked_again",
             True,
             True,
             False,
             "attention",
             preservation_only,
         )
-    if automatic_outcome is not None:
-        return ReviewFieldClassification(
-            "automatic_recorded",
-            (
-                "Automatic decided this field. You can change it here."
-                if override_available
-                else "Automatic\u2019s change is being applied and cannot be changed yet."
-            ),
-            "automatic_decided",
-            False,
-            override_available,
-            True,
-            "inspect",
-            preservation_only,
-        )
+    automatic = _automatic_classification(
+        automatic_outcome, override_available, changeable, preservation_only
+    )
+    if automatic is not None:
+        return automatic
     if cause == "automatic_safety_suspended":
         return ReviewFieldClassification(
             "needs_attention",
@@ -212,7 +227,10 @@ def classify_review_field(
         return ReviewFieldClassification(
             "owner_choosable",
             (
-                "The proposed values only shorten or extend the current one, so "
+                "Every source repeats your current description, so no review is "
+                "needed. You can still keep it or choose the adviser's text."
+                if repeated_description
+                else "The proposed values only shorten or extend the current one, so "
                 "no review is needed. You can still keep the current value or "
                 "choose a proposed one."
                 if immaterial_alternatives
@@ -238,10 +256,84 @@ def classify_review_field(
             "inspect",
             preservation_only,
         )
+    return _unchanged_classification(
+        held_in_preview=held_in_preview,
+        owner_entry=owner_entry,
+        differing=differing,
+        preservation_only=preservation_only,
+    )
+
+
+def _automatic_classification(
+    automatic_outcome: str | None,
+    override_available: bool,
+    changeable: bool,
+    preservation_only: bool,
+) -> ReviewFieldClassification | None:
+    """Automatic's abstention or decision on the field, or None without one.
+
+    Kept apart so `classify_review_field` stays under the code-size guide.
+    """
+    if automatic_outcome == "abstention":
+        return ReviewFieldClassification(
+            "manual_fallback",
+            "This field needs your choice.",
+            "automatic_abstained",
+            True,
+            True,
+            False,
+            "attention",
+            preservation_only,
+        )
+    if automatic_outcome is not None:
+        return ReviewFieldClassification(
+            "automatic_recorded",
+            (
+                "Automatic decided this field. You can change it here."
+                if override_available and changeable
+                else "Automatic decided this field."
+                if override_available
+                else "Automatic\u2019s change is being applied and cannot be changed yet."
+            ),
+            "automatic_decided",
+            False,
+            override_available,
+            True,
+            "inspect",
+            preservation_only,
+        )
+    return None
+
+
+def _unchanged_classification(
+    *,
+    held_in_preview: bool,
+    owner_entry: bool,
+    differing: bool,
+    preservation_only: bool,
+) -> ReviewFieldClassification:
+    """A field no other input decides: held in Preview, or nothing to decide.
+
+    Kept apart so `classify_review_field` stays under the code-size guide. A
+    held field needs a value a source offered, and "No source offered" is said
+    only where none did.
+    """
+    if held_in_preview and differing:
+        return ReviewFieldClassification(
+            "unsupported",
+            "Your earlier decision still holds this field, so turning on "
+            "Automatic leaves it as it is.",
+            "held_in_preview",
+            False,
+            False,
+            False,
+            "inspect",
+            preservation_only,
+        )
     return ReviewFieldClassification(
         "unsupported",
         "No source offered a different value. You can enter your own."
-        if owner_entry
+        if owner_entry and not differing
         else "Nothing to decide for this field.",
         "nothing_to_decide",
         False,
@@ -250,6 +342,52 @@ def classify_review_field(
         "inspect",
         preservation_only,
     )
+
+
+def _pinned_classification(
+    pin: Literal["in_force", "changed"] | None,
+    current_value: object,
+    suspended: bool,
+    preservation_only: bool,
+) -> ReviewFieldClassification | None:
+    """A pinned field's classification, ahead of every other input.
+
+    Kept apart so `classify_review_field` stays under the code-size guide; a
+    changed pin on a suspended field falls through (ADR-0085, Amendment 2).
+    """
+    if pin == "in_force":
+        # `False` is a value, for the explicit field.
+        pinned_empty = current_value is None or (
+            type(current_value) in (str, list, tuple) and len(current_value) == 0  # type: ignore[arg-type]  # reason: the exact type check above admits only sized values.
+        )
+        return ReviewFieldClassification(
+            "human_recorded",
+            (
+                "You pinned this field empty. Mechanical Librarian will not ask "
+                "about it or fill it unless it changes in Audiobookshelf."
+                if pinned_empty
+                else "You pinned this value. Mechanical Librarian will not ask "
+                "about it or change it unless it changes in Audiobookshelf."
+            ),
+            "pinned",
+            False,
+            True,
+            True,
+            "inspect",
+            preservation_only,
+        )
+    if pin == "changed" and not suspended:
+        return ReviewFieldClassification(
+            "needs_attention",
+            "Audiobookshelf shows a different value from the one you pinned.",
+            "pin_changed",
+            True,
+            True,
+            False,
+            "attention",
+            preservation_only,
+        )
+    return None
 
 
 def _canonical_value(value: object) -> object:

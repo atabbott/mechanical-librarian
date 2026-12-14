@@ -19,7 +19,10 @@ from scripts.qualification_state_bridge import (
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
-from mechanical_librarian.adapters.persistence.schema import _expected_schema_objects
+from mechanical_librarian.adapters.persistence.schema import (
+    _expected_schema_objects,
+    _register_casefold,
+)
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
@@ -90,13 +93,19 @@ def _v26_document(
     # v26 predates the library languages (#1315).
     data.pop("library_languages")
     data.pop("companion")
+    # v26 predates the owner link (#1477).
+    data.pop("owner_link")
+    # v26 predates the carried records (#1353).
+    data.pop("carried_records")
     # v26 predates the EPUB cover recovery (#1357).
     data["local"].pop("cover_recovery")
     data["schema_version"] = "metadata-report-v26"
     data["comparison_version"] = "closed-title-creator-publication-v4"
     for field in data["target"]["fields"]:
-        # v26 predates the description restore flag (#1424).
+        # v26 predates the description restore flag (#1424) and its
+        # formatted copy (#1995).
         field.pop("restorable", None)
+        field.pop("formatted", None)
     data["field_results"] = [
         {
             **value,
@@ -134,10 +143,13 @@ def _v26_document(
                 lane.pop("exhausted_dispatch")
                 lane.pop("recording_lookup_hints")
                 lane.pop("dispatch")
+                lane.pop("identity_refused_new")
     for provider in providers:
         provider.pop("recording_lookup_candidates")
         provider.pop("refused_products")
         provider.pop("audio_editions")
+        provider.pop("identity_refused_candidates")
+        provider.pop("identity_refused_truncated")
     data["providers"] = providers
     if artifact_bearing_cover:
         artifact = CoverArtifact.create(
@@ -175,8 +187,10 @@ def _v26_document(
             ).to_data()
         ]
     for cover in data["covers"]:
-        # v26 predates the closed final-host family (#1752).
+        # v26 predates the closed final-host family (#1752) and the digest of
+        # refused bytes.
         cover.pop("final_host")
+        cover.pop("original_digest")
     identity = dict(data)
     identity.pop("report_id")
     data["report_id"] = (
@@ -324,7 +338,8 @@ def test_exact_predecessor_builds_fresh_current_state_without_mutating_source(
         "description_advice_attempts",
         "description_advice_candidates",
         "current_description_advice",
-        "description_decisions",
+        "owner_authored_descriptions",
+        "automatic_description_decisions",
         "current_description_decisions",
         "description_preparation_pending",
     ):
@@ -478,9 +493,28 @@ def test_prior_v22_output_is_rejected_without_mutating_any_file(
         ]
         for removal_kind in ("trigger", "view", "index", "table"):
             for kind, name, statement in extra:
-                if kind == removal_kind and statement is not None:
+                if (
+                    kind == removal_kind
+                    and statement is not None
+                    and name != "sqlite_sequence"
+                ):
                     connection.execute(f'DROP {kind.upper()} "{name}"')
+        # The tables #2038 split it kept whole, created as it created them.
+        present = {
+            name for (name,) in connection.execute("SELECT name FROM sqlite_master")
+        }
+        for creation_kind in ("table", "index", "trigger"):
+            for kind, name, statement in predecessor:
+                if (
+                    kind == creation_kind
+                    and statement is not None
+                    and name not in present
+                ):
+                    connection.execute(statement)
         connection.execute("PRAGMA writable_schema=ON")
+        # SQLite refuses to drop its sequence table, which the predecessor
+        # never had (#1351).
+        connection.execute("DELETE FROM sqlite_master WHERE name='sqlite_sequence'")
         for kind, name, statement in predecessor:
             if statement is not None:
                 connection.execute(
@@ -787,6 +821,8 @@ def test_changed_exact_schema_output_is_not_accepted_as_current(
         source, backup, output, RETAINED_LIBRARY_V26_TO_V32
     )
     with sqlite3.connect(output) as connection:
+        # A writer of an Attention input reads the record's pins (ADR-0108).
+        _register_casefold(connection)
         if mutation == "review-package":
             connection.execute("DELETE FROM current_review_packages")
         elif mutation == "cover-reference":
@@ -1418,6 +1454,7 @@ def test_inventaire_nonartifact_cover_is_validated_by_historical_bridge(
         ).to_data()
     ]
     data["covers"][0].pop("final_host")
+    data["covers"][0].pop("original_digest")
     identity = {key: value for key, value in data.items() if key != "report_id"}
     data["report_id"] = (
         "report_" + hashlib.sha256(canonical_json(identity).encode()).hexdigest()

@@ -39,34 +39,38 @@ The [changelog](../../CHANGELOG.md) lists each change you can see.
 - 0.31.0 Coverage. Mechanical Librarian uses more of the evidence it already
   fetches, and each loosened rule has a measured error rate. Measured rules
   choose covers before any AI model helps.
+- 0.33.0 First library. On a first install with thousands of works, Mechanical
+  Librarian shows the real problems first. You can follow progress through the
+  backlog and check what write permission covers at that scale. Ebooks held
+  only as AZW3 or MOBI files become works. A read-only view lists the works
+  held more than once and the copy to keep.
+- 0.36.0 Standing owner instructions. You can stop new proposals for one field
+  of one work. You can also keep a genre list for each library, and Mechanical
+  Librarian maps each source's genres onto it.
 - 0.36.1 Persistence health. The database stays fast at library scale, and
   its size stops growing with every source lookup. A restored or upgraded
   install starts safely, or says why it stopped.
+- 0.37.0 Provider economy. Mechanical Librarian reuses answers it already has,
+  so it asks each source less often for the same evidence.
 
 ## Next
 
 - 0.32.0 Series and structure. Each series gets one identity, and a read-only
   view shows what each series is missing.
-- 0.33.0 First library. On a first install with thousands of works, Mechanical
-  Librarian shows the real problems first. You can follow progress through the
-  backlog and check what write permission covers at that scale. Ebooks held
-  only as AZW3 or MOBI files become works.
 - 0.34.0 Living library. When works arrive after the first install, Mechanical
   Librarian tells you what happened to them.
-- 0.35.0 Library health findings. Mechanical Librarian reports duplicate works,
-  unreadable files and files the library never indexed. It changes none of
-  them.
-- 0.36.0 Standing owner instructions. You can stop new proposals for one field
-  of one work. You can also keep a genre list for each library, and Mechanical
-  Librarian maps each source's genres onto it.
-- 0.37.0 Provider economy. Mechanical Librarian reuses answers it already has,
-  so it asks each source less often for the same evidence.
+- 0.35.0 Library health findings. Mechanical Librarian reports unreadable
+  files and files the library never indexed. It changes none of them.
 - 0.38.0 Owner-directed matching. From a work in Library, you can search one
   source and choose which of its books the work is. After one search, a work
   that Library lists as Not matched becomes an ordinary review case.
 - 0.39.0 Owner trust. You can correct what Mechanical Librarian wrote without
   waiting. You can also change policy or access and know what the change will
   do.
+- 0.40.0 Upgrades without a command. After the
+  [steps before every upgrade](../operations/upgrades.md#before-every-upgrade),
+  building the new release and starting it is the whole upgrade. Choices you
+  made carry across it when the question is the same.
 
 ## 1.0.0 first public release
 

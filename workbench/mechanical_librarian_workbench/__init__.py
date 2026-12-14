@@ -7,10 +7,7 @@ from mechanical_librarian.application.cover_policy import CoverPolicy
 from .scenarios import (
     BatchRequest,
     CatalogueRequest,
-    ContainedReviewerRequest,
     CoverIdentityRequest,
-    CoverObservationRequest,
-    CoverPacketRequest,
     CoverPolicyRequest,
     DecisionPreviewRequest,
     ProposalRequest,
@@ -23,8 +20,8 @@ from .scenarios import (
 )
 
 __all__ = [
-    "BatchRequest", "CAPABILITIES", "Capability", "CatalogueRequest", "ContainedReviewerRequest",
-    "CoverIdentityRequest", "CoverObservationRequest", "CoverPacketRequest",
+    "BatchRequest", "CAPABILITIES", "Capability", "CatalogueRequest",
+    "CoverIdentityRequest",
     "CoverPolicy", "CoverPolicyRequest",
     "DecisionPreviewRequest", "IsolatedNetworkProfile", "ProposalRequest",
     "ReportRequest", "ReviewCaseRequest",

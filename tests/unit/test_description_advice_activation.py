@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -17,14 +18,40 @@ from mechanical_librarian.application.contained_reviewer_contract import (
 from mechanical_librarian.application.description_advice import DescriptionAdviceService
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
 from mechanical_librarian.application.reviewer_contracts import (
-    ReviewerProvisioningStatus,
+    openrouter_profile,
 )
-from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceSettings,
 )
-from tests.support.description_advice import _guarded_application, _prepared
-from tests.unit.test_reviewer_access_application import _Auth
+from tests.support.cover_selections import ALL_COVER_POINTERS
+from tests.support.description_advice import (
+    DESCRIPTION_KEY,
+    DESCRIPTION_MODEL,
+    DescriptionOpenRouter,
+    _guarded_application,
+    _prepared,
+    _preserved_description_report,
+    qualify_description_advice,
+)
+from tests.support.ledger_copies import assert_ledger_copies
+from tests.support.ledger_partition import (
+    copied_store,
+    opens,
+    regenerate,
+    reopen_without_derived_rows,
+    rewrite_no_change,
+)
+from tests.support.owner_field_record import (
+    hold_token,
+    record_recomputes,  # noqa: F401
+)
+from tests.support.pending_case_reads import assert_case_reads_partition
+
+
+@pytest.fixture(autouse=True)
+def _qualified_adviser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These proofs admit automatic advice, so a record names their adviser."""
+    qualify_description_advice(monkeypatch)
 
 
 @pytest.mark.parametrize("version_drift", [False, True])
@@ -187,11 +214,24 @@ def test_real_service_candidate_admits_through_persisted_authority(
         )
         assert authority.resolve(next_decision).pre_value == snapshot.pre_value
     assert repository._connection.execute(
-        "SELECT count(*) FROM description_decisions"
+        "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
+        "+(SELECT count(*) FROM automatic_description_decisions)"
     ).fetchone() == (1,)
     assert repository._connection.execute(
         "SELECT count(*) FROM current_description_decisions"
     ).fetchone() == (0,)
+    # The authored write's copy is the title Activity shows for it now
+    # (ADR-0108).
+    assert (
+        assert_ledger_copies(repository)["activity_field_effect_automatic_description"]
+        > 0
+    )
+    # Its ledger stands without the derived rows it was made against.
+    # A write stopped for the owner's decision needs the owner's go-ahead
+    # (ADR-0108 step 4), when version drift stopped it.
+    assert reopen_without_derived_rows(
+        repository, tmp_path / "regenerated", retire_pending=version_drift
+    )["field_effects.display_title"]
 
     repository.close()
     reopened = open_repository(tmp_path / "reports.sqlite", create=False)
@@ -211,7 +251,8 @@ def test_parked_advice_preserves_deterministic_authority(
         store.admit(candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11)
     assert PersistedFieldEffectAuthority(repository).resolve(deterministic)
     assert repository._connection.execute(
-        "SELECT count(*) FROM description_decisions"
+        "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
+        "+(SELECT count(*) FROM automatic_description_decisions)"
     ).fetchone() == (0,)
     repository.close()
 
@@ -247,7 +288,8 @@ def test_mismatched_candidate_contract_cannot_gain_authority(
     with pytest.raises(ValueError, match="candidate request mismatch"):
         store.admit(altered.candidate_id, binding, "human", "a" * 64, 15)
     assert repository._connection.execute(
-        "SELECT count(*) FROM description_decisions"
+        "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
+        "+(SELECT count(*) FROM automatic_description_decisions)"
     ).fetchone() == (0,)
     repository.close()
 
@@ -286,16 +328,57 @@ def test_automatic_admission_refuses_rewrite_below_description_floor(
     with pytest.raises(ValueError, match="description automatic admission unavailable"):
         store.admit(candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11)
     assert repository._connection.execute(
-        "SELECT count(*) FROM description_decisions"
+        "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
+        "+(SELECT count(*) FROM automatic_description_decisions)"
     ).fetchone() == (0,)
     advice = store.read(binding.review_case_id)
     assert advice["candidate"]["candidate_id"] == candidate.candidate_id
     assert advice["selection"] is None
+    # The card shows what is written: the copy, else the visible text.
+    marked = description.startswith("<")
+    assert (advice["formatted"], advice["visible_text"]) == (
+        ("<p>A story.</p>", "A story.") if marked else (None, description)
+    )
     decision = store.admit(candidate.candidate_id, binding, "human", "b" * 64, 12)
     assert decision.origin == "human"
-    assert PersistedFieldEffectAuthority(repository).resolve(
-        decision
-    ).decision_value == {"kind": "text", "value": description}
+    selected = store.read(binding.review_case_id)["selected_advice"]
+    assert (selected["formatted"], selected["visible_text"]) == (
+        advice["formatted"],
+        advice["visible_text"],
+    )
+    # The advice is read as any description is: markup is written as its
+    # formatted copy beside the visible text (#1995).
+    snapshot = PersistedFieldEffectAuthority(repository).resolve(decision)
+    assert (snapshot.decision_value, snapshot.decision_form) == (
+        ({"kind": "text", "value": "A story."}, "<p>A story.</p>")
+        if description.startswith("<")
+        else ({"kind": "text", "value": description}, None)
+    )
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    "description", ["<p>An unclosed story.", "<b>A <i>crossed</b> story.</i>"]
+)
+def test_advice_the_reader_refuses_cannot_be_chosen(
+    tmp_path: Path, description: str
+) -> None:
+    # Text the description reader refuses is never written (#1995, D3).
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path, description=description
+    )
+    advice = store.read(binding.review_case_id)
+    assert (advice["readable"], advice["formatted"], advice["visible_text"]) == (
+        False,
+        None,
+        None,
+    )
+    with pytest.raises(ValueError, match="description advice unreadable"):
+        store.admit(candidate.candidate_id, binding, "human", "b" * 64, 12)
+    assert repository._connection.execute(
+        "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
+        "+(SELECT count(*) FROM automatic_description_decisions)"
+    ).fetchone() == (0,)
     repository.close()
 
 
@@ -319,6 +402,132 @@ def test_authority_refuses_automatic_decision_below_floor(
     assert decision.origin == "automatic_policy"
     with pytest.raises(FieldEffectError, match="authority_binding"):
         PersistedFieldEffectAuthority(repository).resolve(decision)
+    repository.close()
+
+
+_DESCRIPTION_CHOICE_SQL = (
+    "SELECT has_owner_decision_actions FROM review_case_field_facts "
+    "WHERE review_case_id=? AND destination='description'"
+)
+
+
+def test_automatic_advice_admits_a_description_every_source_repeats(
+    tmp_path: Path,
+) -> None:
+    """The field offers the adviser's text and Keep current here (#1905)."""
+    from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path, report_override=_preserved_description_report()
+    )
+    case_id = binding.review_case_id
+    # Every source repeats the current description: the facts still count no
+    # choice, and the advice is what the owner chooses or keeps against.
+    assert repository._connection.execute(
+        _DESCRIPTION_CHOICE_SQL, (case_id,)
+    ).fetchone() == (0,)
+    decision = store.admit(
+        candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
+    )
+    assert decision.origin == "automatic_policy"
+    assert PersistedFieldEffectAuthority(repository).resolve(
+        decision
+    ).decision_value == {"kind": "text", "value": "Authored synthetic description."}
+    assert decision.to_json() in repository.pending_field_effect_decision_documents(100)
+    # The automatic description arm reads the same rows by case (#2115).
+    assert_case_reads_partition(repository)
+    description = next(
+        field
+        for field in InspectCurrentReviewCase(repository).run(case_id)["fields"]
+        if field["destination"] == "description"
+    )
+    assert description["classification"] == "automatic_recorded"
+    assert description["editable"] is True
+    assert description["needs_attention"] is False
+    assert description["decision_actions"] == ["keep_current", "accept"]
+    assert description["proposed_values"] == []
+    assert description["description_advice"]["selection"]["decision_id"] == (
+        decision.decision_id
+    )
+    assert repository._connection.execute(
+        _DESCRIPTION_CHOICE_SQL, (case_id,)
+    ).fetchone() == (0,)
+    repository.close()
+
+
+@pytest.mark.parametrize("origin", ["human", "automatic_policy"])
+def test_description_authority_lapses_for_automatic_only_when_the_field_stops_offering_a_choice(
+    tmp_path: Path, origin: str
+) -> None:
+    from mechanical_librarian.domain.field_effect import FieldEffectError
+
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
+    decision = store.admit(candidate.candidate_id, binding, origin, "a" * 64, 11)
+    authority = PersistedFieldEffectAuthority(repository)
+    assert authority.resolve(decision).decision_value == {
+        "kind": "text",
+        "value": "Authored synthetic description.",
+    }
+    # The offer changes after admission, so the field no longer offers a choice.
+    repository._connection.execute(
+        "UPDATE review_case_field_facts SET has_owner_decision_actions=0 "
+        "WHERE review_case_id=? AND destination='description'",
+        (binding.review_case_id,),
+    )
+    if origin == "automatic_policy":
+        with pytest.raises(FieldEffectError, match="authority_binding"):
+            authority.resolve(decision)
+    else:
+        # An owner's choice is never withdrawn by a later offer change.
+        assert authority.resolve(decision).decision_value == {
+            "kind": "text",
+            "value": "Authored synthetic description.",
+        }
+    repository.close()
+
+
+def test_owner_can_choose_advice_on_a_description_every_source_repeats(
+    tmp_path: Path,
+) -> None:
+    """Choosing the adviser's text there is the owner's to make (#1905)."""
+    from mechanical_librarian.application.review_web import (
+        InspectCurrentReviewCase,
+        RecordHumanDecision,
+    )
+
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path, automatic=False, report_override=_preserved_description_report()
+    )
+    acknowledgement = RecordHumanDecision(
+        repository, clock=lambda: 12
+    ).select_description(
+        binding.review_case_id,
+        candidate.candidate_id,
+        binding,
+        "choose-advice-every-source-repeats",
+    )
+    assert acknowledgement["advised"] is True
+    assert hold_token(repository, binding.review_case_id, "description") is not None
+    assert repository._connection.execute(
+        "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
+        "+(SELECT count(*) FROM automatic_description_decisions)"
+    ).fetchone() == (1,)
+    # The owner's description is pending, and its arm reads it by case (#2115).
+    assert any(
+        json.loads(document).get("origin") == "human"
+        for document in repository.pending_field_effect_decision_documents(100)
+    )
+    assert_case_reads_partition(repository)
+    description = next(
+        field
+        for field in InspectCurrentReviewCase(repository).run(binding.review_case_id)[
+            "fields"
+        ]
+        if field["destination"] == "description"
+    )
+    assert description["classification"] == "human_recorded"
+    assert description["editable"] is True
+    assert description["decision_actions"] == ["keep_current", "accept"]
     repository.close()
 
 
@@ -368,6 +577,21 @@ def test_authored_same_text_uses_no_change_and_has_permanent_history(
     )
     assert selected["candidate"]["advised"] is True
     assert selected["decision"]["decision_id"] == decision.decision_id
+    # Its copy is the title Activity shows for it now (ADR-0108).
+    assert assert_ledger_copies(repository)["activity_no_change_" + origin] == 1
+    assert (
+        reopen_without_derived_rows(repository, tmp_path / "regenerated")[
+            "field_effect_no_changes.display_title"
+        ]
+        == 1
+    )
+    # While its report is there, the row's version is the report's; once a
+    # regeneration took the report, the row stands.
+    path = copied_store(repository, tmp_path / "changed")
+    rewrite_no_change(path, "target_version", "0" * 64)
+    assert not opens(path)
+    regenerate(path)
+    assert opens(path)
     repository.close()
     reopened = open_repository(tmp_path / "reports.sqlite", create=False)
     reopened.close()
@@ -378,13 +602,10 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
 
     from mechanical_librarian.bootstrap import composition
     from mechanical_librarian.domain.proposal_set import ProposalSet
-    from tests.support.description_advice import _contained_profile
     from tests.unit.test_shadow_outcome_persistence import (
         _pipeline_configuration,
         _run_qualified_cover_pipeline,
     )
-
-    profile = _contained_profile(tmp_path)
 
     def pipeline_probe(repository, report, deterministic, access, calls):
         configuration = _pipeline_configuration()
@@ -394,7 +615,6 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
             review=replace(
                 configuration.review,
                 description_automatic_application=True,
-                cover_reviewer_profile_file=str(profile),
             ),
         )
         recovery = composition.SQLiteProviderRecoveryStore.open(
@@ -441,7 +661,6 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
                 supervisor._pipeline._observation_repository_factory,
             ):
                 bound = factory()
-                original_profile = profile.read_bytes()
                 try:
                     assert (
                         bound.description_advice_store().read(
@@ -449,17 +668,19 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
                         )["current"]
                         is True
                     )
-                    changed_profile = json.loads(original_profile)
-                    changed_profile["model"] = "changed-synthetic-model"
-                    profile.write_text(canonical_json(changed_profile))
-                    assert (
-                        bound.description_advice_store().read(
-                            deterministic.review_case_id
-                        )["current"]
-                        is False
-                    )
+                    # The composed identity reads the current profile bytes.
+                    with patch.object(
+                        composition,
+                        "openrouter_profile",
+                        lambda _model: b"changed-synthetic-profile",
+                    ):
+                        assert (
+                            bound.description_advice_store().read(
+                                deterministic.review_case_id
+                            )["current"]
+                            is False
+                        )
                 finally:
-                    profile.write_bytes(original_profile)
                     bound.close()
             assert len(calls) == 1
             from mechanical_librarian.adapters.persistence.description_advice import (
@@ -552,7 +773,6 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
     repository, *_ = _prepared(
         tmp_path,
         pipeline_probe=pipeline_probe,
-        contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
     )
     repository.close()
 
@@ -569,13 +789,11 @@ def test_resume_starts_pending_description_work_without_waiting_for_a_poll(
 
     from mechanical_librarian.bootstrap import composition
     from mechanical_librarian.domain.proposal_set import ProposalSet
-    from tests.support.description_advice import _contained_profile
     from tests.unit.test_shadow_outcome_persistence import (
         _pipeline_configuration,
         _run_qualified_cover_pipeline,
     )
 
-    profile = _contained_profile(tmp_path)
     scan_sql = (
         "SELECT state,requested_at,updated_at FROM review_preparation_scans "
         "WHERE connection_name='primary' AND library_name='ebooks' "
@@ -593,7 +811,6 @@ def test_resume_starts_pending_description_work_without_waiting_for_a_poll(
             review=replace(
                 configuration.review,
                 description_automatic_application=True,
-                cover_reviewer_profile_file=str(profile),
             ),
         )
         recovery = composition.SQLiteProviderRecoveryStore.open(
@@ -703,7 +920,6 @@ def test_resume_starts_pending_description_work_without_waiting_for_a_poll(
     repository, *_ = _prepared(
         tmp_path,
         pipeline_probe=pipeline_probe,
-        contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
     )
     repository.close()
 
@@ -736,12 +952,13 @@ def test_invalid_adviser_output_is_bounded_failed_history_without_retry(
     attempt = repository._connection.execute(
         "SELECT state,failure,engine,model FROM description_advice_attempts"
     ).fetchone()
-    assert attempt == ("failed", "invalid_output", "codex", "gpt-5.6-sol")
+    assert attempt == ("failed", "invalid_output", "openrouter", DESCRIPTION_MODEL)
     assert repository._connection.execute(
         "SELECT count(*) FROM description_advice_candidates"
     ).fetchone() == (0,)
     assert repository._connection.execute(
-        "SELECT count(*) FROM description_decisions"
+        "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
+        "+(SELECT count(*) FROM automatic_description_decisions)"
     ).fetchone() == (0,)
     assert "private raw failure canary" not in str(store.read(binding.review_case_id))
     repository.close()
@@ -816,7 +1033,8 @@ def test_owner_decision_during_transport_wins_without_holding_sqlite_write_lock(
     with pytest.raises(ValueError):
         store.admit(candidate.candidate_id, binding, "automatic_policy", "e" * 64, 11)
     assert repository._connection.execute(
-        "SELECT count(*) FROM description_decisions"
+        "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
+        "+(SELECT count(*) FROM automatic_description_decisions)"
     ).fetchone() == (0,)
     assert repository._connection.execute(
         "SELECT count(*) FROM human_decisions"
@@ -853,21 +1071,9 @@ def test_second_preparation_worker_observes_running_attempt_without_lock_or_disp
 
             other_access = ReviewerAccessOperations(
                 second.reviewer_access_store(),
-                codex_auth=_Auth("usable"),
-                codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-                    True, None, model="gpt-5.6-sol"
+                openrouter_factory=lambda _key, model: DescriptionOpenRouter(
+                    model, unexpected_dispatch
                 ),
-                codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-                codex_identity=lambda: (
-                    "gpt-5.6-sol",
-                    b"synthetic-contained-profile",
-                ),
-                codex_binding=lambda: (
-                    "gpt-5.6-sol",
-                    b"synthetic-contained-profile",
-                    unexpected_dispatch,
-                ),
-                openrouter_factory=lambda *_: pytest.fail("unexpected engine"),
             )
             try:
                 service = DescriptionAdviceService(
@@ -960,6 +1166,7 @@ def test_interrupted_explicit_attempt_does_not_fall_back_to_older_success_or_ret
         retry=True,
     )
     assert retry is not None and retry[0] != interrupted[0] and retry[1] is None
+    assert retry[2] is True
     assert reopened._connection.execute(
         "SELECT count(*) FROM description_advice_attempts"
     ).fetchone() == (3,)
@@ -1066,7 +1273,7 @@ def test_leaving_automatic_reconciles_a_store_whose_only_automatic_record_is_a_d
         "SELECT count(*) FROM automatic_decisions"
     ).fetchone() == (0,)
     assert connection.execute(
-        "SELECT count(*) FROM current_cover_selection_authorities"
+        "SELECT count(*) FROM " + ALL_COVER_POINTERS
     ).fetchone() == (0,)
     assert decision.to_json() in repository.pending_field_effect_decision_documents(100)
     policy_id, generation, posture = connection.execute(
@@ -1190,58 +1397,6 @@ def test_fake_authority_requires_explicit_value_for_persisted_authored_decision(
     repository.close()
 
 
-@pytest.mark.parametrize("origin", ["human", "automatic_policy"])
-@pytest.mark.parametrize("drift", ["model", "profile", "unavailable"])
-def test_live_contained_identity_drift_refuses_admission_and_authority(
-    tmp_path: Path,
-    origin: str,
-    drift: str,
-) -> None:
-    from mechanical_librarian.domain.field_effect import FieldEffectError
-
-    identity = ("gpt-5.6-sol", b"synthetic-contained-profile")
-    unavailable = False
-
-    def current_identity() -> tuple[str, bytes]:
-        if unavailable:
-            raise RuntimeError("synthetic profile unavailable")
-        return identity
-
-    repository, store, binding, candidate, _ = _prepared(
-        tmp_path, contained_identity=current_identity
-    )
-    decision = store.admit(candidate.candidate_id, binding, origin, "a" * 64, 11)
-    authority = PersistedFieldEffectAuthority(repository)
-    assert authority.resolve(decision).decision_value == {
-        "kind": "text",
-        "value": candidate.output.description,
-    }
-    if drift == "model":
-        identity = ("changed-synthetic-model", identity[1])
-    elif drift == "profile":
-        identity = (identity[0], b"changed-synthetic-profile")
-    else:
-        unavailable = True
-    assert store.read(binding.review_case_id)["current"] is False
-    assert (
-        store.read(binding.review_case_id)["candidate"]["candidate_id"]
-        == candidate.candidate_id
-    )
-    with pytest.raises(ValueError, match="candidate request mismatch"):
-        store.admit(candidate.candidate_id, binding, origin, "b" * 64, 12)
-    with pytest.raises(FieldEffectError, match="authority_binding"):
-        authority.resolve(decision)
-    # Idempotent replay is historical acknowledgement, not renewed authority.
-    assert (
-        store.admit(candidate.candidate_id, binding, origin, "a" * 64, 12) == decision
-    )
-    assert any(
-        event["kind"] == "description_selected"
-        for event in repository.get_review_case_history(binding.review_case_id, 50)
-    )
-    repository.close()
-
-
 @pytest.mark.parametrize("boundary", ["preclaim", "claim", "target"])
 def test_profile_drift_between_guarded_boundaries_never_writes(
     tmp_path: Path,
@@ -1250,14 +1405,14 @@ def test_profile_drift_between_guarded_boundaries_never_writes(
     from mechanical_librarian.domain.field_effect import FieldEffectError
     from tests.support.field_effects import CAPABILITY
 
-    identity = ("gpt-5.6-sol", b"synthetic-contained-profile")
+    identity = (DESCRIPTION_MODEL, openrouter_profile(DESCRIPTION_MODEL))
     calls = []
 
     def capture(_repository, _report, _decision, _access, dispatched):
         calls.append(dispatched)
 
     repository, store, binding, candidate, _ = _prepared(
-        tmp_path, contained_identity=lambda: identity, pipeline_probe=capture
+        tmp_path, bound_identity=lambda: identity, pipeline_probe=capture
     )
     decision = store.admit(candidate.candidate_id, binding, "human", "a" * 64, 11)
     authority = PersistedFieldEffectAuthority(repository)
@@ -1308,20 +1463,15 @@ def test_primary_and_independent_activity_bind_passive_profile_after_reopen(
     from dataclasses import replace
 
     from mechanical_librarian.bootstrap import composition
-    from tests.support.description_advice import _contained_profile
     from tests.unit.test_shadow_outcome_persistence import _pipeline_configuration
 
-    profile = _contained_profile(tmp_path)
-    repository, store, binding, candidate, _ = _prepared(
-        tmp_path, contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes())
-    )
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
     configuration = _pipeline_configuration()
     assert configuration.review is not None
     configuration = replace(
         configuration,
         review=replace(
             configuration.review,
-            cover_reviewer_profile_file=str(profile),
             description_automatic_application=True,
         ),
     )
@@ -1331,9 +1481,7 @@ def test_primary_and_independent_activity_bind_passive_profile_after_reopen(
             "passive identity must not touch auth, access serialization, or transport"
         )
 
-    monkeypatch.setattr(composition, "CodexDeviceAuthManager", forbidden)
     monkeypatch.setattr(composition, "OpenRouterReviewer", forbidden)
-    monkeypatch.setattr(composition, "run_description_reviewer", forbidden)
     assert configuration.review is not None
     access = composition._compose_reviewer_access(repository, configuration.review)
     import threading
@@ -1364,22 +1512,25 @@ def test_primary_and_independent_activity_bind_passive_profile_after_reopen(
                 ]
                 is True
             )
-            profile.unlink()
-            assert (
-                reopened.description_advice_store().read(binding.review_case_id)[
-                    "current"
-                ]
-                is False
-            )
+            with patch.object(
+                composition,
+                "openrouter_profile",
+                lambda _model: b"changed-synthetic-profile",
+            ):
+                assert (
+                    reopened.description_advice_store().read(binding.review_case_id)[
+                        "current"
+                    ]
+                    is False
+                )
         finally:
             reopened.close()
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         with primary_gate:
             pool.submit(independent).result(timeout=5)
-    assert store.read(binding.review_case_id)["current"] is False
+    assert store.read(binding.review_case_id)["current"] is True
     access.attach_serialization(lambda call: call())
-    access.close()
     repository.close()
 
 
@@ -1423,7 +1574,8 @@ def test_parked_and_failed_preparation_are_authored_activity_without_authority(
         else "prepared for review" in event["change"]
     )
     assert repository._connection.execute(
-        "SELECT count(*) FROM description_decisions"
+        "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
+        "+(SELECT count(*) FROM automatic_description_decisions)"
     ).fetchone() == (0,)
     repository.close()
 
@@ -1502,7 +1654,8 @@ def test_verified_deterministic_fill_retires_advice_before_successor_scan(
         "SELECT count(*) FROM description_advice_attempts"
     ).fetchone() == (1,)
     assert repository._connection.execute(
-        "SELECT count(*) FROM description_decisions"
+        "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
+        "+(SELECT count(*) FROM automatic_description_decisions)"
     ).fetchone() == (0,)
     reopened = open_repository(
         tmp_path / "reports.sqlite", create=False, authority=repository.authority
@@ -1559,8 +1712,12 @@ def test_verified_deterministic_fill_retires_advice_before_successor_scan(
     assert len(calls) == 1
     assert store.read(case_id)["current"] is True
     assert store.read(case_id)["binding"] == fresh.model_dump()
-    selected = store.admit(candidate.candidate_id, fresh, "human", "f" * 64, 41)
-    assert selected.binding == fresh
+    # The successor's binding is current (no "stale" refusal), and its sources
+    # now repeat the written description, so the field offers the advice and
+    # Keep current beside it (#1905).
+    assert store.admit(
+        candidate.candidate_id, fresh, "human", "f" * 64, 41
+    ).binding == (fresh)
     repository.close()
 
 
@@ -1659,14 +1816,12 @@ def test_coalesced_successor_continues_through_real_projection(
     from mechanical_librarian.domain.metadata_report import TargetField
     from mechanical_librarian.domain.proposal_set import evaluate_report
     from tests.support.automatic_no_change import _automatic_no_change_inputs
-    from tests.support.description_advice import _contained_profile
     from tests.support.proposal_evidence import _report
     from tests.unit.test_shadow_outcome_persistence import (
         _pipeline_configuration,
         _run_qualified_cover_pipeline,
     )
 
-    profile = _contained_profile(tmp_path)
     original, *_ = _automatic_no_change_inputs("description_preserved")
     successor = _report(
         fields=tuple(
@@ -1693,7 +1848,6 @@ def test_coalesced_successor_continues_through_real_projection(
             result = _prepared(
                 tmp_path,
                 automatic=automatic,
-                contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
                 during_dispatch=block,
                 result_current=False,
             )
@@ -1715,17 +1869,10 @@ def test_coalesced_successor_continues_through_real_projection(
         )
         access = ReviewerAccessOperations(
             access_repository.reviewer_access_store(),
-            codex_auth=_Auth("usable"),
-            codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-                True, None, model="gpt-5.6-sol"
+            openrouter_factory=lambda _key, model: DescriptionOpenRouter(
+                model,
+                lambda *_: pytest.fail("continuation dispatched again"),
             ),
-            codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-            codex_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
-            codex_binding=lambda: pytest.fail("unexpected cover dispatch"),
-            codex_description_binding=lambda: pytest.fail(
-                "continuation dispatched again"
-            ),
-            openrouter_factory=lambda *_: pytest.fail("unexpected external transport"),
         )
         configuration = _pipeline_configuration()
         assert configuration.review is not None
@@ -1734,7 +1881,6 @@ def test_coalesced_successor_continues_through_real_projection(
             review=replace(
                 configuration.review,
                 description_automatic_application=automatic,
-                cover_reviewer_profile_file=str(profile),
             ),
         )
         recovery = composition.SQLiteProviderRecoveryStore.open(
@@ -1894,77 +2040,6 @@ def test_coalesced_successor_continues_through_real_projection(
             future.result(timeout=10)
 
 
-def test_composed_contained_description_uses_image_free_port_and_exact_profile(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    import hashlib
-    from dataclasses import replace
-
-    from mechanical_librarian.application.contained_reviewer_contract import (
-        ContainedReviewRequest,
-        ContainedReviewResult,
-    )
-    from mechanical_librarian.bootstrap import composition, contained_reviewer
-    from mechanical_librarian.domain.metadata_report import MetadataReport
-    from tests.support.description_advice import _contained_profile
-    from tests.unit.test_shadow_outcome_persistence import _pipeline_configuration
-
-    profile = _contained_profile(tmp_path)
-    repository, store, binding, previous, _ = _prepared(
-        tmp_path,
-        automatic=False,
-        contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
-    )
-    review = _pipeline_configuration().review
-    assert review is not None
-    review = replace(review, cover_reviewer_profile_file=str(profile))
-    monkeypatch.setattr(
-        composition, "CodexDeviceAuthManager", lambda *_args, **_kwargs: _Auth("usable")
-    )
-    monkeypatch.setattr(
-        composition,
-        "reviewer_host_status",
-        lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-    )
-
-    def unexpected(*_args, **_kwargs):
-        pytest.fail("description task must not use OpenRouter or cover dispatch")
-
-    monkeypatch.setattr(composition, "OpenRouterReviewer", unexpected)
-    monkeypatch.setattr(composition, "run_cover_packet_reviewer", unexpected)
-    dispatched = []
-
-    def engine(_self, request, on_dispatch):
-        assert type(request) is ContainedReviewRequest
-        assert not hasattr(request, "images")
-        dispatched.append(request)
-        on_dispatch(1, 1, "synthetic-process")
-        document = canonical_json(
-            {"description": "Composed authored description.", "disposition": "ready"}
-        )
-        return ContainedReviewResult(
-            document, hashlib.sha256(document.encode()).hexdigest()
-        )
-
-    monkeypatch.setattr(contained_reviewer.ContainedReviewerAdapter, "run", engine)
-    access = composition._compose_reviewer_access(repository, review)
-    report = MetadataReport.from_json(
-        repository.get_review_case_report(binding.review_case_id)
-    )
-    candidate = DescriptionAdviceService(
-        store, access, store.current_settings, lambda: 20
-    ).prepare(report, binding, lambda: store.binding_is_current(binding), retry=True)
-    assert candidate is not None and candidate.candidate_id != previous.candidate_id
-    assert candidate.engine == "codex" and candidate.model == "gpt-5.6-sol"
-    assert candidate.profile_digest == hashlib.sha256(profile.read_bytes()).hexdigest()
-    assert candidate.output.description == "Composed authored description."
-    assert len(dispatched) == 1
-    assert candidate.request_digest == dispatched[0].digest
-    access.close()
-    repository.close()
-
-
 @pytest.mark.parametrize("wrong_model", [False, True])
 def test_composed_openrouter_description_uses_exact_text_model_without_fallback(
     tmp_path: Path,
@@ -2036,10 +2111,9 @@ def test_composed_openrouter_description_uses_exact_text_model_without_fallback(
     )
 
     def forbidden(*_args, **_kwargs):
-        pytest.fail("OpenRouter description must not use contained or cover dispatch")
+        pytest.fail("OpenRouter description must not use the cover dispatch")
 
-    monkeypatch.setattr(composition, "run_description_reviewer", forbidden)
-    monkeypatch.setattr(composition, "run_cover_packet_reviewer", forbidden)
+    monkeypatch.setattr(OpenRouterReviewer, "run", forbidden)
     review = _pipeline_configuration().review
     assert review is not None
     access = composition._compose_reviewer_access(repository, review)
@@ -2077,7 +2151,6 @@ def test_composed_openrouter_description_uses_exact_text_model_without_fallback(
             ).candidate_id
             == candidate.candidate_id
         )
-    access.close()
     repository.close()
 
 
@@ -2134,14 +2207,10 @@ def test_guarded_runtime_composition_binds_its_reopened_description_store(
         FakeTargetService,
     )
     from mechanical_librarian.bootstrap import composition
-    from tests.support.description_advice import _contained_profile
     from tests.support.field_effects import CAPABILITY
     from tests.unit.test_shadow_outcome_persistence import _pipeline_configuration
 
-    profile = _contained_profile(tmp_path)
-    repository, _, binding, _, _ = _prepared(
-        tmp_path, contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes())
-    )
+    repository, _, binding, _, _ = _prepared(tmp_path)
     reopened = open_repository(
         tmp_path / "reports.sqlite", authority=repository.authority
     )
@@ -2155,7 +2224,6 @@ def test_guarded_runtime_composition_binds_its_reopened_description_store(
         configuration,
         review=replace(
             configuration.review,
-            cover_reviewer_profile_file=str(profile),
             description_automatic_application=True,
         ),
     )
@@ -2186,11 +2254,17 @@ def test_guarded_runtime_composition_binds_its_reopened_description_store(
             reopened.description_advice_store().read(binding.review_case_id)["current"]
             is True
         )
-        profile.unlink()
-        assert (
-            reopened.description_advice_store().read(binding.review_case_id)["current"]
-            is False
-        )
+        with patch.object(
+            composition,
+            "openrouter_profile",
+            lambda _model: b"changed-synthetic-profile",
+        ):
+            assert (
+                reopened.description_advice_store().read(binding.review_case_id)[
+                    "current"
+                ]
+                is False
+            )
         assert target._effects == {}
     finally:
         recovery.close()
@@ -2370,7 +2444,7 @@ def test_worker_attempt_and_owner_gate_waiting_for_sqlite_complete_without_inver
     owner_ready = threading.Event()
     worker_gate_states = []
     settings = store.current_settings()
-    profile = b"synthetic-contained-profile"
+    profile = openrouter_profile(DESCRIPTION_MODEL)
 
     def owner():
         own = open_repository(
@@ -2409,15 +2483,7 @@ def test_worker_attempt_and_owner_gate_waiting_for_sqlite_complete_without_inver
         local.bind_identity(passive)
         access = ReviewerAccessOperations(
             own.reviewer_access_store(),
-            codex_auth=_Auth("usable"),
-            codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-                True, None, model="gpt-5.6-sol"
-            ),
-            codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-            codex_identity=lambda: (candidate.model, profile),
-            codex_binding=original_access._codex_binding,
-            codex_description_binding=original_access._codex_description_binding,
-            openrouter_factory=lambda *_: pytest.fail("unexpected engine"),
+            openrouter_factory=original_access._openrouter_factory,
         )
 
         def serialized(call):
@@ -2465,14 +2531,14 @@ def test_worker_attempt_and_owner_gate_waiting_for_sqlite_complete_without_inver
 def test_attempt_transition_drift_never_publishes_or_admits_stale_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str, drift: str
 ) -> None:
-    identity = ("gpt-5.6-sol", b"synthetic-contained-profile")
+    identity = (DESCRIPTION_MODEL, openrouter_profile(DESCRIPTION_MODEL))
     captured = []
 
     def capture(_repository, report, _decision, access, calls):
         captured.append((report, access, calls))
 
     repository, store, binding, candidate, _ = _prepared(
-        tmp_path, contained_identity=lambda: identity, pipeline_probe=capture
+        tmp_path, bound_identity=lambda: identity, pipeline_probe=capture
     )
     report, access, calls = captured[0]
     staged_current = True
@@ -2480,7 +2546,12 @@ def test_attempt_transition_drift_never_publishes_or_admits_stale_request(
     def change():
         nonlocal identity, staged_current
         if drift == "access":
-            access.select_codex(expected_revision=2, task="description_rewrite")
+            access.configure_openrouter(
+                expected_revision=2,
+                api_key=DESCRIPTION_KEY,
+                model=DESCRIPTION_MODEL,
+                task="description_rewrite",
+            )
         elif drift == "task":
             access.select_none(expected_revision=2, task="description_rewrite")
         elif drift == "model":
@@ -2533,8 +2604,11 @@ def test_attempt_transition_drift_never_publishes_or_admits_stale_request(
         retry=True,
     )
     assert result is None
+    # The passive model and profile are the store's; the dispatch reads the
+    # selection's own, so their drift is found only when the result is kept.
     dispatched = boundary == "dispatch_to_finish" or (
-        boundary == "start_to_dispatch" and drift in {"preferences", "staged_case"}
+        boundary == "start_to_dispatch"
+        and drift in {"model", "profile", "preferences", "staged_case"}
     )
     assert len(calls) == 1 + int(dispatched)
     row = repository._connection.execute(
@@ -2552,7 +2626,8 @@ def test_attempt_transition_drift_never_publishes_or_admits_stale_request(
         "SELECT count(*) FROM description_advice_candidates"
     ).fetchone() == (1 + int(dispatched),)
     assert repository._connection.execute(
-        "SELECT count(*) FROM description_decisions"
+        "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
+        "+(SELECT count(*) FROM automatic_description_decisions)"
     ).fetchone() == (0,)
     with pytest.raises(ValueError):
         store.admit(candidate.candidate_id, binding, "human", "f" * 64, 31)
@@ -2678,7 +2753,7 @@ def test_automatic_history_values_survive_authored_selection_reversal_and_reopen
                 "image_limit_exceeded",
             )
         ],
-        ("access", "host_unsupported", "unavailable"),
+        ("access", "not_configured", "unavailable"),
         ("unexpected", "private failure canary", "unavailable"),
     ],
 )
@@ -2729,21 +2804,17 @@ def test_description_failure_phase_is_bounded_and_not_retried(
 
 
 def test_real_projection_consumes_disabled_description_intent_once(tmp_path):
-    from dataclasses import replace
 
     from mechanical_librarian.bootstrap import composition
     from mechanical_librarian.domain.proposal_set import ProposalSet
-    from tests.support.description_advice import _contained_profile
     from tests.unit.test_shadow_outcome_persistence import (
         _pipeline_configuration,
         _run_qualified_cover_pipeline,
     )
 
-    profile = _contained_profile(tmp_path)
     captured = []
     repository, store, binding, _, deterministic = _prepared(
         tmp_path,
-        contained_identity=lambda: ("gpt-5.6-sol", profile.read_bytes()),
         pipeline_probe=lambda _repo, report, _decision, access, calls: captured.append(
             (report, access, calls)
         ),
@@ -2751,10 +2822,6 @@ def test_real_projection_consumes_disabled_description_intent_once(tmp_path):
     report, access, calls = captured[0]
     configuration = _pipeline_configuration()
     assert configuration.review is not None
-    configuration = replace(
-        configuration,
-        review=replace(configuration.review, cover_reviewer_profile_file=str(profile)),
-    )
     recovery = composition.SQLiteProviderRecoveryStore.open(
         tmp_path / "provider-recovery.sqlite"
     )
@@ -2801,6 +2868,14 @@ def test_real_projection_consumes_disabled_description_intent_once(tmp_path):
         requested_at = repository._connection.execute(
             "SELECT max(requested_at) FROM review_preparation_scans"
         ).fetchone()[0]
+        # The fixture prepared this book at time 10 and the scan below runs at
+        # the wall clock, long after its scheduled search fell due (ADR-0102).
+        # That search is upstream work this test is not about, so the book
+        # stands as one finished before scheduled searches: it has no mark.
+        with repository._connection:
+            repository._connection.execute(
+                "UPDATE review_preparation_work SET research_not_before=NULL"
+            )
         pipeline._clock = lambda: requested_at
         for _ in range(64):
             if not pipeline.run_next(1):
@@ -2960,11 +3035,14 @@ def test_configured_activity_preserves_candidate_timestamp_exclusion(tmp_path):
         connection = repository._connection
         columns = [
             row[1]
-            for row in connection.execute("PRAGMA table_info(description_decisions)")
+            for row in connection.execute(
+                "PRAGMA table_info(automatic_description_decisions)"
+            )
         ]
         values = list(
             connection.execute(
-                "SELECT * FROM description_decisions WHERE decision_id=?", (identity,)
+                "SELECT * FROM automatic_description_decisions WHERE decision_id=?",
+                (identity,),
             ).fetchone()
         )
         malformed = json.loads(values[columns.index("document")])
@@ -2972,7 +3050,7 @@ def test_configured_activity_preserves_candidate_timestamp_exclusion(tmp_path):
         values[columns.index("document")] = json.dumps(malformed)
         cookie = connection.execute("PRAGMA schema_version").fetchone()
         connection.execute(
-            "INSERT OR REPLACE INTO description_decisions VALUES("
+            "INSERT OR REPLACE INTO automatic_description_decisions VALUES("
             + ",".join("?" for _ in values)
             + ")",
             values,
@@ -3246,10 +3324,10 @@ def test_confirming_automatic_decides_a_description_again_in_the_new_generation(
         bound_store.bind_identity(
             lambda engine, _model: (
                 (
-                    "gpt-5.6-sol",
-                    hashlib.sha256(b"synthetic-contained-profile").hexdigest(),
+                    DESCRIPTION_MODEL,
+                    hashlib.sha256(openrouter_profile(DESCRIPTION_MODEL)).hexdigest(),
                 )
-                if engine == "codex"
+                if engine == "openrouter"
                 else None
             )
         )
@@ -3295,10 +3373,9 @@ def test_confirming_automatic_decides_a_description_again_in_the_new_generation(
         return connection.execute(
             "SELECT d.decision_id,"
             "json_extract(d.document,'$.binding.policy_generation'),"
-            "current.decision_id IS NOT NULL FROM description_decisions d "
+            "current.decision_id IS NOT NULL FROM automatic_description_decisions d "
             "LEFT JOIN current_description_decisions current "
             "ON current.decision_id=d.decision_id "
-            "WHERE json_extract(d.document,'$.origin')='automatic_policy' "
             "ORDER BY d.rowid"
         ).fetchall()
 
@@ -3333,7 +3410,7 @@ def test_confirming_automatic_decides_a_description_again_in_the_new_generation(
     assert (earlier_generation, earlier_current) == (2, True)
     assert field_generations() == fields
     assert connection.execute(
-        "SELECT count(*) FROM current_cover_selection_authorities"
+        "SELECT count(*) FROM " + ALL_COVER_POINTERS
     ).fetchone() == (0,)
     assert [item.decision_id for item in pending_descriptions()] == [earlier]
 
@@ -3367,4 +3444,298 @@ def test_confirming_automatic_decides_a_description_again_in_the_new_generation(
     assert PersistedFieldEffectAuthority(repository).resolve(decision).decision_value
     assert automatic_counted() >= 1
     assert store.read(binding.review_case_id)["current"] is True
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    ("current", "advised"),
+    (
+        ("Authored synthetic description.", "<p>Authored synthetic description.</p>"),
+        (
+            "Fish & chips for the earlier text.",
+            "Fish &amp; chips for the earlier text.",
+        ),
+    ),
+    ids=("markup", "character-reference"),
+)
+def test_advice_that_reads_as_the_current_text_records_no_change_that_reopens(
+    tmp_path: Path, current: str, advised: str
+) -> None:
+    """Advice whose visible text is what the library holds records no change,
+    and startup validation reads it by the same reading (#1995)."""
+    from mechanical_librarian.adapters.persistence.field_effect_validation import (
+        _validate_field_effect_state,
+    )
+    from tests.support.automatic_no_change import _automatic_no_change_inputs
+    from tests.support.owner_values import rewritten
+
+    report, *_ = _automatic_no_change_inputs("description_preserved")
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path,
+        automatic=False,
+        description=advised,
+        report_override=rewritten(report, description=current),
+    )
+    try:
+        assert candidate.output.description == advised
+        decision = store.admit(candidate.candidate_id, binding, "human", "a" * 64, 11)
+        assert repository.record_current_field_effect_no_change(decision, 12)
+        _validate_field_effect_state(repository._connection)
+        assert repository._connection.execute(
+            "SELECT count(*) FROM field_effect_no_changes"
+        ).fetchone() == (1,)
+    finally:
+        repository.close()
+
+
+def test_history_and_activity_show_chosen_advice_as_it_is_written(
+    tmp_path: Path,
+) -> None:
+    """History's advice items and Activity's selected description read as
+    the text that is written, never the adviser's own markup (#2003)."""
+    from mechanical_librarian.adapters.persistence.description_advice import (
+        advised_description,
+    )
+    from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+    from mechanical_librarian.domain.activity_records import readable_activity_event
+
+    raw = '<p>Advised <u>words</u> &nbsp;<a href="x">and</a> <strong>bold</strong>.</p>'
+    advised = advised_description(raw)
+    assert advised is not None
+    plain, copy = advised
+    assert copy is not None and "<strong>" in copy and "<u>" not in copy
+    repository, store, binding, candidate, _ = _prepared(tmp_path, description=raw)
+    store.admit(candidate.candidate_id, binding, "human", "b" * 64, 12)
+    items = InspectCurrentReviewCase(repository).history(binding.review_case_id)[
+        "items"
+    ]
+    for kind in ("description_advice_recorded", "description_selected"):
+        item = next(item for item in items if item["kind"] == kind)
+        assert (item["formatted"], item["visible_text"]) == (copy, plain)
+        # The adviser's own text stays recorded as it was, and is not shown.
+        assert item["candidate"]["output"]["description"] == raw
+    page = repository.field_effect_activity_page(
+        search=None, event_type="all", occurred_after=0, page=1, page_size=25
+    )
+    selected = next(
+        event
+        for event in page["events"]
+        if event["record"]["source_kind"] == "description_decision"
+    )
+    assert selected["record"]["selected_value"] == {"kind": "text", "value": plain}
+    assert selected["record"]["selected_form"] == copy
+    readable_activity_event(selected, None)
+    (fact,) = (
+        fact for fact in selected["evidence"] if fact["label"] == "Selected description"
+    )
+    assert fact == {"label": "Selected description", "value": plain, "formatted": copy}
+    repository.close()
+
+
+def test_history_shows_unreadable_advice_with_no_copy(tmp_path: Path) -> None:
+    from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+
+    repository, _store, binding, _candidate, _ = _prepared(
+        tmp_path, description="<p>An unclosed story."
+    )
+    item = next(
+        item
+        for item in InspectCurrentReviewCase(repository).history(
+            binding.review_case_id
+        )["items"]
+        if item["kind"] == "description_advice_recorded"
+    )
+    assert (item["formatted"], item["visible_text"]) == (None, None)
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["matching_check", "fresh_request", "ordinary"],
+    ids=("matching_check", "fresh_request", "ordinary"),
+)
+def test_description_advice_chosen_with_a_book_matching_check_reaches_the_work(
+    tmp_path: Path, variant: str
+) -> None:
+    """Advice chosen with a Book matching change is carried to the next scan.
+
+    A matching check only reuses earlier advice and makes no model request,
+    so it leaves the request waiting; the library's next scan serves it, and
+    the library stays unfinished until then (#2062). With ``fresh_request``
+    the preferences changed, so no earlier advice answers the request and
+    the carried scan makes the model request.
+    """
+    from dataclasses import replace
+    from functools import partial
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from mechanical_librarian.adapters.persistence.description_advice import (
+        request_description_preparation,
+    )
+    from mechanical_librarian.adapters.persistence.review_preparation import (
+        request_matching_check,
+    )
+    from mechanical_librarian.application import description_advice
+    from mechanical_librarian.application.review_pipeline_stages import (
+        ReviewPipelineStages,
+    )
+    from mechanical_librarian.bootstrap import composition
+    from mechanical_librarian.domain.proposal_set import ProposalSet
+    from tests.unit.test_shadow_outcome_persistence import (
+        _pipeline_configuration,
+        _run_qualified_cover_pipeline,
+    )
+
+    scan_sql = (
+        "SELECT state,refresh_count FROM review_preparation_scans "
+        "WHERE connection_name='primary' AND library_name='ebooks' "
+        "ORDER BY requested_at DESC,scan_id DESC LIMIT 1"
+    )
+
+    def pipeline_probe(repository, report, deterministic, access, calls):
+        configuration = _pipeline_configuration()
+        assert configuration.review is not None
+        configuration = replace(
+            configuration,
+            review=replace(
+                configuration.review,
+                description_automatic_application=True,
+            ),
+        )
+        recovery = composition.SQLiteProviderRecoveryStore.open(
+            tmp_path / "provider-recovery.sqlite"
+        )
+        supervisor = composition.create_review_pipeline(
+            configuration,
+            tmp_path / "reports.sqlite",
+            tmp_path / "catalogue.sqlite",
+            tmp_path / "artifacts",
+            access,
+            database_authority=repository.authority,
+            provider_recovery=recovery,
+        )
+        proposal = ProposalSet.from_json(
+            repository._connection.execute(
+                "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
+                (deterministic.proposal_set_id,),
+            ).fetchone()[0]
+        )
+        pipeline = _run_qualified_cover_pipeline(
+            repository,
+            tmp_path,
+            report,
+            proposal,
+            supervisor,
+            repository_factory=supervisor._pipeline._repository_factory,
+        )
+        connection = repository._connection
+
+        def settle(message: str) -> None:
+            # A pass that settles a scan claims nothing; one queued again by
+            # that settle is claimed by the next pass.
+            for _ in range(64):
+                if (
+                    not pipeline.run_next(1)
+                    and connection.execute(scan_sql).fetchone()[0] != "queued"
+                ):
+                    return
+            pytest.fail(message)
+
+        try:
+            settle("description pipeline did not settle")
+            assert len(calls) == 1
+            now = 20
+            pipeline._clock = lambda: now
+            supervisor._clock = lambda: now
+            connection.execute("BEGIN IMMEDIATE")
+            # Choosing the adviser, then the Book matching save (#2062).
+            request_description_preparation(connection, now)
+            request_matching_check(connection, "title_and_creator", updated_at=now)
+            connection.execute("COMMIT")
+
+            matching_check = variant != "ordinary"
+            if variant == "fresh_request":
+                stages = supervisor._pipeline._before_projection.__self__
+                described = stages._prepare_description
+                review = described.keywords["review"]
+                stages._prepare_description = partial(
+                    described.func,
+                    *described.args,
+                    **{
+                        **described.keywords,
+                        "review": replace(
+                            review,
+                            description_remove_marketing=(
+                                not review.description_remove_marketing
+                            ),
+                        ),
+                    },
+                )
+            checks = [matching_check]
+            original = ReviewPipelineStages._matching_check
+
+            def one_check(stages, bound, action):
+                return checks.pop() if checks else original(stages, bound, action)
+
+            # The description stages stamp their requests with the wall
+            # clock; here it reads the pipeline's synthetic clock.
+            with (
+                patch.object(ReviewPipelineStages, "_matching_check", one_check),
+                patch.object(
+                    description_advice, "time", SimpleNamespace(time=lambda: now)
+                ),
+            ):
+                settle("description work after the matching check did not settle")
+            assert checks == []
+            assert len(calls) == (2 if variant == "fresh_request" else 1)
+            assert (
+                connection.execute(
+                    "SELECT p.review_case_id FROM description_preparation_pending p "
+                    "JOIN review_preparation_work w ON w.review_case_id=p.review_case_id "
+                    "WHERE w.stage='complete' AND w.state='complete'"
+                ).fetchall()
+                == []
+            )
+            assert (
+                connection.execute(
+                    "SELECT review_case_id FROM description_preparation_pending "
+                    "WHERE review_case_id NOT IN (SELECT review_case_id "
+                    "FROM current_review_case_lineages WHERE review_case_id IS NOT NULL)"
+                ).fetchall()
+                == []
+            )
+            assert connection.execute(
+                "SELECT count(*) FROM description_preparation_pending"
+            ).fetchone() == (0,)
+            store = repository.description_advice_store()
+            settings = store.current_settings()
+            if variant == "fresh_request":
+                # Read under the preferences the pipeline now prepares with.
+                store.bind_settings(
+                    settings.model_copy(
+                        update={"remove_marketing": not settings.remove_marketing}
+                    )
+                )
+            advice = store.read(deterministic.review_case_id)
+            store.bind_settings(settings)
+            assert advice is not None and advice["current"] is True
+            # The fresh request's advice comes from the carried scan's attempt.
+            assert connection.execute(
+                "SELECT count(*) FROM description_advice_attempts "
+                "WHERE state='succeeded'"
+            ).fetchone() == ((2,) if variant == "fresh_request" else (1,))
+            # Only the carried request asks for the extra scan.
+            assert connection.execute(scan_sql).fetchone() == (
+                "completed",
+                2 if matching_check else 1,
+            )
+        finally:
+            supervisor.stop()
+            recovery.close()
+
+    repository, *_ = _prepared(
+        tmp_path,
+        pipeline_probe=pipeline_probe,
+    )
     repository.close()

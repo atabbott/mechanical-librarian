@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import random
 import time
-from dataclasses import replace
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
 import httpx
 
+from mechanical_librarian.adapters.providers.response_reuse import (
+    ProviderResponseReuse,
+)
 from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
@@ -33,11 +35,14 @@ from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
     ProviderClocks,
     ProviderResponseFacts,
+    SchemaRejections,
+    observed_result,
     provider_bounds,
     provider_client_lifetime,
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     HTML_VISIBLE_TEXT_VERSION,
+    formatted_claim,
     projected_description,
 )
 from mechanical_librarian.application.failure_diagnostics import (
@@ -49,7 +54,6 @@ from mechanical_librarian.application.metadata_report import (
     MetadataDiscoveryPlan,
     MetadataLookup,
     ProviderCoverDescriptor,
-    ProviderFailureSnapshot,
     ProviderLaneResult,
     ProviderResult,
     QualifiedLaneObservation,
@@ -57,9 +61,6 @@ from mechanical_librarian.application.metadata_report import (
     observe_work_ladder,
     provider_observation,
     qualify_provider_observation,
-)
-from mechanical_librarian.application.provider_evidence import (
-    ProviderOperationalEvidence,
 )
 from mechanical_librarian.domain.cover_evidence import (
     CoverDesignation,
@@ -73,7 +74,6 @@ from mechanical_librarian.domain.evidence_bounds import (
     validate_projection_text,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
-    MAX_DIAGNOSTIC_COUNT,
     FailureCategory,
     FailureComponent,
     FailureDiagnostic,
@@ -81,7 +81,6 @@ from mechanical_librarian.domain.failure_diagnostics import (
 )
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
-    MAX_PROVIDER_EVIDENCE,
     MAX_SCALAR_CHARACTERS,
     ClaimKind,
     ClaimScope,
@@ -94,6 +93,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
     ProviderQueryKind,
     ProviderStatus,
+    canonical_provider_evidence,
     claim_scope,
     comparison_links,
     finalize_candidate_comparisons,
@@ -189,7 +189,7 @@ _STATED_ARTWORK_SEGMENT = "/100x100bb.jpg"
 _CONSTRUCTED_ARTWORK_SEGMENT = "/600x600bb.jpg"
 
 
-class ITunesSearchMetadataProvider:
+class ITunesSearchMetadataProvider(SchemaRejections):
     """Observe iTunes audiobook search results, and nothing structural."""
 
     def __init__(
@@ -200,6 +200,7 @@ class ITunesSearchMetadataProvider:
         timeout_seconds: float = 5.0,
         *,
         pacer: ProviderRequestPacer | None = None,
+        responses: ProviderResponseReuse | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
@@ -222,6 +223,7 @@ class ITunesSearchMetadataProvider:
             _DiscoveryRequestLedger("itunes_search", "search-1"),
             pacer=pacer,
             clocks=ProviderClocks(clock, wall_clock, sleep, jitter),
+            responses=responses,
             accept_content_types=ITUNES_CONTENT_TYPES,
         )
         self._called = False
@@ -254,28 +256,10 @@ class ITunesSearchMetadataProvider:
         *,
         deadline: float | None = None,
     ) -> ProviderResult:
-        failure: BaseException | None = None
-        try:
-            observation = self._observe(plan, deadline=deadline)
-        except BaseException as error:
-            failure = error
-        try:
-            snapshot = ProviderFailureSnapshot(
-                self._cover_descriptors,
-                ProviderOperationalEvidence(
-                    self._session.accessed_at,
-                    self._session.attempt_records,
-                    self._session.incomplete_causes,
-                ),
-            )
-        except BaseException:
-            if failure is not None:
-                raise failure from None
-            raise
-        if failure is not None:
-            snapshot.raise_from(failure)
-        return ProviderResult(
-            observation, snapshot.cover_descriptors, snapshot.evidence
+        return observed_result(
+            lambda: self._observe(plan, deadline=deadline),
+            self._session,
+            lambda: self._cover_descriptors,
         )
 
     def _observe(
@@ -360,6 +344,9 @@ class ITunesSearchMetadataProvider:
                         dispatch_lineage=observation.dispatch_lineage,
                         transformation_lineage=observation.transformation_lineage,
                         exhausted_dispatch=qualified.exhausted_dispatch,
+                        identity_refused_candidates=(
+                            qualified.identity_refused_candidates
+                        ),
                     )
                 )
                 merged = merge_provider_cover_descriptors(
@@ -499,26 +486,6 @@ class ITunesSearchMetadataProvider:
         """Pace a cover fetch on the same shared start pacer the search uses."""
         return True if self._pacer is None else self._pacer.wait(deadline)
 
-    def _reject_schema_members(self, count: int = 1) -> None:
-        if count <= 0:
-            return
-        self._schema_rejections = min(
-            MAX_DIAGNOSTIC_COUNT,
-            self._schema_rejections + count,
-        )
-
-    def _schema_diagnostics(self) -> tuple[FailureDiagnostic, ...]:
-        if not self._schema_rejections:
-            return ()
-        return (
-            FailureDiagnostic(
-                FailureCategory.SCHEMA_CONSTRUCTION,
-                FailureComponent.PROVIDER,
-                FailureStage.SCHEMA,
-                count=self._schema_rejections,
-            ),
-        )
-
     def _result(
         self,
         lookup: MetadataLookup,
@@ -575,6 +542,8 @@ def _lane_lookup(
         lane.authors,
         audio=plan.audio,
         companion=plan.companion,
+        owner_link=plan.owner_link,
+        owner_link_stands=plan.owner_link_stands,
         companion_linked_asins=plan.companion_linked_asins,
         work_title=plan.work_title,
         work_authors=plan.work_authors,
@@ -717,8 +686,11 @@ def _candidate(
     add(ClaimKind.TITLE, result.get("collectionName"))
     artist = result.get("artistName")
     add(ClaimKind.CREATOR, artist if type(artist) is str else None, role="author")
-    description, transformed = projected_description(result.get("description"))
+    description, transformed, formatted = projected_description(
+        result.get("description")
+    )
     add(ClaimKind.DESCRIPTION, description)
+    claims[-1] = formatted_claim(claims[-1], description, formatted)
 
     evidence = [
         ProviderEvidence(
@@ -740,7 +712,7 @@ def _candidate(
             identity,
             _UNRESOLVED_WORK,
             tuple(claims),
-            _canonical_evidence(evidence),
+            canonical_provider_evidence(evidence),
         ),
         local_claims,
         provider,
@@ -845,35 +817,6 @@ def _cover_url(value: object) -> tuple[str | None, CoverSourceState | None]:
     ):
         return None, CoverSourceState.UNSAFE_REMOTE
     return value, None
-
-
-def _canonical_evidence(
-    evidence: list[ProviderEvidence],
-) -> tuple[ProviderEvidence, ...]:
-    """Order one candidate's evidence exactly as the report document requires."""
-    ordered = tuple(
-        sorted(
-            (
-                replace(value, source_ordinal=index)
-                for index, value in enumerate(evidence)
-            ),
-            key=lambda value: (
-                value.scope.value,
-                value.kind.value,
-                value.value,
-                value.role or "",
-                "" if value.date_event is None else value.date_event.value,
-                "" if value.date_precision is None else value.date_precision.value,
-                value.date_normalized or "",
-                value.taxonomy_type or "",
-                "" if value.date_confidence is None else value.date_confidence.value,
-                value.source_ordinal,
-            ),
-        )
-    )
-    if len(ordered) > MAX_PROVIDER_EVIDENCE:
-        raise ValueError("provider rich evidence exceeds its bound")
-    return ordered
 
 
 def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:

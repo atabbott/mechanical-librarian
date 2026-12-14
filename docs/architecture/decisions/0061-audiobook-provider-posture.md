@@ -209,7 +209,8 @@ lane. Where a library connects iTunes, it still searches ebook work lanes:
 iTunes is in the ebook dispatch set below.
 
 **Clause 9 (#1247).** The set is the six named above, iTunes for its cover
-alone (#1779). Open Library and Hardcover stay, so F46a's and F54's work facts
+alone (#1779). An audiobook provider's refused WORK answers are retained for
+ADR-0096's level path alone, review-only, with no request added (#1355). Open Library and Hardcover stay, so F46a's and F54's work facts
 keep their sources (#962).
 Google Books and Inventaire leave: across #1086's retained audiobooks they
 took 843 dispatches (31.6%), backed only 2 selected alternatives (both series,
@@ -307,6 +308,29 @@ Without one, the work route offers it as an owner choice when its book is an
 exact work source, binding it by the book alone. It adds no request, provider or network destination beyond Hardcover's asset
 host. This is `metadata-report-v78` (ADR-0013 clean rebuild).
 
+**Clause 9 amendment (#1879, accepted by the owner on 2026-11-27).** An item's own ASIN, from a tag, an
+associated sidecar or a bracketed path token, still leads discovery, but it is
+a hint rather than the only route. Beside its own ASIN lanes the plan carries
+the item's title-and-author lanes (the asserted lane, and the alternative lane
+where one survives) as a fallback. They are added only where the query budget
+still has room after the ASIN lanes and the companion ISBN lane, all or none,
+so a plan that fits without them never overflows. Only the Audible catalogue
+is handed them. It asks them only after every own-ASIN lookup answered and
+none kept a recording: nothing was found, or every product was refused on the
+tight runtime band or a language or abridgement conflict. A failed or
+unanswered lookup never permits them, and an item whose own product is kept
+sends exactly the requests it sent before. Hardcover, Open Library, iTunes
+Search, Audnexus and AudioSilo are handed the plan without them; widening the
+fallback to them needs its own decision, as for #1468. The independent route
+still checks no work identity: on #1294's 43 local-ASIN items, 16 of 41
+correct admissions failed exact work admission against a noisier library
+title. A tag, sidecar or bracketed value with no digit is not an ASIN, because
+every ASIN, `B0` or ISBN-10 shaped, has one; this is a shape rule, not a
+prefix filter, so clause 4 stands. A fallback admission is not carried
+(ADR-0088), so the fallback runs again while the item names the wrong ASIN.
+Lanes and their admission bases already record which lane kept the recording;
+no report shape changes and no clean rebuild is needed.
+
 ## Ebook dispatch set (#1486)
 
 Ebook preparation dispatches only to the connected providers named in
@@ -363,7 +387,9 @@ with track-bound documents now going to their track.
    `PERFORMER` or a `composer` tag is often the narrator; the title must still
    match. Creators compare exactly until #1418; a document whose creators
    agree only once ADR-0096's initials fold applies is `initials_spelling`
-   (#1780). Otherwise the document is `collection` when it
+   (#1780). Belonging does not read `review.work_identity`; it keeps its
+   fixed comparison at every level (#1355). Otherwise the document is
+   `collection` when it
    describes a collection the audiobook is one volume of, which takes
    precedence over `initials_spelling`, and `other_book` otherwise. A
    CUE sheet whose first `FILE` value names none of the item's tracks, or is

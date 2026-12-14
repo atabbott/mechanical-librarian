@@ -144,3 +144,51 @@ stale rediscovery without publication, stage progression, source failure before 
 containment, completed-ledger recovery, and two-lane independence. The
 exact-artifact qualifier proves the installed review server, generated OpenAPI,
 full public suite, and static architecture boundary.
+
+## Amendment: a kept case expires through the unchanged-work branch (#1523, ADR-0105)
+
+An unchanged later scan still reuses completed state, with one exception. When
+the work's current case was kept only for a recent write (transition reason
+`recent_write`) and the scan's time is at least 30 days after the work's
+latest verified write, the work goes back to admission instead of
+completing. Admission then declines to replay that case and retires it,
+because nothing is actionable, unless a pin on it reads changed, which keeps
+it until the pin no longer does (ADR-0105, Amendment 1). Reuse no longer
+projects a kept case again for a pending description or a cover compared under
+another policy, since a kept case takes no part in either. A kept case here is
+any current case whose ProposalSet has nothing actionable, whether kept for a
+recent write or for a changed pin; the scan consumes such a case's pending
+description request, since nothing else would. A kept case therefore lasts until the first scan
+of the work once its 30 days have passed
+([ADR-0105](0105-going-back-after-a-write.md)).
+
+## Amendment: a re-preparation that identifies nothing retires the case (#1953)
+
+When a requested refresh, a changed file or a recovery reset completes a work
+as evidence only, preparation retires the work's case in the same transaction,
+as an absence retirement does: a `retired` transition by
+`review-preparation-v1` with reason `unidentified`, from the case, keeping the
+lineage's proposal set and report. Every write still waiting on a case closes
+with it ([ADR-0039](0039-continuous-guarded-application.md), #1658). A
+scheduled search that identifies nothing still keeps the case
+([ADR-0102](0102-search-every-finished-book-again.md)). Because preparation
+retired it, a later preparation that identifies the book again admits its case
+as a new episode rather than replaying the retirement.
+
+## Amendment: an item Audiobookshelf cannot give is present, not absent (#2013)
+
+Status: accepted (accepted by the owner on 2026-12-07) (#2013)
+
+An item the library lists whose detail cannot be used (missing or invalid in
+Audiobookshelf, unreadable, over the response limit, or changed between the
+list and the detail) no longer fails discovery for the whole library. The
+catalogue keeps it as an unread entry with a closed reason, and discovery
+enrols it as a work that could not finish at extraction, named from what could
+be read. Unread items are neither absent nor ineligible: they stage no
+tombstone or retirement, so being unreadable never retires a case. A per-item
+404 is the typed stale-input signal this ADR already names; such an item is
+enrolled `stale` and requests the bounded rediscovery. An item with no media
+file is listed as could not finish but does not end its scan with failures,
+so the library keeps polling and a file added in Audiobookshelf is picked up.
+Conditions of the library itself still fail its discovery, and the scan now
+keeps that failure's closed reason until the scan moves on.

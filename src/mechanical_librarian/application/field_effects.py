@@ -95,7 +95,8 @@ class TargetObservation:
 
 @dataclass(frozen=True, slots=True)
 class TargetEffectResult:
-    outcome: Literal["accepted", "ambiguous", "conflict"]
+    # `refused`: the target checked the plan and sent nothing (#1995).
+    outcome: Literal["accepted", "ambiguous", "conflict", "refused"]
     suspension_scope: Literal["connection", "destination"] | None = None
     suspension_reason: (
         Literal[
@@ -142,6 +143,9 @@ class AuthoritySnapshot:
     dependency_digests: tuple[str, ...] = ()
     paired_bundle_id: str | None = None
     paired_decision_id: str | None = None
+    # The formatted copy a description decision writes in place of its
+    # visible text, where its authority carries one (#1995, ADR-0107).
+    decision_form: str | None = None
 
 
 class FieldEffectRepository(Protocol):
@@ -160,7 +164,6 @@ class FieldEffectRepository(Protocol):
         changed_at: int,
         failure: str | None = None,
     ) -> FieldEffectOperation: ...
-    def supersede_field_effect(self, decision_id: str, superseded_at: int) -> int: ...
     def set_field_effect_paused(self, paused: bool, changed_at: int) -> None: ...
     def field_effect_paused(self) -> bool: ...
     def revoke_field_effect_authority(
@@ -263,6 +266,8 @@ class ConsentCurrentness(Protocol):
 class DependencyCurrentness(Protocol):
     def current(self, digests: tuple[str, ...]) -> bool: ...
 
+    def matching_changed(self, digests: tuple[str, ...]) -> bool: ...
+
 
 class CoverRecovery(Protocol):
     def capture(self, plan: FieldEffectPlan) -> None: ...
@@ -302,9 +307,10 @@ def authority_from_decision(
             else None,
         )
     if type(decision) is HumanDecision:
-        if decision.application == "recorded_only":
+        if decision.application != "apply":
             # A decision retained from before audiobook writes existed is
-            # history, never work. The scheduler and the pending-write SQL both
+            # history, never work, and a carried `settled` row plans nothing
+            # (ADR-0108). The scheduler and the pending-write SQL both
             # filter these out before it gets here, so reaching this point is a
             # defect rather than ordinary traffic, and it refuses by name
             # instead of returning the same `None` an unaccepted decision
@@ -646,6 +652,7 @@ class GuardedFieldApplication:
             consent=consent,
             capability_digest=capability_digest,
             created_at=self._clock(),
+            desired_form=snapshot.decision_form,
         )
         if plan.pre_value == plan.desired_value:
             return None
@@ -664,9 +671,15 @@ class GuardedFieldApplication:
             # ``claimed -> applying`` precedes the target request, so a plan
             # found here sent nothing. Returning it to ``retryable`` hands it
             # to the ordinary scheduler, which applies it only through every
-            # guard and a fresh atomic claim (#1382).
+            # guard and a fresh atomic claim (#1382). A retry claimed after
+            # an earlier request keeps that request's unknown outcome, so its
+            # next read can still record it as written (#1402, #2162).
             return self._repository.transition_field_effect(
-                plan_id, "claimed", "retryable", self._clock(), "not_sent"
+                plan_id,
+                "claimed",
+                "retryable",
+                self._clock(),
+                "target_failure" if self._sent_before(plan_id) else "not_sent",
             )
         if operation.state == "applying":
             operation = self._repository.schedule_field_effect_reconciliation(
@@ -773,7 +786,16 @@ class GuardedFieldApplication:
             for member in (plan, plan.subtitle_plan())
             if member is not None
         ):
-            return self._stale(operation, "authority")
+            return self._stale(
+                operation,
+                "matching_changed"
+                if any(
+                    self._authority_failure(member) == "matching_changed"
+                    for member in (plan, plan.subtitle_plan())
+                    if member is not None
+                )
+                else "authority",
+            )
         try:
             with self._timing.measure("apply", "target"):
                 result = self._target.apply(plan)
@@ -821,6 +843,12 @@ class GuardedFieldApplication:
         if result.outcome == "conflict":
             return self._with_affected_review_cases(
                 self._stale(operation, "target_changed"), affected
+            )
+        if result.outcome == "refused":
+            # Nothing was sent and nothing is suspended: the owner reads that
+            # the change was not sent (#1995, A5).
+            return self._with_affected_review_cases(
+                self._stale(operation, "not_sent"), affected
             )
         return self._with_affected_review_cases(
             self._verify(operation, affected_review_case_ids), affected
@@ -972,6 +1000,54 @@ class GuardedFieldApplication:
             self._recover_cleanup(result)
         return result
 
+    def _sent_before(self, plan_id: str) -> bool:
+        """Whether the plan's history holds a request that may have been sent."""
+        return any(
+            json.loads(event)["kind"] == "applying"
+            for event in self._repository.field_effect_event_documents(plan_id)
+        )
+
+    def _may_have_landed(self, operation: FieldEffectOperation) -> bool:
+        """Whether a retry's earlier request may have reached the target.
+
+        Only history can say a request may have been sent, so a plan that
+        never reached `applying` is not taken for one (#1402).
+        """
+        return (operation.state, operation.failure) == (
+            "retryable",
+            "target_failure",
+        ) and self._sent_before(operation.plan.plan_id)
+
+    def _stale_unless_landed(
+        self, operation: FieldEffectOperation, failure: str
+    ) -> FieldEffectOperation:
+        """Refuse a plan, unless its earlier request landed.
+
+        A cover setting changed after a write that may have landed moves the
+        cover policy, so the retry's authority is no longer current. If the
+        target already shows the desired value the write happened: it is
+        recorded as verified, keeping the switch and the original kept for
+        Put back, instead of staling and releasing them (#1363, #1402). A
+        target that cannot be read refuses as before.
+        """
+        if self._may_have_landed(operation):
+            try:
+                observed = self._target.read(operation.plan)
+            except TargetServiceUnavailable:
+                return self._stale(operation, failure)
+            if observed.matches(operation.plan, desired=True, check_version=True):
+                return self._complete(operation, "retryable")
+        return self._stale(operation, failure)
+
+    def _authority_failure(self, member: FieldEffectPlan) -> str:
+        """`matching_changed` for a cover chosen under another level, else `authority`."""
+        return (
+            "matching_changed"
+            if member.destination == "cover"
+            and self._dependencies.matching_changed(member.dependency_digests)
+            else "authority"
+        )
+
     def _preclaim(
         self,
         operation: FieldEffectOperation,
@@ -1047,11 +1123,23 @@ class GuardedFieldApplication:
             if capability.digest != member.capability_digest:
                 return self._stale(operation, "capability")
             if not self._authority.current(member.authority):
-                return self._stale(operation, "authority")
+                # Reclassifying under another Book matching level retires the
+                # old consideration's authority too; name the cause (#1355).
+                return self._stale_unless_landed(
+                    operation, self._authority_failure(member)
+                )
             if not self._consent.current(member.consent):
                 return self._stale(operation, "consent")
             if not self._dependencies.current(member.dependency_digests):
-                return self._stale(operation, "dependency")
+                # A cover chosen under another Book matching level says so
+                # (#1355); every other moved dependency stays unnamed.
+                return self._stale(
+                    operation,
+                    "matching_changed"
+                    if member.destination == "cover"
+                    and self._dependencies.matching_changed(member.dependency_digests)
+                    else "dependency",
+                )
         try:
             observed = self._target.read(plan)
         except Exception as error:
@@ -1077,16 +1165,9 @@ class GuardedFieldApplication:
             # what this read shows instead of a change it did not make. Only
             # history can say a request may have been sent, so a plan that
             # never reached `applying` is not taken for one (#1402).
-            if (
-                (operation.state, operation.failure) == ("retryable", "target_failure")
-                and observed.matches(plan, desired=True, check_version=True)
-                and any(
-                    json.loads(event)["kind"] == "applying"
-                    for event in self._repository.field_effect_event_documents(
-                        plan.plan_id
-                    )
-                )
-            ):
+            if observed.matches(
+                plan, desired=True, check_version=True
+            ) and self._may_have_landed(operation):
                 return self._complete(operation, "retryable")
             return self._stale(operation, "target_changed")
         if operation.attempt >= 3:

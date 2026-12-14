@@ -9,13 +9,16 @@ import type {
   FieldState,
   MediaHealthKind,
   MediaKind,
+  ModelFamily,
   PreparationFailureStage,
   PreparationFailureStatus,
   ProviderQueryKind,
   ProviderStatus,
   ReviewerFailureCode,
   ReviewerState,
+  ReviewerTask,
   ScanState,
+  SettingsView,
   PreviewDisposition,
   SuspensionReason,
   TargetDestination,
@@ -56,6 +59,32 @@ export const destinationPhrase = (destination: TargetDestination) =>
   /^[A-Z]{2,}$/u.test(destinationLabels[destination])
     ? destinationLabels[destination]
     : destinationLabels[destination].toLowerCase()
+// Fields named in the plural take a plural verb: `The authors were empty`.
+const pluralDestinations: ReadonlySet<TargetDestination> = new Set([
+  'authors',
+  'narrators',
+  'genres',
+  'tags',
+])
+export const destinationIsPlural = (destination: TargetDestination) =>
+  pluralDestinations.has(destination)
+// An owner's clear, said the same way where it was recorded and in History.
+export const clearedSentence = (destination: TargetDestination, already = false) =>
+  `You ${already ? 'already ' : ''}cleared the ${destinationPhrase(destination)}.`
+// The values of a list in one phrase: `Drama`, `Drama and Fantasy`,
+// `A, B, and C`.
+export const listPhrase = (values: readonly string[]) =>
+  new Intl.ListFormat('en', { type: 'conjunction' }).format(values)
+// Book matching's levels in the owner's words. Library → Duplicates offers the
+// two title levels by the same words (#1342).
+export const workIdentityLabels = {
+  identifier: 'Confirmed matches only',
+  title_and_creator_exact: 'Same title and every author',
+  title_and_creator: 'Same title and any author',
+} as const satisfies Record<SettingsView['document']['matching']['work_identity'], string>
+// Names entered, said by their count in History, which lists them below.
+export const namesEnteredSentence = (count: number) =>
+  `You entered ${String(count)} ${count === 1 ? 'name' : 'names'}.`
 
 // The comparison conditions a review names beside a field. This map is the
 // whole set: a notice outside it is not a comparison condition and is never
@@ -91,7 +120,7 @@ const materialReasonLabels = {
   provider_consensus_title_subtitle_segment:
     'Independent sources agree once the part after the colon is kept as the subtitle',
   provider_consensus_title_colon_unused:
-    'Only this book’s own details give the part after the colon as a subtitle. Choose the title yourself',
+    'Only this work’s own details give the part after the colon as a subtitle. Choose the title yourself',
   provider_consensus_title_series_unpreserved:
     'No source gives the series name in brackets as the series',
   decoration_equivalent_bracket_source_tag:
@@ -187,6 +216,8 @@ export const lookupLabels = {
   asin: 'ASIN lookup',
   discovery: 'Search',
   none: 'No lookup',
+  link: 'Linked record',
+  record: 'Earlier matched record',
 } satisfies Record<ProviderQueryKind, string>
 
 // The ISBN lane an audiobook's companion EPUB planned (#1723). An audiobook
@@ -194,10 +225,20 @@ export const lookupLabels = {
 // every status.
 export const companionIsbnLookupLabel = 'ISBN lookup (EPUB in this folder)'
 
+// The title and author lane a book link anchors searches with the linked
+// record's own title and authors (#1477).
+export const anchoredLookupLabel = 'Search with the linked record'
+
 export const sourceLookupLabel = (source: {
   laneKind: ProviderQueryKind
   companionIsbn: boolean
-}): string => (source.companionIsbn ? companionIsbnLookupLabel : lookupLabels[source.laneKind])
+  anchored: boolean
+}): string =>
+  source.companionIsbn
+    ? companionIsbnLookupLabel
+    : source.anchored && source.laneKind === 'work'
+      ? anchoredLookupLabel
+      : lookupLabels[source.laneKind]
 
 // The server's closed lane status is an audit token, not something an owner can
 // read: `candidates` and `candidate_limit_exceeded` differ by one word and mean
@@ -255,6 +296,20 @@ export const claimKindLabels = {
   adult_product: 'Adult content',
 } satisfies Record<ClaimKind, string>
 
+// A recorded performance claim's canonical value, as the screen says it (#2073).
+// Anything outside this vocabulary keeps its recorded text.
+const performanceTypeLabels = {
+  unabridged: 'Unabridged',
+  abridged: 'Abridged',
+  dramatized: 'Dramatised',
+  full_cast: 'Full cast',
+} satisfies Record<string, string>
+
+export const performanceTypeLabel = (value: string): string =>
+  Object.hasOwn(performanceTypeLabels, value)
+    ? performanceTypeLabels[value as keyof typeof performanceTypeLabels]
+    : value
+
 export const claimBasisLabels = {
   opening_matter: 'Opening pages',
   package_metadata: 'EPUB metadata',
@@ -305,12 +360,27 @@ export const preparationStatusLabels = {
   unsupported_media: 'Unsupported media',
   unreadable_media: 'Unreadable media',
   parser_refused: 'Media too complex to read',
-  multi_file_budget_exceeded: 'Too many audio files',
+  multi_file_budget_exceeded: 'Audiobook too large to read',
   missing_required_input: 'Required input missing',
   malformed_retained_data: 'Saved preparation data unreadable',
   internal_failure: 'Preparation stopped',
+  item_no_media: 'No file in Audiobookshelf',
+  item_unreadable: 'Details unreadable',
+  item_oversized: 'Details too large',
   unknown: 'Preparation failed',
 } satisfies Record<PreparationFailureStatus, string>
+// Nothing was read for these, so no stage phrase follows their label (#2013).
+export const unreadItemStatuses: ReadonlySet<PreparationFailureStatus> = new Set([
+  'item_no_media',
+  'item_unreadable',
+  'item_oversized',
+])
+// These labels say what stopped on their own, so no stage phrase follows them.
+// An oversized audiobook is stopped by its whole size, not by one stage.
+export const standaloneLabelStatuses: ReadonlySet<PreparationFailureStatus> = new Set([
+  ...unreadItemStatuses,
+  'multi_file_budget_exceeded',
+])
 export const preparationStageLabels = {
   extraction: 'while reading the file',
   provider: 'while searching sources',
@@ -332,10 +402,10 @@ export const writeHoldReasons = {
 export const scanStateLabels = {
   idle: 'Not scanned yet',
   queued: 'Waiting to start',
-  discovering: 'Finding your books',
-  processing: 'Preparing your books',
+  discovering: 'Finding works',
+  processing: 'Preparing works',
   completed: 'Complete',
-  completed_with_failures: 'Complete · some books could not finish',
+  completed_with_failures: 'Complete · some works could not finish',
 } satisfies Record<ScanState, string>
 
 // A recorded write's lifecycle, read the same way in Activity and History.
@@ -405,8 +475,7 @@ export const coverSourceLabels = {
 // sentence, never as its code.
 const coverNoteLabels: Readonly<Record<string, string>> = {
   provider_fetching: 'Sources are still being fetched',
-  actual_target_unverified: 'The cover in Audiobookshelf could not be confirmed',
-  confirmed_incumbent_not_improved: 'No confirmed cover improves on the current one',
+  current_cover_kept: 'The current cover has no fault',
   deterministic_confirmed_order: 'Confirmed covers are ranked in a fixed order',
   no_confirmed_candidates: 'No cover is confirmed for this book',
   duplicate_preview: 'Same image as another cover',
@@ -425,8 +494,92 @@ const coverNoteLabels: Readonly<Record<string, string>> = {
   source_source_changed: 'The image changed while it was read',
   source_timeout: 'The source did not answer in time',
 }
-export const coverNoteLabel = (code: string) =>
-  coverNoteLabels[code] ?? 'Another cover rule applies'
+export const coverNoteLabel = (code: string, audiobook = false) =>
+  coverFaultLabel(code, audiobook) ?? coverNoteLabels[code] ?? 'Another cover rule applies'
+
+// A measured cover rule's reason, from the policy report's stage, a switch or
+// a suggestion, in the order Covers' Show filter lists them (#1363).
+export const coverFaultCodes = [
+  'wrong_shape',
+  'sharper_copy',
+  'below_floor',
+  'unreadable',
+  'edition_language',
+  'edition_preference',
+  'title_names_other_work',
+  'current_contradicted',
+] as const
+export type CoverFaultCode = (typeof coverFaultCodes)[number]
+const coverFaultLabels: Readonly<Record<Exclude<CoverFaultCode, 'wrong_shape'>, string>> = {
+  title_names_other_work: 'Title names another book',
+  current_contradicted: "Cover's source names another book",
+  unreadable: 'Unreadable image',
+  below_floor: 'Under 300 px',
+  edition_language: 'Edition in another language',
+  sharper_copy: 'Sharper copy available',
+  edition_preference: 'Edition cover',
+}
+const isCoverFault = (code: string): code is CoverFaultCode =>
+  (coverFaultCodes as readonly string[]).includes(code)
+/** The fault label a pill shows; the shape fault names the work's medium. */
+export const coverFaultLabel = (code: string, audiobook: boolean): string | null =>
+  !isCoverFault(code)
+    ? null
+    : code === 'wrong_shape'
+      ? audiobook
+        ? 'Book shape on an audiobook'
+        : 'Square on an ebook'
+      : coverFaultLabels[code]
+interface CoverSize {
+  readonly width: number
+  readonly height: number
+}
+/**
+ * The line that says why a cover was switched or is suggested. `before` is
+ * the cover that was there and `after` the one that replaces it; a reason
+ * that needs a size it does not have, or a fault never switched, has none.
+ */
+export const coverReasonLine = (
+  code: string,
+  {
+    audiobook,
+    before,
+    after,
+    language,
+    filled,
+  }: {
+    audiobook: boolean
+    before: CoverSize | null
+    after: CoverSize | null
+    language: string | null
+    /** The switch filled an empty cover rather than replacing a picture. */
+    filled: boolean
+  },
+): string | null => {
+  if (code === 'wrong_shape')
+    return audiobook
+      ? 'Square art for an audiobook whose cover was book-shaped.'
+      : 'Book-shaped art for an ebook whose cover was square.'
+  if (code === 'below_floor')
+    return before
+      ? `The cover was ${String(before.width)} × ${String(before.height)} px, under 300 px on its short side.`
+      : null
+  if (code === 'sharper_copy') {
+    if (!before || !after) return null
+    const times = Math.floor(
+      Math.min(after.width, after.height) / Math.min(before.width, before.height),
+    )
+    return times >= 2 ? `Same art, ${String(times)} times larger.` : null
+  }
+  if (code === 'edition_language')
+    return language ? `The cover was from an edition in ${language}.` : null
+  if (code === 'edition_preference') return "A cover from this book's edition."
+  if (code === 'unreadable')
+    return filled
+      ? 'Audiobookshelf had no image for the cover.'
+      : 'Mechanical Librarian could not read the previous cover.'
+  return null
+}
 
 // Server identifiers with no meaning for a reader; never shown as a label.
 export const opaqueSource = /^(?:local|evidence|provider)_[0-9a-f]+$/iu
@@ -484,6 +637,17 @@ export const observationText = (row: { observation: string; language: string | n
     : observation.slice(0, match.index) + name + observation.slice(match.index + language.length)
 }
 
+// Under a heading that already names the field, a value drops its own
+// "Title: " prefix, so the field is named once.
+export const fieldObservationText = (
+  row: { observation: string; language: string | null },
+  destination: TargetDestination,
+) => {
+  const text = observationText(row)
+  const prefix = `${destinationLabel(destination)}: `
+  return text.startsWith(prefix) ? text.slice(prefix.length) : text
+}
+
 // One vocabulary for every preparation count, in the masthead and the run line
 // alike (#1366); a count not yet known reads as an ellipsis, never 0. Only the
 // ready count stands at zero, so a quiet run is not a wall of zeros (#641).
@@ -506,59 +670,6 @@ export const preparationOutcomes = (
     .filter(([count], index) => index === 0 || count !== 0)
     .map(([count, words]) => `${count === undefined ? '…' : String(count)} ${words}`)
 
-// Why Automatic chose nothing, in the same sentence the review case reads
-// (`_AUTOMATIC_REFUSAL_TEXT` in `application/review_web.py`), so a reason is
-// worded once wherever it appears.
-export const automaticRefusalReasons: Readonly<Record<string, string>> = {
-  isbn_title_material_conflict:
-    'The sources disagree about the work or title. Choose the title yourself.',
-  no_candidate: 'No source offered a value that can be used here.',
-  ambiguous_evidence: 'The sources do not agree on one value.',
-  target_work_contradicted: 'The sources suggest this value belongs to a different work.',
-  target_work_applicability_unproved:
-    'The sources do not show that this value describes this work.',
-  target_state_unusable: 'The current value cannot be changed for you.',
-  automatic_unqualified: 'Automatic is not offered for this kind of change, so it is left to you.',
-  manifestation_verification_required: 'The sources do not confirm this ISBN for this edition.',
-  description_quality_floor_not_met:
-    'No source description meets the rules for choosing one for you.',
-  candidate_language_differs:
-    'The value comes from a source in a different language from this book.',
-  candidate_credit_prefixed:
-    'The proposed value starts with a credit label such as "Narrated by", so it is never written for you.',
-  candidate_strips_marks:
-    'The proposed value drops accents from a name you already have, so it is never written for you.',
-  candidate_promotional_title:
-    'The proposed title carries an announcement such as "Now a Major Motion Picture", so it is never written for you.',
-  insufficient_support: 'Not enough sources agree to choose a value for you.',
-  series_membership_incomplete: 'The sources give an incomplete or unreadable series or position.',
-  series_conflicting_membership: 'The sources disagree about the series.',
-  series_provider_evidence_required: 'No source confirms this series.',
-  subtitle_local_corroboration_required: 'No other source confirms this subtitle.',
-  subtitle_restates_series:
-    'The proposed subtitle only repeats the series, so it is never written for you.',
-  subtitle_segment_provider_dissent: 'The sources disagree with splitting the title this way.',
-  subtitle_segment_decorated_consensus:
-    'The sources do not support splitting this text into a subtitle.',
-  atomic_bundle_unavailable: 'A linked field this choice depends on is unavailable.',
-  corroborated_split_unavailable:
-    'The confirmed title and subtitle do not match the current combined title.',
-  option_evidence_unavailable: 'The source details your chosen option needs are unavailable.',
-  policy_option_unavailable: 'The option you chose does not apply to this field.',
-  target_projection_oversized: 'The result would be longer than the library accepts.',
-  policy_off: 'Tag handling is off.',
-  explicit_unsupported: 'Explicit content is never marked for you with this setting.',
-  source_value_malformed_or_incomplete: 'The sources give an unreadable or incomplete ISBN.',
-  source_values_conflict: 'The sources give different ISBNs.',
-  source_value_insufficient_association:
-    'The sources do not tie this ISBN closely enough to this recording.',
-  source_unavailable: 'The sources could not be read.',
-  source_value_absent: 'No source supplied an ISBN.',
-  series_provider_failure_isbn: 'An ISBN lookup did not return a usable answer.',
-  series_provider_failure_work: 'A title and author lookup did not return a usable answer.',
-  series_provider_failure_asin: 'An ASIN lookup did not return a usable answer.',
-}
-
 export const evidenceRoleLabel = (role: EvidenceRole) =>
   ({
     local_presence: 'Already in the library',
@@ -573,26 +684,35 @@ const coverReviewerNames: Record<string, string> = {
   'mistralai/ministral-3b-2512': 'Ministral 3B',
   'openai/gpt-5.6-luna': 'GPT-5.6 Luna',
   'mistralai/mistral-small-2603': 'Mistral Small 4',
+  'anthropic/claude-sonnet-5.5': 'Claude Sonnet 5.5',
 }
 
 export const coverReviewerLabel = (model: string) =>
   coverReviewerNames[model] ? `${coverReviewerNames[model]} (${model})` : model
 
+// The pinned lab families by name (ADR-0109 s2), and each task by the name
+// Settings → Reviewer gives its row.
+export const modelFamilyLabels = {
+  claude_haiku: 'Claude Haiku',
+  claude_sonnet: 'Claude Sonnet',
+  claude_opus: 'Claude Opus',
+  gpt_luna: 'GPT Luna',
+  gpt_terra: 'GPT Terra',
+  gpt_sol: 'GPT Sol',
+} satisfies Record<ModelFamily, string>
+export const reviewerTaskNames = {
+  cover_observation: 'Cover reviewer',
+  description_rewrite: 'Description adviser',
+  cover_taste_build: 'Taste profile',
+  cover_taste_judge: 'Suggestions',
+} satisfies Record<ReviewerTask, string>
+
 // A reviewer's state, inside `Advisory availability: …` (#1286).
+// `validating` is the page's own word while a key is being checked.
 export const reviewerStateLabels = {
-  ready: 'ready to sign in',
   configured: 'configured',
-  starting: 'starting',
-  issued: 'sign-in code issued',
-  waiting: 'waiting for you to sign in',
   validating: 'checking',
   usable: 'ready to use',
-  expired: 'sign-in expired',
-  cancelled: 'sign-in cancelled',
-  failed: 'failed',
-  interrupted: 'interrupted',
-  host_unsupported: 'not supported on this host',
-  not_provisioned: 'not set up on this host',
   unconfigured: 'not configured',
   invalid_key: 'API key refused',
   quota_exhausted: 'quota used up',
@@ -605,7 +725,7 @@ export const reviewerStateLabels = {
   timed_out: 'timed out',
   data_policy_refused: 'refused by data policy',
   image_limit_exceeded: 'too many images',
-} satisfies Record<ReviewerState, string>
+} satisfies Record<ReviewerState | 'validating', string>
 // What a configured reviewer's failure asks the owner to change, wherever the
 // failure is shown: reviewer access in Settings and a failed cover review.
 export const reviewerFailureCopy = {

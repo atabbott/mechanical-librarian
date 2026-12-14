@@ -2,49 +2,23 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
 from mechanical_librarian.application.contained_reviewer_contract import canonical_json
 from mechanical_librarian.application.cover_observation import Reviewer
+from mechanical_librarian.application.cover_taste_contract import TASTE_OUTPUT_TOKENS
+from mechanical_librarian.application.cover_taste_judge_contract import (
+    TASTE_JUDGE_OUTPUT_TOKENS,
+)
+from mechanical_librarian.application.reviewer_model_families import model_entry
 from mechanical_librarian.domain.reviewer_access import (
+    LabEngine,
     OpenRouterTaskSelection,
     ReviewerEngine,
+    ReviewerTask,
 )
-
-DeviceAuthStatus = Literal[
-    "ready",
-    "configured",
-    "starting",
-    "issued",
-    "waiting",
-    "validating",
-    "usable",
-    "expired",
-    "cancelled",
-    "failed",
-    "interrupted",
-]
-DeviceAuthFailure = Literal[
-    "permission_or_profile",
-    "permission_or_process",
-    "protocol_or_process",
-    "restart_interrupted",
-]
-ReviewerProvisioningReason = Literal[
-    "profile_not_provisioned", "profile_unreadable", "profile_contract_mismatch"
-]
-
-
-@dataclass(frozen=True, slots=True)
-class ReviewerProvisioningStatus:
-    available: bool
-    reason: ReviewerProvisioningReason | None
-    profile_sha256: str | None = None
-    model: str | None = None
-
 
 # The closed provider failures an owner may see, and what each asks them to change.
 OpenRouterPublicFailure = Literal[
@@ -61,33 +35,12 @@ OpenRouterPublicFailure = Literal[
     "image_limit_exceeded",
 ]
 ReviewerStatus = Literal[
-    "not_provisioned",
-    "ready",
-    "starting",
-    "issued",
-    "waiting",
-    "validating",
     "usable",
-    "expired",
-    "cancelled",
-    "failed",
-    "interrupted",
-    "host_unsupported",
     "unconfigured",
     "configured",
     OpenRouterPublicFailure,
 ]
 ReviewerStatusReason = Literal[
-    "profile_not_provisioned",
-    "profile_unreadable",
-    "profile_contract_mismatch",
-    "host_evidence_unavailable",
-    "cgroup_limit_below_1_gib",
-    "headroom_below_1_gib",
-    "permission_or_profile",
-    "permission_or_process",
-    "protocol_or_process",
-    "restart_interrupted",
     "not_selected",
     OpenRouterPublicFailure,
 ]
@@ -97,7 +50,6 @@ OpenRouterFailure = Literal[
     "profile_mismatch",
     "malformed_request",
 ]
-_LOCAL_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 class OpenRouterReviewerError(RuntimeError):
@@ -106,15 +58,6 @@ class OpenRouterReviewerError(RuntimeError):
     def __init__(self, code: OpenRouterFailure) -> None:
         super().__init__(code)
         self.code = code
-
-
-@dataclass(frozen=True, slots=True)
-class CodexDeviceAuthState:
-    state: DeviceAuthStatus
-    verification_url: str | None = None
-    user_code: str | None = None
-    expires_in_seconds: int | None = None
-    failure: DeviceAuthFailure | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +100,65 @@ def openrouter_cover_profile(model: str) -> bytes:
     ).encode("utf-8")
 
 
+def openrouter_taste_profile(model: str) -> bytes:
+    """Bind a taste profile build to its exact model and request posture (#1372 S11)."""
+    selection = OpenRouterTaskSelection(engine="openrouter", model=model)
+    return canonical_json(
+        {
+            "engine": "openrouter",
+            "model": selection.model,
+            "schema_version": "openrouter-taste-builder-profile-v1",
+            "max_tokens": 4096,
+            "provider": {"require_parameters": True, "data_collection": "deny"},
+            "reasoning": "minimal-exclude-when-supported",
+        }
+    ).encode("utf-8")
+
+
+def openrouter_taste_judge_profile(model: str) -> bytes:
+    """Bind a taste judgement to its exact model and request posture (#1372 PR 4)."""
+    selection = OpenRouterTaskSelection(engine="openrouter", model=model)
+    return canonical_json(
+        {
+            "engine": "openrouter",
+            "model": selection.model,
+            "schema_version": "openrouter-taste-judge-profile-v1",
+            "max_tokens": 512,
+            "provider": {"require_parameters": True, "data_collection": "deny"},
+            "reasoning": "minimal-exclude-when-supported",
+        }
+    ).encode("utf-8")
+
+
+# Each task's output-token ceiling, the same on every engine (ADR-0109 s4).
+LAB_OUTPUT_TOKENS: dict[ReviewerTask, int] = {
+    "cover_observation": 8192,
+    "description_rewrite": 8192,
+    "cover_taste_build": TASTE_OUTPUT_TOKENS,
+    "cover_taste_judge": TASTE_JUDGE_OUTPUT_TOKENS,
+}
+
+
+def lab_profile(engine: LabEngine, model: str, task: ReviewerTask) -> bytes:
+    """Bind one task on a lab to the exact model that runs it and its
+    request posture: the output ceiling and the family's effort and thinking
+    pins (ADR-0109 s2, s4)."""
+    entry = model_entry(engine, model)
+    if entry is None or task not in LAB_OUTPUT_TOKENS:
+        raise ValueError("invalid lab reviewer model")
+    return canonical_json(
+        {
+            "effort": entry.effort,
+            "engine": engine,
+            "max_tokens": LAB_OUTPUT_TOKENS[task],
+            "model": entry.model,
+            "schema_version": "lab-reviewer-profile-v1",
+            "task": task,
+            "thinking": entry.thinking,
+        }
+    ).encode("utf-8")
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewerDispatch:
     access_revision: int
@@ -171,23 +173,26 @@ class ReviewerDispatch:
             raise ValueError("invalid reviewer access revision")
         if self.engine == "openrouter":
             OpenRouterTaskSelection(engine="openrouter", model=self.model)
-        elif not _LOCAL_MODEL.fullmatch(self.model):
-            raise ValueError("invalid local reviewer model")
+        elif self.engine not in {"anthropic", "openai"} or (
+            model_entry(self.engine, self.model) is None
+        ):
+            raise ValueError("invalid reviewer engine")
         if type(self.profile) is not bytes or not self.profile:
             raise ValueError("invalid reviewer profile")
 
 
 __all__ = [
-    "CodexDeviceAuthState",
-    "DeviceAuthFailure",
-    "DeviceAuthStatus",
     "OpenRouterAccountStatus",
     "OpenRouterFailure",
     "OpenRouterPublicFailure",
     "OpenRouterReviewerError",
+    "LAB_OUTPUT_TOKENS",
     "ReviewerDispatch",
     "ReviewerStatus",
     "ReviewerStatusReason",
+    "lab_profile",
     "openrouter_profile",
     "openrouter_cover_profile",
+    "openrouter_taste_judge_profile",
+    "openrouter_taste_profile",
 ]

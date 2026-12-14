@@ -9,7 +9,7 @@ import sqlite3
 import stat
 import sys
 from _thread import RLock
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from threading import Event, Lock
@@ -34,6 +34,12 @@ from mechanical_librarian.adapters.persistence.catalogue import CatalogueReadAdm
 from mechanical_librarian.adapters.persistence.cover_considerations import (
     SQLiteCoverConsiderationRepository,
 )
+from mechanical_librarian.adapters.persistence.cover_taste import (
+    SQLiteCoverTasteRepository,
+)
+from mechanical_librarian.adapters.persistence.cover_taste_judge import (
+    SQLiteCoverTasteJudgeRepository,
+)
 from mechanical_librarian.adapters.persistence.crash_recovery import (
     recover_private_bindings,
 )
@@ -43,14 +49,46 @@ from mechanical_librarian.adapters.persistence.decisions import (
 from mechanical_librarian.adapters.persistence.description_advice import (
     SQLiteDescriptionAdviceRepository,
 )
+from mechanical_librarian.adapters.persistence.duplicate_candidates import (
+    read_duplicate_candidates,
+)
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     SQLiteFieldEffectActivityRepository,
 )
 from mechanical_librarian.adapters.persistence.field_effects import (
     SQLiteFieldEffectRepository,
 )
+from mechanical_librarian.adapters.persistence.identifier_imports import (
+    identifier_import_by_preview,
+    identifier_import_by_request,
+    identifier_import_status,
+    library_identifier_candidates,
+    record_identifier_import,
+    withdraw_identifier_import,
+)
+from mechanical_librarian.adapters.persistence.level_reconciliation import (
+    case_level_unreconciled,
+    reconcile_case_level_in_transaction,
+)
+from mechanical_librarian.adapters.persistence.library_visit import (
+    record_library_visit,
+)
 from mechanical_librarian.adapters.persistence.metadata_policy import (
     SQLiteMetadataPolicyRepository,
+)
+from mechanical_librarian.adapters.persistence.owner_field_answers import (
+    fail_open_resumes_for_scan,
+)
+from mechanical_librarian.adapters.persistence.owner_links import (
+    OwnerLinkChanged,
+    OwnerLinkIdempotencyConflict,
+    OwnerLinkItem,
+    OwnerLinkRow,
+    choose_owner_link,
+    current_owner_link,
+    current_owner_link_row,
+    owner_link_by_request,
+    withdraw_owner_link,
 )
 from mechanical_librarian.adapters.persistence.owner_settings import OwnerSettingsStore
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
@@ -61,8 +99,20 @@ from mechanical_librarian.adapters.persistence.proposal_sets import (
     SQLiteProposalSetRepository,
     _validate_proposal_row,
 )
+from mechanical_librarian.adapters.persistence.question_check_runner import (
+    check_case_answers,
+    retry_cases,
+)
 from mechanical_librarian.adapters.persistence.recovery_outbox import (
     SQLiteRecoveryOutboxRepository,
+)
+from mechanical_librarian.adapters.persistence.regeneration_backup import (
+    database_parent,
+    delete_restore_point,
+    restore_point_revision,
+)
+from mechanical_librarian.adapters.persistence.regeneration_notice import (
+    SQLiteRegenerationNoticeStore,
 )
 from mechanical_librarian.adapters.persistence.reports import (
     SQLiteReportRepository,
@@ -77,6 +127,8 @@ from mechanical_librarian.adapters.persistence.review_cases import (
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     SQLiteReviewPreparationRepository,
+    matching_check_counts,
+    request_matching_check,
 )
 from mechanical_librarian.adapters.persistence.review_projections import (
     SQLiteReviewProjectionRepository,
@@ -85,7 +137,7 @@ from mechanical_librarian.adapters.persistence.review_scans import (
     SQLiteReviewScanRepository,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
-    _active_generation_automatic_sql,
+    _LATEST_PREPARATION_FAILED_SQL,
 )
 from mechanical_librarian.adapters.persistence.reviewer_access import (
     ReviewerAccessStore,
@@ -114,6 +166,12 @@ from mechanical_librarian.application.cover_consideration import (
     cover_currentness_facts,
     cover_currentness_from_facts,
 )
+from mechanical_librarian.application.duplicate_works import DuplicateCandidates
+from mechanical_librarian.application.identifier_import import (
+    IdentifierImportRecord,
+    IdentifierImportRefused,
+    LibraryCandidates,
+)
 from mechanical_librarian.application.metadata_policy import (
     PolicyPreviewCapture,
     PolicyTransition,
@@ -123,7 +181,9 @@ from mechanical_librarian.application.metadata_report import (
     ReportRepository,
 )
 from mechanical_librarian.application.operation_admission import OperationAdmission
+from mechanical_librarian.application.owner_search import OwnerSearchRefused
 from mechanical_librarian.application.review_covers import (
+    CalibrationRow,
     CoverKey,
     CoverPageSnapshot,
     CoverView,
@@ -142,11 +202,13 @@ from mechanical_librarian.application.review_web import (
     LibraryLabels,
     LibraryLensFilter,
     ReviewAttentionSnapshot,
+    ReviewLibraryProgress,
     ReviewLibrarySnapshot,
     ValidatedDocumentCache,
 )
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.automatic_decision import (
+    AUTOMATIC_POSTURE,
     AutomaticDecision,
     AutomaticDecisionError,
     AutomaticSafetyState,
@@ -167,6 +229,8 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecision,
     HumanDecisionError,
 )
+from mechanical_librarian.domain.identifier_file import WillLink
+from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyError,
     MetadataPolicyProfile,
@@ -176,6 +240,8 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
 )
+from mechanical_librarian.domain.owner_link import OwnerLink, OwnerLinkTarget
+from mechanical_librarian.domain.owner_settings import MatchingCheck
 from mechanical_librarian.domain.preparation_presentation import (
     PreparationPresentation,
     PreparationTrigger,
@@ -198,6 +264,7 @@ from mechanical_librarian.domain.shadow_review import (
     ShadowReviewPacket,
     ShadowReviewValueError,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 if sys.platform.startswith("linux"):
     import fcntl
@@ -216,6 +283,17 @@ def cover_currentness_cache() -> ValidatedDocumentCache:
     return ValidatedDocumentCache(16_384, 8 * 1024 * 1024)
 
 
+@contextmanager
+def _owner_link_refusals() -> Iterator[None]:
+    """Answer the store's two owner refusals in the owner search vocabulary."""
+    try:
+        yield
+    except OwnerLinkChanged as error:
+        raise OwnerSearchRefused("link_changed") from error
+    except OwnerLinkIdempotencyConflict as error:
+        raise OwnerSearchRefused("idempotency_conflict") from error
+
+
 class SQLiteMetadataReportRepository(ConnectionScoped):
     def __init__(
         self,
@@ -225,8 +303,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         authority: _PortableDatabaseAuthority | None = None,
         *,
         owns_authority: bool = False,
+        documents: ActivityDocuments | None = None,
     ) -> None:
         super().__init__(connection)
+        # Validated documents this repository's case reads, authority and
+        # Activity reuse by exact text (#2115). Without an injected store it
+        # holds nothing, so a pipeline or command repository parses as before.
+        self._documents = ActivityDocuments(0, 0) if documents is None else documents
         # Production opens already register the fold (#1199); repeating it
         # here lets directly constructed repositories, mainly in tests, insert
         # reports safely.
@@ -250,11 +333,15 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         self._cover_considerations = SQLiteCoverConsiderationRepository(
             connection,
             current_cover_authority=lambda: self._current_cover_authority,
+            taste_switching=lambda: self.cover_taste_switching(),
             revoke_automatic=lambda decision_id, changed_at: (
                 self._revoke_field_effect_authority_in_transaction(
                     decision_id, changed_at, required=False
                 )
             ),
+            # The cover check carries an unwritten cover through the decision
+            # store, which is formed below (#2154).
+            carry_cover=lambda *carried: self._decisions.record_carried_cover(*carried),
         )
         self._reports = SQLiteReportRepository(
             connection,
@@ -320,25 +407,34 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             ),
         )
         self._owner_settings = OwnerSettingsStore(
-            connection, self._setup_serialization_lock
+            connection, self._setup_serialization_lock, book_matching=True
         )
         self._reviewer_access = ReviewerAccessStore(
             connection, self._setup_serialization_lock
         )
+        self._regeneration_notice = SQLiteRegenerationNoticeStore(connection)
         self._description_advice = SQLiteDescriptionAdviceRepository(
             connection,
             lambda decision_id, at: self._revoke_field_effect_authority_in_transaction(
                 decision_id, at, required=False
             ),
-            lambda case_id, destination, at, decision_id: (
-                self._set_field_effect_manual_hold(
-                    case_id, destination, at, decision_id
-                )
-            ),
         )
         self._review_scans = SQLiteReviewScanRepository(connection)
+        self._cover_taste = SQLiteCoverTasteRepository(
+            connection, self._judge_cover_read
+        )
+        self._cover_taste_judge = SQLiteCoverTasteJudgeRepository(
+            connection,
+            self._judge_cover_read,
+            self._cover_considerations,
+            self.cover_taste_switching,
+        )
         self._retained_covers = SQLiteRetainedCoverRepository(connection, binding)
         self._current_cover_authority: tuple[str | None, str | None] = (None, None)
+        self._current_work_identity_level = "identifier"
+        # Switching (#1372 PR 5, K3): each runtime generation binds the
+        # setting it was composed from; Suggest only until bound.
+        self._cover_taste_switching = "suggest_only"
         self._capture_cover_read: Callable[[], CoverReadObservation] | None = None
         self._cover_read_observation: CoverReadObservation | None = None
         self._field_effects = SQLiteFieldEffectRepository(
@@ -363,17 +459,24 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 )
             ),
             current_cover_authority=(lambda: self._cover_read_authority()),
+            resume_automatic_cover=(
+                lambda connection_name, library_name, item_id, changed_at: (
+                    self._cover_considerations._resume_automatic_cover(
+                        connection_name, library_name, item_id, changed_at
+                    )
+                )
+            ),
         )
-        # Every injected callable resolves its target through this repository at
-        # call time rather than capturing a bound method here.  Three review
-        # pipeline tests substitute `_has_pending_field_effect_manual_return` on
-        # the repository and drive it through a claimed action; a captured bound
-        # method would leave them passing while testing nothing.
+        # Each injected callable resolves through this repository at call time,
+        # so tests substituting a seam here still bite (review_preparation.py).
         self._review_preparation = SQLiteReviewPreparationRepository(
             connection,
             binding,
-            has_pending_field_effect_manual_return=(
-                lambda scan_id: self._has_pending_field_effect_manual_return(scan_id)
+            has_open_resume_for_scan=(
+                lambda scan_id: self.has_open_resume_for_scan(scan_id)
+            ),
+            fail_open_resumes_for_scan=(
+                lambda scan_id, at: self._fail_open_resumes_for_scan(scan_id, at)
             ),
             require_staged_shadow_projection_current=(
                 lambda review_case_id, action: (
@@ -403,6 +506,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     )
                 )
             ),
+            current_resolved_metadata_policy=(
+                lambda library: self.current_resolved_metadata_policy(library)
+            ),
+            check_published_cover=(
+                lambda review_case_id, at: (
+                    self._cover_considerations.check_published_cover_answer(
+                        review_case_id, at
+                    )
+                )
+            ),
         )
         self._review_cases = SQLiteReviewCaseRepository(
             connection,
@@ -419,6 +532,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             record_browse_unavailable_exception=(
                 lambda error: self._record_browse_unavailable_exception(error)
             ),
+            # A choice Book matching asks again closes its pending effect as
+            # `matching_changed` (#1355, amendment 17).
+            revoke_matching_changed=(
+                lambda decision_id, at: (
+                    self._revoke_field_effect_authority_in_transaction(
+                        decision_id, at, required=False, failure="matching_changed"
+                    )
+                )
+            ),
+            documents=self._documents,
         )
         # The two cover references are rebound by `bind_current_cover_policy`
         # and `bind_current_cover_replay` long after this point, so the
@@ -465,10 +588,12 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             ),
             current_cover_policy_reference=(lambda: self._current_cover_authority[0]),
             current_cover_replay_reference=(lambda: self._current_cover_authority[1]),
+            taste_switching=lambda: self.cover_taste_switching(),
             require_owner_cover=lambda document, artifact: (
                 self._cover_considerations.require_owner_cover(document, artifact)
             ),
             description_authority_value=self._description_advice.authority_value,
+            documents=self._documents,
         )
         self._decisions = SQLiteDecisionRepository(
             connection,
@@ -486,9 +611,6 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     review_case_id
                 )
             ),
-            current_resolved_policy_id=(
-                lambda library: self.current_resolved_policy_id(library)
-            ),
             record_cover_decision_outcome=(
                 lambda decision, consideration_id, confirmation, **kwargs: (
                     self._cover_considerations._record_cover_decision_outcome(
@@ -503,17 +625,14 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     )
                 )
             ),
-            set_field_effect_manual_hold=(
-                lambda review_case_id, destination, changed_at, decision_id: (
-                    self._set_field_effect_manual_hold(
-                        review_case_id, destination, changed_at, decision_id
-                    )
-                )
-            ),
             validate_shadow_outcome_row=(
                 lambda row: self._validate_shadow_outcome_row(row)
             ),
             previous_field_values=self._field_effect_activity._previous_field_values,
+            written_field_values=self._field_effect_activity._written_field_values,
+            recorded_follows=self._field_effect_activity._recorded_follows,
+            followed_write=self._field_effect_activity._followed_write,
+            description_form=self._field_effect_activity._description_form,
         )
         self._review_projections = SQLiteReviewProjectionRepository(
             connection,
@@ -560,9 +679,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 )
             ),
             read_current_library_page=(
-                lambda search, limit, offset, lens, library_labels: (
+                lambda search, limit, offset, lens, library_labels, now: (
                     self.read_current_library_page(
-                        search, limit, offset, lens, library_labels
+                        search, limit, offset, lens, library_labels, now
                     )
                 )
             ),
@@ -573,8 +692,15 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     )
                 )
             ),
+            read_current_library_progress=(
+                lambda library_labels, now: self.read_current_library_progress(
+                    library_labels, now
+                )
+            ),
             current_cover_authority=(lambda: self._cover_read_authority()),
             previous_field_values=self._field_effect_activity._previous_field_values,
+            written_field_values=self._field_effect_activity._written_field_values,
+            documents=self._documents,
         )
         self.bind_operation_admission(None)
 
@@ -603,8 +729,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             self._metadata_policy,
             self._owner_settings,
             self._reviewer_access,
+            self._regeneration_notice,
             self._description_advice,
             self._review_scans,
+            self._cover_taste,
+            self._cover_taste_judge,
             self._retained_covers,
             self._field_effects,
             self._review_preparation,
@@ -642,14 +771,55 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         self._current_cover_authority = (self._current_cover_authority[0], reference)
 
     def bind_current_cover_authority(
-        self, policy_reference: str, replay_reference: str
+        self,
+        policy_reference: str,
+        replay_reference: str,
+        work_identity_level: str = "identifier",
     ) -> None:
-        """Validate then replace both live cover authority references together."""
+        """Validate then replace both live cover authority references together.
+
+        The Book matching level the replay reference was built under travels
+        with it, so a cover effect bound to another level closes as
+        ``matching_changed`` rather than as an unnamed dependency (#1355).
+        """
         if re.fullmatch(r"cover_policy_[0-9a-f]{64}", policy_reference) is None:
             raise ValueError("cover policy reference is invalid")
         if re.fullmatch(r"cover_replay_[0-9a-f]{64}", replay_reference) is None:
             raise ValueError("cover replay reference is invalid")
+        if work_identity_level not in {level.value for level in WorkIdentityLevel}:
+            raise ValueError("work identity level is invalid")
         self._current_cover_authority = (policy_reference, replay_reference)
+        self._current_work_identity_level = work_identity_level
+
+    def bind_cover_taste_switching(self, value: str) -> None:
+        """Bind whether taste choices switch covers in this generation."""
+        if value not in {"suggest_only", "automatic"}:
+            raise ValueError("taste switching is invalid")
+        self._cover_taste_switching = value
+
+    def cover_taste_switching(self) -> bool:
+        """Whether Switching is Automatic in this generation."""
+        return self._cover_taste_switching == "automatic"
+
+    @contextmanager
+    def _judge_cover_read(self) -> Iterator[tuple[str | None, str | None]]:
+        """The live cover authority with provider fetching captured once, as
+        a browse read captures them; the bound pair when nothing captures.
+
+        The observation is installed only once this reader holds the operation
+        lease, so a concurrent browse read queues on admission instead of
+        meeting it as a second observation (#2158)."""
+        observation = self.capture_browse_observation()
+        if observation is None:
+            yield self._current_cover_authority
+            return
+        lease = self._operation_lease()
+        lease.acquire()
+        try:
+            with self.install_browse_observation(observation):
+                yield observation[0]
+        finally:
+            lease.release()
 
     def _cover_read_authority(self) -> tuple[str | None, str | None]:
         return (
@@ -811,6 +981,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             connection, library, work_id
         )
 
+    def written_field_values(
+        self, review_case_id: str
+    ) -> tuple[tuple[str, object], ...]:
+        return self._field_effect_activity.written_field_values(review_case_id)
+
     def grant_field_effect_consents(
         self,
         connection: str,
@@ -878,10 +1053,41 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             limit, after
         )
 
-    def pending_field_effect_activity_example_document(self) -> str | None:
-        return (
-            self._field_effect_activity.pending_field_effect_activity_example_document()
+    def pending_field_effect_case_decision_documents(
+        self, review_case_id: str
+    ) -> tuple[str, ...]:
+        return self._field_effect_activity.pending_field_effect_case_decision_documents(
+            review_case_id
         )
+
+    def field_effect_revision(self) -> tuple[int, int]:
+        return self._field_effect_activity.field_effect_revision()
+
+    def pending_field_effect_plan_entries(
+        self, per_group: int | None, limit: int, library_order: tuple[str, ...]
+    ) -> tuple[tuple[str, str, str, str, str, str], ...]:
+        return self._field_effect_activity.pending_field_effect_plan_entries(
+            per_group, limit, library_order
+        )
+
+    def field_effect_plan_documents(
+        self, decision_ids: tuple[str, ...]
+    ) -> dict[str, str]:
+        return self._field_effect_activity.field_effect_plan_documents(decision_ids)
+
+    def prepared_field_effect_decisions(
+        self, decision_ids: tuple[str, ...]
+    ) -> frozenset[str]:
+        return self._field_effect_activity.prepared_field_effect_decisions(decision_ids)
+
+    def field_effect_plan_row(
+        self,
+        decision: HumanDecision
+        | AutomaticDecision
+        | CoverAutomaticDecision
+        | AuthoredDescriptionDecision,
+    ) -> dict[str, object]:
+        return self._field_effect_activity.field_effect_plan_row(decision)
 
     def field_effect_permission_readiness_snapshot(
         self, call: Callable[[bool | None], dict[str, object]]
@@ -900,137 +1106,82 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     ) -> dict[str, object]:
         return self._field_effect_activity.field_effect_consent_snapshot(call)
 
+    def field_effect_write_plan_snapshot(
+        self, call: Callable[[], dict[str, object]], cancelled: Callable[[], bool]
+    ) -> dict[str, object]:
+        return self._field_effect_activity.field_effect_write_plan_snapshot(
+            call, cancelled
+        )
+
     def pending_field_effect_decision_counts(self) -> tuple[dict[str, object], ...]:
         return self._field_effect_activity.pending_field_effect_decision_counts()
 
-    @local_operation
-    def field_effect_manual_override(
+    def owner_field_resume_context(
         self,
         review_case_id: str,
         destination: str,
-        changed_at: int,
-    ) -> int:
-        """Supersede only unclaimed automatic authority for a human override."""
-        if (
-            type(review_case_id) is not str
-            or type(destination) is not str
-            or type(changed_at) is not int
-            or changed_at < 0
-        ):
-            raise FieldEffectError("authority_binding")
-        transaction = self._transaction("field_effect_manual_override")
-        try:
-            transaction.begin()
-            rows = self._connection.execute(
-                "SELECT automatic.decision_id,human.decision_id FROM automatic_decisions automatic "
-                "JOIN human_decisions human ON human.review_case_id=automatic.review_case_id "
-                "AND human.destination=automatic.destination "
-                "AND human.ordinal=(SELECT MAX(current.ordinal) FROM human_decisions current "
-                "WHERE current.review_case_id=human.review_case_id AND "
-                "current.destination=human.destination) "
-                "WHERE automatic.review_case_id=? AND automatic.destination=? AND "
-                # Only the active generation's decision is superseded (#1573).
-                + _active_generation_automatic_sql("automatic"),
-                (review_case_id, destination),
-            ).fetchall()
-            if rows:
-                self._set_field_effect_manual_hold(
-                    review_case_id, destination, changed_at, rows[0][1]
-                )
-            superseded = sum(
-                self._revoke_field_effect_authority_in_transaction(
-                    decision_id, changed_at, required=False
-                )
-                for decision_id, _ in rows
-            )
-            transaction.commit()
-            return superseded
-        except (sqlite3.Error, FieldEffectError) as error:
-            transaction.rollback()
-            if isinstance(error, FieldEffectError):
-                raise
-            raise FieldEffectError("persistence") from error
-
-    def _set_field_effect_manual_hold(
-        self,
-        review_case_id: str,
-        destination: str,
-        changed_at: int,
-        decision_id: str,
-    ) -> None:
-        self._field_effects._set_field_effect_manual_hold(
-            review_case_id,
-            destination,
-            changed_at,
-            decision_id,
-        )
-
-    def field_effect_manual_hold_context(
-        self,
-        review_case_id: str,
-        destination: str,
-    ) -> tuple[str, str] | None:
-        return self._field_effects.field_effect_manual_hold_context(
+    ) -> tuple[str, str, str] | None:
+        return self._field_effects.owner_field_resume_context(
             review_case_id,
             destination,
         )
 
-    def field_effect_manual_hold_token(
+    def request_owner_field_resume(
         self,
         review_case_id: str,
         destination: str,
-    ) -> str | None:
-        return self._field_effects.field_effect_manual_hold_token(
-            review_case_id,
-            destination,
-        )
-
-    def request_field_effect_manual_return(
-        self,
-        review_case_id: str,
-        destination: str,
-        hold_token: str,
+        answer_token: str,
         scan_id: str,
         requested_at: int,
         changed_at: int,
     ) -> bool:
-        return self._field_effects.request_field_effect_manual_return(
+        return self._field_effects.request_owner_field_resume(
             review_case_id,
             destination,
-            hold_token,
+            answer_token,
             scan_id,
             requested_at,
             changed_at,
         )
 
-    def pending_field_effect_manual_returns(
+    def pending_owner_field_resumes(
         self,
         limit: int,
-        after: tuple[int, str, str] | None = None,
-    ) -> tuple[tuple[str, str, str, str, str, str, int, int], ...]:
-        return self._field_effect_activity.pending_field_effect_manual_returns(
-            limit, after
-        )
+        after: tuple[int, str] | None = None,
+    ) -> tuple[tuple[str, str, str, str, str, str, int], ...]:
+        return self._field_effect_activity.pending_owner_field_resumes(limit, after)
 
-    def _has_pending_field_effect_manual_return(self, scan_id: str) -> bool:
-        return self._field_effects._has_pending_field_effect_manual_return(scan_id)
+    def has_open_resume_for_scan(self, scan_id: str) -> bool:
+        return self._field_effects.has_open_resume_for_scan(scan_id)
 
-    def clear_field_effect_manual_hold(
+    def _fail_open_resumes_for_scan(self, scan_id: str, at: int) -> int:
+        return fail_open_resumes_for_scan(self._connection, scan_id, at)
+
+    def complete_owner_field_resume(
         self,
-        review_case_id: str,
+        connection_name: str,
+        library_name: str,
+        item_id: str,
         destination: str,
+        request_id: str,
         changed_at: int,
-        expected_hold_token: str | None = None,
-    ) -> tuple[str, str] | None:
-        return self._field_effects.clear_field_effect_manual_hold(
-            review_case_id,
+    ) -> bool:
+        return self._field_effects.complete_owner_field_resume(
+            connection_name,
+            library_name,
+            item_id,
             destination,
+            request_id,
             changed_at,
-            expected_hold_token,
         )
 
     def field_effect_dependencies_current(self, digests: tuple[str, ...]) -> bool:
         return self._field_effect_activity.field_effect_dependencies_current(digests)
+
+    def field_effect_matching_changed(self, digests: tuple[str, ...]) -> bool:
+        return self._field_effect_activity.field_effect_matching_changed(
+            digests, self._current_work_identity_level
+        )
 
     def field_effect_restore_refused(self, plan: FieldEffectPlan) -> bool:
         return self._field_effect_activity.field_effect_restore_refused(plan)
@@ -1072,9 +1223,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             facts, readiness_window=readiness_window, documents=documents
         )
 
-    def run_activity_fact_projector(self, stop: Event) -> None:
+    def run_activity_fact_projector(
+        self, stop: Event, admitted: Event | None = None
+    ) -> None:
         """Keep Activity facts caught up off the request path until ``stop``."""
-        self._field_effect_activity.run_activity_fact_projector(stop)
+        self._field_effect_activity.run_activity_fact_projector(stop, admitted)
 
     def initialize_activity_facts(self) -> None:
         """Admit initial readable history before this reader becomes ready."""
@@ -1195,9 +1348,6 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             failure,
         )
 
-    def supersede_field_effect(self, decision_id: str, superseded_at: int) -> int:
-        return self.revoke_field_effect_authority(decision_id, superseded_at)
-
     def revoke_field_effect_authority(self, decision_id: str, changed_at: int) -> int:
         transaction = self._transaction("revoke_field_effect_authority")
         try:
@@ -1219,11 +1369,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         changed_at: int,
         *,
         required: bool,
+        failure: str | None = None,
     ) -> int:
         return self._field_effects._revoke_field_effect_authority_in_transaction(
             decision_id,
             changed_at,
             required=required,
+            failure=failure,
         )
 
     def revoke_field_effect_consent(self, consent_id: str, changed_at: int) -> int:
@@ -1398,6 +1550,23 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             failure = error
         raise failure from None
 
+    @local_operation
+    def record_library_visit(self, listing: ListingPositions | None, now: int) -> bool:
+        transaction = self._transaction("record_library_visit")
+        try:
+            transaction.begin()
+            moved = record_library_visit(self._connection, listing, now)
+            transaction.commit()
+            return moved
+        except BaseException as error:
+            transaction.rollback()
+            failure = error
+        if isinstance(failure, sqlite3.Error):
+            # Begin and commit run outside the helper's own wrapper; a lock
+            # wait, a full disk or an I/O error there is a store fault too.
+            raise MetadataReportError("library visit is unavailable") from failure
+        raise failure from None
+
     def review_pipeline_progress(
         self, connection: str, library: str
     ) -> PipelineProgress | None:
@@ -1471,9 +1640,19 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         self._review_scans.hold_target_connection(connection, code, updated_at)
 
     def begin_target_connection_check(
-        self, connection: str, checked_at: int
+        self,
+        connection: str,
+        checked_at: int,
+        *,
+        expected_epoch: int | None = None,
+        expected_updated_at: int | None = None,
     ) -> TargetConnectionCondition | None:
-        return self._review_scans.begin_target_connection_check(connection, checked_at)
+        return self._review_scans.begin_target_connection_check(
+            connection,
+            checked_at,
+            expected_epoch=expected_epoch,
+            expected_updated_at=expected_updated_at,
+        )
 
     def finish_target_connection_check(
         self, connection: str, epoch: int, code: str | None, checked_at: int
@@ -1497,6 +1676,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             source_report_id, report, staged_at
         )
 
+    def mark_owner_link_work_fresh(self, report: MetadataReport) -> None:
+        self._review_preparation.mark_owner_link_work_fresh(report)
+
     def provider_retry_work_id(self, report_id: str) -> str:
         return self._review_preparation.provider_retry_work_id(report_id)
 
@@ -1515,9 +1697,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         fingerprint: str,
         entries: tuple[CatalogueEntry, ...],
         completed_at: int,
+        *,
+        cover_policy_reference: str | None = None,
     ) -> None:
         self._review_preparation.complete_review_discovery(
-            action, generation, fingerprint, entries, completed_at
+            action,
+            generation,
+            fingerprint,
+            entries,
+            completed_at,
+            cover_policy_reference=cover_policy_reference,
         )
 
     def advance_review_pipeline_action(
@@ -1544,6 +1733,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         publication_guard: Callable[[], AbstractContextManager[bool]] | None = None,
     ) -> None:
         self._review_preparation.bind_review_pipeline_owner(owner, publication_guard)
+
+    def bind_review_pipeline_cover_policy(self, reference: str | None) -> None:
+        self._review_preparation.bind_review_pipeline_cover_policy(reference)
 
     def rollback_review_pipeline_output(self) -> None:
         self._review_preparation.rollback_review_pipeline_output()
@@ -1613,14 +1805,22 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def publish_proposal(self, proposal_set: ProposalSet) -> str:
         return self._proposal_sets.publish_proposal(proposal_set)
 
+    def derived_epoch(self) -> int:
+        return self._proposal_sets.derived_epoch()
+
     def get_proposal(self, proposal_set_id: str) -> str:
         return self._proposal_sets.get_proposal(proposal_set_id)
 
-    def admit_review_case(self, proposal_set: ProposalSet) -> str:
-        return self._review_cases.admit_review_case(proposal_set)
+    def admit_review_case(
+        self, proposal_set: ProposalSet, *, now: int | None = None
+    ) -> str:
+        return self._review_cases.admit_review_case(proposal_set, now=now)
 
     def review_case_exists(self, review_case_id: str) -> bool:
         return self._review_cases.review_case_exists(review_case_id)
+
+    def review_case_kept(self, review_case_id: str) -> bool:
+        return self._review_cases.review_case_kept(review_case_id)
 
     def current_review_case_successor(self, review_case_id: str) -> str | None:
         return self._review_cases.current_review_case_successor(review_case_id)
@@ -1630,6 +1830,15 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     def description_advice_store(self) -> SQLiteDescriptionAdviceRepository:
         return self._description_advice
+
+    def cover_taste_store(self) -> SQLiteCoverTasteRepository:
+        return self._cover_taste
+
+    def cover_taste_judge_store(self) -> SQLiteCoverTasteJudgeRepository:
+        return self._cover_taste_judge
+
+    def cover_taste_switching_store(self) -> SQLiteCoverTasteJudgeRepository:
+        return self._cover_taste_judge
 
     def read_staged_description_preparation(
         self, action: PipelineAction
@@ -1662,6 +1871,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         lens: LibraryLensFilter | None,
         library_labels: LibraryLabels = (),
         validated: ValidatedDocumentCache | None = None,
+        now: int = 0,
     ) -> ReviewLibrarySnapshot:
         try:
             with (
@@ -1673,7 +1883,30 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 ),
             ):
                 return self._review_projections.read_review_library(
-                    search, limit, offset, lens, library_labels, validated
+                    search, limit, offset, lens, library_labels, validated, now
+                )
+        except (CatalogueError, OSError, sqlite3.Error) as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_duplicate_candidates(self) -> DuplicateCandidates:
+        """The Duplicates view's copies, over the catalogue attached as
+        `read_review_library` attaches it; none while there is no catalogue."""
+        try:
+            with (
+                self.browse_observation(),
+                (
+                    self._library_catalogue.attach(self._connection)
+                    if self._library_catalogue is not None
+                    else nullcontext()
+                ),
+            ):
+                if (
+                    self._library_catalogue is None
+                    or not self._library_catalogue.active
+                ):
+                    return DuplicateCandidates((), (), ())
+                return read_duplicate_candidates(
+                    self._connection, self._library_catalogue.fingerprint
                 )
         except (CatalogueError, OSError, sqlite3.Error) as error:
             raise MetadataReportError("review library is unavailable") from error
@@ -1696,6 +1929,26 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 search, limit, offset, library_labels
             )
 
+    def read_review_library_progress(
+        self, library_labels: LibraryLabels = (), now: int = 0
+    ) -> ReviewLibraryProgress:
+        # Attached as `read_review_library` attaches it, so the terminal
+        # failures Library counts are the ones counted here (#1335).
+        try:
+            with (
+                self.browse_observation(),
+                (
+                    self._library_catalogue.attach(self._connection)
+                    if self._library_catalogue is not None
+                    else nullcontext()
+                ),
+            ):
+                return self._review_projections.read_review_library_progress(
+                    library_labels, now
+                )
+        except (CatalogueError, OSError, sqlite3.Error) as error:
+            raise MetadataReportError("review library is unavailable") from error
+
     def read_review_covers(
         self,
         view: CoverView,
@@ -1711,9 +1964,24 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         except sqlite3.Error as error:
             raise MetadataReportError("review covers are unavailable") from error
 
+    def read_cover_calibration(self) -> tuple[CalibrationRow, ...]:
+        try:
+            with self.browse_observation():
+                return self._review_projections.read_cover_calibration()
+        except sqlite3.Error as error:
+            raise MetadataReportError("review covers are unavailable") from error
+
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]:
         try:
             return self._review_projections.read_switch_cover_previews(plan_id)
+        except sqlite3.Error as error:
+            raise MetadataReportError("review covers are unavailable") from error
+
+    def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None:
+        try:
+            return self._review_projections.read_earlier_cover_choice_preview(
+                review_case_id
+            )
         except sqlite3.Error as error:
             raise MetadataReportError("review covers are unavailable") from error
 
@@ -1731,10 +1999,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         offset: int,
         lens: LibraryLensFilter | None,
         library_labels: LibraryLabels = (),
+        now: int = 0,
     ) -> ReviewLibraryPage:
         with self.browse_observation():
             return self._review_cases.read_current_library_page(
-                search, limit, offset, lens, library_labels
+                search, limit, offset, lens, library_labels, now
             )
 
     def read_current_attention_page(
@@ -1748,6 +2017,12 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             return self._review_cases.read_current_attention_page(
                 search, limit, offset, library_labels
             )
+
+    def read_current_library_progress(
+        self, library_labels: LibraryLabels = (), now: int = 0
+    ) -> ReviewLibraryProgress:
+        with self.browse_observation():
+            return self._review_cases.read_current_library_progress(library_labels, now)
 
     def list_current_review_case_documents(
         self,
@@ -1777,7 +2052,18 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         offset: int,
         library_labels: LibraryLabels = (),
     ) -> tuple[
-        tuple[str, str, str, int, str | None, ReviewFieldCause | None, bool], ...
+        tuple[
+            str,
+            str,
+            str,
+            int,
+            str | None,
+            ReviewFieldCause | None,
+            bool,
+            bool,
+            str | None,
+        ],
+        ...,
     ]:
         with self.browse_observation():
             return self._review_cases.list_current_attention_documents(
@@ -1813,6 +2099,22 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         *,
         include_policy_ignored: bool = False,
     ) -> tuple[ReviewCase, ShadowReviewPacket, MetadataReport, ProposalSet]:
+        case, report, proposal = self._persisted_case_sources(review_case_id)
+        return (
+            case,
+            ShadowReviewPacket.create(
+                case,
+                proposal,
+                report,
+                include_policy_ignored=include_policy_ignored,
+            ),
+            report,
+            proposal,
+        )
+
+    def _persisted_case_sources(
+        self, review_case_id: str
+    ) -> tuple[ReviewCase, MetadataReport, ProposalSet]:
         case_row = self._connection.execute(
             "SELECT document FROM review_cases WHERE review_case_id=?",
             (review_case_id,),
@@ -1835,17 +2137,107 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             raise MetadataReportError("shadow outcome source is unavailable")
         proposal = ProposalSet.from_json(_validate_proposal_row(proposal_row))
         report = MetadataReport.from_json(_validate_report_row(report_row))
-        return (
-            case,
-            ShadowReviewPacket.create(
+        return case, report, proposal
+
+    @local_operation
+    def reconcile_case_level(self, review_case_id: str, reconciled_at: int) -> str:
+        """Reconcile one current case to the configured Book matching level.
+
+        The projection's first step (#1355, S10), from stored data only: the
+        case's level storage is written and each field whose offer changed is
+        asked again, in one transaction that moves the case's marker. A case no
+        longer current, or already reconciled, writes nothing. A failure
+        leaves the case gated, so its owner writes keep waiting.
+        """
+        if (
+            type(review_case_id) is not str
+            or re.fullmatch(r"review_case_[0-9a-f]{64}", review_case_id) is None
+            or type(reconciled_at) is not int
+            or reconciled_at < 0
+        ):
+            raise MetadataReportError("level reconciliation request is invalid")
+        transaction = self._transaction("reconcile_case_level")
+        try:
+            transaction.begin()
+            if (
+                self._connection.execute(
+                    "SELECT 1 FROM current_review_case_lineages WHERE review_case_id=?",
+                    (review_case_id,),
+                ).fetchone()
+                is None
+            ):
+                transaction.commit()
+                return "stale"
+            if not case_level_unreconciled(self._connection, review_case_id):
+                transaction.commit()
+                return "reconciled"
+            case, report, proposal = self._persisted_case_sources(review_case_id)
+            library = case.target["library"]
+            if type(library) is not str:
+                raise MetadataReportError("level reconciliation source is invalid")
+            reconcile_case_level_in_transaction(
+                self._connection,
                 case,
                 proposal,
                 report,
-                include_policy_ignored=include_policy_ignored,
-            ),
-            report,
-            proposal,
-        )
+                self.current_resolved_metadata_policy(library),
+                lambda decision_id, at: (
+                    self._revoke_field_effect_authority_in_transaction(
+                        decision_id, at, required=False, failure="matching_changed"
+                    )
+                ),
+                reconciled_at,
+            )
+            if self._binding is not None:
+                self._binding.require_current()
+            transaction.commit()
+            return "reconciled"
+        except MetadataReportError:
+            transaction.rollback()
+            raise
+        except (sqlite3.Error, FieldEffectError, ReviewCaseValueError) as error:
+            transaction.rollback()
+            raise MetadataReportError("level reconciliation failed") from error
+
+    @local_operation
+    def align_book_matching(self, work_identity_level: str, aligned_at: int) -> None:
+        """Make the configured Book matching level the one every case follows.
+
+        Startup calls this in both modes (#1355, amendment 5): the level is
+        written where the gates read it and every case reconciled or compared
+        at another level is checked again, so a level changed while the
+        server was stopped is reconciled before any owner write.
+        """
+        if work_identity_level not in {level.value for level in WorkIdentityLevel} or (
+            type(aligned_at) is not int or aligned_at < 0
+        ):
+            raise MetadataReportError("book matching alignment request is invalid")
+        transaction = self._transaction("align_book_matching")
+        try:
+            transaction.begin()
+            request_matching_check(
+                self._connection, work_identity_level, updated_at=aligned_at
+            )
+            transaction.commit()
+        except sqlite3.Error as error:
+            transaction.rollback()
+            raise MetadataReportError("book matching alignment failed") from error
+
+    def require_reconciled_case(self, review_case_id: str, refused_at: int) -> None:
+        self._decisions.require_reconciled_case(review_case_id, refused_at)
+
+    def matching_check(self, work_identity_level: str) -> MatchingCheck:
+        """How far current works follow ``work_identity_level`` (Policy's counts).
+
+        File mode reads it here; a store reads it with its settings (#1355).
+        """
+        try:
+            current, checking, failed = matching_check_counts(
+                self._connection, work_identity_level
+            )
+        except sqlite3.Error as error:
+            raise MetadataReportError("matching check is unavailable") from error
+        return MatchingCheck(current_works=current, checking=checking, failed=failed)
 
     def _persisted_shadow_packet_source(
         self,
@@ -1963,15 +2355,20 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 # because abstaining is an answer (#966). Once a record
                 # qualifies one identity the ordinary projection runs and
                 # withdraws Automatic from every destination that record does
-                # not name (#967).
+                # not name (#967). The question check still runs on the case
+                # under the projection's guard; where the guard fails it is
+                # left to the retry, and the work still completes.
+                try:
+                    self._require_shadow_projection_current(
+                        review_case_id, staged_action
+                    )
+                except ReviewAdmissionStaleError:
+                    pass
+                else:
+                    self._check_record_answers(case_for_recovery, evaluated_at)
                 transaction.commit()
                 return "inactive"
-            if staged_action is not None:
-                self._require_staged_shadow_projection_current(
-                    review_case_id, staged_action
-                )
-            else:
-                self._require_shadow_case_current(review_case_id)
+            self._require_shadow_projection_current(review_case_id, staged_action)
             state = self._connection.execute(
                 "SELECT s.generation,s.posture,d.document FROM metadata_policy_state s "
                 "JOIN metadata_policy_drafts d ON d.policy_id=s.active_policy_id "
@@ -1980,6 +2377,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             if state is None or state[1] not in {"review", "preview", "automatic"}:
                 raise MetadataReportError("shadow posture is unavailable")
             if state[1] == "review":
+                self._check_record_answers(case_for_recovery, evaluated_at)
                 transaction.commit()
                 return "inactive"
             case, packet, report, proposal = self._persisted_shadow_sources(
@@ -2042,7 +2440,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             # the input to decision-only automatic handling.  Decisions are
             # derived inside this same exact-current transaction, never by a
             # later queue or apply worker.
-            if state[1] == "automatic":
+            if state[1] == AUTOMATIC_POSTURE:
                 attempted_categories: set[str] = set()
                 while True:
                     admission = self._transaction("automatic_admission")
@@ -2084,6 +2482,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     else:
                         admission.commit()
                         break
+            # After the automatic block, so mint and carry commit together.
+            self._check_record_answers(case, evaluated_at)
             if self._binding is not None:
                 self._binding.require_current()
             transaction.commit()
@@ -2113,10 +2513,89 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 raise
             raise MetadataReportError("shadow outcome persistence failed") from error
 
+    def _require_shadow_projection_current(
+        self, review_case_id: str, staged_action: PipelineAction | None
+    ) -> None:
+        if staged_action is not None:
+            self._require_staged_shadow_projection_current(
+                review_case_id, staged_action
+            )
+        else:
+            self._require_shadow_case_current(review_case_id)
+
     def _record_automatic_outcomes(
         self, outcome: ShadowOutcomeSet, occurred_at: int
     ) -> None:
         self._decisions._record_automatic_outcomes(outcome, occurred_at)
+
+    def _check_record_answers(self, case: ReviewCase, checked_at: int) -> None:
+        """The question check on a case the projection reached, inside its
+        transaction and under its guard, on every path out of it (ADR-0108)."""
+        check_case_answers(
+            self._connection,
+            case,
+            checked_at,
+            self._decisions.record_carried_decision,
+            self._description_advice,
+        )
+
+    @local_operation
+    def retry_question_checks(
+        self,
+        library: tuple[str, str] | None,
+        retried_at: int,
+        *,
+        provisional_only: bool = False,
+    ) -> int:
+        """Run the question check again on each published current case that
+        still owes an outcome, in one transaction per case under the current
+        case checks an owner's request has: at startup, dormant start and
+        scan start, and from the schedule (``provisional_only``) once a
+        deferring plan or a Resume has ended (ADR-0108, contract T12).
+        Returns how many cases it checked."""
+        if type(retried_at) is not int or retried_at < 0:
+            raise MetadataReportError("question check retry is invalid")
+        try:
+            cases = retry_cases(
+                self._connection, library, provisional_only=provisional_only
+            )
+        except sqlite3.Error as error:
+            raise MetadataReportError("question check retry failed") from error
+        checked = 0
+        for review_case_id in cases:
+            transaction = self._transaction("retry_question_check")
+            try:
+                transaction.begin()
+                try:
+                    self._require_shadow_case_current(review_case_id)
+                except ReviewAdmissionStaleError:
+                    transaction.rollback()
+                    continue
+                raw = self._connection.execute(
+                    "SELECT document FROM review_cases WHERE review_case_id=?",
+                    (review_case_id,),
+                ).fetchone()
+                if raw is None:
+                    transaction.rollback()
+                    continue
+                check_case_answers(
+                    self._connection,
+                    ReviewCase.from_json(raw[0]),
+                    retried_at,
+                    self._decisions.record_carried_decision,
+                    self._description_advice,
+                    retry=True,
+                )
+                if self._binding is not None:
+                    self._binding.require_current()
+                transaction.commit()
+                checked += 1
+            except (sqlite3.Error, MetadataReportError, ReviewCaseValueError) as error:
+                transaction.rollback()
+                if isinstance(error, MetadataReportError):
+                    raise
+                raise MetadataReportError("question check retry failed") from error
+        return checked
 
     @local_operation
     def list_shadow_outcomes(self, limit: int) -> tuple[tuple[str, int], ...]:
@@ -2182,8 +2661,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         work_stage: str,
         report_id: str,
         updated_at: int,
-    ) -> None:
-        self._review_preparation._restart_metadata_policy_work(
+    ) -> str:
+        return self._review_preparation._restart_metadata_policy_work(
             work_id, work_stage, report_id, updated_at
         )
 
@@ -2241,6 +2720,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             review_case_id, replay_digest
         )
 
+    def current_cover_consideration_level(self, review_case_id: str) -> str | None:
+        return self._cover_considerations.current_cover_consideration_level(
+            review_case_id
+        )
+
     def current_cover_consideration_document(self, review_case_id: str) -> str | None:
         return self._cover_considerations.current_cover_consideration_document(
             review_case_id
@@ -2265,6 +2749,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         occurred_at: int,
         preparation_kind: str = "automatic_prepared",
         reviewer_access_revision: int | None = None,
+        reviewer_asked: bool = False,
     ) -> str:
         return self._cover_considerations.record_cover_consideration(
             document,
@@ -2275,17 +2760,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             occurred_at=occurred_at,
             preparation_kind=preparation_kind,
             reviewer_access_revision=reviewer_access_revision,
-        )
-
-    def record_cover_consideration_outcome(
-        self,
-        consideration_id: str,
-        kind: str,
-        occurred_at: int,
-        decision_id: str | None = None,
-    ) -> None:
-        self._cover_considerations.record_cover_consideration_outcome(
-            consideration_id, kind, occurred_at, decision_id
+            reviewer_asked=reviewer_asked,
         )
 
     def cover_consideration_history(
@@ -2314,6 +2789,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def find_human_decision(self, idempotency_digest: str) -> str | None:
         return self._decisions.find_human_decision(idempotency_digest)
 
+    def review_case_level_offer(self, review_case_id: str) -> str | None:
+        return self._decisions.review_case_level_offer(review_case_id)
+
     def record_human_decision(
         self,
         decision: HumanDecision,
@@ -2326,9 +2804,6 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             cover_consideration_id=cover_consideration_id,
             cover_confirmation=cover_confirmation,
         )
-
-    def _record_automatic_decision(self, decision: AutomaticDecision) -> str:
-        return self._decisions._record_automatic_decision(decision)
 
     def automatic_safety_state(self) -> AutomaticSafetyState:
         return self._decisions.automatic_safety_state()
@@ -2495,6 +2970,302 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     ) -> str | None:
         return self._reports.current_optional(connection, library, item, file_identity)
 
+    @local_operation
+    def current_owner_link(
+        self, connection: str, library: str, item: str
+    ) -> OwnerLink | None:
+        """The item's current owner link, read first by preparation (#1477)."""
+        return current_owner_link(self._connection, connection, library, item)
+
+    @local_operation
+    def owner_link_replay(self, request_id: str) -> dict[str, object] | None:
+        """The answer a recorded link request gave, read by its id (S16 step 3)."""
+        row = owner_link_by_request(self._connection, request_id)
+        return None if row is None else self._owner_link_answer(row, True)
+
+    @local_operation
+    def choose_owner_link(
+        self,
+        connection: str,
+        library: str,
+        item: str,
+        *,
+        medium: str,
+        expected_current: str | None,
+        target: OwnerLinkTarget,
+        actor: str,
+        occurred_at: int,
+        request_id: str,
+        request_sha256: str,
+    ) -> dict[str, object]:
+        """Record a chosen link or replace in one write transaction (S16)."""
+        with _owner_link_refusals():
+            row, replayed = choose_owner_link(
+                self._connection,
+                item=OwnerLinkItem(connection, library, item),
+                expected_current=expected_current,
+                target=target,
+                medium=medium,
+                actor=actor,
+                occurred_at=occurred_at,
+                request_id=request_id,
+                request_sha256=request_sha256,
+                transaction=self._transaction("choose_owner_link"),
+            )
+        return self._owner_link_answer(row, replayed)
+
+    @local_operation
+    def withdraw_owner_link(
+        self,
+        connection: str,
+        library: str,
+        item: str,
+        *,
+        medium: str,
+        expected_current: str,
+        actor: str,
+        occurred_at: int,
+        request_id: str,
+        request_sha256: str,
+    ) -> dict[str, object]:
+        """Withdraw the current link in one write transaction (S16)."""
+        with _owner_link_refusals():
+            row, replayed = withdraw_owner_link(
+                self._connection,
+                item=OwnerLinkItem(connection, library, item),
+                expected_current=expected_current,
+                medium=medium,
+                actor=actor,
+                occurred_at=occurred_at,
+                request_id=request_id,
+                request_sha256=request_sha256,
+                transaction=self._transaction("withdraw_owner_link"),
+            )
+        return self._owner_link_answer(row, replayed)
+
+    def _owner_link_answer(
+        self, row: OwnerLinkRow, replayed: bool
+    ) -> dict[str, object]:
+        """What a link write answers, and the work's case to announce."""
+        case = self._connection.execute(
+            "SELECT review_case_id FROM current_review_packages "
+            "WHERE connection_name=? AND library_name=? AND item_id=?",
+            (row.item.connection_name, row.item.library_name, row.item.item_id),
+        ).fetchone()
+        return {
+            "action": row.action.value,
+            "connection": row.item.connection_name,
+            "library": row.item.library_name,
+            "link_row_id": row.link_row_id,
+            "replayed": replayed,
+            "request_sha256": row.request_sha256,
+            "review_case_id": None if case is None else case[0],
+        }
+
+    @local_operation
+    def owner_link_view_inputs(
+        self, connection: str, library: str, item: str
+    ) -> tuple[OwnerLink, OwnerLinkTarget, dict[str, object] | None, bool] | None:
+        """The current link, its display, the current report's link facts and
+        whether the work's latest preparation could not finish (#1941).
+
+        `None` when the work has no link. The facts are the `owner_link`
+        member of the work's current report, or `None` when it has none. The
+        flag follows Library's Could not finish rule and is read in the facts'
+        statement; the caller serializes this read with the link row's.
+        """
+        row = current_owner_link_row(
+            self._connection, OwnerLinkItem(connection, library, item)
+        )
+        if row is None or row.target is None:
+            return None
+        read = self._connection.execute(
+            "SELECT json_extract(report.document,'$.owner_link'),"
+            + _LATEST_PREPARATION_FAILED_SQL
+            + " FROM current_review_packages ml JOIN metadata_reports report "
+            "ON report.report_id=ml.report_id WHERE ml.connection_name=? "
+            "AND ml.library_name=? AND ml.item_id=?",
+            (connection, library, item),
+        ).fetchone()
+        facts, failed = (None, 0) if read is None else read
+        if failed not in {0, 1}:
+            raise MetadataReportError("owner link view is unavailable")
+        target = row.target
+        return (
+            OwnerLink(
+                row.link_row_id,
+                row.medium,
+                target.scope,
+                target.provider,
+                target.identity,
+            ),
+            target,
+            None if facts is None else json.loads(facts),
+            bool(failed),
+        )
+
+    # Identifiers file imports (#1478): reads and the two writes.
+
+    @contextmanager
+    def _identifier_catalogue(self) -> Iterator[str]:
+        """The catalogue attached read-only, answering its fingerprint.
+
+        A failure to attach it is `library_unreadable`; one after the work
+        completed is a plain failure, since that work may have committed.
+        """
+        admission = self._library_catalogue
+        if admission is None:
+            raise IdentifierImportRefused("library_unreadable")
+        attached = completed = False
+        try:
+            with admission.attach(self._connection):
+                attached = True
+                yield admission.fingerprint
+                completed = True
+        except (CatalogueError, OSError, sqlite3.Error) as error:
+            if completed:
+                # Detaching failed after the work committed: never a refusal.
+                raise MetadataReportError("identifier import is unavailable") from error
+            if attached and isinstance(error, sqlite3.Error):
+                raise
+            raise IdentifierImportRefused("library_unreadable") from error
+
+    @local_operation
+    def identifier_candidates(self, connection: str, library: str) -> LibraryCandidates:
+        """The library's eligible entries, digest and linked items, read together."""
+        with self._identifier_catalogue() as fingerprint:
+            scope = self._transaction("identifier_candidates", deferred=True)
+            scope.begin()
+            try:
+                return library_identifier_candidates(
+                    self._connection, fingerprint, connection, library
+                )
+            finally:
+                scope.rollback()
+
+    @local_operation
+    def identifier_import_replay(
+        self, request_id: str
+    ) -> IdentifierImportRecord | None:
+        return identifier_import_by_request(self._connection, request_id)
+
+    @local_operation
+    def identifier_import_for_preview(
+        self, preview_digest: str
+    ) -> IdentifierImportRecord | None:
+        return identifier_import_by_preview(self._connection, preview_digest)
+
+    @local_operation
+    def identifier_import_status(self, import_id: str) -> dict[str, object] | None:
+        return identifier_import_status(self._connection, import_id)
+
+    @local_operation
+    def import_identifiers(
+        self,
+        connection: str,
+        library: str,
+        *,
+        preview_digest: str,
+        catalogue_digest: str,
+        rows: int,
+        counts: Mapping[str, int],
+        links: tuple[WillLink, ...],
+        actor: str,
+        occurred_at: int,
+        request_id: str,
+        request_sha256: str,
+    ) -> tuple[IdentifierImportRecord, bool]:
+        """Record an import in one BEGIN IMMEDIATE with the catalogue attached (S9)."""
+        with self._identifier_catalogue() as fingerprint:
+            scope = self._transaction("import_identifiers")
+            scope.begin()
+            try:
+                current = library_identifier_candidates(
+                    self._connection, fingerprint, connection, library
+                )
+                result = record_identifier_import(
+                    self._connection,
+                    connection_name=connection,
+                    library_name=library,
+                    preview_digest=preview_digest,
+                    catalogue_digest=catalogue_digest,
+                    current_digest=current.digest,
+                    rows=rows,
+                    counts=counts,
+                    links=links,
+                    actor=actor,
+                    occurred_at=occurred_at,
+                    request_id=request_id,
+                    request_sha256=request_sha256,
+                )
+                scope.commit()
+            except BaseException:
+                scope.rollback()
+                raise
+        return result
+
+    @local_operation
+    def withdraw_identifier_import(
+        self,
+        import_id: str,
+        *,
+        actor: str,
+        occurred_at: int,
+        request_id: str,
+        request_sha256: str,
+    ) -> tuple[IdentifierImportRecord, int, bool]:
+        """Withdraw the import's still-current links in one transaction."""
+        scope = self._transaction("withdraw_identifier_import")
+        scope.begin()
+        try:
+            result = withdraw_identifier_import(
+                self._connection,
+                import_id=import_id,
+                actor=actor,
+                occurred_at=occurred_at,
+                request_id=request_id,
+                request_sha256=request_sha256,
+            )
+            scope.commit()
+        except BaseException:
+            scope.rollback()
+            raise
+        return result
+
+    @local_operation
+    def read_owner_search_work(
+        self, connection: str, library: str, item: str
+    ) -> tuple[str, str | None, bool] | None:
+        """One work as an owner search reads it (#1477), or `None`.
+
+        Its current report document, its current link row and whether its
+        latest preparation could not finish, in one statement so the three
+        agree. The link row is the one a choice must still find current.
+        """
+        try:
+            row = self._connection.execute(
+                "SELECT mr.document,(SELECT ol.link_row_id FROM current_owner_links ol "
+                "WHERE ol.connection_name=ml.connection_name "
+                "AND ol.library_name=ml.library_name AND ol.item_id=ml.item_id),"
+                + _LATEST_PREPARATION_FAILED_SQL
+                + " FROM current_review_packages ml "
+                "JOIN metadata_reports mr ON mr.report_id=ml.report_id "
+                "WHERE ml.connection_name=? AND ml.library_name=? AND ml.item_id=?",
+                (connection, library, item),
+            ).fetchone()
+        except sqlite3.Error as error:
+            raise MetadataReportError("owner search work is unavailable") from error
+        if row is None:
+            return None
+        document, link_row_id, failed = row
+        if (
+            type(document) is not str
+            or (link_row_id is not None and type(link_row_id) is not str)
+            or failed not in {0, 1}
+        ):
+            raise MetadataReportError("owner search work is unavailable")
+        return document, link_row_id, bool(failed)
+
     def preview_digest(
         self, report_id: str, artifact_id: str, preview_variant: str
     ) -> str:
@@ -2529,6 +3300,25 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def reviewer_access_store(self) -> ReviewerAccessStore:
         return self._reviewer_access
 
+    def regeneration_notice_store(self) -> SQLiteRegenerationNoticeStore:
+        """The upgrade notice's state for C3 (#2039; contract S14)."""
+        return self._regeneration_notice
+
+    # The restore point `regenerate-derived` keeps beside the database, and
+    # its delete from Settings (#2164). Neither touches the database.
+    def restore_point_revision(self) -> str | None:
+        with database_parent(self._connection, self._binding) as parent:
+            return None if parent is None else restore_point_revision(parent)
+
+    def delete_restore_point(self, expected_revision: str) -> bool:
+        binding = self._binding
+        with database_parent(self._connection, binding) as parent:
+            return parent is not None and delete_restore_point(
+                parent,
+                expected_revision,
+                (lambda: None) if binding is None else binding.require_current,
+            )
+
     def setup_state_store(self) -> SetupStateStore:
         """The setup-only composition is the sole caller of this incomplete-state port."""
         store = SetupStateStore(self._connection, self._setup_serialization_lock)
@@ -2542,7 +3332,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def has_first_boot_preparation(self) -> bool:
         """Read explicit setup-origin scan identities without inferring store history."""
         acknowledged = self._connection.execute(
-            "SELECT first_boot_acknowledged FROM review_preparation_control WHERE singleton=1"
+            "SELECT first_boot_acknowledged FROM review_preparation_owner_control WHERE singleton=1"
         ).fetchone()
         if acknowledged != (0,):
             return False
@@ -2561,7 +3351,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         try:
             transaction.begin()
             cursor = self._connection.execute(
-                "UPDATE review_preparation_control SET first_boot_acknowledged=1 "
+                "UPDATE review_preparation_owner_control SET first_boot_acknowledged=1 "
                 "WHERE singleton=1"
             )
             if cursor.rowcount != 1:
@@ -2765,6 +3555,44 @@ def open_shadow_preview_repository(path: Path) -> SQLiteShadowPreviewRepository:
             os.close(descriptor)
 
 
+def _database_open_flags() -> int:
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if not nofollow:
+        raise MetadataReportError("database no-follow access is unavailable")
+    return os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | nofollow
+
+
+def open_existing_database(
+    path: Path,
+    flags: int | None = None,
+    expected_identity: tuple[int, int] | None = None,
+) -> tuple[int, os.stat_result]:
+    """Open an existing database without following a link, and admit only a
+    regular file with a rollback-journal header; the caller owns the
+    descriptor. The server's open and regenerate-derived share this."""
+    descriptor = os.open(path, _database_open_flags() if flags is None else flags)
+    try:
+        information = os.fstat(descriptor)
+        if (
+            expected_identity is not None
+            and (information.st_dev, information.st_ino) != expected_identity
+        ):
+            raise MetadataReportError("database authority changed")
+        if not stat.S_ISREG(information.st_mode):
+            raise MetadataReportError("database path is invalid")
+        _validate_delete_mode_header(descriptor)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor, information
+
+
+# The connection that serves owner requests re-reads the same pages on every
+# browse read; SQLite's 2 MiB default sends them to the filesystem each time
+# (#2116). Every other connection keeps the default.
+_REQUEST_PAGE_CACHE_KIB = 64 * 1024
+
+
 def open_repository(
     path: Path,
     *,
@@ -2775,6 +3603,7 @@ def open_repository(
     admission: OperationAdmission | None = None,
     recover_stale_bindings: bool = False,
     activity_documents: ActivityDocuments | None = None,
+    request_cache: bool = False,
 ) -> SQLiteMetadataReportRepository:
     if type(recover_stale_bindings) is not bool or (
         recover_stale_bindings and authority is not None
@@ -2789,21 +3618,11 @@ def open_repository(
     owns_authority = False
     schema_validated = False
     try:
-        nofollow = getattr(os, "O_NOFOLLOW", 0)
-        if not nofollow:
-            raise MetadataReportError("database no-follow access is unavailable")
-        flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | nofollow
+        flags = _database_open_flags()
         if os.path.lexists(path):
-            descriptor = os.open(path, flags)
-            information = os.fstat(descriptor)
-            if (
-                expected_identity is not None
-                and (information.st_dev, information.st_ino) != expected_identity
-            ):
-                raise MetadataReportError("database authority changed")
-            if not stat.S_ISREG(information.st_mode):
-                raise MetadataReportError("database path is invalid")
-            _validate_delete_mode_header(descriptor)
+            descriptor, information = open_existing_database(
+                path, flags, expected_identity
+            )
             if sys.platform.startswith("linux"):
                 binding = _LinuxDatabaseBinding.create(
                     path,
@@ -2890,6 +3709,8 @@ def open_repository(
         connection.execute("PRAGMA journal_mode=DELETE")
         connection.execute("PRAGMA synchronous=FULL")
         connection.execute("PRAGMA busy_timeout=5000")
+        if request_cache:
+            connection.execute(f"PRAGMA cache_size=-{_REQUEST_PAGE_CACHE_KIB}")
         if created:
             _create_schema(connection)
         if not schema_validated:
@@ -2911,6 +3732,7 @@ def open_repository(
             (information.st_dev, information.st_ino),
             portable_authority,
             owns_authority=owns_authority,
+            documents=activity_documents,
         )
         try:
             repository.reviewer_access_store().snapshot()

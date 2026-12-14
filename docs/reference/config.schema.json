@@ -1,0 +1,1352 @@
+{
+  "$defs": {
+    "ConnectionInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "audiobookshelf",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "endpoint": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Endpoint",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^/",
+          "title": "Secret File",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "adapter",
+        "endpoint",
+        "secret_file"
+      ],
+      "title": "ConnectionInput",
+      "type": "object"
+    },
+    "DisabledAudibleCatalogProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "audible_catalog",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "const": false,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "cover_enabled",
+        "secret_file",
+        "adapter",
+        "enabled"
+      ],
+      "title": "DisabledAudibleCatalogProviderInput",
+      "type": "object"
+    },
+    "DisabledAudioSiloProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "audiosilo",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "const": false,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "cover_enabled",
+        "secret_file",
+        "adapter",
+        "enabled"
+      ],
+      "title": "DisabledAudioSiloProviderInput",
+      "type": "object"
+    },
+    "DisabledAudnexusProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "audnexus",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "const": false,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "cover_enabled",
+        "secret_file",
+        "adapter",
+        "enabled"
+      ],
+      "title": "DisabledAudnexusProviderInput",
+      "type": "object"
+    },
+    "DisabledGoogleBooksProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "google_books",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "const": false,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "cover_enabled",
+        "adapter",
+        "enabled",
+        "secret_file"
+      ],
+      "title": "DisabledGoogleBooksProviderInput",
+      "type": "object"
+    },
+    "DisabledHardcoverProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "hardcover",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "const": false,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "cover_enabled",
+        "adapter",
+        "enabled",
+        "secret_file"
+      ],
+      "title": "DisabledHardcoverProviderInput",
+      "type": "object"
+    },
+    "DisabledInventaireProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "inventaire",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "const": false,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "cover_enabled",
+        "adapter",
+        "enabled",
+        "secret_file"
+      ],
+      "title": "DisabledInventaireProviderInput",
+      "type": "object"
+    },
+    "DisabledItunesSearchProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "itunes_search",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "const": false,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "cover_enabled",
+        "secret_file",
+        "adapter",
+        "enabled"
+      ],
+      "title": "DisabledItunesSearchProviderInput",
+      "type": "object"
+    },
+    "DisabledOpenLibraryProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "open_library",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "const": false,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "cover_enabled",
+        "adapter",
+        "enabled",
+        "secret_file"
+      ],
+      "title": "DisabledOpenLibraryProviderInput",
+      "type": "object"
+    },
+    "EnabledAudibleCatalogProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "audible_catalog",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "default": true,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "marketplaces": {
+          "default": [
+            "us",
+            "uk",
+            "de",
+            "fr",
+            "au",
+            "in",
+            "ca",
+            "jp",
+            "it",
+            "es"
+          ],
+          "items": {
+            "enum": [
+              "us",
+              "uk",
+              "de",
+              "fr",
+              "au",
+              "in",
+              "ca",
+              "jp",
+              "it",
+              "es"
+            ],
+            "type": "string"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "title": "Marketplaces",
+          "type": "array"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "secret_file",
+        "adapter",
+        "enabled"
+      ],
+      "title": "EnabledAudibleCatalogProviderInput",
+      "type": "object"
+    },
+    "EnabledAudioSiloProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "audiosilo",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "const": false,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "cover_enabled",
+        "secret_file",
+        "adapter",
+        "enabled"
+      ],
+      "title": "EnabledAudioSiloProviderInput",
+      "type": "object"
+    },
+    "EnabledAudnexusProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "audnexus",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "const": false,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "cover_enabled",
+        "secret_file",
+        "adapter",
+        "enabled"
+      ],
+      "title": "EnabledAudnexusProviderInput",
+      "type": "object"
+    },
+    "EnabledGoogleBooksProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "google_books",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "const": false,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "minLength": 1,
+              "pattern": "^/",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Secret File"
+        }
+      },
+      "required": [
+        "name",
+        "cover_enabled",
+        "adapter",
+        "enabled",
+        "secret_file"
+      ],
+      "title": "EnabledGoogleBooksProviderInput",
+      "type": "object"
+    },
+    "EnabledHardcoverProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "hardcover",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^/",
+          "title": "Secret File",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "cover_enabled",
+        "adapter",
+        "enabled",
+        "secret_file"
+      ],
+      "title": "EnabledHardcoverProviderInput",
+      "type": "object"
+    },
+    "EnabledInventaireProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "inventaire",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "default": true,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "adapter",
+        "enabled",
+        "secret_file"
+      ],
+      "title": "EnabledInventaireProviderInput",
+      "type": "object"
+    },
+    "EnabledItunesSearchProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "itunes_search",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "const": null,
+          "default": null,
+          "title": "Contact Email",
+          "type": "null"
+        },
+        "cover_enabled": {
+          "default": true,
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "secret_file",
+        "adapter",
+        "enabled"
+      ],
+      "title": "EnabledItunesSearchProviderInput",
+      "type": "object"
+    },
+    "EnabledOpenLibraryProviderInput": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "open_library",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "contact_email": {
+          "maxLength": 254,
+          "minLength": 3,
+          "pattern": "^(?=.{1,64}@)[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$",
+          "title": "Contact Email",
+          "type": "string"
+        },
+        "cover_enabled": {
+          "title": "Cover Enabled",
+          "type": "boolean"
+        },
+        "enabled": {
+          "const": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "secret_file": {
+          "const": null,
+          "title": "Secret File",
+          "type": "null"
+        }
+      },
+      "required": [
+        "name",
+        "cover_enabled",
+        "adapter",
+        "enabled",
+        "secret_file",
+        "contact_email"
+      ],
+      "title": "EnabledOpenLibraryProviderInput",
+      "type": "object"
+    },
+    "LibraryInput": {
+      "additionalProperties": false,
+      "properties": {
+        "connection": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Connection",
+          "type": "string"
+        },
+        "languages": {
+          "default": [],
+          "items": {
+            "maxLength": 16,
+            "minLength": 2,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Languages",
+          "type": "array"
+        },
+        "library_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Library Id",
+          "type": "string"
+        },
+        "mount": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Mount"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "policy_override": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyOverrideInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "provider_connections": {
+          "items": {
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Provider Connections",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "connection",
+        "library_id",
+        "mount",
+        "provider_connections"
+      ],
+      "title": "LibraryInput",
+      "type": "object"
+    },
+    "LimitsInput": {
+      "additionalProperties": false,
+      "properties": {
+        "audio_source_bytes": {
+          "default": 8589934592,
+          "maximum": 17179869184,
+          "minimum": 1024,
+          "title": "Audio Source Bytes",
+          "type": "integer"
+        },
+        "provider_response_bytes": {
+          "default": 65536,
+          "maximum": 262144,
+          "minimum": 1024,
+          "title": "Provider Response Bytes",
+          "type": "integer"
+        },
+        "source_archive_bytes": {
+          "default": 268435456,
+          "maximum": 268435456,
+          "minimum": 1024,
+          "title": "Source Archive Bytes",
+          "type": "integer"
+        },
+        "target_response_bytes": {
+          "default": 1048576,
+          "maximum": 4194304,
+          "minimum": 1024,
+          "title": "Target Response Bytes",
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "default": 30,
+          "maximum": 60,
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        }
+      },
+      "title": "LimitsInput",
+      "type": "object"
+    },
+    "MountInput": {
+      "additionalProperties": false,
+      "properties": {
+        "container_path": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^/",
+          "title": "Container Path",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "read_only": {
+          "const": true,
+          "title": "Read Only",
+          "type": "boolean"
+        },
+        "service_path": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^/",
+          "title": "Service Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "container_path",
+        "service_path",
+        "read_only"
+      ],
+      "title": "MountInput",
+      "type": "object"
+    },
+    "PolicyOverrideInput": {
+      "additionalProperties": false,
+      "description": "Sparse, read-only deviations from the built-in policy profile.",
+      "properties": {
+        "destinations": {
+          "default": {},
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "type": "string"
+            }
+          },
+          "title": "Destinations",
+          "type": "object"
+        },
+        "options": {
+          "default": {},
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "type": "string"
+            }
+          },
+          "title": "Options",
+          "type": "object"
+        }
+      },
+      "title": "PolicyOverrideInput",
+      "type": "object"
+    },
+    "ProviderInput": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EnabledHardcoverProviderInput"
+        },
+        {
+          "$ref": "#/$defs/DisabledHardcoverProviderInput"
+        },
+        {
+          "$ref": "#/$defs/EnabledOpenLibraryProviderInput"
+        },
+        {
+          "$ref": "#/$defs/DisabledOpenLibraryProviderInput"
+        },
+        {
+          "$ref": "#/$defs/EnabledInventaireProviderInput"
+        },
+        {
+          "$ref": "#/$defs/DisabledInventaireProviderInput"
+        },
+        {
+          "$ref": "#/$defs/EnabledGoogleBooksProviderInput"
+        },
+        {
+          "$ref": "#/$defs/DisabledGoogleBooksProviderInput"
+        },
+        {
+          "$ref": "#/$defs/EnabledAudibleCatalogProviderInput"
+        },
+        {
+          "$ref": "#/$defs/DisabledAudibleCatalogProviderInput"
+        },
+        {
+          "$ref": "#/$defs/EnabledAudnexusProviderInput"
+        },
+        {
+          "$ref": "#/$defs/DisabledAudnexusProviderInput"
+        },
+        {
+          "$ref": "#/$defs/EnabledAudioSiloProviderInput"
+        },
+        {
+          "$ref": "#/$defs/DisabledAudioSiloProviderInput"
+        },
+        {
+          "$ref": "#/$defs/EnabledItunesSearchProviderInput"
+        },
+        {
+          "$ref": "#/$defs/DisabledItunesSearchProviderInput"
+        }
+      ],
+      "title": "ProviderInput"
+    },
+    "ReviewInput": {
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "canonical_origin": {
+              "pattern": "^http://"
+            },
+            "tls_certificate_file": {
+              "type": "null"
+            },
+            "tls_private_key_file": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "canonical_origin": {
+              "pattern": "^https://"
+            },
+            "tls_certificate_file": {
+              "type": "string"
+            },
+            "tls_private_key_file": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tls_certificate_file",
+            "tls_private_key_file"
+          ]
+        },
+        {
+          "properties": {
+            "canonical_origin": {
+              "pattern": "^https://"
+            },
+            "tls_certificate_file": {
+              "type": "null"
+            },
+            "tls_private_key_file": {
+              "type": "null"
+            },
+            "trusted_proxy_ips": {
+              "minItems": 1
+            }
+          },
+          "required": [
+            "trusted_proxy_ips"
+          ]
+        }
+      ],
+      "properties": {
+        "canonical_origin": {
+          "maxLength": 512,
+          "minLength": 8,
+          "title": "Canonical Origin",
+          "type": "string"
+        },
+        "cover_avoid_promotional_text": {
+          "default": false,
+          "title": "Cover Avoid Promotional Text",
+          "type": "boolean"
+        },
+        "cover_avoid_tie_in_branding": {
+          "default": false,
+          "title": "Cover Avoid Tie In Branding",
+          "type": "boolean"
+        },
+        "cover_current_protection": {
+          "default": "protected",
+          "enum": [
+            "protected",
+            "unprotected",
+            "proposals_only"
+          ],
+          "title": "Cover Current Protection",
+          "type": "string"
+        },
+        "cover_prefer_edition": {
+          "default": false,
+          "title": "Cover Prefer Edition",
+          "type": "boolean"
+        },
+        "cover_prefer_minimal_composition": {
+          "default": false,
+          "title": "Cover Prefer Minimal Composition",
+          "type": "boolean"
+        },
+        "cover_reviewer_profile_file": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "minLength": 1,
+              "pattern": "^/",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cover Reviewer Profile File"
+        },
+        "cover_taste_build_daily_requests": {
+          "default": 8,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Cover Taste Build Daily Requests",
+          "type": "integer"
+        },
+        "cover_taste_judge_daily_requests": {
+          "default": 5000,
+          "maximum": 50000,
+          "minimum": 1,
+          "title": "Cover Taste Judge Daily Requests",
+          "type": "integer"
+        },
+        "cover_taste_switching": {
+          "default": "suggest_only",
+          "enum": [
+            "suggest_only",
+            "automatic"
+          ],
+          "title": "Cover Taste Switching",
+          "type": "string"
+        },
+        "description_automatic_application": {
+          "default": false,
+          "title": "Description Automatic Application",
+          "type": "boolean"
+        },
+        "description_remove_marketing": {
+          "default": true,
+          "title": "Description Remove Marketing",
+          "type": "boolean"
+        },
+        "description_remove_praise": {
+          "default": true,
+          "title": "Description Remove Praise",
+          "type": "boolean"
+        },
+        "description_remove_sales_boasts": {
+          "default": true,
+          "title": "Description Remove Sales Boasts",
+          "type": "boolean"
+        },
+        "diagnostic_timings_enabled": {
+          "default": false,
+          "title": "Diagnostic Timings Enabled",
+          "type": "boolean"
+        },
+        "graceful_shutdown_seconds": {
+          "default": 30,
+          "maximum": 300,
+          "minimum": 1,
+          "title": "Graceful Shutdown Seconds",
+          "type": "integer"
+        },
+        "library_polling_interval_seconds": {
+          "default": 900,
+          "maximum": 86400,
+          "minimum": 60,
+          "title": "Library Polling Interval Seconds",
+          "type": "integer"
+        },
+        "owner_password_hash_file": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^/",
+          "title": "Owner Password Hash File",
+          "type": "string"
+        },
+        "session_lifetime_seconds": {
+          "default": 2592000,
+          "maximum": 2592000,
+          "minimum": 300,
+          "title": "Session Lifetime Seconds",
+          "type": "integer"
+        },
+        "tls_certificate_file": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "minLength": 1,
+              "pattern": "^/",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tls Certificate File"
+        },
+        "tls_private_key_file": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "minLength": 1,
+              "pattern": "^/",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tls Private Key File"
+        },
+        "trusted_proxy_ips": {
+          "default": [],
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Trusted Proxy Ips",
+          "type": "array"
+        },
+        "work_identity": {
+          "default": "identifier",
+          "enum": [
+            "identifier",
+            "title_and_creator_exact",
+            "title_and_creator"
+          ],
+          "title": "Work Identity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "canonical_origin",
+        "owner_password_hash_file"
+      ],
+      "title": "ReviewInput",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "connections": {
+      "items": {
+        "$ref": "#/$defs/ConnectionInput"
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "title": "Connections",
+      "type": "array"
+    },
+    "libraries": {
+      "items": {
+        "$ref": "#/$defs/LibraryInput"
+      },
+      "maxItems": 128,
+      "minItems": 1,
+      "title": "Libraries",
+      "type": "array"
+    },
+    "limits": {
+      "$ref": "#/$defs/LimitsInput",
+      "default": {
+        "audio_source_bytes": 8589934592,
+        "provider_response_bytes": 65536,
+        "source_archive_bytes": 268435456,
+        "target_response_bytes": 1048576,
+        "timeout_seconds": 30
+      }
+    },
+    "mounts": {
+      "items": {
+        "$ref": "#/$defs/MountInput"
+      },
+      "maxItems": 32,
+      "title": "Mounts",
+      "type": "array"
+    },
+    "provider_recovery_generation": {
+      "minimum": 1,
+      "title": "Provider Recovery Generation",
+      "type": "integer"
+    },
+    "providers": {
+      "items": {
+        "$ref": "#/$defs/ProviderInput"
+      },
+      "maxItems": 32,
+      "title": "Providers",
+      "type": "array"
+    },
+    "review": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReviewInput"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "schema_version": {
+      "const": "config-v14",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "provider_recovery_generation",
+    "connections",
+    "libraries",
+    "mounts",
+    "providers"
+  ],
+  "title": "ConfigurationInput",
+  "type": "object"
+}

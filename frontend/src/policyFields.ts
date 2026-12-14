@@ -2,7 +2,7 @@
 // representations, what each representation does, and where Automatic may
 // decide. Moved out of the Policy route under the route-size rule (#1571).
 import { TARGET_DESTINATIONS } from './api/http'
-import type { PolicyFieldDefault, PolicySection } from './api/http'
+import type { PolicyFieldDefault, PolicySection, TargetDestination } from './api/http'
 import { destinationLabel } from './labels'
 
 export const audiobookOperationLabels = {
@@ -187,12 +187,10 @@ export const fields: readonly FieldDefinition[] = [
   {
     key: 'cover_order',
     label: 'Cover',
-    meaning:
-      'Use a confirmed cover. Audiobooks replace a small current cover only with a clearly larger one.',
-    options: ['fixed_source_order', 'replace_if_strictly_better'],
+    meaning: 'Use a confirmed cover. A current cover is replaced only as Current covers allows.',
+    options: ['fixed_source_order'],
     optionLabels: {
       fixed_source_order: 'Fill from confirmed covers',
-      replace_if_strictly_better: 'Replace with a clearly larger cover',
     },
     chapter: 'curation',
   },
@@ -416,14 +414,6 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     effect: 'fills an empty Cover',
     fallback: 'preserves an existing Cover',
   },
-  'cover_order:replace_if_strictly_better': {
-    admitted: 'confirmed audiobook covers with a known small incumbent',
-    transformation: 'selects the first eligible cover in the existing confirmed order',
-    effect:
-      'replaces a current cover under 300 pixels on its shorter edge with one at least 500 pixels and twice as large on that edge',
-    fallback:
-      'keeps a current cover that is large enough or of unknown size. The new cover must be portrait or square',
-  },
   'asin:preserve_exact': {
     admitted: 'an already admitted exact ASIN',
     transformation: 'keeps its observed form',
@@ -503,3 +493,26 @@ export const representationConsequence = (guidance: RepresentationGuidance | und
   guidance === undefined
     ? 'Nothing is recorded for this option.'
     : `${guidance.effect.slice(0, 1).toUpperCase()}${guidance.effect.slice(1)}. ${guidance.fallback.slice(0, 1).toUpperCase()}${guidance.fallback.slice(1)}.`
+// The policy field that governs each library field, as the server's
+// `_POLICY_DESTINATIONS` names it, so a field's sentence can link its setting.
+export const governingField = {
+  title: 'title_layout',
+  subtitle: 'subtitle',
+  authors: 'contributor_names',
+  narrators: 'contributor_names',
+  series: 'series',
+  genres: 'genres',
+  publishedYear: 'date_precision',
+  publishedDate: 'date_precision',
+  publisher: 'publisher_preference',
+  description: 'description_fill',
+  isbn: 'isbn_form',
+  asin: 'asin',
+  language: 'language_rendering',
+  explicit: 'explicit',
+  tags: 'tags',
+  cover: 'cover_order',
+} as const satisfies Record<TargetDestination, string>
+/** The Policy chapter that holds a library field's setting. */
+export const policyChapterOf = (destination: TargetDestination): PolicySection =>
+  fields.find((field) => field.key === governingField[destination])?.chapter ?? 'identity'

@@ -5,6 +5,8 @@ merge on reopen, and publication preconditions.
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import json
 import tempfile
 import time
@@ -33,6 +35,12 @@ from mechanical_librarian.adapters.providers.google_books_metadata import (
 from mechanical_librarian.adapters.providers.hardcover_metadata import (
     HardcoverMetadataProvider,
 )
+from mechanical_librarian.application import (
+    metadata_report as application_metadata_report,
+)
+from mechanical_librarian.application.batch import BatchSelection, CatalogueSnapshot
+from mechanical_librarian.application.batch_run import ForegroundBatchRun
+from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.configuration import (
     AUDIOBOOK_DISPATCH_ADAPTERS,
     EBOOK_DISPATCH_ADAPTERS,
@@ -66,6 +74,8 @@ from mechanical_librarian.application.metadata_report import (
     TargetFile,
     TargetSnapshot,
     UnsupportedMediaError,
+    asin_fallback_permitted,
+    keeping_claims,
     provider_discovery_lane_order,
     provider_observation,
     qualify_provider_lane,
@@ -85,7 +95,11 @@ from mechanical_librarian.application.provider_recovery_evidence import (
 from mechanical_librarian.application.provider_recovery_policy import (
     provider_recovery_decision,
 )
+from mechanical_librarian.application.review_pipeline import (
+    audio_inspection_failure_code,
+)
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+from mechanical_librarian.domain import metadata_report as domain_metadata_report
 from mechanical_librarian.domain.audio_inspection import (
     AudioChapter,
     AudioChapterComposition,
@@ -120,6 +134,8 @@ from mechanical_librarian.domain.metadata_policy import (
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import (
+    MAX_REPORT_BYTES,
+    TARGET_ADMISSION_BASIS,
     AudioDiscoveryTitle,
     ClaimKind,
     ClaimScope,
@@ -137,6 +153,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
     ProviderQueryKind,
     ProviderStatus,
+    ReportSizeError,
     ReportValueError,
     TargetDestination,
     TargetFacts,
@@ -144,11 +161,15 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
     audio_set_content_digest,
     audio_set_identity,
+    canonical_json,
     default_target_fields,
     finalize_candidate_comparisons,
     normalize_title,
 )
-from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.proposal_set import (
+    evaluate_report,
+    provider_candidate_represents_target_work,
+)
 from mechanical_librarian.domain.review_browse import (
     browse_report,
     library_report_facts,
@@ -548,6 +569,81 @@ def test_final_currentness_rejects_same_path_abs_byte_drift() -> None:
     with pytest.raises(CurrentnessError):
         service.run("item-1", 0)
     assert {} == repository.values
+
+
+@pytest.mark.parametrize(
+    ("served", "published"),
+    ((b"refused-original", True), (b"changed-after-observation", False)),
+    ids=("unchanged", "changed"),
+)
+def test_final_currentness_compares_the_digest_of_refused_abs_bytes(
+    served: bytes, published: bool
+) -> None:
+    # Bytes the decoder refused are bound exactly as decoded bytes are, so a
+    # report never publishes over a cover that changed after it read it
+    # (#1853).
+    selected = TargetFile("a" * 64, "book.epub", "epub")
+    cover = TargetCover("descriptor", "/cover", "item-1")
+
+    class Target(FakeTarget):
+        def read_cover(self, value: TargetCover, *, deadline=None) -> bytes:
+            assert value == cover
+            return served
+
+    target = Target(
+        [
+            TargetSnapshot("ebook", "Title", (selected,), cover),
+            TargetSnapshot("ebook", "Title", (selected,), cover),
+        ]
+    )
+    refused = hashlib.sha256(b"refused-original").hexdigest()
+
+    class Observer:
+        def observe(self, _target, _providers, current, *_args):
+            return current
+
+        def observe_current(self, *_args, **_kwargs):
+            return (
+                CoverSource(
+                    cover_source_id(CoverSourceKind.ABS, "descriptor"),
+                    CoverSourceKind.ABS,
+                    CoverSourceState.DECODE_FAILED,
+                    original_digest=refused,
+                ),
+            )
+
+    repository = FakeReportRepository()
+    service = GenerateMetadataReport(
+        target=target,
+        inspector=FakeInspector(InspectionResult("c" * 64, ())),
+        repository_factory=lambda: cast(ReportRepository, repository),
+        providers=(),
+        connection=TargetConnectionConfiguration(
+            "primary", "https://example.invalid", "/private/target"
+        ),
+        library=LibraryConfiguration(
+            "ebooks", "primary", "library-id", "ebook", "books", ()
+        ),
+        mount=MediaMountConfiguration("books", "/media", "/library", True),
+        limits=ReportLimits(),
+        cover_observer=Observer(),
+    )
+    if not published:
+        with pytest.raises(CurrentnessError):
+            service.run("item-1", 0)
+        assert {} == repository.values
+        return
+    service.run("item-1", 0)
+    (document,) = repository.values.values()
+    (source,) = (
+        source
+        for source in MetadataReport.from_json(document).cover_sources
+        if source.kind is CoverSourceKind.ABS
+    )
+    assert (source.state, source.original_digest) == (
+        CoverSourceState.DECODE_FAILED,
+        refused,
+    )
 
 
 def test_repository_closes_when_inspection_or_provider_validation_fails() -> None:
@@ -1584,6 +1680,348 @@ def _audiobook_service(
     )
 
 
+def _wide_description_result(count: int):
+    """1,024 maximal chapters and ``count`` maximal description claims."""
+    wide = "\U0001d11e"
+    return audio_result(
+        tuple(
+            (
+                ClaimKind.DESCRIPTION,
+                f"{index:03d}{wide * 509}",
+                "embedded_tag",
+                None,
+            )
+            for index in range(count)
+        ),
+        chapters=tuple(
+            AudioChapter(index + 1, index, index + 1, wide * 280)
+            for index in range(1_024)
+        ),
+        chapters_truncated=True,
+    )
+
+
+def _floor_bytes(result) -> int:
+    """The claims and the audio section alone, as the inspector measures them."""
+    return len(
+        canonical_json([claim.to_data() for claim in result.claims]).encode("utf-8")
+    ) + len(canonical_json(result.audio.to_data()).encode("utf-8"))
+
+
+@functools.cache
+def _most_claims_past_the_floor() -> int:
+    full = _wide_description_result(256)
+    sizes = [
+        len(canonical_json(claim.to_data()).encode("utf-8")) for claim in full.claims
+    ]
+    audio = len(canonical_json(full.audio.to_data()).encode("utf-8"))
+    # A list's bytes are its brackets, its members and the commas between them.
+    count = max(
+        count
+        for count in range(1, 257)
+        if 2 + sum(sizes[:count]) + count - 1 + audio <= MAX_REPORT_BYTES
+    )
+    assert _floor_bytes(_wide_description_result(count)) <= MAX_REPORT_BYTES
+    assert _floor_bytes(_wide_description_result(count + 1)) > MAX_REPORT_BYTES
+    return count
+
+
+def _two_tracks(result):
+    """The same evidence set, read as a set of two files."""
+    digests = ("1" * 64, "2" * 64)
+    return replace(
+        result,
+        content_digest=audio_set_content_digest(digests),
+        audio=replace(
+            result.audio,
+            tracks=tuple(
+                AudioTrackDigest(
+                    ordinal, f"{ordinal}" * 64, digest, "m4b", f"{ordinal:02d}.m4b"
+                )
+                for ordinal, digest in enumerate(digests, 1)
+            ),
+            composition=AudioChapterComposition.EMBEDDED_CONCATENATED,
+        ),
+    )
+
+
+def _too_large_to_report(result=None, *, tracks: int = 1):
+    """The most claims the inspector's floor passes, which no report can hold."""
+    if result is None:
+        result = _wide_description_result(_most_claims_past_the_floor())
+    selected = TargetFile("a" * 64, "book.m4b", "m4b")
+    target = FakeTarget(
+        [
+            TargetSnapshot("audiobook", "Recorded title", (selected,)),
+            TargetSnapshot("audiobook", "Recorded title", (selected,)),
+        ]
+    )
+    repository = FakeReportRepository()
+    activity: list[str] = []
+    service = _audiobook_service(
+        target,
+        repository,
+        FakeAudioInspector(result if tracks == 1 else _two_tracks(result)),
+        activity=activity,
+    )
+    return service, repository, activity
+
+
+def test_a_single_file_too_large_to_report_is_prepared_with_what_fits() -> None:
+    """Past the inspector's floor, one file gives up its last claims (#2130).
+
+    Claims cannot be dropped from a report whose providers were asked with
+    them, so the file is prepared once more with fewer, and that report is
+    published.
+    """
+    whole = _wide_description_result(_most_claims_past_the_floor())
+    service, repository, activity = _too_large_to_report(whole)
+
+    published = service.run("item-1", 0)
+
+    [document] = repository.values.values()
+    assert published == document
+    assert len(document.encode("utf-8")) <= MAX_REPORT_BYTES
+    report = MetadataReport.from_json(document)
+    kept = tuple(
+        claim for claim in report.local_claims if claim.basis == "embedded_tag"
+    )
+    assert 0 < len(kept) < len(whole.claims)
+    assert kept == whole.claims[: len(kept)]
+    assert report.audio is not None
+    assert report.audio.tracks == whole.audio.tracks
+    # Both preparations asked the providers; one report was published.
+    assert activity.count("provider") == 2
+    assert repository.closed
+
+
+def test_a_set_of_files_too_large_to_report_fails_alone_as_its_budget() -> None:
+    """Past the inspector's floor, a set's whole report is measured (#1798)."""
+    service, repository, activity = _too_large_to_report(tracks=2)
+
+    with pytest.raises(AudioItemInspectionError) as raised:
+        service.run("item-1", 0)
+
+    assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+    assert isinstance(raised.value.__cause__, ReportValueError)
+    assert audio_inspection_failure_code(raised.value.outcome) == (
+        "multi_file_budget_exceeded"
+    )
+    # The providers were asked once; nothing was published and the handle is
+    # released.
+    assert activity.count("provider") == 1
+    assert repository.values == {}
+    assert repository.closed
+
+
+def test_a_single_file_whose_claims_cannot_cover_the_overflow_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no claims to give up, the file is too complex to read (#2130)."""
+    service, repository, activity = _too_large_to_report(
+        audio_result(((ClaimKind.ASIN, "B0CW1KL2QD", "embedded_tag", None),))
+    )
+    for module in (domain_metadata_report, application_metadata_report):
+        monkeypatch.setattr(module, "MAX_REPORT_BYTES", 1_024)
+
+    with pytest.raises(AudioItemInspectionError) as raised:
+        service.run("item-1", 0)
+
+    assert raised.value.outcome is AudioInspectionOutcome.RESOURCE_LIMIT
+    assert raised.value.track is None
+    assert isinstance(raised.value.__cause__, ReportValueError)
+    assert audio_inspection_failure_code(raised.value.outcome) == "parser_refused"
+    assert activity.count("provider") == 1
+    assert repository.values == {}
+    assert repository.closed
+
+
+def test_a_single_file_still_too_large_once_prepared_again_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The file is prepared again once, never twice (#2130)."""
+    service, repository, activity = _too_large_to_report()
+    built: list[int] = []
+
+    def over(**_: object) -> MetadataReport:
+        built.append(len(built))
+        raise ReportSizeError(
+            "report exceeds its byte limit",
+            MAX_REPORT_BYTES + 1,
+            (ProviderStatus.RATE_LIMITED,) if len(built) == 1 else (),
+        )
+
+    monkeypatch.setattr(application_metadata_report.MetadataReport, "create", over)
+
+    with pytest.raises(AudioItemInspectionError) as raised:
+        service.run("item-1", 0)
+
+    assert raised.value.outcome is AudioInspectionOutcome.RESOURCE_LIMIT
+    assert isinstance(raised.value.__cause__, ReportSizeError)
+    # The first attempt's refusal survives the second overflow, so a batch
+    # still stops on it.
+    assert raised.value.__cause__.statuses == (ProviderStatus.RATE_LIMITED,)
+    assert built == [0, 1]
+    assert activity.count("provider") == 2
+    assert repository.values == {}
+    assert repository.closed
+
+
+def test_a_batch_continues_past_an_audiobook_too_large_to_report() -> None:
+    def entry(item: str) -> CatalogueEntry:
+        return CatalogueEntry(
+            "primary",
+            "audio",
+            "library-id",
+            item,
+            1,
+            "title",
+            (),
+            True,
+            False,
+            "singular-supported",
+            "a" * 64,
+            "book.m4b",
+            "m4b",
+            "audiobooks",
+        )
+
+    def report(value: CatalogueEntry) -> tuple[str, tuple[ProviderStatus, ...]]:
+        if value.item_id == "item-2":
+            return ("report", ())
+        service, _, _ = _too_large_to_report(tracks=2)
+        return (service.run(value.item_id, 0), ())
+
+    lines: list[dict[str, object]] = []
+    result = ForegroundBatchRun(
+        snapshot=CatalogueSnapshot(1, "b" * 64, (entry("item-1"), entry("item-2"))),
+        selections=tuple(
+            BatchSelection(
+                "primary",
+                "audio",
+                "library-id",
+                item,
+                "a" * 64,
+                "singular-supported",
+                True,
+            )
+            for item in ("item-1", "item-2")
+        ),
+        projection=lambda: "p",
+        expected_projection="p",
+        current_entry=lambda *key: entry(key[-1][-1]),
+        report=report,
+        emit=lines.append,
+    ).run()
+
+    assert [line.get("outcome") for line in lines[:-1]] == [
+        "item_failed",
+        "completed",
+    ]
+    assert result is True
+
+
+def _ebook_too_large_to_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[GenerateMetadataReport, FakeReportRepository]:
+    """An ebook report over its byte bound, with the bound lowered to reach it."""
+    monkeypatch.setattr(
+        "mechanical_librarian.domain.metadata_report.MAX_REPORT_BYTES", 64
+    )
+    selected = TargetFile("a" * 64, "book.epub", "epub")
+    repository = FakeReportRepository()
+    service = GenerateMetadataReport(
+        target=FakeTarget([TargetSnapshot("ebook", "Title", (selected,))] * 2),
+        inspector=FakeInspector(InspectionResult("c" * 64, ())),
+        repository_factory=lambda: cast(ReportRepository, repository),
+        providers=(),
+        connection=TargetConnectionConfiguration(
+            "primary", "https://example.invalid", "/private/target"
+        ),
+        library=LibraryConfiguration(
+            "ebooks", "primary", "library-id", "ebook", "books", ()
+        ),
+        mount=MediaMountConfiguration("books", "/media", "/library", True),
+        limits=ReportLimits(),
+    )
+    return service, repository
+
+
+def test_a_batch_continues_past_an_ebook_too_large_to_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner chose to skip such an ebook and carry on, as #1798 does."""
+    service, repository = _ebook_too_large_to_report(monkeypatch)
+
+    # Preparation itself is unchanged: the size refusal escapes as it is, and
+    # nothing is published.
+    with pytest.raises(ReportSizeError):
+        service.run("item-1", 0)
+    assert repository.values == {}
+    assert repository.closed
+
+    def entry(item: str) -> CatalogueEntry:
+        return CatalogueEntry(
+            "primary",
+            "ebooks",
+            "library-id",
+            item,
+            1,
+            "title",
+            (),
+            True,
+            False,
+            "singular-supported",
+            "a" * 64,
+            "book.epub",
+            "epub",
+            "books",
+        )
+
+    def report(value: CatalogueEntry) -> tuple[str, tuple[ProviderStatus, ...]]:
+        if value.item_id == "item-2":
+            return ("report", ())
+        oversized, _ = _ebook_too_large_to_report(monkeypatch)
+        return (oversized.run(value.item_id, 0), ())
+
+    lines: list[dict[str, object]] = []
+    result = ForegroundBatchRun(
+        snapshot=CatalogueSnapshot(1, "b" * 64, (entry("item-1"), entry("item-2"))),
+        selections=tuple(
+            BatchSelection(
+                "primary",
+                "ebooks",
+                "library-id",
+                item,
+                "a" * 64,
+                "singular-supported",
+                True,
+            )
+            for item in ("item-1", "item-2")
+        ),
+        projection=lambda: "p",
+        expected_projection="p",
+        current_entry=lambda *key: entry(key[-1][-1]),
+        report=report,
+        emit=lines.append,
+    ).run()
+
+    assert lines == [
+        {"item": "item-1", "outcome": "item_failed"},
+        {"item": "item-2", "outcome": "completed", "report": "report"},
+        {
+            "summary": {
+                "completed": 1,
+                "skipped": 0,
+                "failed": 1,
+                "entries": 2,
+                "stopped": False,
+            }
+        },
+    ]
+    assert result is True
+
+
 def test_audiobook_publishes_local_evidence_and_dispatches_its_asin_plan() -> None:
     selected = TargetFile("a" * 64, "book.m4b", "m4b")
     target = FakeTarget(
@@ -1962,6 +2400,101 @@ def test_an_asserted_asin_feeds_the_per_asin_providers_and_keeps_the_work_lane()
     assert (FieldSource.TARGET_METADATA, FieldState.VALID) in {
         (value.source, value.state) for value in asin.sources
     }
+
+
+def _dramatised_fields(title: str) -> tuple[TargetField, ...]:
+    """A record crediting its producer and naming a drama genre (#1880)."""
+    overrides = {
+        TargetDestination.AUTHORS: TargetField(
+            TargetDestination.AUTHORS,
+            TargetFieldState.VALUE,
+            (f"{_FED_AUTHOR} - Graphic Audio",),
+        ),
+        TargetDestination.GENRES: TargetField(
+            TargetDestination.GENRES, TargetFieldState.VALUE, ("Radio Drama",)
+        ),
+        TargetDestination.ASIN: TargetField(
+            TargetDestination.ASIN, TargetFieldState.VALUE, "B0ASSERTED"
+        ),
+    }
+    return tuple(
+        overrides.get(field.destination, field)
+        for field in default_target_fields(title)
+    )
+
+
+def test_a_dramatised_record_is_claimed_and_asked_by_its_bare_author() -> None:
+    selected = TargetFile("a" * 64, "book.m4b", "m4b")
+    snapshot = TargetSnapshot(
+        "audiobook", _FED_TITLE, (selected,), fields=_dramatised_fields(_FED_TITLE)
+    )
+    asin_plans: list[MetadataDiscoveryPlan] = []
+
+    published = MetadataReport.from_json(
+        _fed_audiobook_service(
+            FakeTarget([snapshot, snapshot]),
+            FakeReportRepository(),
+            _fed_inspector(),
+            (
+                ProviderBinding(
+                    "audnexus",
+                    True,
+                    lambda: _AsinAnsweringProvider("audnexus", asin_plans),
+                    authority="audnexus",
+                ),
+            ),
+        ).run("item-1", 0)
+    )
+
+    assert [
+        (ClaimKind.TITLE, _FED_TITLE),
+        (ClaimKind.ASIN, "B0ASSERTED"),
+        (ClaimKind.PERFORMANCE_TYPE, f"{_FED_AUTHOR} - Graphic Audio"),
+        (ClaimKind.PERFORMANCE_TYPE, "Radio Drama"),
+    ] == [
+        (claim.kind, claim.observed)
+        for claim in published.local_claims
+        if claim.basis == "target_metadata"
+    ]
+    (work,) = (
+        lane for lane in asin_plans[0].lanes if lane.kind is ProviderQueryKind.WORK
+    )
+    assert (_FED_AUTHOR,) == work.authors
+    assert (f"{_FED_AUTHOR} - Graphic Audio",) == next(
+        field.value
+        for field in published.target.fields
+        if field.destination is TargetDestination.AUTHORS
+    )
+
+
+def test_an_ebook_record_states_no_dramatisation() -> None:
+    selected = TargetFile("a" * 64, "one.epub", "epub")
+    snapshot = TargetSnapshot(
+        "ebook",
+        "Current title",
+        (selected,),
+        fields=_dramatised_fields("Current title"),
+    )
+    service = GenerateMetadataReport(
+        target=FakeTarget([snapshot, snapshot]),
+        inspector=FakeInspector(InspectionResult("c" * 64, ())),
+        repository_factory=lambda: cast(ReportRepository, FakeReportRepository()),
+        providers=(),
+        connection=TargetConnectionConfiguration(
+            "primary", "https://example.invalid", "/private/target"
+        ),
+        library=LibraryConfiguration(
+            "ebooks", "primary", "library-id", "ebook", "books", ()
+        ),
+        mount=MediaMountConfiguration("books", "/media", "/library", True),
+        limits=ReportLimits(),
+    )
+
+    published = MetadataReport.from_json(service.run("item-1", 0))
+
+    assert not any(
+        claim.kind is ClaimKind.PERFORMANCE_TYPE for claim in published.local_claims
+    )
 
 
 def _silo_binding(
@@ -4542,8 +5075,12 @@ class _CarryingCatalogue:
         self._plans.append(plan)
         results: list[ProviderLaneResult] = []
         for lane in provider_discovery_lane_order(plan):
-            self._order.append(lane.kind)
             work = lane.kind is ProviderQueryKind.WORK
+            # The catalogue asks the fallback beside an item's own ASIN only
+            # when that lookup kept nothing (#1879).
+            if work and not asin_fallback_permitted(plan, results):
+                continue
+            self._order.append(lane.kind)
             asin = self._search_asin if work else cast("str", lane.canonical_asin)
             lane_answer = qualify_provider_lane(
                 ProviderObservation(
@@ -4731,7 +5268,65 @@ def test_an_item_that_names_its_own_asin_carries_nothing() -> None:
 
     assert not any(value.basis == "prior_admission" for value in second.local_claims)
     assert [ProviderQueryKind.ASIN] == order
-    assert ["B0OWNASIN1"] == [value.canonical_asin for value in plans[0].lanes]
+    assert ["B0OWNASIN1"] == [
+        value.canonical_asin
+        for value in plans[0].lanes
+        if value.kind is ProviderQueryKind.ASIN
+    ]
+
+
+def test_an_item_whose_own_asin_was_given_up_to_fit_carries_nothing() -> None:
+    """Leaving a claim out of a one-file report keeps its ASIN its own (#2130).
+
+    The tag's ASIN was read last and given up to fit, so the report names no
+    ASIN; the item still names its own edition, and ADR-0088 carries nothing
+    for such an item rather than asking about an earlier one.
+    """
+    selected = TargetFile("a" * 64, "book.m4b", "m4b")
+    repository = _PriorReportRepository()
+    _carrying_run(repository, _fed_snapshot(selected), _fed_inspector(), "B0CW1KL2QD")
+    whole = audio_result(
+        (
+            (ClaimKind.DURATION, _FED_RUNTIME, "embedded_tag", None),
+            (ClaimKind.ASIN, "B0OWNASIN1", "embedded_tag", None),
+        )
+    )
+    shed = keeping_claims(whole, 1)
+    assert shed.own_asin_given_up
+    # A later trim keeps the record of it.
+    assert keeping_claims(shed, 0).own_asin_given_up
+
+    second, plans, order, _fed = _carrying_run(
+        repository, _fed_snapshot(selected), FakeAudioInspector(shed), "B0SIBLING1"
+    )
+
+    assert not any(value.kind is ClaimKind.ASIN for value in second.local_claims)
+    assert [ProviderQueryKind.WORK] == order
+    assert not any(value.kind is ProviderQueryKind.ASIN for value in plans[0].lanes)
+
+
+def test_giving_up_claims_that_name_no_asin_still_carries_the_admission() -> None:
+    selected = TargetFile("a" * 64, "book.m4b", "m4b")
+    whole = audio_result(
+        (
+            (ClaimKind.DURATION, _FED_RUNTIME, "embedded_tag", None),
+            (ClaimKind.TITLE, "A Long Title", "embedded_tag", None),
+        )
+    )
+    shed = keeping_claims(whole, 1)
+    assert not shed.own_asin_given_up
+    repository = _PriorReportRepository()
+    _carrying_run(repository, _fed_snapshot(selected), _fed_inspector(), "B0CW1KL2QD")
+
+    second, _plans, order, _fed = _carrying_run(
+        repository, _fed_snapshot(selected), FakeAudioInspector(shed), "B0SIBLING1"
+    )
+
+    carried = next(
+        value for value in second.local_claims if value.basis == "prior_admission"
+    )
+    assert "B0CW1KL2QD" == carried.canonical
+    assert [ProviderQueryKind.ASIN, ProviderQueryKind.WORK] == order
 
 
 def test_the_persisted_discovery_titles_are_the_ones_a_lane_may_ask() -> None:
@@ -4958,6 +5553,7 @@ def _creator(value: str, role: str | None, occurrence: int) -> LocalClaim:
 
 def _creator_report(
     creators: tuple[LocalClaim, ...],
+    authors: tuple[str, ...] = (),
 ) -> tuple[MetadataReport, list[dict[str, object]]]:
     sent: list[dict[str, object]] = []
 
@@ -4990,8 +5586,19 @@ def _creator_report(
         )
 
     selected = TargetFile("a" * 64, "one.epub", "epub")
+    snapshot = TargetSnapshot(
+        "ebook",
+        "Current title",
+        (selected,),
+        fields=tuple(
+            TargetField(TargetDestination.AUTHORS, TargetFieldState.VALUE, authors)
+            if field.destination is TargetDestination.AUTHORS and authors
+            else field
+            for field in default_target_fields("Current title")
+        ),
+    )
     service = GenerateMetadataReport(
-        target=FakeTarget([TargetSnapshot("ebook", "Current title", (selected,))] * 2),
+        target=FakeTarget([snapshot] * 2),
         inspector=FakeInspector(InspectionResult("c" * 64, creators)),
         repository_factory=lambda: cast(ReportRepository, FakeReportRepository()),
         providers=(
@@ -5016,6 +5623,28 @@ def _creator_report(
         limits=ReportLimits(),
     )
     return MetadataReport.from_json(service.run("item-1", 0)), sent
+
+
+def test_a_producer_credited_ebook_author_is_asked_and_admitted_bare() -> None:
+    """A producer suffix is no part of any medium's author compared (#1880)."""
+    report, sent = _creator_report((), ("Ada Example - GraphicAudio", "Bea Example"))
+
+    assert sent
+    assert all(
+        ["Ada Example", "Bea Example"]
+        == cast("dict[str, list[str]]", body["variables"])["authors"]
+        for body in sent
+    )
+    (provider,) = report.providers
+    (lane,) = provider.lanes
+    assert (ProviderQueryKind.WORK, ProviderStatus.CANDIDATES) == (
+        lane.kind,
+        lane.status,
+    )
+    assert provider_candidate_represents_target_work(
+        report, provider, provider.candidates[0]
+    )
+    assert MetadataReport.from_json(report.to_json()) == report
 
 
 def test_an_ebook_with_no_target_author_asks_with_its_epub_creators() -> None:
@@ -5060,3 +5689,118 @@ def test_an_ebook_without_one_to_four_distinct_epub_authors_asks_nothing(
 
     assert [] == sent
     assert all(not provider.lanes for provider in report.providers)
+
+
+class _HandedPlanRecorder:
+    """A source that records the plan it was handed and asks nothing (#1879)."""
+
+    def __init__(
+        self, name: str, authority: str, plans: dict[str, MetadataDiscoveryPlan]
+    ) -> None:
+        self._name = name
+        self._authority = authority
+        self._plans = plans
+
+    def observe(
+        self, plan: MetadataDiscoveryPlan, *, deadline: float | None = None
+    ) -> ProviderResult:
+        self._plans[self._authority] = plan
+        return ProviderResult(
+            ProviderObservation(
+                self._name, ProviderStatus.INSUFFICIENT_INPUT, authority=self._authority
+            )
+        )
+
+
+def test_only_the_catalogue_is_handed_the_search_beside_a_wrong_own_asin() -> None:
+    """A wrong tag is searched on Audible alone, and the report publishes (#1879)."""
+    from mechanical_librarian.adapters.providers.audible_catalog_metadata import (
+        AudibleCatalogMetadataProvider,
+    )
+
+    selected = TargetFile("a" * 64, "book.m4b", "m4b")
+    seen: list[httpx.URL] = []
+
+    def catalogue(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url)
+        if request.url.path.endswith("/B0WRONG001"):
+            product = {
+                "asin": "B0WRONG001",
+                "title": "Another Story Entirely",
+                "authors": [{"name": _FED_AUTHOR}],
+                "runtime_length_min": 100,
+            }
+            return httpx.Response(200, json={"product": product})
+        product = {
+            "asin": "B0FOUND001",
+            "title": _FED_TITLE,
+            "authors": [{"name": _FED_AUTHOR}],
+            "runtime_length_min": 720,
+        }
+        return httpx.Response(200, json={"total_results": 1, "products": [product]})
+
+    plans: dict[str, MetadataDiscoveryPlan] = {}
+    others = ("hardcover", "open_library", "itunes_search")
+    audnexus: list[MetadataDiscoveryPlan] = []
+    published = MetadataReport.from_json(
+        _fed_audiobook_service(
+            FakeTarget([_fed_snapshot(selected), _fed_snapshot(selected)]),
+            FakeReportRepository(),
+            _fed_inspector((ClaimKind.ASIN, "B0WRONG001", "embedded_tag", None)),
+            (
+                ProviderBinding(
+                    "audible",
+                    True,
+                    lambda: AudibleCatalogMetadataProvider(
+                        "audible",
+                        httpx.Client(transport=httpx.MockTransport(catalogue)),
+                        262_144,
+                        5.0,
+                        marketplaces=("us",),
+                        clock=lambda: 0.0,
+                        wall_clock=lambda: 1_700_000_000.0,
+                        sleep=lambda _: None,
+                        jitter=lambda: 0.0,
+                    ),
+                    authority="audible_catalog",
+                ),
+                ProviderBinding(
+                    "audnexus",
+                    True,
+                    lambda: _AsinAnsweringProvider("audnexus", audnexus),
+                    authority="audnexus",
+                ),
+                *(
+                    ProviderBinding(
+                        name,
+                        True,
+                        partial(_HandedPlanRecorder, name, name, plans),
+                        authority=name,
+                        # iTunes Search is asked only while its covers are on.
+                        cover_enabled=True,
+                    )
+                    for name in others
+                ),
+            ),
+        ).run("item-1", 0)
+    )
+
+    assert ["/1.0/catalog/products/B0WRONG001", "/1.0/catalog/products"] == [
+        url.path for url in seen
+    ]
+    (audible,) = (
+        value for value in published.providers if value.authority == "audible_catalog"
+    )
+    assert {ProviderQueryKind.ASIN, ProviderQueryKind.WORK} == {
+        lane.kind for lane in audible.lanes
+    }
+    assert [("audible-product-B0FOUND001", TARGET_ADMISSION_BASIS)] == [
+        (member.edition_identity, member.admission_basis)
+        for lane in audible.lanes
+        if lane.kind is ProviderQueryKind.WORK
+        for member in lane.candidates
+    ]
+    assert set(others) == set(plans)
+    for plan in (*plans.values(), *audnexus):
+        assert ProviderQueryKind.WORK not in {lane.kind for lane in plan.lanes}
+    assert [ProviderQueryKind.ASIN] == [lane.kind for lane in audnexus[0].lanes]

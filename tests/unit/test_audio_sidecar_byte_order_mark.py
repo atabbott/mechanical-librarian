@@ -39,11 +39,14 @@ from mechanical_librarian.application.metadata_report import (
     TargetFile,
     TargetSnapshot,
     audiobook_discovery_plan,
+    keeping_claims,
+)
+from mechanical_librarian.application.review_pipeline import (
+    audio_inspection_failure_code,
 )
 from mechanical_librarian.bootstrap import audio_child
 from mechanical_librarian.domain import metadata_report
 from mechanical_librarian.domain.audio_inspection import (
-    AUDIO_INSPECTION_SCHEMA,
     MAX_BYTE_ORDER_MARK_BYTES,
     MAX_FACTS,
     AudioChapter,
@@ -362,7 +365,6 @@ def test_protocol_v6_round_trips_a_reading_without_its_mark() -> None:
     report = _answer(_marked_reading())
     serialized = report.to_json()
 
-    assert AUDIO_INSPECTION_SCHEMA == "audio-inspection-v6"
     assert AudioInspection.from_json(serialized) == report
     assert repr(report.sidecars[0].stripped) == "AudioSidecarReading(<redacted>)"
     old = json.loads(serialized)
@@ -551,20 +553,32 @@ def test_an_answer_too_large_with_its_stripped_readings_drops_them() -> None:
     assert report.to_json_within(maximum * 2) == report.to_json()
 
 
-def test_the_child_writes_the_smaller_answer_and_fails_only_past_it(
+def test_the_child_writes_its_floor_answer_and_fails_only_past_it(
     monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
+    """The floor is the answer with no stripped reading and no fact (#1798)."""
     report = _near_limit(_marked_reading())
-    without = report.to_json_within(0)
+    floor = dataclasses.replace(
+        report,
+        sidecars=(
+            dataclasses.replace(
+                report.sidecars[0],
+                facts=(),
+                stripped=None,
+                stripped_limit=AudioSidecarStrippedLimit.CHILD_OUTPUT,
+            ),
+        ),
+    ).to_json()
+    assert report.to_json_within(0) == floor
     monkeypatch.setattr(
-        audio_child, "_STDOUT_LIMIT", len((without + "\n").encode("utf-8"))
+        audio_child, "_STDOUT_LIMIT", len((floor + "\n").encode("utf-8"))
     )
 
     audio_child._write_report(report)
 
     written = capfd.readouterr().out
-    assert written == without + "\n"
-    monkeypatch.setattr(audio_child, "_STDOUT_LIMIT", len(without.encode("utf-8")))
+    assert written == floor + "\n"
+    monkeypatch.setattr(audio_child, "_STDOUT_LIMIT", len(floor.encode("utf-8")))
     with pytest.raises(ValueError, match="exceeded protocol"):
         audio_child._write_report(report)
 
@@ -871,10 +885,14 @@ def test_the_byte_cap_holds_when_records_without_facts_fill_it_exactly() -> None
 class _BoundedChild(GrammarChild):
     """The grammar child, answering through the child's own protocol bound."""
 
-    def __init__(self, maximum: int | None = None, *, blind: bool = False) -> None:
+    def __init__(
+        self, maximum: int | None = None, *, blind: bool = False, plain: bool = False
+    ) -> None:
         super().__init__()
         self.maximum = maximum
         self.blind = blind
+        # Bound each answer at its own size without its stripped readings.
+        self.plain = plain
 
     def __call__(self, *arguments, **keywords) -> AudioInspection:
         answer = super().__call__(*arguments, **keywords)
@@ -888,11 +906,26 @@ class _BoundedChild(GrammarChild):
                     for value in answer.sidecars
                 ),
             )
-        return AudioInspection.from_json(
-            answer.to_json_within(
-                len(answer.to_json()) * 4 if self.maximum is None else self.maximum,
+        maximum = len(answer.to_json()) * 4 if self.maximum is None else self.maximum
+        if self.plain:
+            maximum = len(
+                dataclasses.replace(
+                    answer,
+                    sidecars=tuple(
+                        value
+                        if value.stripped is None
+                        else dataclasses.replace(
+                            value,
+                            stripped=None,
+                            stripped_limit=AudioSidecarStrippedLimit.CHILD_OUTPUT,
+                        )
+                        for value in answer.sidecars
+                    ),
+                )
+                .to_json()
+                .encode("utf-8")
             )
-        )
+        return AudioInspection.from_json(answer.to_json_within(maximum))
 
 
 @pytest.fixture
@@ -1039,7 +1072,11 @@ def test_an_answer_over_its_bound_drops_only_the_stripped_readings(
         "folder.nfo": _BOM
         + _nfo(f"ASIN: {_ASIN}", f"Title: {_TITLE}", f"Author: {_AUTHOR}"),
     }
-    monkeypatch.setattr(isolated_audio, "run_audio_inspector_child", _BoundedChild(0))
+    # Bounded at the answer's size without its readings without a mark, so
+    # those readings go and no fact does (#1798).
+    monkeypatch.setattr(
+        isolated_audio, "run_audio_inspector_child", _BoundedChild(plain=True)
+    )
     omitted = _inspect(tmp_path, documents)
     monkeypatch.setattr(
         isolated_audio, "run_audio_inspector_child", _BoundedChild(blind=True)
@@ -1097,16 +1134,76 @@ def test_an_audio_section_that_fits_only_without_records_succeeds(
     assert _record(removed, "folder.nfo") is None
     assert removed.claims == full.claims
 
-    monkeypatch.setattr(isolated_audio, "MAX_AUDIO_BYTES", sizes[2] - 1)
+    # Past the smallest step, one file would give up the claims read last
+    # (#2130), but this section names none of them: it is as small without
+    # them, so nothing it could give up would fit.
+    floor = len(
+        canonical_json(
+            audio_record_rungs(keeping_claims(full, 0).audio)[-1].to_data()
+        ).encode("utf-8")
+    )
+    assert floor == sizes[2]
+    # Only a section too large with no claims at all ends the item, and it
+    # ends as a file too complex to read, with or without a mark.
+    monkeypatch.setattr(isolated_audio, "MAX_AUDIO_BYTES", floor - 1)
     with pytest.raises(AudioItemInspectionError) as raised:
         _inspect(tmp_path, documents)
-    assert raised.value.outcome is AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+    assert raised.value.outcome is AudioInspectionOutcome.RESOURCE_LIMIT
+    assert raised.value.track is None
+    assert audio_inspection_failure_code(raised.value.outcome) == "parser_refused"
     monkeypatch.setattr(
         isolated_audio, "run_audio_inspector_child", _BoundedChild(blind=True)
     )
     with pytest.raises(AudioItemInspectionError) as twin:
         _inspect(tmp_path, documents)
     assert twin.value.outcome is raised.value.outcome
+
+
+def test_a_single_file_gives_up_its_sidecar_claims_before_its_own(
+    tmp_path: Path, child: _BoundedChild, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The claims read last go first: the folder's document, then the file's.
+
+    One file has no item budget, so claims its report cannot hold are left
+    out, unrecorded, in the order the child's own trim uses (#1798, #2130).
+    """
+    documents: dict[str, str | bytes] = {
+        "folder.nfo": _nfo(
+            f"Title: {_TITLE}",
+            f"Author: {_AUTHOR}",
+            f"ASIN: {_ASIN}",
+            *(f"Narrator: Narrator {index}" for index in range(5)),
+        )
+    }
+    full = _inspect(tmp_path, documents)
+    own = [claim for claim in full.claims if claim.basis != "sidecar"]
+    [entry] = full.audio.sidecars
+    assert own and full.claims[: len(own)] == tuple(own)
+    assert len(entry.claims) == len(full.claims) - len(own) == 6
+    keep = len(own) + 3
+    measured = keeping_claims(full, keep)
+    monkeypatch.setattr(
+        isolated_audio,
+        "MAX_REPORT_BYTES",
+        len(
+            canonical_json([claim.to_data() for claim in measured.claims]).encode(
+                "utf-8"
+            )
+        )
+        + len(canonical_json(measured.audio.to_data()).encode("utf-8")),
+    )
+
+    result = _inspect(tmp_path, documents)
+
+    assert result.claims == full.claims[:keep]
+    assert [claim for claim in result.claims if claim.basis != "sidecar"] == own
+    [kept] = result.audio.sidecars
+    assert kept.claims == entry.claims[:3]
+    assert kept.claims == tuple(
+        claim.reference for claim in result.claims if claim.basis == "sidecar"
+    )
+    assert result == measured
+    _report(result.audio, result)
 
 
 def test_no_marked_value_or_association_text_reaches_a_log_or_stderr(

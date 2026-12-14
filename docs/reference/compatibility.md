@@ -7,19 +7,40 @@ supports and the exact versions it accepts. Support terms are in
 ## The clean-state rule
 
 Every database, report, configuration and internal document accepts only two
-states: absent, or its exact current version. This build has no migration,
-import, conversion, adoption or downgrade. When a build changes a persisted
-shape, the owner does a clean rebuild, and
-[Upgrades](../operations/upgrades.md) says how.
-[ADR-0013](../architecture/decisions/0013-pre-release-clean-schema.md) records
-the rationale, and lets a future schema change ship one exact-predecessor
-adoption of reconstructible derived data instead. Startup never runs it; the
-owner runs it offline, and the changelog says when one ships.
+states: absent, or its exact current version. The exceptions are the ledger,
+which `regenerate-derived` converts from an earlier format, and derived state
+and the plain indexes on derived tables, which it rebuilds or updates in
+place; the container runs it when it starts. This build has no other
+migration, import, conversion, adoption or downgrade.
+
+The application database has two parts. The **ledger** holds the owner's
+answers, settings, consents, cover choices, write plans and their history.
+**Derived state** is everything preparation rebuilds from the library, its
+providers and the ledger. A build that changes only derived state is marked
+**Derived regeneration required**: the container runs `regenerate-derived`
+when it starts, before the server, which keeps the ledger and drops derived
+state for preparation to rebuild. A build that changes only plain indexes on
+derived tables (not unique, keyed by stored columns, with at most a simple
+condition) is marked **Index update**: the container updates them in place
+when it starts and keeps every row, as the command does. A build that
+changes the ledger is marked
+**Ledger migration**, and the container converts it when it starts, in the
+same run. A
+ledger change that cannot be converted is marked **Clean rebuild required**.
+Startup refuses a ledger this build cannot convert. It also refuses one a
+newer build upgraded, and its waiting page says to go back to that build or
+its restore point.
+The other stores and documents keep the rule above.
+[Upgrades](../operations/upgrades.md) says how to do each.
+[ADR-0108](../architecture/decisions/0108-ledger-and-derived-state.md) records
+the two parts and the command, and
+[ADR-0013](../architecture/decisions/0013-pre-release-clean-schema.md) the
+rule for everything else.
 
 - **Absent or exact.** Each store opens only when it is absent or at its
   exact current schema. An absent store is created fresh; in store mode the
-  application database is created only on an empty `/data` volume, by
-  first-run setup. An earlier or later schema, an extra object, altered SQL,
+  application database is created only by first-run setup, on an empty
+  `/data` volume or one that holds only kept answers. An earlier or later schema, an extra object, altered SQL,
   an unknown vocabulary member or a failed integrity check stops startup
   without touching the file. How open-time admission works is in
   [Schema admission](../architecture/security.md#schema-admission); the stores
@@ -41,8 +62,14 @@ owner runs it offline, and the changelog says when one ships.
   not reference. Back up and restore them together; see
   [Backups and recovery](../operations/backups-and-recovery.md).
 - **Unicode is part of the schema.** Browse facts record the Unicode version
-  they were folded under. A database opened by a Python with different Unicode
-  data is refused and needs a clean rebuild.
+  they were folded under. They are derived state, so a database opened by a
+  Python with different Unicode data is a derived regeneration. An owner
+  script reading a copy names both Unicode versions and the Python to run it
+  with instead.
+- **Looks wrong flags are part of the schema.** Each report's flags are stored
+  with the rule list that derived them (`value-flag-rules-v1`). They are
+  derived state, so a build with a different rule list is a derived
+  regeneration.
 - **Consent is bound to the write destinations.** A build that changes the
   destination set lapses every existing consent; see
   [Upgrades](../operations/upgrades.md#changes-that-need-owner-action-without-a-rebuild).
@@ -53,7 +80,7 @@ owner runs it offline, and the changelog says when one ships.
 | --- | --- |
 | Runtime | The single non-root container built from this repository's `Dockerfile` and `compose.yaml`, as described in [Deployment](../operations/deployment.md). There is no published image. |
 | Container engine | Docker Engine 25 or newer with Compose v2.20 or newer. |
-| Python | 3.13, 3.14 or 3.15. The image ships Python 3.15. |
+| Python | 3.13, 3.14 or 3.15. The image ships Python 3.15, and a checkout's `.python-version` pins `uv run` to it. |
 | Audiobookshelf | 2.26.0 or later, with no upper-version promise. Writes are qualified against pinned 2.26.0, 2.36.0, 2.37.1 and 2.37.2 images. Each write destination is checked for capability on the running server; a version number alone is not proof. |
 | Libraries | Explicitly configured Audiobookshelf book libraries holding ebooks (EPUB) or audiobooks. Media is read through read-only mounts and never written. |
 | Metadata providers | The built-in adapters listed in [Configuration](configuration.md): Hardcover, Inventaire, Open Library and Google Books for ebooks; Audible, Audnexus and AudioSilo for audiobooks; iTunes Search for ebook corroboration and audiobook covers. |
@@ -64,6 +91,10 @@ in [Deployment](../operations/deployment.md).
 
 ## Current versions
 
+<!-- The identifiers on this page come from the code. After a version move, run
+`uv run python scripts/compatibility_versions.py --write`; the documentation
+integrity check fails until then. Descriptions name no version number. -->
+
 These are the exact versions this build reads and writes. Any other value is
 refused.
 
@@ -71,67 +102,80 @@ refused.
 
 | Identifier | What it is |
 | --- | --- |
-| `config-v9` | The file-mode configuration document at `/data/config.json` ([schema](config-v9.schema.json)) |
+| `config-v14` | The file-mode configuration document at `/data/config.json` ([schema](config.schema.json)) |
 | `review-bootstrap-v2` | The store-mode bootstrap document at `/run/secrets/review-bootstrap.json` |
-| `owner-settings-v4` | Store-mode owner settings in the application database |
-| `setup-state-v4` | Incomplete first-run setup, including the setup claim token digest ([ADR-0086](../architecture/decisions/0086-deployment-held-setup-claim-token.md)) |
-| `reviewer-access-v3` | Optional reviewer access for cover review and description advice |
+| `owner-settings-v7` | Store-mode owner settings in the application database, including Book matching (`matching.work_identity`) and Current covers |
+| `setup-state-v5` | Incomplete first-run setup, with libraries and their folders recorded before sources, including the setup claim token digest ([ADR-0086](../architecture/decisions/0086-deployment-held-setup-claim-token.md)). A setup left unfinished by an earlier build is refused at startup |
+| `reviewer-access-v7` | Optional reviewer access for cover review, description advice, the taste profile and its suggestion model |
 
 ### Reports, proposals and policy
 
 | Identifier | What it is |
 | --- | --- |
-| `metadata-report-v79` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
+| `metadata-report-v86` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
 | `proposal-set-v8` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
-| `fixed-conservative-v46` | The proposal policy |
+| `fixed-conservative-v50` | The proposal policy |
 | `closed-title-creator-publication-work-identity-v6` | The work-identity comparison |
 | `metadata-policy-profile-v3` | A library's metadata policy profile |
-| `review-case-v2` | A review case built from a proposal set ([Review cases](../operations/review-case.md)) |
+| `review-case-v3` | A review case built from a proposal set ([Review cases](../operations/review-case.md)) |
+| `level-proposal-set-v2` | The proposal set a wider Book matching level derives beside the live one, with its lineage ([Book matching levels](../operations/metadata-report.md#book-matching-levels-for-other-fields)) |
+| `review-case-level-offer-v2` | The manual fields of one case a wider Book matching level substitutes, with their alternatives and lineage |
 | `bibliographic-relationships-v1` | The allowed title, subtitle and series combinations inside a proposal set and review case |
 | `google-books-html-visible-text-v1` | The inert visible-text projection of Google Books descriptions |
-| `shadow-review-packet-v9` | The deterministic decision packet |
-| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v27` |
-| `deterministic-shadow-decision-policy-v27` | The shadow decision policy |
+| `shadow-review-packet-v10` | The deterministic decision packet |
+| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v29` |
+| `deterministic-shadow-decision-policy-v29` | The shadow decision policy |
 | `shadow-review-action-policy-v5` | Which actions a decision may take |
-| `shadow-outcome-set-v11` | Automatic outcomes; action identities embed the qualification digest ([ADR-0087](../architecture/decisions/0087-operation-bound-qualification-authority.md)) |
+| `shadow-outcome-set-v12` | Automatic outcomes; action identities embed the qualification digest ([ADR-0087](../architecture/decisions/0087-operation-bound-qualification-authority.md)) |
+| `value-flag-rules-v1` | The Looks wrong rules: which titles, authors and narrators the Library flags as probably wrong, stored beside each report |
 
 ### Decisions, covers and field effects
 
 | Identifier | What it is |
 | --- | --- |
-| `human-decision-v3` | An owner decision, including `owner_entered` and `withdraw` outcomes |
-| `human-decision-event-v1`, `human-decision-ack-v1` | The decision event and its acknowledgement |
-| `cover-consideration-v6` | A cover consideration, bound to its report by identity and digest; each candidate names its kind, so the original an automatic switch replaced can be put back |
-| `cover-policy-report-v2` | Cover policy evaluation; owner readiness and automatic recommendation are independent |
-| `cover-automatic-decision-v3` | An automatic cover decision |
+| `human-decision-v9` | An owner decision, including `owner_entered`, `withdraw`, `pin` and `unpin` outcomes; it binds the digest of the field offer it was made in (`offered_alternatives_digest`), may name a closed `cause` (`matching_changed`) for the valueless row Book matching writes, and names the decision of the write it follows in its episode (`follows`), which a keep goes back on, records that episode (`episode`), and names the root original an answer the question check carried copies (`carried_from`), whose `settled` application plans nothing |
+| `decision-question-v1` | The two halves of the question an owner answer was given against: the offered values and lineage rules, without proposal ids, and the Audiobookshelf state and value of the answered field |
+| `human-decision-event-v2`, `human-decision-ack-v2` | The decision event, an owner's or one the question check carried, and its acknowledgement |
+| `cover-consideration-v11` | A cover consideration, bound to its report by identity and digest and to the Book matching level it was made under; each candidate names its kind, so the original an automatic switch replaced can be put back, even one the decoder refused, which has no size or preview, and a larger copy of the current cover's own picture can replace it; it stores the would-admit note, which nothing shows, and how many distinct pictures the stage kept |
+| `cover-identity-report-v4` | Cover identity classification under one Book matching level, with the title-and-author outcome and level reasons |
+| `cover-policy-v2` | The cover policy, including when a current cover may be replaced and whether an edition's cover is preferred |
+| `cover-policy-report-v6` | Cover policy evaluation, embedding the cover identity report; owner readiness and automatic recommendation are independent, and the measured cover rules' outcome and reason are recorded |
+| `cover-automatic-decision-v6` | An automatic cover decision, with the measured rule's reason for a replacement and which shadow identity admitted it: one for a confirmed current cover, one for a cover that is not confirmed, or the taste identity, which also names the taste verdict and profile version behind the switch |
 | `cover-selection-authority-v1`, `cover-selection-authority-v3` | Cover selections: v1 wraps an automatic choice, v3 an owner choice and the switch a Put back undoes |
+| `cover-taste-build-packet-v2` | The closed facts and image transports one taste profile build sends to its model, with the owner's kept rules, the rules the owner removed and the budget left |
+| `cover-taste-profile-v2` | A taste profile version, built or edited: up to 40 numbered rules in four sections, each written by the model, edited by the owner or the owner's own, with the texts the owner removed and the inputs it was built from. The taste judge reads it; nothing shows its verdicts yet |
+| `cover-taste-verdict-v1` | One admitted taste judge verdict: the comparison's own chosen cover reference or none, the decision, a confidence and rule numbers, bound to the profile version, packet and model. Nothing shows it yet |
 | `field-effect-consent-state-v2` | A library consent and its basis: the owner's grant or the policy activation that carried it |
 | `field-effect-consent-envelope-v1` | The consent envelope whose identity digests the destination set |
-| `field-effect-plan-v1`, `field-effect-operation-v1`, `field-effect-event-v1` | Guarded write plans, operations and their append-only audit events |
+| `field-effect-plan-v2`, `field-effect-operation-v1`, `field-effect-event-v1` | Guarded write plans, operations and their append-only audit events |
 
 ### Other stores and tools
 
 | Identifier | What it is |
 | --- | --- |
-| `catalogue-v2` | The catalogue database at `/data/catalogue.sqlite3` ([Catalogue](../operations/catalogue.md)) |
+| `catalogue-v5` | The catalogue database at `/data/catalogue.sqlite3` ([Catalogue](../operations/catalogue.md)) |
 | `audio-inspection-v6` | The isolated audio inspection protocol |
 | `epub-inspection-v3` | The isolated EPUB inspection protocol |
 | `batch-manifest-v5` | Source-only foreground evidence batches ([Ebook evidence batches](../operations/ebook-evidence-batches.md)) |
 | `cold-start-report-v10` | The read-only [cold-start report](../operations/cold-start-report.md) |
 | `work-route-measurement-v1` | The read-only [work-route measurement](../operations/work-route-measurement.md) |
+| `match-dropout-measurement-v1` | The read-only [match-dropout measurement](../operations/match-dropout-measurement.md) |
 | `review-react-assets-v1` | The browser bundle identity manifest |
 
-The session database (`/data/private/review-sessions.sqlite`) and the provider
-recovery database (`/data/private/provider-recovery.sqlite`) have exact schemas
-of their own and no separate version string.
+The session database (`/data/private/review-sessions.sqlite`), the provider
+recovery database (`/data/private/provider-recovery.sqlite`), the
+provider-response database (`/data/private/provider-responses.sqlite`), the
+reviewer-answer database (`/data/private/reviewer-answers.sqlite`) and the
+cover-download database (`/data/private/cover-downloads.sqlite`) have exact
+schemas of their own and no separate version string.
 
 ### HTTP API
 
 The owner API is served under `/api/v1`, and each response names its version
 in `schema_version`. The main ones are `review-session-v1`,
-`review-library-v5`, `review-preparation-v2`, `review-case-detail-v7`,
-`review-case-evidence-v5`, `review-report-detail-v6`, `review-case-history-v3`,
-`review-attention-v1` and `continuous-field-activity-v3`. The generated
+`review-library-v13`, `review-preparation-v3`, `review-case-detail-v18`,
+`review-case-evidence-v6`, `review-report-detail-v7`, `review-case-history-v10`,
+`review-attention-v2` and `continuous-field-activity-v6`. The generated
 [OpenAPI document](review-openapi-v1.json) pins each of them except
 `review-session-v1`, which the server sets.
 
@@ -159,7 +203,7 @@ These are refused rather than interpreted:
 
 - any earlier database, report, proposal, review, decision, outcome, consent,
   settings, setup or session state;
-- configuration documents other than `config-v9` and `review-bootstrap-v2`;
+- configuration documents other than `config-v14` and `review-bootstrap-v2`;
 - batch manifests other than `batch-manifest-v5`, subcommands not listed in
   Deployment, and any browser bundle whose identity does not match the build;
 - a database paired with an artifact store it did not create.
@@ -169,8 +213,8 @@ reviewer queues, bulk or reversal effects, destructive operations, media
 writes, arbitrary target requests, or a plugin or generic provider interface.
 
 Some things exist only in the source tree and are not installed: catalogue,
-foreground batch, report, cover-preview, proposal, review-case, deterministic
-preview and contained-reviewer workbench scenarios
+foreground batch, report, cover-preview, proposal, review-case and
+deterministic preview workbench scenarios
 ([Contributor workbench](../development/contributor-workbench.md)). They run
 against disposable or explicitly approved private test state. Generated
 OpenAPI DTOs and frontend source are build inputs. Private qualification

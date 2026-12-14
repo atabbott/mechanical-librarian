@@ -1,0 +1,412 @@
+"""The ledger's migrations (ADR-0108, "Ledger format and migrations").
+
+Each step migrates the ledger from exactly one `ledger_format_version` to the
+next, in code: no generic SQL, no configured step, no downgrade and no
+import. Only `regenerate-derived` runs the chain, once on admission's private
+scratch copy and once inside its one transaction, straight after the derived
+drop, so a step reads only its connection and is deterministic.
+
+A step declares the earlier ledger objects it drops or alters (`replaced`)
+and the ones it creates or alters (`created`), so the ledger objects of an
+earlier format are derived backwards from this build's, and admission checks
+an earlier ledger at its own format.
+
+The chain keeps what the owner decided: `human_decisions` and its order, the
+record (`owner_field_answers`, its question halves included) and Resume's
+history (`owner_field_events`) leave it exactly as they entered, over the
+columns they entered with, and no authority or consent appears, disappears or
+becomes current. Authority a migration invalidates becomes history through
+the revocation that follows it in the same transaction, and a rewritten
+resolution lapses that library's consents because each consent binds the
+resolution it was granted under.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.application.metadata_report import MetadataReportError
+
+LedgerObject = tuple[str, str, str, str | None]  # type, name, owning table, sql
+
+_INCOMPATIBLE = "database is unavailable or incompatible"
+# Each table the chain must leave exactly as it was, in stored order.
+_PRESERVED = (
+    ("human_decisions", "rowid"),
+    ("owner_field_answers", "connection_name,library_name,item_id,destination"),
+    ("owner_field_events", "rowid"),
+)
+# Each authority table, by its key, whose rows the chain never adds, removes
+# or makes current.
+_AUTHORITY = (
+    ("field_effect_authorities", "decision_id"),
+    ("field_effect_consents", "consent_id"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerMigration:
+    """One step, from ledger format `source` to exactly `source + 1`."""
+
+    source: int
+    migrate: Callable[[sqlite3.Connection], None]
+    # The source format's ledger objects this step drops or alters, as stored.
+    replaced: tuple[LedgerObject, ...] = ()
+    # The (type, name) of each target-format object it creates or alters.
+    created: frozenset[tuple[str, str]] = frozenset()
+
+
+# --- Format 1 -> 2: reviewer-access-v7 (ADR-0109 s7, #2097) -------------------
+# Each format's reviewer access tables, frozen as stored: a step never reads
+# this build's DDL or document model, so it keeps its meaning when they move.
+_V1_REVIEWER_ACCESS_SQL = "CREATE TABLE reviewer_access (singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision>=1),document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 262144 AND json_extract(document,'$.schema_version')='reviewer-access-v6'))"
+_V1_REVIEWER_ACCESS_SECRETS_SQL = "CREATE TABLE reviewer_access_secrets (field_id TEXT PRIMARY KEY NOT NULL CHECK(field_id='openrouter.api_key'),value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB)) BETWEEN 1 AND 2048))"
+V2_REVIEWER_ACCESS_SQL = "CREATE TABLE reviewer_access (singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision>=1),document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 262144 AND json_extract(document,'$.schema_version')='reviewer-access-v7'))"
+V2_REVIEWER_ACCESS_SECRETS_SQL = "CREATE TABLE reviewer_access_secrets (field_id TEXT PRIMARY KEY NOT NULL CHECK(field_id IN ('anthropic.api_key','openai.api_key','openrouter.api_key')),value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB)) BETWEEN 1 AND 2048))"
+_V6_KEYS = frozenset(
+    {
+        "schema_version",
+        "revision",
+        "cover_observation",
+        "description_rewrite",
+        "description_metadata",
+        "cover_metadata",
+        "cover_taste_build",
+        "taste_metadata",
+        "cover_taste_judge",
+        "judge_metadata",
+    }
+)
+_V6_TASKS = (
+    "cover_observation",
+    "description_rewrite",
+    "cover_taste_build",
+    "cover_taste_judge",
+)
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate key")
+    return value
+
+
+def _reviewer_access_v7(revision: object, document: object) -> tuple[int, str]:
+    """The v7 document for one stored v6 row: each Codex task off, every
+    OpenRouter selection and all metadata kept, the next revision. Plain
+    dict edits over the exact v6 shape; any other shape is refused."""
+    if type(revision) is not int or type(document) is not str:
+        raise ValueError("not a reviewer-access-v6 row")
+    value = json.loads(document, object_pairs_hook=_no_duplicate_keys)
+    if (
+        type(value) is not dict
+        or value.keys() != _V6_KEYS
+        or value["schema_version"] != "reviewer-access-v6"
+        or type(value["revision"]) is not int
+        or value["revision"] != revision
+        or _canonical_json(value) != document
+    ):
+        raise ValueError("not a reviewer-access-v6 row")
+    for task in _V6_TASKS:
+        selection = value[task]
+        if selection == {"engine": "codex"}:
+            value[task] = None
+        elif selection is not None and (
+            type(selection) is not dict
+            or selection.keys() != {"engine", "model"}
+            or selection["engine"] != "openrouter"
+            or type(selection["model"]) is not str
+        ):
+            raise ValueError("not a reviewer-access-v6 row")
+    value["schema_version"] = "reviewer-access-v7"
+    value["revision"] = revision + 1
+    return revision + 1, _canonical_json(value)
+
+
+def _migrate_reviewer_access_v7(connection: sqlite3.Connection) -> None:
+    """Recreate both reviewer access tables from the frozen format-2 DDL
+    (dropped and created, never renamed, so the stored SQL is the DDL's own
+    text), with the one document upgraded and every key kept as it was."""
+    rows = connection.execute(
+        "SELECT singleton,revision,document FROM reviewer_access"
+    ).fetchall()
+    secrets = connection.execute(
+        "SELECT field_id,value FROM reviewer_access_secrets ORDER BY field_id"
+    ).fetchall()
+    upgraded = [(singleton, *_reviewer_access_v7(*row)) for singleton, *row in rows]
+    connection.execute("DROP TABLE reviewer_access_secrets")
+    connection.execute("DROP TABLE reviewer_access")
+    connection.execute(V2_REVIEWER_ACCESS_SQL)
+    connection.execute(V2_REVIEWER_ACCESS_SECRETS_SQL)
+    connection.executemany(
+        "INSERT INTO reviewer_access(singleton,revision,document) VALUES(?,?,?)",
+        upgraded,
+    )
+    connection.executemany(
+        "INSERT INTO reviewer_access_secrets(field_id,value) VALUES(?,?)", secrets
+    )
+
+
+# --- Format 2 -> 3: an owner's chosen description keeps its question (#2153) --
+# The table and its two triggers, frozen as format 3 creates them. It starts
+# empty: a description chosen before format 3 has no question, so the next
+# reading asks it again once (ADR-0108, step 5).
+V3_AUTHORED_DESCRIPTION_QUESTIONS_SQL = "CREATE TABLE owner_authored_description_questions (decision_id TEXT PRIMARY KEY NOT NULL REFERENCES owner_authored_descriptions(decision_id), offer_digest TEXT NOT NULL CHECK(length(offer_digest)=64 AND offer_digest NOT GLOB '*[^0-9a-f]*'), seen_target_digest TEXT NOT NULL CHECK(length(seen_target_digest)=64 AND seen_target_digest NOT GLOB '*[^0-9a-f]*'), carried_from TEXT REFERENCES owner_authored_descriptions(decision_id) CHECK(carried_from IS NULL OR carried_from<>decision_id))"
+V3_AUTHORED_DESCRIPTION_QUESTION_TRIGGERS = {
+    f"owner_authored_description_questions_no_{operation}": (
+        f"CREATE TRIGGER owner_authored_description_questions_no_{operation} "
+        f"BEFORE {operation.upper()} ON owner_authored_description_questions "
+        "BEGIN SELECT RAISE(ABORT, 'description history is immutable'); END"
+    )
+    for operation in ("update", "delete")
+}
+
+
+def _create_authored_description_questions(connection: sqlite3.Connection) -> None:
+    """Create the empty question table and its triggers; no row is written."""
+    connection.execute(V3_AUTHORED_DESCRIPTION_QUESTIONS_SQL)
+    for statement in V3_AUTHORED_DESCRIPTION_QUESTION_TRIGGERS.values():
+        connection.execute(statement)
+
+
+# --- Format 3 -> 4: the question check records a cover's outcome (#2154) ----
+# `carry_outcomes` as format 3 stored it, which refused a cover row, and as
+# format 4 creates it, which admits one; its two triggers are unchanged but
+# listed, as dropping the table drops them. A CHECK cannot be altered, so the
+# table is dropped and created again, never renamed, and every row is kept in
+# stored order. No earlier build wrote a cover row, so nothing is backfilled.
+_V3_CARRY_OUTCOMES_SQL = "CREATE TABLE carry_outcomes (answer_id TEXT NOT NULL CHECK(answer_id GLOB 'human_decision_[0-9a-f]*' AND length(answer_id)=79), review_case_id TEXT NOT NULL CHECK(review_case_id GLOB 'review_case_[0-9a-f]*' AND length(review_case_id)=76), episode INTEGER NOT NULL CHECK(typeof(episode)='integer' AND episode>=0), connection_name TEXT NOT NULL, library_name TEXT NOT NULL, item_id TEXT NOT NULL, destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64 AND destination<>'cover'), outcome TEXT NOT NULL CHECK(outcome IN ('carried','resume_pending','deferred','asked_again','question_changed','target_changed','invalid')), carried_decision_id TEXT CHECK(carried_decision_id IS NULL OR (carried_decision_id GLOB 'human_decision_[0-9a-f]*' AND length(carried_decision_id)=79)), checked_at INTEGER NOT NULL CHECK(typeof(checked_at)='integer' AND checked_at>=0), derived_epoch INTEGER NOT NULL CHECK(typeof(derived_epoch)='integer' AND derived_epoch>=0), CHECK((outcome='carried')=(carried_decision_id IS NOT NULL)), PRIMARY KEY(answer_id,review_case_id,episode)) WITHOUT ROWID"
+V4_CARRY_OUTCOMES_SQL = "CREATE TABLE carry_outcomes (answer_id TEXT NOT NULL CHECK(answer_id GLOB 'human_decision_[0-9a-f]*' AND length(answer_id)=79), review_case_id TEXT NOT NULL CHECK(review_case_id GLOB 'review_case_[0-9a-f]*' AND length(review_case_id)=76), episode INTEGER NOT NULL CHECK(typeof(episode)='integer' AND episode>=0), connection_name TEXT NOT NULL, library_name TEXT NOT NULL, item_id TEXT NOT NULL, destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64), outcome TEXT NOT NULL CHECK(outcome IN ('carried','resume_pending','deferred','asked_again','question_changed','target_changed','invalid')), carried_decision_id TEXT CHECK(carried_decision_id IS NULL OR (carried_decision_id GLOB 'human_decision_[0-9a-f]*' AND length(carried_decision_id)=79)), checked_at INTEGER NOT NULL CHECK(typeof(checked_at)='integer' AND checked_at>=0), derived_epoch INTEGER NOT NULL CHECK(typeof(derived_epoch)='integer' AND derived_epoch>=0), CHECK((outcome='carried')=(carried_decision_id IS NOT NULL)), PRIMARY KEY(answer_id,review_case_id,episode)) WITHOUT ROWID"
+V4_CARRY_OUTCOME_TRIGGERS = {
+    "carry_outcomes_no_delete": "CREATE TRIGGER carry_outcomes_no_delete BEFORE DELETE ON carry_outcomes BEGIN SELECT RAISE(ABORT, 'carry outcomes are kept'); END",
+    "carry_outcomes_final": "CREATE TRIGGER carry_outcomes_final BEFORE UPDATE ON carry_outcomes WHEN OLD.outcome NOT IN ('deferred','resume_pending') BEGIN SELECT RAISE(ABORT, 'a final carry outcome is kept'); END",
+}
+_CARRY_OUTCOME_COLUMNS = (
+    "answer_id,review_case_id,episode,connection_name,library_name,item_id,"
+    "destination,outcome,carried_decision_id,checked_at,derived_epoch"
+)
+
+
+def _carry_outcomes_admit_covers(connection: sqlite3.Connection) -> None:
+    """Create `carry_outcomes` again from the frozen format-4 DDL, which
+    admits a cover row, with its triggers and every row in stored order.
+    Dropping the table fires no trigger."""
+    rows = connection.execute(
+        f"SELECT {_CARRY_OUTCOME_COLUMNS} FROM carry_outcomes ORDER BY "
+        "answer_id,review_case_id,episode"
+    ).fetchall()
+    connection.execute("DROP TABLE carry_outcomes")
+    connection.execute(V4_CARRY_OUTCOMES_SQL)
+    for statement in V4_CARRY_OUTCOME_TRIGGERS.values():
+        connection.execute(statement)
+    connection.executemany(
+        f"INSERT INTO carry_outcomes({_CARRY_OUTCOME_COLUMNS}) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        rows,
+    )
+
+
+# --- Format 4 -> 5: what each regeneration set aside (#2155) ----------------
+# The table and its two triggers, frozen as format 5 creates them. It starts
+# empty: no earlier run kept its list, so the notice after an earlier run
+# lists nothing.
+V5_REGENERATION_SET_ASIDE_SQL = "CREATE TABLE regeneration_set_aside (regeneration_id INTEGER NOT NULL REFERENCES derived_regenerations(regeneration_id), position INTEGER NOT NULL CHECK(typeof(position)='integer' AND position>=1), kind TEXT NOT NULL CHECK(kind IN ('resume_closed','policy_settled','description_asked','cover_asked')), connection_name TEXT, library_name TEXT, item_id TEXT, destination TEXT CHECK(length(destination) BETWEEN 1 AND 64), CHECK((kind='policy_settled')=(connection_name IS NULL) AND (connection_name IS NULL)=(library_name IS NULL) AND (connection_name IS NULL)=(item_id IS NULL) AND (connection_name IS NULL)=(destination IS NULL)), CHECK(kind<>'description_asked' OR destination='description'), CHECK(kind<>'cover_asked' OR destination='cover'), PRIMARY KEY(regeneration_id,position)) WITHOUT ROWID"
+V5_REGENERATION_SET_ASIDE_TRIGGERS = {
+    f"regeneration_set_aside_no_{operation}": (
+        f"CREATE TRIGGER regeneration_set_aside_no_{operation} BEFORE "
+        f"{operation.upper()} ON regeneration_set_aside "
+        "BEGIN SELECT RAISE(ABORT, 'set-aside lists are append-only'); END"
+    )
+    for operation in ("update", "delete")
+}
+
+
+def _create_regeneration_set_aside(connection: sqlite3.Connection) -> None:
+    """Create the empty set-aside table and its triggers; no row is
+    written."""
+    connection.execute(V5_REGENERATION_SET_ASIDE_SQL)
+    for statement in V5_REGENERATION_SET_ASIDE_TRIGGERS.values():
+        connection.execute(statement)
+
+
+# This build's chain, in order of `source`.
+LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
+    LedgerMigration(
+        1,
+        _migrate_reviewer_access_v7,
+        replaced=(
+            ("table", "reviewer_access", "reviewer_access", _V1_REVIEWER_ACCESS_SQL),
+            (
+                "table",
+                "reviewer_access_secrets",
+                "reviewer_access_secrets",
+                _V1_REVIEWER_ACCESS_SECRETS_SQL,
+            ),
+        ),
+        created=frozenset(
+            {("table", "reviewer_access"), ("table", "reviewer_access_secrets")}
+        ),
+    ),
+    LedgerMigration(
+        2,
+        _create_authored_description_questions,
+        created=frozenset(
+            {
+                ("table", "owner_authored_description_questions"),
+                *(
+                    ("trigger", name)
+                    for name in V3_AUTHORED_DESCRIPTION_QUESTION_TRIGGERS
+                ),
+            }
+        ),
+    ),
+    LedgerMigration(
+        3,
+        _carry_outcomes_admit_covers,
+        replaced=(
+            ("table", "carry_outcomes", "carry_outcomes", _V3_CARRY_OUTCOMES_SQL),
+            *(
+                ("trigger", name, "carry_outcomes", sql)
+                for name, sql in V4_CARRY_OUTCOME_TRIGGERS.items()
+            ),
+        ),
+        created=frozenset(
+            {
+                ("table", "carry_outcomes"),
+                *(("trigger", name) for name in V4_CARRY_OUTCOME_TRIGGERS),
+            }
+        ),
+    ),
+    LedgerMigration(
+        4,
+        _create_regeneration_set_aside,
+        created=frozenset(
+            {
+                ("table", "regeneration_set_aside"),
+                *(("trigger", name) for name in V5_REGENERATION_SET_ASIDE_TRIGGERS),
+            }
+        ),
+    ),
+)
+
+
+def steps_from(version: int, current: int) -> tuple[LedgerMigration, ...] | None:
+    """The steps from `version` to `current` in order, or None when
+    `version` is not earlier than `current` or the chain does not reach it."""
+    if version >= current:
+        return None
+    by_source = {step.source: step for step in LEDGER_MIGRATIONS}
+    steps = [by_source.get(source) for source in range(version, current)]
+    if any(step is None for step in steps):
+        return None
+    return tuple(step for step in steps if step is not None)
+
+
+def ledger_objects_at(
+    version: int, current: int, build_objects: tuple[LedgerObject, ...]
+) -> tuple[LedgerObject, ...]:
+    """The ledger objects of format `version`, worked backwards from this
+    build's: each step from the newest down takes away what it created and
+    puts back what it replaced, in the replaced object's place."""
+    if version == current:
+        return build_objects
+    steps = steps_from(version, current)
+    if steps is None:
+        raise MetadataReportError(_INCOMPATIBLE)
+    objects = list(build_objects)
+    for step in reversed(steps):
+        replaced = {(value[0], value[1]): value for value in step.replaced}
+        earlier: list[LedgerObject] = []
+        for value in objects:
+            key = (value[0], value[1])
+            if key not in step.created:
+                earlier.append(value)
+            elif key in replaced:
+                earlier.append(replaced.pop(key))
+        objects = earlier + list(replaced.values())
+    return tuple(objects)
+
+
+def _columns(connection: sqlite3.Connection, table: str) -> list[str]:
+    return [
+        '"' + str(row[1]).replace('"', '""') + '"'
+        for row in connection.execute(f"PRAGMA table_info({table})")
+    ]
+
+
+def _preserved(
+    connection: sqlite3.Connection, columns: dict[str, list[str]]
+) -> list[list[tuple[object, ...]]]:
+    return [
+        connection.execute(
+            f"SELECT {','.join(columns[table])} FROM {table} ORDER BY {order}"
+        ).fetchall()
+        for table, order in _PRESERVED
+    ]
+
+
+def _currentness(connection: sqlite3.Connection) -> list[dict[object, object]]:
+    return [
+        dict(connection.execute(f"SELECT {key},current FROM {table}").fetchall())
+        for table, key in _AUTHORITY
+    ]
+
+
+def migrate_ledger(connection: sqlite3.Connection, version: int, current: int) -> None:
+    """Run each step from `version` to `current` in the caller's transaction,
+    naming each step's target format in `ledger_meta` after it runs; refuse
+    when the chain does not reach `version` or changed what it must keep."""
+    if version == current:
+        return
+    steps = steps_from(version, current)
+    if steps is None:
+        raise MetadataReportError(_INCOMPATIBLE)
+    columns = {table: _columns(connection, table) for table, _ in _PRESERVED}
+    kept = _preserved(connection, columns)
+    authority = _currentness(connection)
+    for step in steps:
+        if connection.execute(
+            "SELECT ledger_format_version FROM ledger_meta WHERE singleton=1"
+        ).fetchone() != (step.source,):
+            raise MetadataReportError(_INCOMPATIBLE)
+        try:
+            step.migrate(connection)
+        except (sqlite3.Error, MetadataReportError):
+            raise
+        except Exception as error:
+            # A step's own failure is the run's one value-free refusal, on
+            # admission's dry run as in the transaction, never internal text.
+            raise MetadataReportError(_INCOMPATIBLE) from error
+        connection.execute(
+            "UPDATE ledger_meta SET ledger_format_version=? WHERE singleton=1",
+            (step.source + 1,),
+        )
+    after = _currentness(connection)
+    if _preserved(connection, columns) != kept or any(
+        then.keys() != now.keys() or any(now[key] and not then[key] for key in now)
+        for then, now in zip(authority, after, strict=True)
+    ):
+        raise MetadataReportError(_INCOMPATIBLE)
+
+
+__all__ = [
+    "LEDGER_MIGRATIONS",
+    "V2_REVIEWER_ACCESS_SECRETS_SQL",
+    "V2_REVIEWER_ACCESS_SQL",
+    "V3_AUTHORED_DESCRIPTION_QUESTIONS_SQL",
+    "V3_AUTHORED_DESCRIPTION_QUESTION_TRIGGERS",
+    "V4_CARRY_OUTCOMES_SQL",
+    "V4_CARRY_OUTCOME_TRIGGERS",
+    "V5_REGENERATION_SET_ASIDE_SQL",
+    "V5_REGENERATION_SET_ASIDE_TRIGGERS",
+    "LedgerMigration",
+    "LedgerObject",
+    "ledger_objects_at",
+    "migrate_ledger",
+    "steps_from",
+]

@@ -3,7 +3,7 @@
 Settings come from one of two places, never both:
 
 - **File mode.** When `/data/config.json` exists, it is the complete authority.
-  It is one strict UTF-8 JSON document with schema version `config-v9`,
+  It is one strict UTF-8 JSON document with schema version `config-v14`,
   described below.
 - **Store mode.** When that file is absent, settings live in
   `/data/application.sqlite3` and the owner edits them on the Settings page.
@@ -20,8 +20,10 @@ in [compatibility](compatibility.md).
 `review-serve` needs the owner-only bootstrap document
 `/run/secrets/review-bootstrap.json` and one exact-current owner-settings
 document and owner verifier in `/data/application.sqlite3`. An empty `/data`
-volume starts guided setup instead, and an incomplete setup store bound to the
-same bootstrap resumes it. Any other missing, malformed, mixed or orphaned
+volume, or one holding only
+[kept answers and covers](../operations/upgrades.md#keeping-earlier-answers),
+starts guided setup instead, and an incomplete setup store bound to the same
+bootstrap resumes it. Any other missing, malformed, mixed or orphaned
 state stops startup without fallback, import, migration or repair.
 
 Creating the owner password needs the one-time setup claim token, which is
@@ -38,7 +40,7 @@ The bootstrap is a closed `review-bootstrap-v2` document
 | `tls_certificate_file`, `tls_private_key_file` | Optional pair, as in [`review`](#review) |
 | `trusted_proxy_ips` | Up to 16, as in [`review`](#review) |
 | `mounts` | Up to 32 read-only mount mappings, as in [`mounts`](#mounts) |
-| `cover_reviewer_profile_file` | Optional; defaults to the image profile, see [contained reviewer profile](#contained-reviewer-profile) |
+| `cover_reviewer_profile_file` | Optional; accepted with no effect, see [retired reviewer profile](#retired-reviewer-profile) |
 
 It holds no owner credential.
 
@@ -67,7 +69,7 @@ The document:
 - rejects unknown fields, duplicate keys and the JSON constants `NaN` and
   `Infinity`;
 - is described by the generated
-  [`config-v9.schema.json`](config-v9.schema.json).
+  [`config.schema.json`](config.schema.json).
 
 Regenerate the schema after changing the model:
 
@@ -96,7 +98,7 @@ section:
 
 ```json
 {
-  "schema_version": "config-v9",
+  "schema_version": "config-v14",
   "provider_recovery_generation": 1,
   "connections": [
     {
@@ -168,7 +170,7 @@ section:
 
 | Field | Required | Rule |
 | --- | --- | --- |
-| `schema_version` | Yes | Exactly `config-v9` |
+| `schema_version` | Yes | Exactly `config-v14` |
 | `provider_recovery_generation` | Yes | Integer, at least 1 |
 | `connections` | Yes | 1–32 Audiobookshelf connections |
 | `libraries` | Yes | 1–128 libraries |
@@ -284,7 +286,7 @@ changes, each a map keyed by policy category.
 | `tags` | `off`, `fill_empty`, `add`, `replace` |
 | `description_fill` | `safe_plain_text`, `google_visible_text`, `replace_safe_plain_text` |
 | `isbn_form` | `preserve_exact`, `prefer_isbn13` |
-| `cover_order` | `fixed_source_order`, `replace_if_strictly_better` |
+| `cover_order` | `fixed_source_order` |
 | `asin` | `preserve_exact`, `ebook_manifestation` |
 | `explicit` | `unsupported`, `adult_product` |
 
@@ -334,8 +336,12 @@ A disabled provider must set `cover_enabled` to `false` and both
 | `hardcover` | Absolute path, required | `null` | Required |
 | `open_library` | `null` | Required email address, 3–254 characters | Required |
 
-- `inventaire` is keyless and preselected in guided setup.
-- `google_books` with `secret_file: null` uses credential-free access.
+- Guided setup ticks the sources that suit the chosen libraries: the
+  audiobook sources for an audiobooks-only library, and every source for any
+  other book library.
+- Guided setup and Settings ask for a Google Books API key while Google Books
+  is on, as they do for Hardcover. In file mode, `google_books` with
+  `secret_file: null` still works and uses credential-free access.
 - A Hardcover secret file holds the bare token, without a `Bearer` scheme.
 - `contact_email` only identifies Open Library HTTP requests. It never
   appears in reports, logs or stored artifacts, and changing it does not
@@ -384,12 +390,14 @@ all. Extra sources are recorded as truncated. Hardcover covers come only from
 edition states one of the library's languages and at least 300 px on its short
 side. An ebook takes a portrait edition cover and an audiobook a square one.
 
-Settings shows a **Cover evidence** switch only for `audible_catalog` (its art
-becomes an audiobook cover source) and `itunes_search` (a matching audiobook
-listing's art is offered as a cover for ebooks and audiobooks). The switch is hidden
-and off while the provider is disabled. In a configuration file it defaults to
-on; guided setup saves `cover_enabled: false` for both, so in store mode their
-covers start off and iTunes is sent no audiobook until its switch is on.
+Settings shows a **Cover evidence** switch for every source that can supply a
+cover: `audible_catalog` (its art becomes an audiobook cover source),
+`itunes_search` (a matching audiobook listing's art is offered as a cover for
+ebooks and audiobooks), `hardcover`, `open_library` and `inventaire`. Guided
+setup saves it on for each of these sources it turns on, and switching one on in
+Settings turns its switch on. You can turn it off. While the source is off, the
+switch is off and cannot be changed. Saved values are shown as they are: covers
+saved off stay off until you switch them on, or turn the source off and on again.
 
 The screens show one fixed display name per adapter, never the instance `name`.
 
@@ -435,10 +443,16 @@ environment.
 | `cover_avoid_promotional_text` | Boolean | `false` |
 | `cover_avoid_tie_in_branding` | Boolean | `false` |
 | `cover_prefer_minimal_composition` | Boolean | `false` |
+| `cover_current_protection` | `protected`, `unprotected` or `proposals_only` | `protected` |
+| `cover_prefer_edition` | Boolean | `false` |
+| `cover_taste_switching` | `suggest_only` or `automatic` | `suggest_only` |
 | `description_remove_marketing` | Boolean | `true` |
 | `description_remove_sales_boasts` | Boolean | `true` |
 | `description_remove_praise` | Boolean | `true` |
 | `description_automatic_application` | Boolean | `false` |
+| `cover_taste_build_daily_requests` | 1–100 | 8 |
+| `cover_taste_judge_daily_requests` | 1–50,000 | 5,000 |
+| `work_identity` | `identifier`, `title_and_creator_exact` or `title_and_creator` | `identifier` |
 
 No password, private-key contents, raw session token or CSRF token is stored
 in configuration or the application database.
@@ -470,8 +484,9 @@ for per-client sign-in throttling is in
 [deployment](../operations/deployment.md) and
 [security](../architecture/security.md).
 
-Session cookies are HttpOnly and SameSite Strict. The `Secure` flag and HSTS
-follow the canonical scheme, including on setup and error responses.
+The session cookie is HttpOnly and SameSite Lax, so a workspace link opened
+from another site arrives signed in. The `Secure` flag and HSTS follow the
+canonical scheme, including on setup and error responses.
 
 ### Sessions, polling and shutdown
 
@@ -493,68 +508,103 @@ When `diagnostic_timings_enabled` is `true`, the container keeps the newest
 no work values and are advisory, not an audit record. The stages are listed in
 [observability](../operations/observability.md#diagnostic-timings).
 
-### Contained reviewer profile
+### Retired reviewer profile
 
-`cover_reviewer_profile_file` names the contained Codex reviewer profile. It
-is set by the deployment, never in the browser.
-
-- Store mode and setup use the image profile
-  `/opt/mechanical-librarian/reviewer/profile.json` when no path is given.
-- In file mode, `null` leaves Codex unprovisioned. Model-free review and
-  OpenRouter remain available.
-- An explicit path is used as given and never falls back when missing or
-  invalid.
-
-The profile must be an owner-only regular file in canonical form, opened
-without following symlinks, whose paths are absolute paths that contain no NUL
-character. Its fixed contract is:
-
-| Setting | Value |
-| --- | --- |
-| Model | `gpt-5.6-sol` |
-| Reasoning | `medium` |
-| Timeout | 180 seconds |
-| Output | 65,536 bytes |
-| File | 1,048,576 bytes |
-| Memory | 1 GiB |
-| Processes | 32 |
-
-It binds the image's checksummed `bin/codex` and `bin/bwrap` in that directory.
-Codex credentials and jobs live in `/data/reviewer/auth` and
-`/data/reviewer/jobs`.
-
-Start-up checks the profile without running anything or using the network.
-A missing, unreadable or mismatched profile reports its remedy: restore the
-image profile, correct the path, or regenerate it, then restart. The
-application never repairs a profile.
+`cover_reviewer_profile_file` named the profile of the contained Codex
+reviewer that earlier builds ran. Codex is gone, so the field is still
+accepted, in the bootstrap and in `review`, but has no effect: nothing reads
+the path. You may delete the field and the file it names, and the
+`/data/reviewer` directory those builds used; no reviewer uses it now.
 
 ### Reviewer access
 
-Which reviewer serves each task is application state (`reviewer-access-v3`),
-not configuration. Cover review and description advice each have an optional
-OpenRouter model and share one write-only key that is never returned.
+Which reviewer serves each task is application state (`reviewer-access-v7`),
+not configuration. Cover review, description advice, the taste profile
+and its suggestion model each select one engine or none: an OpenRouter model,
+or an Anthropic or OpenAI model family. Each engine has one write-only key,
+shared by its tasks and never returned; saving a lab task checks its key by
+looking up the family's model, and clearing a key turns off every task on that
+engine. A task an earlier build gave to Codex reads as none until another
+engine is chosen for it.
 
-A model is accepted only if it supports structured outputs, returns text and
-takes the task's input: images for cover review, text for description advice.
-A description model also needs prompt and completion prices. Pricing and the
+A lab family is Claude Haiku, Sonnet or Opus, or GPT Luna, Terra or Sol. Each
+release pins every family's exact model ID, prices and effort; the request
+names that model, and provenance records it. An OpenRouter model is accepted
+only if it supports structured outputs, returns text and takes the task's
+input: images for cover review, the taste profile and its suggestion model,
+text for description advice.
+A description model on OpenRouter also needs prompt and completion prices. Pricing and the
 cost estimate are described in
 [ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md) and
 [reviewer cost measurement](../development/reviewer-cost-measurement.md).
 
 ### Cover advice
 
-The three `cover_*` booleans are the advisory cover policy. During
+The three `cover_avoid_*` and `cover_prefer_minimal_composition` booleans are
+the advisory cover policy. During
 preparation the selected reviewer makes one bounded comparison before the case
 is shown; if none is ready or it fails, the case shows the manual comparison.
 Advice never selects or writes a cover. Changing these booleans invalidates
 pending cover effects until the owner chooses again.
+
+### Taste profile
+
+`cover_taste_build_daily_requests` is how many taste profile requests
+Mechanical Librarian sends in one UTC day to the selected engine. Every
+request counts: scheduled builds, failed builds and the owner's Try again.
+When the limit is reached, or the engine does not confirm what
+a request cost, no build starts until the next UTC day. At most 4 builds are scheduled a day whatever the
+limit. Settings → Reviewer shows the limit read-only; in store mode it is 8.
+
+A first build needs a taste profile model and 25 recorded cover choices;
+later builds need 10 more. One build sends up to 50 choices and 100 cover
+images, within 24 MB. What is sent is in
+[AI boundary](../architecture/ai-boundary.md#where-models-are-used).
+
+`cover_taste_judge_daily_requests` is how many requests the suggestion model
+may be sent in one UTC day, one per work it compares with the profile, with
+the same counting and stops; its answers are suggestions in To decide (#1372).
+A suggestion kept from before an upgrade is used without a request and is
+not counted.
+
+### Current covers
+
+`cover_current_protection` says when the measured cover rules may replace a
+current cover
+([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md)):
+`protected` replaces only a cover with a fault, `unprotected` also replaces a
+cover when another is preferred, and `proposals_only` replaces nothing and
+suggests instead. `cover_prefer_edition` prefers a cover from the book's own
+edition over a cover of the work. In store mode both live in
+the owner settings' `cover_preferences`, and Policy → Curation saves them with
+their own button; in file mode they are read-only there. Changing either stales
+any planned automatic cover change before it writes, and a store-mode save
+requests a scan that compares each prepared cover again under the new policy.
+No release yet has the qualification to replace a cover automatically, so
+today `protected` and `unprotected` suggest the replacements they would make.
+
+`cover_taste_switching` says whether the taste profile may switch covers
+automatically: `suggest_only` keeps every switch it suggests a suggestion, and
+`automatic` lets it switch a cover once switching by taste is qualified. Under
+`automatic`, `protected` lets it cure only a fault the measured rules found,
+and `unprotected` also lets it switch a cover with no fault. In store mode it
+is the owner settings' `cover_preferences.taste_switching`. It is not part of
+the cover policy, so changing it prepares nothing again; going back to
+`suggest_only` withdraws every taste switch not yet written. No release yet has
+that qualification, so today every taste switch is a suggestion (#1372).
+
+An automatic replacement keeps the replaced original so it can be put back.
+The store holds at most 2,000 originals and 2 GiB; while it is full, a
+replacement is suggested instead. See
+[data privacy](../architecture/data-privacy.md) for how long an original is
+kept.
 
 ### Description advice
 
 `description_remove_marketing`, `description_remove_sales_boasts` and
 `description_remove_praise` remove marketing material, sales figures and
 bestseller boasts, and pull quotes and author praise. In store mode these and
-`automatic_application` live in `owner-settings-v4.description_advice` without
+`automatic_application` live in the owner settings' `description_advice` without
 the `description_` prefix, and Policy → Curation saves them separately from the
 policy draft.
 
@@ -566,13 +616,66 @@ not truncated. What is and is not sent is in
 
 With `description_automatic_application` off, ordinary description fill
 still applies. With it on, a current `ready` result that passes the
-description floor is admitted through the normal policy and write rules, and
-may replace a populated description. The floor is valid plain text with no
-markup or visible cut-off, not a placeholder and not mostly quoted praise. The
-owner can still choose a result below it.
+description floor is admitted through the normal policy and write rules on a
+field that offers the owner a choice, and may replace a populated description.
+The floor is valid plain text with no markup or visible cut-off, not a
+placeholder and not mostly quoted praise. The owner can still choose a result
+below it. A field whose sources all repeat the current description offers the
+result and Keep current while the result is shown, as an optional choice that
+is not in Attention. Automatic may write the result there too, under the same
+rules as any other field (#1905).
+
+Automatic admission also needs a shipped qualification record that names the
+result's adviser: its engine, model, instruction and output schema digests and
+cleanup choices ([ADR-0099](../architecture/decisions/0099-qualify-automatic-description-advice.md)).
+No release has such a record yet, so with the setting on each result is only
+suggested, as with it off, and an automatic decision stored before this check
+is not written.
 
 - An owner's final choice wins, and in-flight effects are not raced.
 - Identical text records no change and sends no PATCH or Attention item.
 - Free replacement text is not accepted. Keep current reverses a choice.
+  Once the result is written, Before your change writes back the description
+  it replaced.
 - A request made while preparation is paused starts when preparation
   resumes. Work accepted before the pause completes normally.
+
+### Book matching
+
+`work_identity` sets which source records count as the same book when you
+review ([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
+Edition details, such as ISBN, publisher and narrators, always need a
+confirmed match.
+
+| Value | Policy label | A record counts when |
+| --- | --- | --- |
+| `identifier` | Confirmed matches only | An identifier or a retained recording admission confirms it, as before |
+| `title_and_creator_exact` | Same title and every author | Its title and its whole author set agree with the book's |
+| `title_and_creator` | Same title and any author | Its title agrees and one author list includes the other |
+
+A record that lists only some of the book's authors counts. So does one that
+lists all of them and others. One that leaves out one of the book's authors and
+names another does not.
+
+At either wider value a cover from such a record is labelled "Same title and
+author". A title, subtitle, authors, description, genres, tags or series field
+that needs you also offers values from such records, including records a title
+and author search found but did not match, with the source line "same title
+and author". A field decided automatically keeps its live offer. The owner may
+choose in one tap; nothing is chosen automatically until #1418. An author
+whose dotted initials are written differently ("R.F." for "R. F.") is not a
+contradiction at a wider value. The default changes nothing.
+
+In store mode the value lives in the owner settings' `matching.work_identity`,
+and Policy → Curation saves it on its own, apart from the policy draft. A
+save writes no Activity row. It re-checks every current work under the new
+value: its cover comparison and what each field offers. Until a work is
+checked, its review says it is being checked, new choices on it are refused,
+and a change you chose shows "Waiting for check" in Activity. A choice whose
+field now offers something else no longer counts: the field asks again, and
+its pending change, like a pending cover change chosen under the old value,
+closes stale. A choice sent after its field's offer changed is not recorded;
+the field asks you to choose again. Policy says how many works could not be
+checked; saving again retries.
+In file mode `review.work_identity` is read only in the browser, the check
+runs when the service starts, and a restart retries.

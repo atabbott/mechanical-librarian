@@ -5,6 +5,23 @@
 - Owners: project maintainers
 - Supersedes: the pre-release schema-compatibility provisions of ADR-0003,
   ADR-0006, ADR-0009, and ADR-0012
+- Amended by: [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26: this
+  decision is superseded for the application database from the C-minus
+  cutover, and every other store, report, configuration and document schema
+  keeps it; from then startup admits a ledger and names the offline
+  `regenerate-derived` for derived state, the derived-only adoption route is
+  retired, and the ledger takes code-defined exact-predecessor migrations run
+  only by that command,
+  [as ADR-0108 sets out](0108-ledger-and-derived-state.md#ledger-format-and-migrations));
+  ADR-0108's [amendment](0108-ledger-and-derived-state.md#amendment-plain-indexes-updated-in-place-2149)
+  (#2149, accepted 2026-12-09) has that command update plain indexes on
+  derived tables in place, the case this record's adoption route was first
+  made for, with no predecessor frozen; its
+  [upgrade-on-start amendment](0108-ledger-and-derived-state.md#amendment-upgrade-on-start-2155)
+  (#2155, accepted 2026-12-11) decides that the container entry point runs
+  that command's own steps before the server starts, and that **Clean
+  rebuild required** stays only for a database with no `ledger_meta` or an
+  altered object
 
 ## Context
 
@@ -486,3 +503,247 @@ alternative, `cover-consideration-v6` names each candidate's kind, and
 `cover-selection-authority-v3` records the switch a Put back undoes, so a
 verified Put back releases its copy. Every earlier application database is
 rejected before mutation and needs a clean rebuild; no adoption is supplied.
+
+Issue #1853 also takes the clean-rebuild branch. `metadata-report-v80`
+records `original_digest` on an Audiobookshelf cover source the decoder
+refused: the SHA-256 of the bytes it read. Every cover write now binds the
+bytes the report read, decoded or refused, rather than the report's target
+value, which names only the cover's path, and report publication rechecks a
+refused cover's bytes as it does a decoded one's. A v79 report holds no digest
+for a refused cover, and a report carries forward while its file and
+configuration fingerprints are unchanged, so a stored report could never bind
+such a cover. Every earlier application database is rejected before mutation
+and needs a clean rebuild; no adoption is supplied.
+
+Issue #1362's Put back of an original the decoder refused also takes the
+clean-rebuild branch. `fixed-conservative-v47` offers such an original back by
+its digest over a populated cover, and `cover-consideration-v9` lists it as a
+retained candidate with no size or preview. A stored proposal or consideration
+never offers it, and both carry forward while their inputs are unchanged.
+Every earlier application database is rejected before mutation and needs a
+clean rebuild; no adoption is supplied.
+
+Issue #1355's activation A takes the clean-rebuild branch. `config-v10` adds
+`review.work_identity`, and `owner-settings-v5` adds its store-managed
+equivalent, `matching.work_identity`; a v9 file and a v4 settings document are
+refused. `cover-identity-report-v2` records the level a cover was classified
+under and adds the `title_creator_work_match` outcome and the level reasons,
+`cover-policy-report-v3` embeds that document, and `cover-consideration-v7`
+binds the level into its replay reference and stores the cover's would-admit
+note. The review preparation trigger set gains `matching_changed`, a schema
+`CHECK` change. The metadata report, proposal policy, shadow decision policy
+and decision-set versions do not move: the report records no level and live
+decisions are unchanged at every level. Every earlier application database is
+rejected before mutation and needs a clean rebuild; no adoption is supplied.
+
+Issue #1363's activation of the measured cover rules also takes the
+clean-rebuild branch, after #1355's activation A, so each version it moves takes
+the next number free on main. `cover-policy-v2` adds Current covers
+(`current_protection` and `prefer_edition`), so every cover policy reference
+moves. `cover-policy-report-v4` records the measured stage's outcome, reason,
+issues, same-art groups, exclusions and edition preference, and each
+consideration's currentness document now carries that outcome and reason, which
+attention reads. `cover-automatic-decision-v4` records the closed reason a
+replacement was made for and drops the `replace_if_strictly_better` option,
+which the metadata policy profile no longer offers. `owner-settings-v6` stores
+Current covers and `config-v11` admits `cover_current_protection` and
+`cover_prefer_edition`; a `config-v10` file must be rewritten by hand.
+`cover-consideration-v8` admits a `larger_copy` candidate, a larger original of
+the current cover's own picture that the stage took. Every earlier application
+database is rejected before mutation and needs a clean rebuild; no adoption is
+supplied.
+
+Issue #1362's typed current-cover read also takes the clean-rebuild branch.
+In `cover-policy-report-v5` the stage outcome follows that read (an unreadable
+cover may be switched, a read that settled nothing decides nothing) and may
+record the `current_contradicted` issue.
+`cover-automatic-decision-v5` admits the separate unconfirmed replacement
+identity and binds its own qualification record. A stored policy report or
+automatic decision carries the earlier meaning. Every earlier application
+database is rejected before mutation and needs a clean rebuild; no adoption is
+supplied.
+
+Issue #1355's activation B takes the clean-rebuild branch too, after #1853 and #1859, so
+each version it moves takes the next number free on main. `metadata-report-v81`
+keeps each provider's refused WORK answers (`identity_refused_candidates`,
+`identity_refused_truncated`) and each lane's `identity_refused_new`, which a
+v80 producer never read again once refused, so a v80 report is refused. Owner
+decisions move to `human-decision-v4`, which binds the digest of the field
+offer a choice was made in and a closed `cause`, both in its request digest, so
+a v3 decision is refused on readback; the `human_decisions` table does not
+change. Four tables are added for the level set, its notes, the substituted
+offer and each case's reconciled level (`level_proposal_sets`,
+`level_decision_notes`, `review_case_level_offers`,
+`review_case_level_reconciliation`), and `review_preparation_control` gains
+`work_identity_level`. Every earlier application database is rejected before
+mutation and needs a clean rebuild; no adoption is supplied.
+
+Issue #1372's taste profile (PR 1) takes the clean-rebuild branch.
+`reviewer-access-v4` adds the `cover_taste_build` OpenRouter task and its
+prices, so a v3 document is refused, and `reviewer-access-view-v4` carries
+them to the browser. `config-v12` adds
+`review.cover_taste_build_daily_requests`; a `config-v11` file must be
+rewritten by hand. `cover-consideration-v10` records in each currentness
+document how many distinct pictures the stage kept (`arts`). Three new tables
+hold the builds, the append-only `cover-taste-profile-v1` versions and the
+daily request count. Every earlier application database is rejected before
+mutation and needs a clean rebuild; no adoption is supplied.
+
+Issue #1355 also takes the clean-rebuild branch. At `title_and_creator` a
+provider record whose author list contains the book's, or is contained in it,
+now counts, so `level-proposal-set-v2` and `review-case-level-offer-v2` may
+hold alternatives a v1 set or offer never held, and both carry forward while
+their report and case are unchanged. The cover classifier reference rotates,
+because the level facts of a cover bound to such a record change at every
+level. The metadata report, proposal policy, shadow decision policy and
+decision-set versions do not move: live decisions are unchanged at every
+level. Every earlier application database is rejected before mutation and
+needs a clean rebuild; no adoption is supplied.
+
+Issue #1372's Codex taste profile (PR 1c) takes the clean-rebuild branch.
+`reviewer-access-v5` lets the `cover_taste_build` task select Codex, which a
+v4 reader refuses, so a v4 document is refused, and `reviewer-access-view-v5`
+carries that choice to the browser. Every earlier application database is
+rejected before mutation and needs a clean rebuild; no adoption is supplied.
+
+Issue #1372's taste profile edits (PR 2) take the clean-rebuild branch.
+`cover-taste-profile-v2` versions say whether each was a build or an owner
+edit, carry each rule's provenance and the removed texts, and allow
+documents up to 262,144 bytes. Their `build_id` is null exactly for an edit
+version, held by a `CHECK` against the document's `source`. A v1 document is
+refused on readback, so every earlier application database is rejected before
+mutation and needs a clean rebuild; no adoption is supplied.
+
+Issue #1346 takes the clean-rebuild branch. `human-decision-v5` adds the
+`pin` and `unpin` outcomes and the `human_decisions` table's outcome `CHECK`
+admits them, so a v4 document is refused. `field-effect-manual-hold-v3` adds
+the closed `pin` key, so a v2 hold is refused on readback. The persisted
+attention facts gain triggers on `field_effect_manual_holds`. The proposal
+set, metadata report, proposal policy, shadow decision policy and
+decision-set versions do not move. Every earlier application database is
+rejected before mutation and needs a clean rebuild; no adoption is supplied.
+
+Issue #1334 takes the clean-rebuild branch. The new
+`metadata_report_value_flags` table stores each report's Looks wrong findings,
+written when the report is inserted, and `browse_fact_identity` gains a
+`value_flag_rules` column holding `value-flag-rules-v1`, so a database whose
+findings were derived under another rule list is refused. `review-library-v7`
+carries the lens, its count and each work's findings. The metadata report,
+proposal policy and decision-set versions do not move. Every earlier
+application database is rejected before mutation and needs a clean rebuild;
+no adoption is supplied.
+
+Issue #1351 takes the clean-rebuild branch. The application database gains
+the `library_visit` singleton, which holds how far Library's listing had got
+at the owner's last visit, and `current_review_packages` gains
+`package_position`, a position SQLite never gives out twice
+([ADR-0103](0103-keep-the-library-visit-on-the-server.md)). No stored
+document version moves. Every earlier application database is rejected before mutation
+and needs a clean rebuild; no adoption is supplied.
+
+Issue #1477 takes the clean-rebuild branch. The application database gains the
+append-only `owner_links` table, its sequence and no-update triggers and the
+`current_owner_links` view
+([ADR-0104](0104-owner-identity-links.md)). `metadata-report-v82` adds the
+report's `owner_link` facts; `fixed-conservative-v48`,
+`deterministic-shadow-decision-policy-v28`, `shadow-review-packet-v10`,
+`shadow-outcome-set-v12` and `cover-identity-report-v3` keep link-admitted
+evidence shadow-first. The decision-set, proposal-set and every review response
+version do not move. Every earlier application database is rejected before
+mutation and needs a clean rebuild; no adoption is supplied.
+
+Issue #1523 takes the clean-rebuild branch. `human-decision-v6` admits the
+owner's clear, the closed valueless `empty` kind on `owner_entered` only, and
+names for authors and narrators, and a keep names the decision of the write
+it goes back on (`follows`, null when none), so a v5 document is refused. The
+`human_decisions` table gains three `CHECK`s: a selected value is null or one
+closed kind, the `empty` kind carries no value and appears only on an
+`owner_entered` row, and `follows` is null or text on a `keep_current` row. Both `review_case_transitions` `CHECK`s admit the reason
+`recent_write`, only on an `admitted` or `superseded` row
+([ADR-0105](0105-going-back-after-a-write.md)). The proposal set, metadata
+report, field-effect plan, manual hold and Library versions do not move. Every
+earlier application database is rejected before mutation and needs a clean
+rebuild; no adoption is supplied.
+
+Issue #1477's owner-facing increment takes the clean-rebuild branch again. The
+review preparation presentation's trigger check admits `book_linked`, with
+trigger ordinals 0 to 6, so a link change can start a preparation
+([ADR-0104](0104-owner-identity-links.md)). `cover-identity-report-v4`,
+`cover-policy-report-v6` and `cover-consideration-v11` carry the cover
+outcomes `owner_link_match` and `owner_link_anchor_match`.
+`review-library-v9`, `review-report-detail-v7`, `review-case-evidence-v6` and
+`review-case-history-v6` (one past #1523's v5) carry a work's link state, the
+`link` lane and its history events. The rich fields' Automatic outcome abstains on a value only
+the link or its anchor reached, so the decision policy moves to
+`deterministic-shadow-decision-policy-v29`: an outcome minted under v28 could
+state a write v29 refuses. `review-preparation-v2` and `review-case-detail-v10`
+do not move. Every earlier application database is rejected before mutation and
+needs a clean rebuild; no adoption is supplied.
+
+Issue #1478 takes the clean-rebuild branch. `owner_links` admits the `file`
+source and gains `import_id`, and the application database gains the
+append-only `identifier_imports` and `identifier_import_events` tables
+([ADR-0104](0104-owner-identity-links.md)). `catalogue-v3` keeps each item's
+folder path, so a `catalogue-v2` database is refused. `review-library-v10`,
+`review-case-history-v7` and `owner-link-view-v2` carry the link's source.
+No report, proposal or decision version moves. Every earlier application and
+catalogue database is rejected before mutation and needs a clean rebuild; no
+adoption is supplied.
+
+Issue #1372's taste judge (PR 4) takes the clean-rebuild branch.
+`reviewer-access-v6` adds the `cover_taste_judge` task and its prices, so a v5
+document is refused, and `reviewer-access-view-v6` carries them to the
+browser. `config-v13` adds `review.cover_taste_judge_daily_requests`; a
+`config-v12` file must be rewritten by hand. The application database gains
+the `cover_taste_judgements` table and the append-only `cover_taste_verdicts`
+table of `cover-taste-verdict-v1` documents, and the daily request count admits
+the new task. No report, consideration, decision or profile version moves.
+Every earlier application database is rejected before mutation and needs a
+clean rebuild; no adoption is supplied.
+
+Issue #1372's automatic switching (PR 5a) takes the clean-rebuild branch.
+`cover-automatic-decision-v6` names the taste verdict and the profile version,
+so a v5 decision is refused. `owner-settings-v7` adds
+`cover_preferences.taste_switching`, so a v6 document is refused. `config-v14`
+adds `review.cover_taste_switching`, and a `config-v13` file must be rewritten
+by hand. The application database gains the index
+`cover_taste_verdicts_version` and the derived table `cover_automatic_held`.
+`review-taste-profile-v4`, `review-covers-v3` and
+`review-cover-calibration-v3` move, and `review-taste-preview-v1` is new. No
+report, consideration, verdict or profile version moves. Every earlier
+application database is rejected before mutation and needs a clean rebuild; no
+adoption is supplied.
+
+Issue #1953 takes the clean-rebuild branch. Both `review_case_transitions`
+`CHECK`s admit the reason `unidentified`, only on a `retired` row by
+`review-preparation-v1` that names the case it retires
+([ADR-0031](0031-persisted-review-preparation.md)). No report, proposal,
+decision, plan or response version moves. Every earlier application database
+is rejected before mutation and needs a clean rebuild; no adoption is
+supplied.
+
+Issue #1973 takes the clean-rebuild branch. `review_case_episodes` replaces
+`effect_floor` with `event_floor`, the latest field-effect event when the case
+was admitted again, so a write belongs to the episode it landed in.
+`human-decision-v7` names on every decision the decision of the write it
+follows, and the `human_decisions` `CHECK` admits `follows` on any outcome.
+Every earlier application database is rejected before mutation and needs a
+clean rebuild; no adoption is supplied.
+
+Issue #2013 takes the clean-rebuild branch. `review_preparation_scans` gains
+`discovery_failure`, the closed reason a library's discovery stopped, admitted
+only on a `completed_with_failures` scan, and the `review_preparation_work`
+failure-code `CHECK` admits `item_no_media`, `item_unreadable` and
+`item_oversized` ([ADR-0031](0031-persisted-review-preparation.md)).
+`catalogue-v4` keeps each unread item's reason, so a `catalogue-v3` database
+is refused. `review-preparation-v3`, `review-library-v13` and
+`operational-status-v2` carry the new codes. No report, proposal or decision
+version moves. Every earlier application and catalogue database is rejected
+before mutation and needs a clean rebuild; no adoption is supplied.
+
+Issue #1342 moves only the catalogue. `catalogue-v5` keeps each entry's media
+size and the service's added time, read to compare copies of one work and kept
+out of the source fingerprint, so a `catalogue-v4` database is refused. The
+application database and every report, proposal and decision version are
+unchanged. The catalogue is reconstructible: the owner moves
+`/data/catalogue.sqlite3` aside and restarts, and the next refresh rebuilds it.

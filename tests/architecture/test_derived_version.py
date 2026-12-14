@@ -1,0 +1,430 @@
+"""The derived version (ADR-0108, "Ledger format and migrations").
+
+`DERIVED_VERSION` names what preparation rebuilds: the derived DDL and seed
+rows, and the evaluation constants that decide derived rows. `PINNED` names,
+for each version, the digest of those and the issue whose CHANGELOG entry
+declared it. A change that moves the digest fails here until it takes a new
+`DERIVED_VERSION`, a new `PINNED` entry and a **Derived regeneration
+required** entry, so a start of the new build asks the owner to run
+`regenerate-derived`. A change of meaning that moves no digest is a manual
+revision: a new version whose digest is unchanged. Review catches one that
+forgets it; no test can.
+
+Plain indexes on derived tables are left out of that digest (#2149):
+`regenerate-derived` updates them in place. `INDEX_PINNED` names, for each
+plain-index set, its digest and the issue whose CHANGELOG entry declared it:
+**Index update**, or the derived marker where the same issue took a new
+`DERIVED_VERSION`. Which indexes are plain is read from SQLite's own
+description of each, never from a list kept here.
+
+Every pinned document version (tests/architecture/test_document_versions.py)
+is classified exactly once: a ledger document (the ledger pin covers it), a
+derived document or evaluation constant (this pin covers it), or neither (an
+API response, a configuration file or a command's output). A new label must
+be placed before it can land.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import sqlite3
+
+import pytest
+
+from mechanical_librarian.adapters.persistence import schema
+from tests.architecture.test_document_versions import PINS
+from tests.architecture.test_ledger_pin import declares, ledger_digest
+from tests.support import ledger_documents
+from tests.support.plain_indexes import another_index_set
+
+# {derived version: (digest, issue whose CHANGELOG entry declares it)}
+PINNED: dict[int, tuple[str, int]] = {
+    1: ("af3e3fc67bc6126866413fb7b31f11fd76a58ee9346d312a1deff9a8b8dcc1d9", 2040),
+    2: ("8dd844723b0aaa03d8e3a42d0cfe121bb892885cceb01599d0297d9680a46992", 1880),
+    3: ("bbcf85451c37eca5e577f1b63520d6d7a4eac28f184d9155d6ea27a07c4822db", 2074),
+    4: ("7937db61342d8cca1f62da565e3b3e0efc9a7700e2d655b3600412edf7a243d9", 1757),
+    5: ("8fc45733c87a7b54b9785a8fa7f080ffd86040705260f889b6b28f5e0296c713", 2097),
+    6: ("69a95fec520b9f33962e3501e41424c3fc69f215951fa41f46e2ada9460cdde6", 2116),
+    7: ("26e8f5d6794ae4b8c292c74eb832e41188a0081c4f442148c013e718791e8778", 1353),
+    8: ("b1a32d0c60eb0956f9016dae7e29a9eb181ded24feab2fa544e21e83ac6ef3af", 2149),
+    9: ("76a1eeb9fcd54db927e362f2315f349a9696e73a84086bce00e0afdbd864bc29", 2154),
+    10: ("52ba21b9dd6ec37e877d63af101c600c66c71cb8367d1ae10a69ea7067c81868", 2155),
+}
+# {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
+INDEX_PINNED: dict[int, tuple[str, int]] = {
+    1: ("7954960ed0b45756d7745c3c92ec2637b34f279e8790836c9e1d8666a0010421", 2149),
+}
+
+_DOMAIN = "mechanical_librarian.domain."
+_APPLICATION = "mechanical_librarian.application."
+# What decides a derived row: derived documents and evaluation constants.
+DERIVED: frozenset[tuple[str, str]] = frozenset(
+    {
+        (_DOMAIN + "proposal_set", "PROPOSAL_SCHEMA"),
+        (_DOMAIN + "proposal_set", "POLICY_VERSION"),
+        (_DOMAIN + "review_case", "REVIEW_CASE_SCHEMA"),
+        (_DOMAIN + "review_case", "LEVEL_OFFER_SCHEMA"),
+        (_DOMAIN + "level_proposal_set", "LEVEL_PROPOSAL_SET_SCHEMA"),
+        (_APPLICATION + "cover_consideration", "SCHEMA_VERSION"),
+        (_DOMAIN + "shadow_review_actions", "ACTION_POLICY_VERSION"),
+        (_DOMAIN + "cover_automatic_decision", "SCHEMA_VERSION"),
+        (_APPLICATION + "cover_packet_semantics", "COVER_REVIEW_PACKET_SCHEMA"),
+        (_APPLICATION + "cover_policy", "POLICY_SCHEMA_VERSION"),
+        (_APPLICATION + "cover_policy", "SCHEMA_VERSION"),
+        (_DOMAIN + "shadow_outcome", "SHADOW_OUTCOME_SCHEMA"),
+        (_APPLICATION + "cover_identity", "SCHEMA_VERSION"),
+        (_DOMAIN + "audio_inspection", "AUDIO_INSPECTION_SCHEMA"),
+        (_DOMAIN + "metadata_report", "REPORT_SCHEMA"),
+        (_DOMAIN + "metadata_report", "COMPARISON_VERSION"),
+        (_DOMAIN + "epub_opening", "EPUB_OPENING_EXTRACTOR_VERSION"),
+        (_DOMAIN + "epub_opening", "EPUB_OPENING_REPORT_SCHEMA"),
+        (_DOMAIN + "shadow_decision", "DECISION_POLICY_VERSION"),
+        (_APPLICATION + "cover_observation", "SCHEMA_VERSION"),
+        (_APPLICATION + "cover_observation", "OUTPUT_SCHEMA_VERSION"),
+        (_DOMAIN + "shadow_review", "PACKET_SCHEMA"),
+        (_DOMAIN + "epub_inspection", "EPUB_INSPECTION_SCHEMA"),
+        (_DOMAIN + "cover_qualification", "COVER_ELECTION_QUALIFICATION_SCHEMA"),
+    }
+)
+# Neither partition holds these: API responses, configuration and packaged
+# files, documents sent to a reviewer, the batch catalogue's own file, and
+# commands' outputs.
+NEITHER: frozenset[tuple[str, str]] = frozenset(
+    {
+        (_APPLICATION + "configuration", "CONFIG_SCHEMA"),
+        (_DOMAIN + "reviewer_cost", "REVIEWER_COST_EVIDENCE_SCHEMA"),
+        (_APPLICATION + "cover_taste_contract", "COVER_TASTE_BUILD_PACKET_SCHEMA"),
+        ("mechanical_librarian.interfaces.web.app", "REVIEW_TASTE_PROFILE_SCHEMA"),
+        (_APPLICATION + "review_covers", "REVIEW_COVERS_SCHEMA"),
+        (_APPLICATION + "review_covers", "REVIEW_COVER_CALIBRATION_SCHEMA"),
+        (_APPLICATION + "review_application", "REVIEW_PREPARATION_SCHEMA"),
+        (
+            "mechanical_librarian.infrastructure.settings_authority",
+            "REVIEW_BOOTSTRAP_SCHEMA",
+        ),
+        (_APPLICATION + "reviewer_access", "REVIEWER_ACCESS_VIEW_SCHEMA"),
+        (_APPLICATION + "reviewer_access", "REVIEWER_LAB_ACCESS_VIEW_SCHEMA"),
+        (
+            _APPLICATION + "reviewer_model_families",
+            "REVIEWER_MODEL_FAMILIES_SCHEMA",
+        ),
+        (_APPLICATION + "review_web", "REVIEW_CASE_DETAIL_SCHEMA"),
+        (_APPLICATION + "review_web", "HUMAN_DECISION_ACK_SCHEMA"),
+        (_APPLICATION + "review_web", "REVIEW_CASE_EVIDENCE_SCHEMA"),
+        (_APPLICATION + "review_web", "REVIEW_CASE_HISTORY_SCHEMA"),
+        (_APPLICATION + "review_web", "OWNER_LINK_HISTORY_EVENT_SCHEMA"),
+        (_APPLICATION + "review_web", "OWNER_LINK_VIEW_SCHEMA"),
+        (_APPLICATION + "metadata_policy", "PREVIEW_OUTCOME_SAMPLE_SCHEMA"),
+        ("mechanical_librarian.interfaces.web.app", "METADATA_POLICY_NOTEBOOK_SCHEMA"),
+        (
+            "mechanical_librarian.interfaces.web.app",
+            "METADATA_POLICY_TRANSITION_SCHEMA",
+        ),
+        (
+            "mechanical_librarian.interfaces.web.app",
+            "METADATA_POLICY_ACTIVATION_SCHEMA",
+        ),
+        (_APPLICATION + "review_web", "REVIEW_ATTENTION_SCHEMA"),
+        (_APPLICATION + "review_web", "REVIEW_LIBRARY_SCHEMA"),
+        (_APPLICATION + "review_web", "REVIEW_REPORT_DETAIL_SCHEMA"),
+        (
+            _APPLICATION + "continuous_field_effects",
+            "CONTINUOUS_FIELD_ACTIVITY_SCHEMA",
+        ),
+        (_APPLICATION + "batch", "BATCH_MANIFEST_SCHEMA"),
+        ("mechanical_librarian.adapters.persistence.catalogue", "CATALOGUE_SCHEMA"),
+        (_APPLICATION + "operations", "OPERATIONAL_STATUS_SCHEMA"),
+        ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA"),
+        ("scripts.qualify_exact_artifact", "EXACT_ARTIFACT_EVIDENCE_SCHEMA"),
+        ("scripts.recoverability_evaluator", "INPUT_SCHEMA"),
+        ("scripts.recoverability_evaluator", "OUTPUT_SCHEMA"),
+        ("scripts.verify_qualification_records", "QUALIFICATION_CURRENT_SCHEMA"),
+        ("scripts.admission_rule_ledger", "LEDGER_SCHEMA"),
+        (
+            "scripts.qualify_audiobookshelf_field_effect",
+            "AUDIOBOOKSHELF_FIELD_EFFECT_SCHEMA",
+        ),
+        (
+            "scripts.qualify_container_lifecycle",
+            "CONTAINER_LIFECYCLE_EVIDENCE_SCHEMA",
+        ),
+        # A wire document read from ledger rows; nothing stores it (#2155).
+        ("mechanical_librarian.domain.upgrade_notice", "UPGRADE_NOTICE_SCHEMA"),
+    }
+)
+
+
+def _value(module: str, constant: str) -> str:
+    current = getattr(importlib.import_module(module), constant)
+    return str(getattr(current, "value", current))
+
+
+def derived_digest() -> str:
+    """The digest of what this build's preparation rebuilds."""
+    build = schema.build_partition()
+    # The browse-fact seed names the Unicode version of the Python running
+    # the build, not code: a store folded under another is regenerated at
+    # startup (`browse_fact_identity_is_current`), so the pin leaves it out
+    # and holds under every Python the build runs on.
+    seeds = tuple(
+        (
+            table,
+            tuple(
+                (row[0], "<runtime Unicode version>", *row[2:])
+                if table == "browse_fact_identity"
+                else row
+                for row in rows
+            ),
+        )
+        for table, rows in build.derived_seed_rows
+    )
+    payload = {
+        "ddl": build.derived_schema_digest,
+        "seeds": repr(seeds),
+        "evaluation": sorted(
+            [module, constant, _value(module, constant)] for module, constant in DERIVED
+        ),
+    }
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    )
+    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+
+
+def test_the_derived_version_is_the_latest_pin() -> None:
+    assert schema.DERIVED_VERSION == max(PINNED)
+
+
+def test_the_pin_names_this_builds_derived_partition() -> None:
+    assert PINNED[schema.DERIVED_VERSION][0] == derived_digest(), (
+        "what preparation rebuilds changed: give it a new DERIVED_VERSION, pin "
+        "it here and declare **Derived regeneration required** (ADR-0108)"
+    )
+
+
+def test_every_pinned_document_version_is_classified_once() -> None:
+    ledger = ledger_documents.labels()
+    pinned = {(module, constant): literal for module, constant, literal in PINS}
+    classes = {
+        key: [
+            name
+            for name, member in (
+                ("ledger", literal in ledger),
+                ("derived", key in DERIVED),
+                ("neither", key in NEITHER),
+            )
+            if member
+        ]
+        for key, literal in pinned.items()
+    }
+    assert {key: found for key, found in classes.items() if len(found) != 1} == {}
+    assert (DERIVED | NEITHER) <= pinned.keys()
+
+
+def test_the_pin_moves_with_an_evaluation_constant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Negative control: a policy version bump moves the derived digest."""
+    before = derived_digest()
+    module = importlib.import_module(_DOMAIN + "proposal_set")
+    monkeypatch.setattr(module, "POLICY_VERSION", "fixed-conservative-v0")
+    assert derived_digest() != before
+
+
+def test_each_pinned_derived_version_is_declared_in_the_changelog() -> None:
+    """The cutover's version came with **Clean rebuild required**; every later
+    one declares **Derived regeneration required**."""
+    for version, (_, issue) in PINNED.items():
+        marker = (
+            "Clean rebuild required"
+            if version == 1
+            else "Derived regeneration required"
+        )
+        assert declares(marker, issue), (version, issue)
+
+
+# --- Plain indexes (#2149) ----------------------------------------------------
+
+
+def plain_index_digest() -> str:
+    """The digest of this build's plain indexes on derived tables."""
+    build = schema.build_partition()
+    encoded = json.dumps(
+        sorted(
+            [name, table, sql]
+            for kind, name, table, sql in build.derived_objects
+            if name in build.plain_indexes
+        ),
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+
+
+def test_the_index_pin_names_this_builds_plain_indexes() -> None:
+    assert INDEX_PINNED[max(INDEX_PINNED)][0] == plain_index_digest(), (
+        "the plain indexes on derived tables changed: pin the new set here and "
+        "declare **Index update** (ADR-0108)"
+    )
+
+
+def test_every_index_of_the_build_is_classified_from_sqlite() -> None:
+    """Each derived index is plain or not by SQLite's description of it in a
+    fresh schema; no ledger index is ever plain."""
+    build = schema.build_partition()
+    connection = sqlite3.connect(":memory:")
+    try:
+        schema._create_schema(connection)
+        derived = {
+            name for kind, name, _, _ in build.derived_objects if kind == "index"
+        }
+        plain = {name for name in derived if schema._plain_index(connection, name)}
+    finally:
+        connection.close()
+    assert plain == build.plain_indexes
+    assert len(plain) == 27
+    assert derived - plain == {
+        "cover_taste_judgements_pair",
+        "review_preparation_presentation_recent",
+    }
+    ledger = {name for kind, name, _, _ in build.ledger_objects if kind == "index"}
+    assert ledger and not ledger & build.plain_indexes
+
+
+_PLAIN_CASES = {
+    "plain_key": "CREATE INDEX i ON t(a)",
+    "descending_key": "CREATE INDEX i ON t(a DESC,b)",
+    "is_not_null": "CREATE INDEX i ON t(a) WHERE b IS NOT NULL",
+    "equals": "CREATE INDEX i ON t(a) WHERE b='a'",
+    "in": "CREATE INDEX i ON t(a) WHERE b IN ('a','b')",
+    "and": "CREATE INDEX i ON t(a) WHERE b='a' AND c IS NULL",
+}
+_NOT_PLAIN_CASES = {
+    "unique": "CREATE UNIQUE INDEX i ON t(a)",
+    "expression": "CREATE INDEX i ON t(a+0)",
+    "function": "CREATE INDEX i ON t(lower(a))",
+    "casefold": "CREATE INDEX i ON t(ml_casefold(a))",
+    "collate": "CREATE INDEX i ON t(a COLLATE NOCASE)",
+    "generated_column": "CREATE INDEX i ON t(g)",
+    "function_where": "CREATE INDEX i ON t(a) WHERE lower(a)='x'",
+    "column_where": "CREATE INDEX i ON t(a) WHERE a=b",
+    "or_where": "CREATE INDEX i ON t(a) WHERE a='x' OR b='y'",
+    "parenthesised_where": "CREATE INDEX i ON t(a) WHERE (b='x')",
+    "collate_where": "CREATE INDEX i ON t(a) WHERE b='x' COLLATE NOCASE",
+    "quoted_identifier": 'CREATE INDEX i ON t("a")',
+    "bracket_identifier": "CREATE INDEX i ON t([a])",
+    "rowid": "CREATE INDEX i ON t(rowid)",
+}
+
+
+@pytest.mark.parametrize(
+    ("sql", "plain"),
+    [
+        *((sql, True) for sql in _PLAIN_CASES.values()),
+        *((sql, False) for sql in _NOT_PLAIN_CASES.values()),
+    ],
+    ids=[*_PLAIN_CASES, *_NOT_PLAIN_CASES],
+)
+def test_the_classifier_reads_sqlites_description(sql: str, plain: bool) -> None:
+    connection = sqlite3.connect(":memory:")
+    try:
+        schema._register_casefold(connection)
+        connection.execute(
+            "CREATE TABLE t(a TEXT, b TEXT, c TEXT, "
+            "g TEXT GENERATED ALWAYS AS (a) VIRTUAL, UNIQUE(a,b), PRIMARY KEY(c))"
+        )
+        try:
+            connection.execute(sql)
+        except sqlite3.OperationalError:
+            # SQLite itself refuses an index on the rowid.
+            assert not plain
+            return
+        assert schema._plain_index(connection, "i") is plain
+        # The constraints' own indexes are SQLite's, never plain.
+        for (name,) in connection.execute(
+            "SELECT name FROM sqlite_master WHERE name GLOB 'sqlite_autoindex_*'"
+        ).fetchall():
+            assert not schema._plain_index(connection, name)
+    finally:
+        connection.close()
+
+
+def test_each_derived_tables_other_indexes_precede_its_plain_ones() -> None:
+    """An index update recreates only a table's plain indexes, after the rest,
+    so a fresh build must create them last for its index order to match."""
+    build = schema.build_partition()
+    seen: dict[str, bool] = {}
+    for kind, name, table, _ in build.derived_objects:
+        if kind != "index":
+            continue
+        plain = name in build.plain_indexes
+        assert plain or not seen.get(table), (table, name)
+        seen[table] = seen.get(table, False) or plain
+
+
+def _pins() -> tuple[str, str, str]:
+    return derived_digest(), plain_index_digest(), ledger_digest()
+
+
+def test_a_plain_index_moves_only_the_index_pin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    derived, plain, ledger = _pins()
+    another_index_set(
+        monkeypatch,
+        add=("CREATE INDEX planted ON review_cases(report_id,review_case_id)",),
+    )
+    assert "planted" in schema.build_partition().plain_indexes
+    moved = _pins()
+    assert (moved[0], moved[2]) == (derived, ledger)
+    assert moved[1] != plain
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE UNIQUE INDEX planted ON review_cases(report_id,review_case_id)",
+        "CREATE INDEX planted ON review_cases(report_id||'')",
+        "CREATE INDEX planted ON review_cases(report_id COLLATE NOCASE)",
+        "CREATE INDEX planted ON review_cases(ml_casefold(report_id))",
+        "CREATE INDEX planted ON review_cases(report_id) WHERE lower(report_id)='x'",
+    ],
+    ids=["unique", "expression", "collate", "casefold", "function_where"],
+)
+def test_a_non_plain_derived_index_moves_the_derived_pin(
+    monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    derived, plain, ledger = _pins()
+    another_index_set(monkeypatch, add=(sql,))
+    assert "planted" not in schema.build_partition().plain_indexes
+    moved = _pins()
+    assert (moved[1], moved[2]) == (plain, ledger)
+    assert moved[0] != derived
+
+
+def test_an_index_on_a_ledger_table_moves_the_ledger_pin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    derived, plain, ledger = _pins()
+    another_index_set(
+        monkeypatch, add=("CREATE INDEX planted ON human_decisions(destination)",)
+    )
+    assert "planted" not in schema.build_partition().plain_indexes
+    moved = _pins()
+    assert (moved[0], moved[1]) == (derived, plain)
+    assert moved[2] != ledger
+
+
+def test_each_index_pin_is_declared_in_the_changelog() -> None:
+    """A plain-index set that came with a new `DERIVED_VERSION` is declared
+    by that version's marker; any other by **Index update**."""
+    derived_issues = {issue for _, issue in PINNED.values()}
+    for version, (_, issue) in INDEX_PINNED.items():
+        marker = (
+            "Derived regeneration required"
+            if issue in derived_issues
+            else "Index update"
+        )
+        assert declares(marker, issue), (version, issue)

@@ -6,8 +6,10 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from ipaddress import ip_address
+from typing import Final, Literal
 from urllib.parse import urlsplit
 
+from mechanical_librarian.domain.cover_rules import CoverProtection
 from mechanical_librarian.domain.field_outcomes import (
     language_identity,
     library_languages_valid,
@@ -27,6 +29,10 @@ from mechanical_librarian.domain.validation import (
     http_origin,
     owner_session_lifetime,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+
+ConfigSchemaVersion = Literal["config-v14"]
+CONFIG_SCHEMA: Final[ConfigSchemaVersion] = "config-v14"
 
 _NAME = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _CONTACT_EMAIL = re.compile(
@@ -119,14 +125,24 @@ class ReviewWebConfiguration:
     library_polling_interval_seconds: int = 900
     graceful_shutdown_seconds: int = 30
     diagnostic_timings_enabled: bool = False
-    cover_reviewer_profile_file: str | None = None
     cover_avoid_promotional_text: bool = False
     cover_avoid_tie_in_branding: bool = False
     cover_prefer_minimal_composition: bool = False
+    cover_current_protection: str = "protected"
+    cover_prefer_edition: bool = False
+    # Whether taste profile choices switch covers (#1372 PR 5, K3).
+    cover_taste_switching: str = "suggest_only"
     description_remove_marketing: bool = True
     description_remove_sales_boasts: bool = True
     description_remove_praise: bool = True
     description_automatic_application: bool = False
+    # ADR-0096's Book matching level (#1355): which provider records count as
+    # the same book when the owner reviews. Review-only until #1418.
+    work_identity: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER
+    # The taste profile builder's durable daily request ceiling (#1372 R4).
+    cover_taste_build_daily_requests: int = 8
+    # The taste judge's durable daily request ceiling (#1372 PR 4, Q6).
+    cover_taste_judge_daily_requests: int = 5_000
 
     def __post_init__(self) -> None:
         if (
@@ -143,10 +159,6 @@ class ReviewWebConfiguration:
             _absolute_path(self.tls_certificate_file, "TLS certificate file")
             assert self.tls_private_key_file is not None
             _absolute_path(self.tls_private_key_file, "TLS private key file")
-        if self.cover_reviewer_profile_file is not None:
-            _absolute_path(
-                self.cover_reviewer_profile_file, "cover reviewer profile file"
-            )
         if (
             not owner_session_lifetime(self.session_lifetime_seconds)
             or type(self.trusted_proxy_ips) is not tuple
@@ -164,18 +176,29 @@ class ReviewWebConfiguration:
             or type(self.graceful_shutdown_seconds) is not int
             or not 1 <= self.graceful_shutdown_seconds <= 300
             or type(self.diagnostic_timings_enabled) is not bool
+            or type(self.cover_current_protection) is not str
+            or self.cover_current_protection
+            not in {item.value for item in CoverProtection}
+            or type(self.cover_taste_switching) is not str
+            or self.cover_taste_switching not in {"suggest_only", "automatic"}
             or any(
                 type(value) is not bool
                 for value in (
                     self.cover_avoid_promotional_text,
                     self.cover_avoid_tie_in_branding,
                     self.cover_prefer_minimal_composition,
+                    self.cover_prefer_edition,
                     self.description_remove_marketing,
                     self.description_remove_sales_boasts,
                     self.description_remove_praise,
                     self.description_automatic_application,
                 )
             )
+            or type(self.work_identity) is not WorkIdentityLevel
+            or type(self.cover_taste_build_daily_requests) is not int
+            or not 1 <= self.cover_taste_build_daily_requests <= 100
+            or type(self.cover_taste_judge_daily_requests) is not int
+            or not 1 <= self.cover_taste_judge_daily_requests <= 50_000
         ):
             raise ConfigurationError("review web configuration is invalid")
         try:
@@ -406,12 +429,12 @@ class ApplicationConfiguration:
     mounts: tuple[MediaMountConfiguration, ...]
     providers: tuple[ProviderConnectionConfiguration, ...]
     limits: ReportLimits = ReportLimits()
-    schema_version: str = "config-v9"
+    schema_version: str = CONFIG_SCHEMA
     provider_recovery_generation: int = 1
     review: ReviewWebConfiguration | None = None
 
     def __post_init__(self) -> None:
-        if self.schema_version != "config-v9":
+        if self.schema_version != CONFIG_SCHEMA:
             raise ConfigurationError("configuration schema is unsupported")
         # Recovery is deliberately tied to an operator-visible configuration
         # generation.  There is no file watcher, hash, or environment override:

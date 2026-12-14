@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   fast-source:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 25
     steps:
       - name: Check out the exact revision
@@ -47,9 +47,9 @@ jobs:
           python-version: "3.15.2"
 
       - name: Install the exact frontend toolchain
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24.22.1"
+          node-version: "26.14.0"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -57,7 +57,7 @@ jobs:
         run: npm install --global --ignore-scripts --no-audit --no-fund "npm@$(node -p 'require("./frontend/package.json").engines.npm')"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
@@ -100,7 +100,7 @@ jobs:
           npm run lint
           npm run licenses
           npm test
-          npm audit --audit-level=low
+          uv run python ../scripts/verify_npm_advisories.py
           ML_FRONTEND_OUT_DIR="$RUNNER_TEMP/frontend-build-a" npm run build
           ML_FRONTEND_OUT_DIR="$RUNNER_TEMP/frontend-build-b" npm run build
           diff -r "$RUNNER_TEMP/frontend-build-a" "$RUNNER_TEMP/frontend-build-b"
@@ -110,12 +110,14 @@ jobs:
       # took about sixteen minutes here, and four worker processes on one
       # hosted runner cut that by little more than one.
       # This job runs shard 1; `fast-source-2` to `fast-source-4` run the
-      # rest. Every shard computes the same split from recorded file times.
+      # rest. Every shard computes the same split from recorded file times,
+      # dealing shard 1 less so this job, which ran the checks above first,
+      # ends near the others.
       - name: Run the fast source tier, shard 1 of 4
         run: uv run python scripts/run_test_tier.py fast --workers 2 --shard 1/4
 
   fast-source-2:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 12
     steps:
       - name: Check out the exact revision
@@ -131,9 +133,9 @@ jobs:
 
       # The distribution tests build the wheel, which builds the frontend.
       - name: Install the exact frontend toolchain
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24.22.1"
+          node-version: "26.14.0"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -141,7 +143,7 @@ jobs:
         run: npm install --global --ignore-scripts --no-audit --no-fund "npm@$(node -p 'require("./frontend/package.json").engines.npm')"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
@@ -154,7 +156,7 @@ jobs:
         run: uv run python scripts/run_test_tier.py fast --workers 2 --shard 2/4
 
   fast-source-3:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 12
     steps:
       - name: Check out the exact revision
@@ -170,9 +172,9 @@ jobs:
 
       # The distribution tests build the wheel, which builds the frontend.
       - name: Install the exact frontend toolchain
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24.22.1"
+          node-version: "26.14.0"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -180,7 +182,7 @@ jobs:
         run: npm install --global --ignore-scripts --no-audit --no-fund "npm@$(node -p 'require("./frontend/package.json").engines.npm')"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
@@ -193,7 +195,7 @@ jobs:
         run: uv run python scripts/run_test_tier.py fast --workers 2 --shard 3/4
 
   fast-source-4:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 12
     steps:
       - name: Check out the exact revision
@@ -209,9 +211,9 @@ jobs:
 
       # The distribution tests build the wheel, which builds the frontend.
       - name: Install the exact frontend toolchain
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24.22.1"
+          node-version: "26.14.0"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -219,7 +221,7 @@ jobs:
         run: npm install --global --ignore-scripts --no-audit --no-fund "npm@$(node -p 'require("./frontend/package.json").engines.npm')"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
@@ -232,7 +234,7 @@ jobs:
         run: uv run python scripts/run_test_tier.py fast --workers 2 --shard 4/4
 
   exact-installed:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Check out the exact revision
@@ -247,9 +249,9 @@ jobs:
           python-version: "3.15.2"
 
       - name: Install the exact frontend toolchain
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24.22.1"
+          node-version: "26.14.0"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -257,7 +259,7 @@ jobs:
         run: npm install --global --ignore-scripts --no-audit --no-fund "npm@$(node -p 'require("./frontend/package.json").engines.npm')"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
@@ -273,9 +275,20 @@ jobs:
           --source-sha "${{ github.event.pull_request.head.sha || github.sha }}"
           --test-tier required
 
+  # The browser tier is split into three shards, one per runner: run serially
+  # on one runner it took about twenty minutes. Each shard runs its share
+  # serially, so every test still has a runner and a Chromium to itself. The
+  # job id keeps the name the local browser gate reads its pins from; the
+  # required `protected-browser` check is the job below, which passes only when
+  # every shard has.
   protected-browser:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    name: browser shard ${{ matrix.shard }} of 3
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Check out the exact revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -289,9 +302,9 @@ jobs:
           python-version: "3.15.2"
 
       - name: Install the exact frontend toolchain
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24.22.1"
+          node-version: "26.14.0"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -299,7 +312,7 @@ jobs:
         run: npm install --global --ignore-scripts --no-audit --no-fund "npm@$(node -p 'require("./frontend/package.json").engines.npm')"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
@@ -329,7 +342,7 @@ jobs:
       # `~/.cache/ms-playwright` and nothing else, so on a cache hit the flag's
       # only contribution was `apt-get` -- and an unreachable
       # `azure.archive.ubuntu.com` twice spent this job's entire ten-minute
-      # budget inside it without running one test. The `ubuntu-24.04` image
+      # budget inside it without running one test. The `ubuntu-26.04` image
       # already ships Chromium's shared libraries, so the flag bought a stall
       # rather than a dependency.
       #
@@ -347,8 +360,9 @@ jobs:
       # Saved only after the payload is accepted, so a malformed one is never
       # persisted for a later run to restore. Only a push to `main` writes it;
       # a pull request restores and verifies the payload but never saves one.
+      # Shard 1 alone saves it, so the shards never race to write one key.
       - name: Save the recorded Chromium qualification payload
-        if: github.event_name == 'push' && steps.chromium-payload.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && matrix.shard == 1 && steps.chromium-payload.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
@@ -376,16 +390,33 @@ jobs:
           npm run generate
           ML_FRONTEND_OUT_DIR="$RUNNER_TEMP/react-assets" npm run build
 
-      - name: Run the protected browser tier
+      # Serial within the shard: four Chromium workers on one hosted runner
+      # broke timing-bound tests and saved little time. Every shard computes
+      # the same split from recorded function times, so together they run
+      # every case once. The per-test deadline is a backstop, so a hang fails
+      # named instead of at the job limit.
+      - name: Run the protected browser tier, one shard
         env:
           ML_REACT_ASSET_DIR: ${{ runner.temp }}/react-assets
-        # Serial: four Chromium workers on one hosted runner broke
-        # timing-bound tests and saved little time. The per-test deadline is a
-        # backstop, so a hang fails named instead of at the job limit.
-        run: uv run python scripts/run_test_tier.py browser --test-timeout-seconds 180
+        run: uv run python scripts/run_test_tier.py browser --shard ${{ matrix.shard }}/3 --test-timeout-seconds 180
+
+  # The one browser check the ruleset requires. It runs even when a shard
+  # failed or was cancelled, and passes only when all three passed, so a
+  # failing or missing shard can never read as a skipped, passing check.
+  browser-gate:
+    name: protected-browser
+    needs: protected-browser
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every browser shard to pass
+        env:
+          SHARDS: ${{ needs.protected-browser.result }}
+        run: test "$SHARDS" = success
 
   container-image:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - name: Check out the exact revision
@@ -400,9 +431,9 @@ jobs:
           python-version: "3.15.2"
 
       - name: Install the exact frontend toolchain
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24.22.1"
+          node-version: "26.14.0"
           cache: ${{ github.event_name == 'push' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
@@ -410,7 +441,7 @@ jobs:
         run: npm install --global --ignore-scripts --no-audit --no-fund "npm@$(node -p 'require("./frontend/package.json").engines.npm')"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           save-cache: ${{ github.event_name == 'push' }}
@@ -428,11 +459,11 @@ jobs:
           # The action downloads the Buildx binary at run time; without this
           # pin an unchanged commit would execute whatever upstream released
           # last.
-          version: v0.38.1
+          version: v0.39.1
 
       # The shipped image must assemble from the exact revision. The build is
-      # never pushed or run here: running the built image's lifecycle
-      # qualifier stays a documented maintainer-manual step. It is loaded into
+      # never pushed or run here; `container-lifecycle` below runs an image of
+      # the same revision through its lifecycle. It is loaded into
       # the runner's daemon for exactly one purpose -- extracting the pinned
       # probe binary (#929) and the SQLite library (#1211) the tiers below
       # execute. Layers restore
@@ -497,8 +528,44 @@ jobs:
           test "$(uv run python -c 'import sqlite3; print(sqlite3.sqlite_version)')" = "${version:?}"
           uv run python scripts/run_test_tier.py shipped-sqlite
 
+  # The supported container lifecycle: the qualifier builds its own image from
+  # an archive of the exact revision, then runs the file-managed sentinel and
+  # the first-run journey against it with a synthetic Audiobookshelf inside
+  # Docker. It needs no credential or private data. It shares no layer cache
+  # with `container-image`, so it builds every stage itself.
+  container-lifecycle:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the exact revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Install Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          save-cache: ${{ github.event_name == 'push' }}
+          version: "0.12.23"
+
+      - name: Install locked development dependencies
+        run: uv sync --locked --all-groups
+
+      - name: Qualify the container lifecycle
+        run: >-
+          uv run python
+          scripts/qualify_container_lifecycle.py
+          --source-sha "${{ github.event.pull_request.head.sha || github.sha }}"
+
   dependency-audit:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Check out the exact revision
@@ -526,3 +593,51 @@ jobs:
           scan source
           --lockfile=uv.lock
           --config=osv-scanner.toml
+
+  # Reviews the licence of every dependency a pull request adds or changes,
+  # npm and Python alike, against the frontend's accepted licences plus the
+  # two the Python closure adds (`MIT-CMU`, `PSF-2.0`), plus the two names the
+  # dependency graph gives accepted packages (`Python-2.0.1` for
+  # typing-extensions' PSF-2.0, `BSD-2-Clause-Views` beside uri-js's
+  # BSD-2-Clause). The action drops an
+  # expression from the list, so the frontend's `(MIT OR CC0-1.0)` is listed
+  # as its parts. The change set and licence data come from GitHub's
+  # dependency graph, so the job needs no checkout. Advisories stay with
+  # `dependency-audit` and the frontend audit, which read the whole closure
+  # through one acceptance register, so the vulnerability check is off. Every
+  # scope is reviewed: the graph files nearly all of the frontend under
+  # `development`, and the action otherwise reviews `runtime` alone. A push
+  # to `main` has no pull request to compare, so the job runs on pull
+  # requests only.
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Review the licences of changed dependencies
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          license-check: true
+          vulnerability-check: false
+          comment-summary-in-pr: never
+          show-openssf-scorecard: false
+          fail-on-scopes: runtime, development, unknown
+          allow-licenses: >-
+            Apache-2.0,
+            BSD-2-Clause,
+            BSD-2-Clause-Views,
+            BSD-3-Clause,
+            BlueOak-1.0.0,
+            CC-BY-4.0,
+            CC0-1.0,
+            ISC,
+            MIT,
+            MIT-0,
+            MIT-CMU,
+            MPL-2.0,
+            PSF-2.0,
+            Python-2.0,
+            Python-2.0.1,
+            Unlicense

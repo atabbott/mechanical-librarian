@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import tempfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -14,6 +15,12 @@ from mechanical_librarian.application.configuration import (
     ConfigurationError,
     ReviewWebConfiguration,
 )
+from mechanical_librarian.application.continuous_field_effects import (
+    CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
+)
+from mechanical_librarian.application.cover_consideration import (
+    SCHEMA_VERSION as COVER_CONSIDERATION_SCHEMA,
+)
 from mechanical_librarian.bootstrap.composition import (
     open_field_effect_activity_projection,
     open_field_effect_activity_readers,
@@ -22,6 +29,7 @@ from mechanical_librarian.bootstrap.composition import (
     run_review_activity,
 )
 from mechanical_librarian.interfaces.cli import main
+from tests.support.cover_selections import ALL_COVER_SELECTIONS
 
 
 def test_activity_composition_calls_the_shared_query_only_projection() -> None:
@@ -124,7 +132,7 @@ def test_activity_composition_does_not_change_installed_state() -> None:
                 database,
             )
 
-        assert "continuous-field-activity-v3" == activity["schema_version"]
+        assert CONTINUOUS_FIELD_ACTIVITY_SCHEMA == activity["schema_version"]
         assert before_bytes == database.read_bytes()
         assert before_entries == {path.name for path in root.iterdir()}
         assert not (root / "private").exists()
@@ -267,12 +275,13 @@ def test_provider_recovery_uses_one_explicit_owner_reviewer_authority() -> None:
     assert compose_pipeline.call_args.args[4] is reviewer_access
     supervisor.recover_provider_once.assert_called_once_with()
     supervisor.stop.assert_called_once_with()
-    reviewer_access.close.assert_called_once_with()
+    # Reviewer access holds no process or lease to release (#2056).
+    assert reviewer_access.mock_calls == []
     repository.close.assert_called_once_with()
 
 
 def test_show_and_select_delegate_closed_values() -> None:
-    runner = Mock(return_value={"schema_version": "cover-consideration-v6"})
+    runner = Mock(return_value={"schema_version": COVER_CONSIDERATION_SCHEMA})
     output = io.StringIO()
     assert (
         main(
@@ -293,7 +302,7 @@ def test_show_and_select_delegate_closed_values() -> None:
         )
         == 0
     )
-    assert json.loads(output.getvalue())["schema_version"] == "cover-consideration-v6"
+    assert json.loads(output.getvalue())["schema_version"] == COVER_CONSIDERATION_SCHEMA
     runner.assert_called_once_with(
         Path("/config.json"),
         Path("/database.sqlite3"),
@@ -464,7 +473,8 @@ def _run(repository: Mock, application: Mock, *arguments: object) -> object:
             _CASE,
             *arguments,
         )
-    reviewer_access.close.assert_called_once_with()
+    # Reviewer access holds no process or lease to release (#2056).
+    assert reviewer_access.mock_calls == []
     return result
 
 
@@ -697,7 +707,7 @@ def test_installed_cover_commands_persist_explicit_confirmation_and_revision(
             "SELECT count(*) FROM human_decisions"
         ).fetchone() == (3,)
         assert reopened._connection.execute(
-            "SELECT count(*) FROM cover_selection_authorities"
+            "SELECT count(*) FROM " + ALL_COVER_SELECTIONS
         ).fetchone() == (3,)
     finally:
         reopened.close()
@@ -837,3 +847,52 @@ def test_permission_reader_partial_construction_closes_history() -> None:
             )
     assert raised.value is failure
     close.assert_called_once_with()
+
+
+def test_export_reader_partial_construction_closes_both_readers() -> None:
+    """The write-plan reader is the third generation resource (#1336)."""
+    first, second = Mock(), Mock()
+    failure = RuntimeError("export reader unavailable")
+    with patch(
+        "mechanical_librarian.bootstrap.composition.open_field_effect_activity_projection",
+        side_effect=[(Mock(), first), (Mock(), second), failure],
+    ):
+        with pytest.raises(RuntimeError) as raised:
+            open_field_effect_activity_readers(
+                Mock(), Path("/database.sqlite3"), object()
+            )
+    assert raised.value is failure
+    first.assert_called_once_with()
+    second.assert_called_once_with()
+
+
+def test_export_reader_has_its_own_window_and_closes_first() -> None:
+    order: list[str] = []
+    admitted = threading.Event()
+    readers = [
+        (Mock(name=name), Mock(side_effect=lambda n=name: order.append(n)))
+        for name in ("history", "permissions", "export")
+    ]
+    with patch(
+        "mechanical_librarian.bootstrap.composition.open_field_effect_activity_projection",
+        side_effect=readers,
+    ) as opened:
+        history, permissions, export, close = open_field_effect_activity_readers(
+            Mock(), Path("/database.sqlite3"), object(), admitted=admitted
+        )
+    assert (history, permissions, export) == tuple(reader for reader, _ in readers)
+    windows = [
+        call.kwargs.get(
+            "readiness_window", call.args[5] if len(call.args) > 5 else None
+        )
+        for call in opened.call_args_list
+    ]
+    assert windows[0] is windows[1] is not None and windows[2] is None
+    # Only the history reader projects, so only it waits for admission (#2122).
+    gates = [
+        call.kwargs.get("admitted", call.args[7] if len(call.args) > 7 else None)
+        for call in opened.call_args_list
+    ]
+    assert gates == [admitted, None, None]
+    close()
+    assert order == ["export", "permissions", "history"]

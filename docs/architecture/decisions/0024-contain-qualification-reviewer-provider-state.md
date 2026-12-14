@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-08-01
+- Superseded by: ADR-0109 for what remains of the contained Codex reviewer
 
 ## Context
 

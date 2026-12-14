@@ -69,10 +69,20 @@ production deployment
 
 ### The container process
 
-`mechanical-librarian-container` checks the `/data` volume, selects the
-first-boot mode (guided setup, resumed setup, store mode or file mode;
-[ADR-0058](decisions/0058-settings-authority-and-first-boot.md)), creates the
-private reviewer directories and starts the review server on port 8443.
+`mechanical-librarian-container` checks the `/data` volume and admits the
+application database as `regenerate-derived --retire-pending` does: it
+updates plain derived indexes in place, regenerates derived state or
+migrates the ledger, or, when an upgrade cannot go ahead, serves only the
+waiting page on port 8443 and goes no further
+([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-upgrade-on-start-2155)).
+Otherwise it selects the first-boot mode (guided setup, resumed setup, store
+mode or file mode;
+[ADR-0058](decisions/0058-settings-authority-and-first-boot.md)) and starts
+the review server on port 8443. It
+accepts exactly three argument vectors: none (the server), `regenerate-derived`
+and `regenerate-derived --retire-pending`, which run the offline regeneration
+of [ADR-0108](decisions/0108-ledger-and-derived-state.md) and exit. Anything
+else exits 2 before anything is opened.
 
 The review server is one Uvicorn listener. Until setup completes it serves
 only the setup flow. After that each request runs against one runtime
@@ -86,16 +96,19 @@ Background work runs as threads in the same process:
   cover considerations and description advice, and drive provider recovery
   ([preparation](../operations/review-case.md#preparation)).
 - **Guarded application.** One loop claims and executes guarded field effects
-  and their cleanup obligations. A decision or preparation event wakes it at
-  once; otherwise it checks every two seconds.
+  and their cleanup obligations. It reads pending decisions in pages of 100
+  and rests once it has read them all. Recording a decision, or a work
+  finishing preparation, makes it read that case's decisions alone; a
+  restart such as a policy or consent change makes it read them all again,
+  and it reads them all unprompted at most every ten minutes, only when the
+  database has changed.
 - **Activity projection.** A projector keeps the in-memory Activity facts
   current.
 
 Untrusted bytes are handled in short-lived child processes with fixed resource
 limits: the EPUB inspector, the audio probe and its interpreter, the cover
-image decoder and the sandboxed Codex reviewer. A child receives descriptors
-and bounded inputs only; the Codex reviewer also gets its own read-only
-sign-in credential. The parent keeps every target and provider credential,
+image decoder. A child receives descriptors and bounded inputs only. The
+parent keeps every target and provider credential,
 network connection, persistence and currentness decision
 ([ADR-0011](decisions/0011-isolated-epub-inspector.md),
 [ADR-0063](decisions/0063-isolated-audiobook-inspector.md)).

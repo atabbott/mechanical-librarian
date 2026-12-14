@@ -8,6 +8,7 @@ import {
   caseDetail,
   caseHistory,
   choiceContext,
+  fieldChoiceContext,
   coverAutomaticDecision,
   coverCandidate,
   coverConsideration,
@@ -31,6 +32,10 @@ import {
   targetIdentity,
 } from './wireFixtures'
 import activationCapture from './wire/post-metadata-policy-activate.200.json'
+import libraryProgressCapture from './wire/get-library-progress.200.json'
+import upgradeNoticeCapture from './wire/get-upgrade-notice.200.json'
+import upgradeNoticeSetAsideCapture from './wire/get-upgrade-notice-set-aside.200.json'
+import labsCapture from './wire/get-reviewer-access-labs.200.json'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 
 import {
@@ -52,12 +57,15 @@ import {
   uncertainWriteOutcome,
   ResponseDecodeError,
   UncertainMutationError,
+  normalizeTasteRule,
+  tasteRuleRefusal,
 } from '../src/api/http'
 import { matchOperation, responseDecoders } from '../src/generated/review-decoders'
 import type { OperationKey } from '../src/generated/review-decoders'
 import type {
   ActivityCommandPath,
   AutomaticSafetyView,
+  CoverCalibrationView,
   OperationOf,
   PolicyCommandAnswer,
   PolicyCommandBody,
@@ -128,11 +136,6 @@ const readReviewerAccess = (document: unknown) =>
     csrf,
     fetch: vi.fn<typeof fetch>(async () => Response.json(document)),
   }).getReviewerAccess()
-const readCodexDevice = (document: unknown) =>
-  new ReviewApiClient({
-    csrf,
-    fetch: vi.fn<typeof fetch>(async () => Response.json(document)),
-  }).getCodexDevice()
 // The activity family is decoded centrally too (#1691).
 const answeringActivity = (document: unknown) =>
   new ReviewApiClient({
@@ -188,30 +191,29 @@ const uncertain = (failure: string) => {
 }
 
 const reviewerAccessPayload = (overrides: Record<string, unknown> = {}) => ({
-  schema_version: 'reviewer-access-view-v2',
+  schema_version: 'reviewer-access-view-v8',
+  taste_mapping: null,
+  taste_metadata: null,
+  taste_daily_requests: 8,
+  taste_recommendations: ['anthropic/claude-sonnet-5.5'],
+  judge_mapping: null,
+  judge_metadata: null,
+  judge_daily_requests: 5_000,
+  judge_recommendations: ['openai/gpt-6-luna'],
   cover_metadata: null,
-  cost_evidence: { schema_version: 'reviewer-cost-evidence-v2', models: [] },
+  cost_evidence: { models: [] },
   revision: 3,
   mapping: null,
   description_mapping: null,
   description_metadata: null,
   description: null,
   openrouter_key_configured: false,
-  codex: {
-    engine: 'codex',
-    state: 'ready',
-    reason: null,
-    model: 'gpt-5.6-sol',
-    tier: null,
-    host_headroom_bytes: 2_147_483_648,
-  },
   openrouter: {
     engine: 'openrouter',
     state: 'unconfigured',
     reason: null,
     model: null,
     tier: null,
-    host_headroom_bytes: null,
   },
   recommendations: [],
   candidates: [],
@@ -225,39 +227,11 @@ const reviewerAccessPayload = (overrides: Record<string, unknown> = {}) => ({
 const unnamed = (code: string) => ({ status: 502, code })
 
 describe('reviewer access transport vocabulary', () => {
-  it.each(['profile_not_provisioned', 'profile_unreadable', 'profile_contract_mismatch'])(
-    'admits provisioning reason %s only in its exact state',
-    async (reason) => {
-      const codex = {
-        ...reviewerAccessPayload().codex,
-        state: 'not_provisioned',
-        reason,
-        model: null,
-        host_headroom_bytes: null,
-      }
-      expect((await readReviewerAccess(reviewerAccessPayload({ codex }))).codex.reason).toBe(reason)
-      for (const invalid of [
-        { ...codex, state: 'ready' },
-        { ...codex, model: 'gpt-5.6-sol' },
-        { ...codex, reason: 'host_evidence_unavailable' },
-      ]) {
-        await expect(
-          readReviewerAccess(reviewerAccessPayload({ codex: invalid })),
-        ).rejects.toMatchObject(unnamed('invalid_reviewer_access_response'))
-      }
-    },
-  )
-  it('rejects the prior view and malformed contained model grammar', async () => {
-    await expect(
-      readReviewerAccess(reviewerAccessPayload({ schema_version: 'reviewer-access-view-v1' })),
-    ).rejects.toMatchObject(refused('const@/schema_version'))
-    for (const model of [null, '', 'model\nsecret', 'provider/model', 'x'.repeat(129)]) {
+  it('rejects the prior views', async () => {
+    for (const schema_version of ['reviewer-access-view-v1', 'reviewer-access-view-v7'])
       await expect(
-        readReviewerAccess(
-          reviewerAccessPayload({ codex: { ...reviewerAccessPayload().codex, model } }),
-        ),
-      ).rejects.toMatchObject(unnamed('invalid_reviewer_access_response'))
-    }
+        readReviewerAccess(reviewerAccessPayload({ schema_version })),
+      ).rejects.toMatchObject(refused('const@/schema_version'))
   })
 
   it.each(['openai/gpt-6-luna'])('preserves the exact cover recommendation %s', async (model) => {
@@ -288,24 +262,22 @@ describe('reviewer access transport vocabulary', () => {
           reason: state,
           model: 'provider/model',
           tier: null,
-          host_headroom_bytes: null,
         },
       }),
     )
     expect(mapped.openrouter).toMatchObject({ state, reason: state })
   })
 
-  it('rejects a cross-engine reason with the named slot check', async () => {
+  it('rejects a refusal state carrying another reason with the named slot check', async () => {
     await expect(
       readReviewerAccess(
         reviewerAccessPayload({
-          codex: {
-            engine: 'codex',
-            state: 'failed',
-            reason: 'invalid_key',
-            model: 'gpt-5.6-sol',
+          openrouter: {
+            engine: 'openrouter',
+            state: 'invalid_key',
+            reason: 'rate_limited',
+            model: 'provider/model',
             tier: null,
-            host_headroom_bytes: 1,
           },
         }),
       ),
@@ -313,33 +285,23 @@ describe('reviewer access transport vocabulary', () => {
   })
 
   // Each answer is schema-valid and fails one named slot check only
-  // (ADR-0091 X40-X42 and the description slot) (#1690).
-  const codexReady = reviewerAccessPayload().codex
+  // (ADR-0091 X42 and the description slot) (#1690).
   const openRouterIdle = reviewerAccessPayload().openrouter
+  const namedIdle = { ...openRouterIdle, model: 'provider/model' }
   it.each([
     [
-      'X40: a codex slot carrying an openrouter status',
-      { codex: { ...codexReady, engine: 'openrouter' } },
+      'X42: an unconfigured openrouter slot with a tier',
+      { openrouter: { ...openRouterIdle, tier: 'free' } },
       'invalid_reviewer_access_response',
     ],
     [
-      'X41: a codex slot in an openrouter-only state',
-      { codex: { ...codexReady, state: 'unconfigured' } },
+      'an unconfigured openrouter slot naming a model',
+      { openrouter: namedIdle },
       'invalid_reviewer_access_response',
     ],
     [
-      'X42: a codex slot with a tier',
-      { codex: { ...codexReady, tier: 'free' } },
-      'invalid_reviewer_access_response',
-    ],
-    [
-      'X42: an openrouter slot with host headroom',
-      { openrouter: { ...openRouterIdle, host_headroom_bytes: 1 } },
-      'invalid_reviewer_access_response',
-    ],
-    [
-      'the description slot: a codex status in an openrouter-only state',
-      { description: { ...codexReady, state: 'unconfigured' } },
+      'the description slot: an unconfigured status naming a model',
+      { description: namedIdle },
       'invalid_description_reviewer',
     ],
   ])('refuses %s with its named check', async (_label, overrides, code) => {
@@ -353,9 +315,7 @@ describe('reviewer access transport vocabulary', () => {
       csrf,
       buildIdentity: 'c'.repeat(64),
       fetch: vi.fn<typeof fetch>(async () =>
-        Response.json(
-          reviewerAccessPayload({ description: { ...codexReady, state: 'unconfigured' } }),
-        ),
+        Response.json(reviewerAccessPayload({ description: namedIdle })),
       ),
     })
       .selectReviewer(null, 3, undefined, 'description_rewrite')
@@ -390,22 +350,21 @@ describe('reviewer access transport vocabulary', () => {
     ],
     [
       'extra mapping field',
-      { mapping: { engine: 'codex', model: 'invented' } },
-      'unknown_key@/mapping/model',
+      { mapping: { engine: 'openrouter', model: 'provider/model', invented: true } },
+      'unknown_key@/mapping/invented',
+    ],
+    // View v8 carries no Codex slot, selection or headroom (#2056).
+    ['codex mapping', { mapping: { engine: 'codex' } }, 'required@/mapping/model'],
+    ['codex slot', { codex: { ...openRouterIdle, engine: 'codex' } }, 'unknown_key@/codex'],
+    [
+      'codex engine in the openrouter slot',
+      { openrouter: { ...openRouterIdle, engine: 'codex' } },
+      'const@/openrouter/engine',
     ],
     [
-      'non-integer headroom',
-      {
-        codex: { ...reviewerAccessPayload().codex, host_headroom_bytes: '1' },
-      },
-      'type@/codex/host_headroom_bytes',
-    ],
-    [
-      'negative headroom',
-      {
-        codex: { ...reviewerAccessPayload().codex, host_headroom_bytes: -1 },
-      },
-      'min@/codex/host_headroom_bytes',
+      'host headroom',
+      { openrouter: { ...openRouterIdle, host_headroom_bytes: null } },
+      'unknown_key@/openrouter/host_headroom_bytes',
     ],
     [
       'unknown openrouter tier',
@@ -416,7 +375,6 @@ describe('reviewer access transport vocabulary', () => {
           reason: null,
           model: 'provider/model',
           tier: 'trial',
-          host_headroom_bytes: null,
         },
       },
       'enum@/openrouter/tier',
@@ -451,25 +409,6 @@ describe('reviewer access transport vocabulary', () => {
     await expect(readReviewerAccess(reviewerAccessPayload(overrides))).rejects.toMatchObject(
       refused(failure),
     )
-  })
-
-  it.each([
-    'permission_or_profile',
-    'permission_or_process',
-    'protocol_or_process',
-    'restart_interrupted',
-  ] as const)('preserves the closed device failure %s', async (failure) => {
-    expect(
-      (
-        await readCodexDevice({
-          state: failure === 'restart_interrupted' ? 'interrupted' : 'failed',
-          verification_url: null,
-          user_code: null,
-          expires_in_seconds: null,
-          failure,
-        })
-      ).failure,
-    ).toBe(failure)
   })
 
   it('admits an unavailable description request price and keeps the other prices required', async () => {
@@ -513,36 +452,6 @@ describe('reviewer access transport vocabulary', () => {
         readReviewerAccess(reviewerAccessPayload({ description_metadata: invalid })),
       ).rejects.toMatchObject(failure)
     }
-  })
-
-  it('accepts only the fixed issued prompt shape', async () => {
-    const issued = {
-      state: 'issued',
-      verification_url: 'https://auth.openai.com/codex/device',
-      user_code: 'ABCD-1234',
-      expires_in_seconds: 900,
-      failure: null,
-    }
-    expect((await readCodexDevice(issued)).state).toBe('issued')
-    expect((await readCodexDevice({ ...issued, user_code: 'ABCD-EFGHJ' })).user_code).toBe(
-      'ABCD-EFGHJ',
-    )
-    for (const user_code of ['Bearer secret', 'ABC-1234', 'ABCD-123456789']) {
-      await expect(readCodexDevice({ ...issued, user_code })).rejects.toMatchObject(
-        refused('pattern@/user_code'),
-      )
-    }
-    await expect(readCodexDevice({ ...issued, invented: true })).rejects.toMatchObject(
-      refused('unknown_key@/invented'),
-    )
-    // The prompt belongs to issued and waiting only (X47).
-    for (const invalid of [
-      { ...issued, user_code: null },
-      { ...issued, state: 'ready' },
-    ])
-      await expect(readCodexDevice(invalid)).rejects.toMatchObject(
-        unnamed('invalid_codex_device_response'),
-      )
   })
 })
 
@@ -933,9 +842,14 @@ describe('ReviewApiClient', () => {
         .candidates[0]?.matchReason,
     ).toBe('matched_book')
     expect('matchReason' in ((await retryCover(payload())).candidates[0] ?? {})).toBe(false)
+    // A title-and-author reason (#1355) maps without a 502, display only too.
+    expect(
+      (await retryCover(payload({ candidates: [candidate({ match_reason: 'title_and_author' })] })))
+        .candidates[0]?.matchReason,
+    ).toBe('title_and_author')
     await expect(
       retryCover(payload({ candidates: [candidate({ match_reason: 'same_book' })] })),
-    ).rejects.toMatchObject(uncertain('const@/candidates/0/match_reason'))
+    ).rejects.toMatchObject(uncertain('enum@/candidates/0/match_reason'))
   })
   it('maps only the fixed unavailable reviewer-contract reasons', async () => {
     const payload = (reviewer_unavailable_reason: unknown) =>
@@ -987,7 +901,7 @@ describe('ReviewApiClient', () => {
   it('preserves present and null series sequences and refuses an absent one', async () => {
     const detail = (
       series: readonly Record<string, unknown>[],
-      choiceContexts: unknown = [choiceContext()],
+      choiceContexts: unknown = [fieldChoiceContext()],
     ) =>
       readCase(
         caseDetail({
@@ -1002,11 +916,20 @@ describe('ReviewApiClient', () => {
       )
 
     expect((await detail([{ name: 'Archive', sequence: '2.5' }])).fields[0]?.currentValue).toBe(
-      'Archive · 2.5',
+      'Archive (2.5)',
     )
     expect((await detail([{ name: 'Standalone', sequence: null }])).fields[0]?.currentValue).toBe(
       'Standalone',
     )
+    // Each membership reads `Name (position)`, as Activity states a series.
+    expect(
+      (
+        await detail([
+          { name: 'The Cosmere', sequence: '35' },
+          { name: 'Arcanum Unbounded', sequence: '1' },
+        ])
+      ).fields[0]?.currentValue,
+    ).toBe('The Cosmere (35) · Arcanum Unbounded (1)')
     // The schema requires the key; the mapper used to read its absence as null.
     await expect(detail([{ name: 'Standalone' }])).rejects.toMatchObject(
       refused('required@/fields/0/current/value/0/sequence'),
@@ -1076,6 +999,64 @@ describe('ReviewApiClient', () => {
     ).toBe(shown)
   })
 
+  it('reads whether a field’s accept needs no write (ADR-0105)', async () => {
+    expect((await readCase(closedDetail())).fields[0]?.noChangeRequired).toBe(false)
+    expect(
+      (await readCase(closedDetail({ no_change_required: true }))).fields[0]?.noChangeRequired,
+    ).toBe(true)
+  })
+
+  it('reads a field’s pin and pin control, and refuses an unknown pin state (#1346)', async () => {
+    const pinned = targetField({ state: 'value', value: 'A Pinned Book' })
+    const field = (await readCase(closedDetail())).fields[0]
+    expect([field?.pin, field?.pinControl]).toEqual([null, null])
+    const read = (
+      await readCase(
+        closedDetail({
+          pin: { state: 'changed', value: pinned },
+          pin_control: { pin: 'available', unpin: true },
+        }),
+      )
+    ).fields[0]
+    expect(read?.pin).toEqual({ state: 'changed', value: pinned })
+    expect(read?.pinControl).toEqual({ pin: 'available', unpin: true })
+    const waiting = (
+      await readCase(closedDetail({ pin_control: { pin: 'change_waiting', unpin: false } }))
+    ).fields[0]
+    expect(waiting?.pinControl).toEqual({ pin: 'change_waiting', unpin: false })
+    // A pin on a chosen value waits until the value is read back (K5).
+    const chosen = (
+      await readCase(
+        closedDetail({
+          pin: { state: 'waiting', value: pinned },
+          pin_control: { pin: 'available', unpin: true },
+        }),
+      )
+    ).fields[0]
+    expect(chosen?.pin).toEqual({ state: 'waiting', value: pinned })
+    expect(chosen?.pinControl).toEqual({ pin: 'available', unpin: true })
+    await expect(
+      readCase(closedDetail({ pin_control: { pin: 'other', unpin: false } })),
+    ).rejects.toMatchObject(refused('enum@/fields/0/pin_control/pin'))
+    await expect(
+      readCase(closedDetail({ pin_control: { pin: true, unpin: false } })),
+    ).rejects.toMatchObject(refused('type@/fields/0/pin_control/pin'))
+    await expect(
+      readCase(closedDetail({ pin: { state: 'other', value: pinned } })),
+    ).rejects.toMatchObject(refused('enum@/fields/0/pin/state'))
+  })
+
+  it('reads a cover’s current value as the current cover, never its id (#1363)', async () => {
+    const cover = (state: string, value: string | null) =>
+      readCase(closedDetail({ destination: 'cover', current: targetField({ state, value }) })).then(
+        (detail) => detail.fields[0],
+      )
+    const current = await cover('value', 'cover_' + 'a'.repeat(64))
+    expect(current?.currentValue).toBe('Current cover')
+    expect(current?.currentRaw).toBe('cover_' + 'a'.repeat(64))
+    expect((await cover('missing', null))?.currentValue).toBe('Not set in Audiobookshelf')
+  })
+
   it('uses Unicode code point bounds for readable case identity', async () => {
     const astral = '📚'
     const response = (target: Record<string, unknown>) =>
@@ -1104,6 +1085,9 @@ describe('ReviewApiClient', () => {
         max_items: 32,
         options: [{ value: 'Drama', current: false, proposed: false, previous: true }],
       },
+      names: null,
+      clear: false,
+      current: null,
       withdraw: null,
     }
     expect(
@@ -1114,6 +1098,9 @@ describe('ReviewApiClient', () => {
         maxItems: 32,
         options: [{ value: 'Drama', current: false, proposed: false, previous: true }],
       },
+      names: null,
+      clear: false,
+      current: null,
       withdraw: null,
     })
     await expect(
@@ -1210,14 +1197,15 @@ describe('ReviewApiClient', () => {
     const retainedEvidence = field({
       decision_actions: ['keep_current', 'accept'],
       proposed_values: [{ kind: 'text', value: 'Alternative' }],
+      proposed_formatted: [null],
       choice_contexts: [
-        choiceContext({ rationale: 'Current evidence.' }),
-        choiceContext({
+        fieldChoiceContext({ rationale: 'Current evidence.' }),
+        fieldChoiceContext({
           alternative_id: 'eligible',
           rationale: 'Eligible evidence.',
           selection: 'proposed',
         }),
-        choiceContext({
+        fieldChoiceContext({
           alternative_id: 'preserves-target',
           rationale: 'Retained non-selectable evidence.',
           selection: 'proposed',
@@ -1239,7 +1227,7 @@ describe('ReviewApiClient', () => {
     expect(
       (
         await readCase(
-          response([field({ choice_contexts: [choiceContext({ evidence: [languageRow] })] })]),
+          response([field({ choice_contexts: [fieldChoiceContext({ evidence: [languageRow] })] })]),
         )
       ).fields[0]?.choiceContexts[0]?.evidence,
     ).toEqual([languageRow])
@@ -1248,7 +1236,7 @@ describe('ReviewApiClient', () => {
         response([
           field({
             choice_contexts: [
-              choiceContext({ evidence: [{ ...languageRow, language: undefined }] }),
+              fieldChoiceContext({ evidence: [{ ...languageRow, language: undefined }] }),
             ],
           }),
         ]),
@@ -1283,7 +1271,7 @@ describe('ReviewApiClient', () => {
 
   it('maps only bounded readable diagnostic evidence', async () => {
     const payload = {
-      schema_version: 'review-case-evidence-v5',
+      schema_version: 'review-case-evidence-v6',
       review_case_id: 'case-1',
       missing_lineage_count: 1,
       next_cursor: 'next',
@@ -1299,6 +1287,7 @@ describe('ReviewApiClient', () => {
       source_ledger: [
         {
           companion_isbn: false,
+          anchored: false,
           cover_only: false,
           provider_requests: 1,
           lane_kind: 'work',
@@ -1329,6 +1318,7 @@ describe('ReviewApiClient', () => {
       sourceLedger: [
         {
           companionIsbn: false,
+          anchored: false,
           coverOnly: false,
           providerRequests: 1,
           laneKind: 'work',
@@ -1374,6 +1364,54 @@ describe('ReviewApiClient', () => {
       { ...payload, source_ledger: [{ provider: 'Hardcover' }] },
     ])
       await expect(readEvidence(invalid)).rejects.toThrow(ApiError)
+  })
+
+  it("maps a description value's copy beside it, and refuses one anywhere else", async () => {
+    const described = historyDecisionItem({
+      destination: 'description',
+      previous_value: { kind: 'text', value: 'Old words' },
+      selected_value: { kind: 'text', value: 'New words' },
+      previous_formatted: '<p>Old <b>words</b></p>',
+      selected_formatted: '<p>New <em>words</em></p>',
+    })
+    const [item] = (await readHistory(caseHistory({ items: [described] }))).items
+    expect(item).toMatchObject({
+      category: 'owner',
+      previousFormatted: '<p>Old <b>words</b></p>',
+      selectedFormatted: '<p>New <em>words</em></p>',
+    })
+    // A copy is optional: an item without one reads as before (#2003).
+    const [plain] = (await readHistory(caseHistory({ items: [historyDecisionItem()] }))).items
+    expect(plain).not.toHaveProperty('previousFormatted')
+    for (const invalid of [
+      { ...described, destination: 'title' },
+      { ...described, previous_value: null },
+      { ...described, selected_value: { kind: 'empty', value: null } },
+    ])
+      await expect(readHistory(caseHistory({ items: [invalid] }))).rejects.toMatchObject({
+        code: 'invalid_history_formatted',
+      })
+  })
+
+  it('maps an answer the question check carried as an owner row (ADR-0108)', async () => {
+    // Until C3 words it, a carried answer reads as the owner's own row, and a
+    // settled one states no reason of its own.
+    const carried = historyDecisionItem({
+      application: 'settled',
+      kind: 'human_decision_carried',
+      outcome: 'keep_current',
+    })
+    const [item] = (await readHistory(caseHistory({ items: [carried] }))).items
+    expect(item).toMatchObject({
+      category: 'owner',
+      applicationReason: null,
+      outcome: 'keep_current',
+    })
+    for (const invalid of [
+      { ...carried, kind: 'human_decision_settled' },
+      { ...carried, application: 'carried' },
+    ])
+      await expect(readHistory(caseHistory({ items: [invalid] }))).rejects.toThrow(ApiError)
   })
 
   it('maps history without exposing retained identities and rejects malformed values', async () => {
@@ -1641,7 +1679,7 @@ describe('ReviewApiClient', () => {
             ...cover,
             consideration: {
               ...cover.consideration,
-              candidates: Array.from({ length: 14 }, () => coverCandidate()),
+              candidates: Array.from({ length: 15 }, () => coverCandidate()),
             },
           },
         ],
@@ -1769,6 +1807,8 @@ describe('ReviewApiClient', () => {
             no_attention_needed: 1,
             not_matched: 0,
             preparation_failed: 0,
+            flagged: 0,
+            new: 0,
           },
           items: [
             libraryWork({
@@ -1779,6 +1819,7 @@ describe('ReviewApiClient', () => {
               library_display_name: 'Reading Room',
               media_kind: 'epub',
               item: 'item-1',
+              find_offered: true,
               attention_count: 1,
               attention_state: 'needs_attention',
               detail_url: '/review/case-1',
@@ -1796,6 +1837,7 @@ describe('ReviewApiClient', () => {
               library: 'Books',
               media_kind: 'epub',
               item: 'internal-item-2',
+              link: { state: 'waiting', source: 'search', provider: 'open_library' },
               attention_count: 0,
               attention_state: 'no_attention_needed',
               detail_url: null,
@@ -1806,6 +1848,7 @@ describe('ReviewApiClient', () => {
               preparation_outcomes: [
                 {
                   companion_isbn: false,
+                  anchored: false,
                   cover_only: false,
                   provider_requests: 2,
                   lane_kind: 'isbn',
@@ -1818,8 +1861,13 @@ describe('ReviewApiClient', () => {
                 state: 'no_decision_recorded',
                 reason: 'No review decision is recorded for this work.',
                 fields: [
-                  { destination: 'title', state: 'value', value: 'Catalogue-only work' },
-                  { destination: 'subtitle', state: 'missing', value: null },
+                  {
+                    destination: 'title',
+                    state: 'value',
+                    value: 'Catalogue-only work',
+                    formatted: null,
+                  },
+                  { destination: 'subtitle', state: 'missing', value: null, formatted: null },
                 ],
               },
             }),
@@ -1845,11 +1893,15 @@ describe('ReviewApiClient', () => {
       libraryDisplayName: 'Reading Room',
       mediaKind: 'epub',
       attentionCount: 1,
+      pinnedCount: 0,
       attention: 'needs_attention',
       detailUrl: '/review/case-1',
       detailKind: 'case',
       preparation: null,
       preparationOutcomes: [],
+      valueFlags: [],
+      findOffered: true,
+      link: null,
     })
     expect(view.works[1]).toEqual({
       id: 'library_work_2',
@@ -1860,6 +1912,7 @@ describe('ReviewApiClient', () => {
       libraryDisplayName: 'Books',
       mediaKind: 'epub',
       attentionCount: 0,
+      pinnedCount: 0,
       attention: 'no_attention_needed',
       detailUrl: null,
       detailKind: null,
@@ -1867,6 +1920,7 @@ describe('ReviewApiClient', () => {
       preparationOutcomes: [
         {
           companionIsbn: false,
+          anchored: false,
           coverOnly: false,
           providerRequests: 2,
           laneKind: 'isbn',
@@ -1881,10 +1935,23 @@ describe('ReviewApiClient', () => {
         state: 'no_decision_recorded',
         reason: 'No review decision is recorded for this work.',
         fields: [
-          { destination: 'title', state: 'value', value: 'Catalogue-only work' },
-          { destination: 'subtitle', state: 'missing', value: 'Not set in Audiobookshelf' },
+          {
+            destination: 'title',
+            state: 'value',
+            value: 'Catalogue-only work',
+            formatted: null,
+          },
+          {
+            destination: 'subtitle',
+            state: 'missing',
+            value: 'Not set in Audiobookshelf',
+            formatted: null,
+          },
         ],
       },
+      valueFlags: [],
+      findOffered: false,
+      link: { state: 'waiting', source: 'search', provider: 'open_library' },
     })
     expect(JSON.stringify(view)).not.toContain('internal-item-2')
     expect(fetchMock).toHaveBeenCalledWith(
@@ -1937,10 +2004,37 @@ describe('ReviewApiClient', () => {
     expect(JSON.stringify(view)).not.toContain('internal-item-1')
   })
 
+  it('maps why the record asks a field again, and the day a carried answer kept (#2039)', async () => {
+    const askedAgain = {
+      reason: 'withdrawn',
+      earlier: { outcome: 'keep_current', value: { kind: 'text', value: 'Old' }, occurred_at: 5 },
+    } as const
+    const view = await readAttention(
+      attention({ items: [attentionItem({ asked_again: askedAgain })], total: 1 }),
+    )
+    expect(view.items[0]?.askedAgain).toEqual(askedAgain)
+    // An item asked for any other reason carries none.
+    expect((await readAttention(attention())).items[0]).not.toHaveProperty('askedAgain')
+    await expect(
+      readAttention(
+        attention({
+          items: [attentionItem({ asked_again: { ...askedAgain, reason: 'lost' } })],
+          total: 1,
+        }),
+      ),
+    ).rejects.toMatchObject(refused('enum@/items/0/asked_again/reason'))
+    const history = await readHistory(
+      caseHistory({ items: [historyDecisionItem({ kept_from: 1 })] }),
+    )
+    expect(history.items[0]).toMatchObject({ category: 'owner', keptFrom: 1 })
+    const plain = await readHistory(caseHistory({ items: [historyDecisionItem()] }))
+    expect(plain.items[0]).not.toHaveProperty('keptFrom')
+  })
+
   // The checks `mapAttention` held before the decoder (S30-S34, and the type
   // and presence checks) now refuse the read with the decoder's pointer (#1687).
   it.each([
-    [attention({ schema_version: 'review-attention-v2' }), 'const@/schema_version'],
+    [attention({ schema_version: 'review-attention-v3' }), 'const@/schema_version'],
     [attention({ total: -1 }), 'min@/total'],
     [attention({ query: 7 }), 'type@/query'],
     [attention({ next_cursor: undefined }), 'required@/next_cursor'],
@@ -2224,10 +2318,9 @@ describe('ReviewApiClient', () => {
       },
     ]
     const state = {
-      schema_version: 'metadata-policy-notebook-v1',
+      schema_version: 'metadata-policy-notebook-v2',
       policy_id: 'policy-1',
       profile: {
-        schema_version: 'metadata-policy-profile-v3',
         name: 'Active',
         options: {},
         destinations: {},
@@ -2297,10 +2390,9 @@ describe('ReviewApiClient', () => {
       second: { option: 'two', destination: 'ignore' },
     }
     const active = {
-      schema_version: 'metadata-policy-notebook-v1',
+      schema_version: 'metadata-policy-notebook-v2',
       policy_id: 'policy-1',
       profile: {
-        schema_version: 'metadata-policy-profile-v3',
         name: 'Active',
         options: { title_layout: 'preserve' },
         destinations: { title_layout: 'ask' },
@@ -2318,10 +2410,9 @@ describe('ReviewApiClient', () => {
       ),
     ).toMatchObject({ changed: false, activeName: 'Active' })
     const reordered = {
-      schema_version: 'metadata-policy-notebook-v1',
+      schema_version: 'metadata-policy-notebook-v2',
       policy_id: 'policy-1',
       profile: {
-        schema_version: 'metadata-policy-profile-v3',
         name: 'Active',
         options: { first: 'one', second: 'two' },
         destinations: { first: 'ask', second: 'ignore' },
@@ -2357,10 +2448,9 @@ describe('ReviewApiClient', () => {
       tags: { option: 'off', destination: 'ask' },
     }
     const active = {
-      schema_version: 'metadata-policy-notebook-v1',
+      schema_version: 'metadata-policy-notebook-v2',
       policy_id: 'policy-1',
       profile: {
-        schema_version: 'metadata-policy-profile-v3',
         name: 'Active',
         options: { title_layout: 'preserve' },
         destinations: {},
@@ -2437,6 +2527,7 @@ describe('ReviewApiClient', () => {
       outcome: 'keep_current',
       proposalId: 'proposal-1',
       targetFingerprint: 'fingerprint-1',
+      offerDigest: 'offer-digest',
       idempotencyKey: 'same-decision',
     })
 
@@ -2788,7 +2879,7 @@ describe('ReviewApiClient', () => {
       .mockResolvedValueOnce(
         Response.json(
           preparation({
-            schema_version: 'review-preparation-v2',
+            schema_version: 'review-preparation-v3',
             recovery_required: false,
             paused: false,
           }),
@@ -2801,7 +2892,7 @@ describe('ReviewApiClient', () => {
       state: 'queued',
     })
     await expect(client.preparationAction('pause')).resolves.toMatchObject({
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       paused: false,
     })
@@ -2819,28 +2910,39 @@ describe('ReviewApiClient', () => {
             state,
             affected: state === 'recovered' ? 0 : 2,
             updated_at: 1,
+            next_check_at: state === 'paused' ? 61 : null,
           },
         ],
       })
       expect(view.connections[0]?.state).toBe(state)
+    }
+    const condition = {
+      connection: 'primary',
+      code: 'unavailable',
+      state: 'paused',
+      affected: 1,
+      updated_at: 1,
     }
     for (const [invalid, failure] of [
       [{ ...base, connections: undefined }, 'required@/connections'],
       [
         {
           ...base,
-          connections: [
-            { connection: 'primary', code: 'unknown', state: 'paused', affected: 1, updated_at: 1 },
-          ],
+          connections: [{ ...condition, code: 'unknown', next_check_at: null }],
         },
         'enum@/connections/0/code',
       ],
       [
         {
           ...base,
-          connections: [{ connection: 'primary', code: 'tls', state: 'paused', affected: 1 }],
+          connections: [{ ...condition, code: 'tls', updated_at: undefined, next_check_at: null }],
         },
         'required@/connections/0/updated_at',
+      ],
+      [{ ...base, connections: [condition] }, 'required@/connections/0/next_check_at'],
+      [
+        { ...base, connections: [{ ...condition, next_check_at: -1 }] },
+        'min@/connections/0/next_check_at',
       ],
     ] as const)
       await expect(readPreparation(invalid)).rejects.toMatchObject(refused(failure))
@@ -2856,8 +2958,15 @@ describe('ReviewApiClient', () => {
       deferred: 214,
       next_retry_at: 1_800_000_000,
       remedy: 'add_api_key',
+      notice_at: 1_800_086_400,
+      untried: false,
     }
-    const throttling = { generation: 3, retry: 'available', entries: [entry] }
+    const throttling = {
+      generation: 3,
+      retry: 'available',
+      entries: [entry],
+      answered: [{ library: 'Synthetic audio', adapter: 'hardcover' }],
+    }
     // An absent block was once read as none (T5); the schema requires it.
     const absent = { ...base }
     delete absent.provider_throttling
@@ -2870,6 +2979,20 @@ describe('ReviewApiClient', () => {
     expect(
       (await readPreparation({ ...base, provider_throttling: throttling })).provider_throttling,
     ).toEqual(throttling)
+    const unannounced = { ...throttling, entries: [{ ...entry, notice_at: null }] }
+    expect(
+      (await readPreparation({ ...base, provider_throttling: unannounced })).provider_throttling,
+    ).toEqual(unannounced)
+    const missing: Record<string, unknown> = { ...entry }
+    delete missing.notice_at
+    await expect(
+      readPreparation({ ...base, provider_throttling: { ...throttling, entries: [missing] } }),
+    ).rejects.toMatchObject(refused('required@/provider_throttling/entries/0/notice_at'))
+    const unsaid: Record<string, unknown> = { ...entry }
+    delete unsaid.untried
+    await expect(
+      readPreparation({ ...base, provider_throttling: { ...throttling, entries: [unsaid] } }),
+    ).rejects.toMatchObject(refused('required@/provider_throttling/entries/0/untried'))
     const maximal = { ...throttling, entries: Array.from({ length: 256 }, () => entry) }
     expect(
       (await readPreparation({ ...base, provider_throttling: maximal })).provider_throttling
@@ -2899,6 +3022,11 @@ describe('ReviewApiClient', () => {
         { ...throttling, entries: [{ ...entry, remedy: 'buy_more' }] },
         `enum@${at}/entries/0/remedy`,
       ],
+      [{ ...throttling, entries: [{ ...entry, notice_at: -1 }] }, `min@${at}/entries/0/notice_at`],
+      [
+        { ...throttling, entries: [{ ...entry, notice_at: 8_640_000_000_001 }] },
+        `max@${at}/entries/0/notice_at`,
+      ],
       [
         { ...throttling, entries: [{ ...entry, library: '' }] },
         `min_length@${at}/entries/0/library`,
@@ -2914,6 +3042,11 @@ describe('ReviewApiClient', () => {
       [{ ...throttling, retry: 'later' }, `enum@${at}/retry`],
       [{ ...throttling, generation: 0 }, `min@${at}/generation`],
       [{ ...throttling, extra: true }, `unknown_key@${at}/extra`],
+      [{ generation: 3, retry: 'available', entries: [entry] }, `required@${at}/answered`],
+      [
+        { ...throttling, answered: [{ library: 'Synthetic audio', adapter: 'unknown_source' }] },
+        `enum@${at}/answered/0/adapter`,
+      ],
     ] as const)
       await expect(
         readPreparation({ ...base, provider_throttling: invalid }),
@@ -2965,8 +3098,9 @@ describe('ReviewApiClient', () => {
     for (const [invalid, failure] of [
       [{ ...base, authority: 'deploy' }, 'enum@/authority'],
       [
-        { ...base, document: { ...doc, schema_version: 'owner-settings-v3' } },
-        'const@/document/schema_version',
+        // The stored settings version stays on the server (#1847).
+        { ...base, document: { ...doc, schema_version: 'any' } },
+        'unknown_key@/document/schema_version',
       ],
       [
         {
@@ -3087,13 +3221,18 @@ describe('ReviewApiClient', () => {
       'library_added',
       'title_recovery',
       'automatic_confirmed',
+      'matching_changed',
     ].map((trigger) => ({ ...presentation.triggers[0], trigger }))
-    expect((await read({ triggers: allTriggers })).presentation?.triggers).toHaveLength(5)
+    expect((await read({ triggers: allTriggers })).presentation?.triggers).toHaveLength(6)
     expect((await read({ triggers: [allTriggers[3]] })).presentation?.triggers[0]?.trigger).toBe(
       'title_recovery',
     )
     expect((await read({ triggers: [allTriggers[4]] })).presentation?.triggers[0]?.trigger).toBe(
       'automatic_confirmed',
+    )
+    // Saving Book matching re-checks current works as its own cause (#1355).
+    expect((await read({ triggers: [allTriggers[5]] })).presentation?.triggers[0]?.trigger).toBe(
+      'matching_changed',
     )
     await expect(
       read({ triggers: [...allTriggers, { ...allTriggers[0], trigger: 'unknown' }] }),
@@ -3183,7 +3322,7 @@ describe('ReviewApiClient', () => {
       csrf,
       fetch: vi.fn(async () =>
         Response.json(
-          { schema_version: 'review-library-v5', error: { code: 'busy' } },
+          { schema_version: 'review-library-v13', error: { code: 'busy' } },
           { status: 503 },
         ),
       ),
@@ -3204,6 +3343,8 @@ describe('ReviewApiClient', () => {
         no_attention_needed: 1,
         not_matched: 0,
         preparation_failed: 0,
+        flagged: 0,
+        new: 0,
       },
     })
     await expect(readLibrary(page)).rejects.toMatchObject(refused('enum@/items/0/detail_kind'))
@@ -3221,6 +3362,7 @@ describe('ReviewApiClient', () => {
           detail_kind: 'case',
           preparation: {
             attempt: 1,
+            check_given_up: false,
             diagnostic_reference: 'diagnostic-1',
             media_health: [],
             provider: 'none',
@@ -3261,9 +3403,96 @@ describe('ReviewApiClient', () => {
     await expect(
       readLibrary({ ...page, schema_version: 'review-library-v4' }),
     ).rejects.toMatchObject(refused('const@/schema_version'))
+    // v6 added each work's pinned field count (#1346); a v5 document lacks it.
     await expect(
       readLibrary({ ...page, schema_version: 'review-library-v5' }),
+    ).rejects.toMatchObject(refused('const@/schema_version'))
+    // v7 added the Looks wrong count, lens and each work's findings (#1334);
+    // a v6 document lacks them.
+    await expect(
+      readLibrary({ ...page, schema_version: 'review-library-v6' }),
+    ).rejects.toMatchObject(refused('const@/schema_version'))
+    await expect(
+      readLibrary({ ...page, schema_version: 'review-library-v7' }),
+    ).rejects.toMatchObject(refused('const@/schema_version'))
+    // v8 added the New count and lens and how far the listing had got
+    // (#1351); a v7 document lacks them.
+    await expect(
+      readLibrary({ ...page, schema_version: 'review-library-v8' }),
+    ).rejects.toMatchObject(refused('const@/schema_version'))
+    // v12 added a summary description's formatted copy (#1995); a v11
+    // summary lacks it.
+    await expect(
+      readLibrary({ ...page, schema_version: 'review-library-v11' }),
+    ).rejects.toMatchObject(refused('const@/schema_version'))
+    await expect(
+      readLibrary({ ...page, schema_version: 'review-library-v13' }),
     ).resolves.toBeDefined()
+  })
+
+  it('reads the Looks wrong lens, its count and each finding in rule order (#1334)', async () => {
+    const flagged = library({
+      lens: 'flagged',
+      counts: {
+        all: 2,
+        flagged: 1,
+        new: 0,
+        needs_attention: 0,
+        no_attention_needed: 2,
+        not_matched: 0,
+        preparation_failed: 0,
+      },
+      items: [
+        libraryWork({
+          title: 'THE EXAMPLE STORY',
+          value_flags: [
+            { destination: 'title', rule: 'title_all_capitals' },
+            { destination: 'narrators', rule: 'credit_label' },
+          ],
+        }),
+      ],
+    })
+    const mapped = await readLibrary(flagged)
+    expect(mapped.lens).toBe('flagged')
+    expect(mapped.counts.flagged).toBe(1)
+    expect(mapped.works[0]?.valueFlags).toEqual([
+      { destination: 'title', rule: 'title_all_capitals' },
+      { destination: 'narrators', rule: 'credit_label' },
+    ])
+    const finding = (flag: Record<string, unknown>) => ({
+      ...flagged,
+      items: [libraryWork({ value_flags: [flag] })],
+    })
+    await expect(
+      readLibrary(finding({ destination: 'title', rule: 'title_in_capitals' })),
+    ).rejects.toMatchObject(refused('enum@/items/0/value_flags/0/rule'))
+    await expect(
+      readLibrary(finding({ destination: 'subtitle', rule: 'title_all_capitals' })),
+    ).rejects.toMatchObject(refused('enum@/items/0/value_flags/0/destination'))
+    // The schema cannot pair a credit label with a contributor list, so the
+    // mapper refuses either crossing.
+    await expect(
+      readLibrary(finding({ destination: 'title', rule: 'credit_label' })),
+    ).rejects.toMatchObject({ status: 502, code: 'invalid_value_flag' })
+    await expect(
+      readLibrary(finding({ destination: 'authors', rule: 'title_all_capitals' })),
+    ).rejects.toMatchObject({ status: 502, code: 'invalid_value_flag' })
+    const counts: Record<string, number> = { ...flagged.counts }
+    delete counts.flagged
+    await expect(readLibrary({ ...flagged, counts })).rejects.toMatchObject(
+      refused('required@/counts/flagged'),
+    )
+    const items = [libraryWork()]
+    delete (items[0] as Record<string, unknown>).value_flags
+    await expect(readLibrary({ ...flagged, items })).rejects.toMatchObject(
+      refused('required@/items/0/value_flags'),
+    )
+  })
+
+  it('reads each work’s pinned field count (#1346)', async () => {
+    const page = (count: number) => library({ items: [libraryWork({ pinned_count: count })] })
+    expect((await readLibrary(page(2))).works[0]?.pinnedCount).toBe(2)
+    await expect(readLibrary(page(-1))).rejects.toMatchObject(refused('min@/items/0/pinned_count'))
   })
 
   it('maps a library work cover and refuses a malformed one', async () => {
@@ -3290,6 +3519,8 @@ describe('ReviewApiClient', () => {
           no_attention_needed: 1,
           not_matched: 0,
           preparation_failed: 0,
+          flagged: 0,
+          new: 0,
         },
       })
     }
@@ -3344,12 +3575,22 @@ describe('ReviewApiClient', () => {
           no_attention_needed: 1,
           not_matched: 2,
           preparation_failed: 0,
+          flagged: 0,
+          new: 0,
         },
         lens: 'not_matched',
       })
     const mapped = await readLibrary(page('not_matched_unavailable_scheduled'))
     expect(mapped.lens).toBe('not_matched')
-    expect(mapped.counts).toEqual({ attention: 0, all: 3, clear: 1, notMatched: 2, failed: 0 })
+    expect(mapped.counts).toEqual({
+      attention: 0,
+      all: 3,
+      clear: 1,
+      notMatched: 2,
+      failed: 0,
+      flagged: 0,
+      new: 0,
+    })
     expect(mapped.works[0]?.summary?.state).toBe('not_matched_unavailable_scheduled')
     await expect(readLibrary(page('not_matched_somehow'))).rejects.toMatchObject(
       refused('enum@/items/0/summary/state'),
@@ -3618,6 +3859,49 @@ it('maps an actual persisted authored description separately from provider alter
   expect(description.descriptionAdvice?.current).toBe(true)
 })
 
+// Codex is no longer a reviewer, but advice it wrote stays in the record and
+// still reads, in a case and in its history (#2056).
+it('reads description advice a lab wrote and history Codex wrote', async () => {
+  const { default: payload } = await import('./descriptionAdviceFixture.json')
+  const written = structuredClone(payload) as unknown as {
+    fields: { destination: string; description_advice?: Record<string, unknown> | null }[]
+  }
+  const field = written.fields.find((item) => item.destination === 'description')
+  const advice = field?.description_advice as
+    (Record<string, unknown> & { candidate: Record<string, unknown> }) | undefined
+  if (!advice) throw new Error('description fixture requires its advice')
+  Object.assign(advice, { engine: 'openai', model: 'gpt-6-luna' })
+  Object.assign(advice.candidate, { engine: 'openai', model: 'gpt-6-luna' })
+  const mapped = (await readCase(written)).fields.find((item) => item.destination === 'description')
+  expect(mapped?.descriptionAdvice).toMatchObject({
+    engine: 'openai',
+    model: 'gpt-6-luna',
+    candidate: { engine: 'openai', model: 'gpt-6-luna' },
+  })
+  // Current advice runs only on a live engine; Codex's is history (ADR-0109).
+  Object.assign(advice, { engine: 'codex', model: 'gpt-5.6-sol' })
+  Object.assign(advice.candidate, { engine: 'codex', model: 'gpt-5.6-sol' })
+  await expect(readCase(written)).rejects.toThrow(ResponseDecodeError)
+  const recorded = {
+    schema_version: 'description-advice-history-v1',
+    kind: 'description_advice_recorded',
+    review_case_id: 'case-1',
+    occurred_at: 10,
+    state: 'succeeded',
+    engine: 'codex',
+    model: 'gpt-5.6-sol',
+    candidate: advice.candidate,
+    decision: null,
+  }
+  const [item] = (await readHistory(caseHistory({ items: [recorded] }))).items
+  expect(item).toMatchObject({
+    category: 'description',
+    engine: 'codex',
+    model: 'gpt-5.6-sol',
+    candidate: { engine: 'codex' },
+  })
+})
+
 it('sends an ordinary chooser authored command only to the bound authored selection endpoint', async () => {
   const { default: payload } = await import('./descriptionAdviceFixture.json')
   const field = (await readCase(payload)).fields.find((item) => item.destination === 'description')
@@ -3643,6 +3927,7 @@ it('sends an ordinary chooser authored command only to the bound authored select
     outcome: 'accept',
     proposalId: field.proposalId,
     targetFingerprint: field.targetFingerprint,
+    offerDigest: field.offerDigest,
     selectedValue: { kind: 'text', value: candidate.output.description },
     idempotencyKey: 'owner-choice-idempotency',
     authoredDescription: { candidateId: candidate.candidate_id, binding: advice.binding },
@@ -3659,6 +3944,92 @@ it('sends an ordinary chooser authored command only to the bound authored select
     expect(new Headers(options.headers).get('idempotency-key')).toBe('owner-choice-idempotency')
   }
 })
+
+it('binds a choice to the offer the field showed (#1355)', async () => {
+  const { default: payload } = await import('./descriptionAdviceFixture.json')
+  const served = payload.fields.find((item) => item.destination === 'series')
+  const field = (await readCase(payload)).fields.find((item) => item.destination === 'series')
+  if (!served || !field) throw new Error('fixture requires its series field')
+  expect(field.offerDigest).toBe(served.offer_digest)
+  const fetchMock = vi.fn<typeof fetch>(async () => Response.json({}, { status: 500 }))
+  const client = new ReviewApiClient({ csrf, fetch: fetchMock, buildIdentity: 'c'.repeat(64) })
+  await client
+    .recordDecision('case-1', {
+      destination: 'series',
+      outcome: 'keep_current',
+      proposalId: field.proposalId,
+      targetFingerprint: field.targetFingerprint,
+      offerDigest: field.offerDigest,
+      idempotencyKey: 'offer-bound-choice',
+    })
+    .catch(() => undefined)
+  const options = fetchMock.mock.calls[0]?.[1]
+  if (!options) throw new Error('decision request was not sent')
+  expect(JSON.parse(options.body as string)).toMatchObject({
+    offered_alternatives_digest: served.offer_digest,
+    target_fingerprint: served.target_fingerprint,
+  })
+})
+
+it('reads a case waiting for its check and a value offered for title and author (#1355)', async () => {
+  const { default: payload } = await import('./descriptionAdviceFixture.json')
+  const changed = {
+    ...payload,
+    checking: true,
+    check_given_up: true,
+    fields: payload.fields.map((field) =>
+      field.destination === 'series'
+        ? {
+            ...field,
+            choice_contexts: field.choice_contexts.map((context) =>
+              context.selection === 'proposed'
+                ? { ...context, match_basis: 'title_and_author' }
+                : context,
+            ),
+          }
+        : field,
+    ),
+  }
+  const read = await readCase(changed)
+  expect(read.checking).toBe(true)
+  expect(read.checkGivenUp).toBe(true)
+  const series = read.fields.find((item) => item.destination === 'series')
+  if (!series) throw new Error('fixture requires its series field')
+  expect(series.choiceContexts.map((context) => context.matchBasis)).toEqual(
+    series.choiceContexts.map((context) =>
+      context.selection === 'proposed' ? 'title_and_author' : null,
+    ),
+  )
+  expect((await readCase(payload)).checking).toBe(false)
+})
+
+it.each(['digest_mismatch', 'unreconciled_case'])(
+  'carries why a choice was refused as offer_changed (%s)',
+  async (reason) => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      Response.json(
+        { schema_version: 'review-error-v1', error: { code: 'offer_changed', reason } },
+        { status: 409 },
+      ),
+    )
+    const client = new ReviewApiClient({ csrf, fetch: fetchMock, buildIdentity: 'c'.repeat(64) })
+    const refused = await client
+      .recordDecision('case-1', {
+        destination: 'series',
+        outcome: 'keep_current',
+        proposalId: 'proposal-1',
+        targetFingerprint: 'fingerprint-1',
+        offerDigest: 'offer-digest',
+        idempotencyKey: 'offer-changed-choice',
+      })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      )
+    expect(refused).toBeInstanceOf(ApiError)
+    expect(refused).toMatchObject({ status: 409, code: 'offer_changed', reason })
+  },
+)
 
 it.each([undefined, 'applying', 'verified'])(
   'rejects an unbound or invalid description application outcome %s',
@@ -3802,6 +4173,7 @@ it('validates the closed decision confirmation and maps its case exactly once', 
     outcome: 'keep_current' as const,
     proposalId: 'proposal-1',
     targetFingerprint: 'fingerprint-1',
+    offerDigest: 'offer-digest',
     idempotencyKey: 'same-decision',
   }
   const casePayload = { ...payload, review_case_id: 'case-1', current: false }
@@ -3863,6 +4235,7 @@ it.each(['decisions', 'description-advice/selection'])(
       outcome: 'accept' as const,
       proposalId: field.proposalId,
       targetFingerprint: field.targetFingerprint,
+      offerDigest: field.offerDigest,
       selectedValue: {
         kind: 'text' as const,
         value: field.descriptionAdvice.candidate.output.description,
@@ -3956,6 +4329,7 @@ it.each(['invalid JSON', 'interrupted body'])(
         outcome: 'accept',
         proposalId: 'proposal-1',
         targetFingerprint: 'fingerprint-1',
+        offerDigest: 'offer-digest',
         idempotencyKey: 'owner-choice-idempotency',
         selectedValue: { kind: 'cover', value: `cover_${'a'.repeat(64)}` },
         considerationId: `cover_consideration_${'b'.repeat(64)}`,
@@ -4002,7 +4376,6 @@ it.each([null, '0', '0.000001'])(
       readReviewerAccess({
         ...value,
         cost_evidence: {
-          schema_version: 'reviewer-cost-evidence-v2',
           models: [],
           private: 'forbidden',
         },
@@ -4028,7 +4401,7 @@ describe('reviewer cost evidence', () => {
   }
   const evidence = (cost_evidence: unknown) =>
     readReviewerAccess(reviewerAccessPayload({ cost_evidence }))
-  const valid = { schema_version: 'reviewer-cost-evidence-v2', models: [row] }
+  const valid = { models: [row] }
 
   it('admits per-row cost runs and refuses a missing row run or a top-level run', async () => {
     expect((await evidence(valid)).cost_evidence).toEqual(valid)
@@ -4044,7 +4417,7 @@ describe('reviewer cost evidence', () => {
         `pattern@${at}/models/0/measured_run/source_head`,
       ],
       [{ ...valid, measured_run: run }, `unknown_key@${at}/measured_run`],
-      [{ ...valid, schema_version: 'reviewer-cost-evidence-v1' }, `const@${at}/schema_version`],
+      [{ ...valid, schema_version: 'any' }, `unknown_key@${at}/schema_version`],
     ] as const)
       await expect(evidence(invalid)).rejects.toMatchObject(refused(failure))
   })
@@ -4146,6 +4519,97 @@ describe('Activity check group (#1281)', () => {
   })
 })
 
+describe('write plan file (#1336)', () => {
+  const encoder = new TextEncoder()
+  const streamed = (chunks: string[], fault?: Error) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
+        if (fault) controller.error(fault)
+        else controller.close()
+      },
+    })
+
+  it('fetches the file once, counts rows as they arrive and keeps its bytes', async () => {
+    const chunks = ['{"changes":[\n', '{"work":"A"}\n,{"work":"B"}\n', '],"listed":2}']
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(streamed(chunks), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    )
+    const rows: number[] = []
+
+    const file = await new ReviewApiClient({ csrf, fetch: fetchMock }).downloadActivityWritePlan(
+      'json',
+      undefined,
+      (count) => rows.push(count),
+    )
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const [path, init] = fetchMock.mock.calls[0] ?? []
+    expect(path).toBe('/api/v1/activity/write-plan?format=json')
+    expect(init).toMatchObject({ credentials: 'same-origin', cache: 'no-store' })
+    expect(init?.method ?? 'GET').toBe('GET')
+    expect(rows).toEqual([0, 2, 2])
+    expect(file.filename).toBe('mechanical-librarian-write-plan.json')
+    expect(file.blob.type).toBe('application/json')
+    expect(await file.blob.text()).toBe(chunks.join(''))
+  })
+
+  it('reads the whole body when it cannot be streamed', async () => {
+    const response = new Response('"Library"\r\n', { status: 200 })
+    Object.defineProperty(response, 'body', { value: null })
+    const file = await new ReviewApiClient({
+      csrf,
+      fetch: vi.fn<typeof fetch>(async () => response),
+    }).downloadActivityWritePlan('csv')
+
+    expect(file.filename).toBe('mechanical-librarian-write-plan.csv')
+    expect(await file.blob.text()).toBe('"Library"\r\n')
+  })
+
+  it('never returns a file whose connection ended before its end', async () => {
+    const client = new ReviewApiClient({
+      csrf,
+      fetch: vi.fn<typeof fetch>(
+        async () => new Response(streamed(['"Library"\r\n'], new TypeError('network'))),
+      ),
+    })
+
+    await expect(client.downloadActivityWritePlan('csv')).rejects.toBeInstanceOf(
+      NetworkUnavailableError,
+    )
+  })
+
+  it.each([
+    [
+      'session expiry',
+      () => Response.json({ error: { code: 'session' } }, { status: 401 }),
+      SessionExpiredError,
+    ],
+    [
+      'an earlier build',
+      () => new Response('x', { status: 200, headers: { 'x-ml-build-identity': 'e'.repeat(64) } }),
+      BuildMismatchError,
+    ],
+    [
+      'an unavailable plan',
+      () => Response.json({ error: { code: 'unavailable' } }, { status: 503 }),
+      ApiError,
+    ],
+  ])('refuses %s as every read does', async (_name, answer, refusal) => {
+    const client = new ReviewApiClient({
+      csrf,
+      buildIdentity: 'c'.repeat(64),
+      fetch: vi.fn<typeof fetch>(async () => answer()),
+    })
+
+    await expect(client.downloadActivityWritePlan('csv')).rejects.toBeInstanceOf(refusal)
+  })
+})
+
 describe('deferred Activity permission contract', () => {
   it('refuses a genuine earlier producer and requires both nullable fields', async () => {
     await expect(readActivity(activityV2Predecessor)).rejects.toBeInstanceOf(ResponseDecodeError)
@@ -4183,20 +4647,53 @@ describe('deferred Activity permission contract', () => {
         backup_ready,
         capabilities: [],
         configured_libraries: [],
-        prepared: { automatic: 0, human: 0, total: 0 },
-        example: {
-          after: 'After',
-          before: 'Before',
-          destination: 'title',
-          library: 'Fiction',
-          work_id: 'work-1',
+        prepared: { automatic: 0, human: 1, total: 1 },
+        plan: {
+          total: 1,
+          groups: [
+            {
+              library: 'Fiction',
+              destination: 'title',
+              kind: 'human',
+              count: 1,
+              rows: [
+                {
+                  work: 'Real Tigers',
+                  authors: 'Mick Herron',
+                  current: 'Not set',
+                  new: 'Real Tigers',
+                  reason: 'You chose this value',
+                  sources: ['Hardcover'],
+                },
+              ],
+            },
+          ],
         },
       }
-      expect(await readPermissionReadiness(response)).toEqual({
-        ...response,
-        example: { ...response.example, work_label: 'Work details unavailable' },
-      })
-      expect((await readPermissionReadiness({ ...response, example: null })).example).toBeNull()
+      expect(await readPermissionReadiness(response)).toEqual(response)
+      // The plan is required, its kinds are closed and a row states no identity.
+      await expect(readPermissionReadiness({ ...response, plan: undefined })).rejects.toMatchObject(
+        refused('required@/plan'),
+      )
+      await expect(readPermissionReadiness({ ...response, example: null })).rejects.toMatchObject(
+        refused('unknown_key@/example'),
+      )
+      const [group] = response.plan.groups as [(typeof response.plan.groups)[number]]
+      await expect(
+        readPermissionReadiness({
+          ...response,
+          plan: { ...response.plan, groups: [{ ...group, kind: 'policy' }] },
+        }),
+      ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
+      await expect(
+        readPermissionReadiness({
+          ...response,
+          plan: {
+            ...response.plan,
+            groups: [{ ...group, rows: [{ ...group.rows[0], work_id: 'work-1' }] }],
+          },
+        }),
+      ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
       await expect(readPermissionReadiness({ ...response, events: [] })).rejects.toMatchObject(
         refused('unknown_key@/events'),
       )
@@ -4388,7 +4885,7 @@ describe('central response decoding (#1685)', () => {
         missing_lineage_count: 0,
         next_cursor: null,
         review_case_id: 'case-1',
-        schema_version: 'review-case-evidence-v5',
+        schema_version: 'review-case-evidence-v6',
       },
       '/source_ledger',
     ],
@@ -4421,12 +4918,6 @@ describe('central response decoding (#1685)', () => {
       (client: ReviewApiClient) => client.getReviewerAccess(),
       reviewerAccessPayload({ cost_evidence: undefined }),
       '/cost_evidence',
-    ],
-    [
-      'GET /api/v1/reviewer-access/codex/device',
-      (client: ReviewApiClient) => client.getCodexDevice(),
-      { verification_url: null, user_code: null, expires_in_seconds: null, failure: null },
-      '/state',
     ],
     [
       'GET /api/v1/activity',
@@ -4468,13 +4959,13 @@ describe('central response decoding (#1685)', () => {
     [
       'GET /api/v1/metadata-policy/preview-mode/outcomes',
       (client: ReviewApiClient) => client.getPreviewSample(),
-      { schema_version: 'preview-outcome-sample-v1' },
+      { schema_version: 'preview-outcome-sample-v2' },
       '/authority',
     ],
     [
       'GET /api/v1/metadata-policy/transition',
       (client: ReviewApiClient) => client.getPolicyTransition(),
-      { schema_version: 'metadata-policy-transition-v1' },
+      { schema_version: 'metadata-policy-transition-v2' },
       '/acknowledged',
     ],
     [
@@ -4861,6 +5352,7 @@ describe('case-detail write decoding (#1688)', () => {
       outcome: 'accept',
       proposalId: field.proposalId,
       targetFingerprint: field.targetFingerprint,
+      offerDigest: field.offerDigest,
       selectedValue: { kind: 'text', value: candidate.output.description },
       idempotencyKey: 'decoded-decision',
       ...(authored
@@ -5036,13 +5528,6 @@ describe('reviewer-access write decoding (#1690)', () => {
       fetch: vi.fn<typeof fetch>(async () => Response.json(body)),
     })
   const access = reviewerAccessPayload()
-  const device = {
-    state: 'issued',
-    verification_url: 'https://auth.openai.com/codex/device',
-    user_code: 'ABCD-1234',
-    expires_in_seconds: 900,
-    failure: null,
-  }
   const metadata = {
     model: 'example/text',
     observed_at: 1,
@@ -5068,45 +5553,29 @@ describe('reviewer-access write decoding (#1690)', () => {
       access,
     ],
     ['PUT /api/v1/reviewer-access/selection', (client) => client.selectReviewer(null, 3), access],
-    ['DELETE /api/v1/reviewer-access/codex', (client) => client.clearCodex(3), access],
+    // A lab write answers the labs view (#2056).
     [
-      'POST /api/v1/reviewer-access/codex/device',
-      (client) => client.startCodexDevice(3),
-      { access, device },
+      'PUT /api/v1/reviewer-access/anthropic',
+      (client) =>
+        client.configureLab('anthropic', {
+          expected_revision: 3,
+          api_key: '',
+          family: 'claude_sonnet',
+          task: 'cover_observation',
+        }),
+      labsCapture.body,
     ],
     [
-      'POST /api/v1/reviewer-access/codex/device/cancel',
-      (client) => client.cancelCodexDevice(),
-      {
-        ...device,
-        state: 'cancelled',
-        verification_url: null,
-        user_code: null,
-        expires_in_seconds: null,
-      },
+      'DELETE /api/v1/reviewer-access/openai',
+      (client) => client.clearLab('openai', 3),
+      labsCapture.body,
     ],
-    [
-      'POST /api/v1/reviewer-access/codex/recheck',
-      (client) => client.recheckCodex(),
-      {
-        ...device,
-        state: 'usable',
-        verification_url: null,
-        user_code: null,
-        expires_in_seconds: null,
-      },
-    ],
-    // The test and the disclosure write nothing, but they are not marked as
-    // writing nothing, so they read as uncertain too (stage-3 Q4).
+    // The test writes nothing, but it is not marked as writing nothing, so it
+    // reads as uncertain too (stage-3 Q4).
     [
       'POST /api/v1/reviewer-access/description-model/test',
       (client) => client.testDescriptionModel(openRouter),
       metadata,
-    ],
-    [
-      'POST /api/v1/reviewer-access/description-model/contained',
-      (client) => client.describeContainedDescription(),
-      { model: 'contained-model', profile_sha256: 'a'.repeat(64) },
     ],
   ]
 
@@ -5131,26 +5600,13 @@ describe('reviewer-access write decoding (#1690)', () => {
     },
   )
 
-  // The contained disclosure's model and profile digest were a plain Error
-  // (S81, S82); they are the decoder's now.
-  it.each([
-    [{ model: '', profile_sha256: 'a'.repeat(64) }, 'min_length@/model'],
-    [{ model: 'contained-model', profile_sha256: 'A'.repeat(64) }, 'pattern@/profile_sha256'],
-    [{ model: 'contained-model' }, 'required@/profile_sha256'],
-  ])('reports a contained disclosure %o as uncertain', async (body, failure) => {
-    await expect(answering(body).describeContainedDescription()).rejects.toMatchObject({
-      ...uncertain(failure),
-      operation: 'POST /api/v1/reviewer-access/description-model/contained',
-    })
-  })
-
   // A named check failed on a committing answer, or on the test, is uncertain
   // with the check's code (stage-3 Q12).
   it.each([
     [
-      'DELETE /api/v1/reviewer-access/codex',
-      (client: ReviewApiClient) => client.clearCodex(3),
-      reviewerAccessPayload({ codex: { ...access.codex, model: null } }),
+      'DELETE /api/v1/reviewer-access/openrouter',
+      (client: ReviewApiClient) => client.clearOpenRouter(3),
+      reviewerAccessPayload({ openrouter: { ...access.openrouter, model: 'provider/model' } }),
       'invalid_reviewer_access_response',
     ],
     [
@@ -5158,7 +5614,6 @@ describe('reviewer-access write decoding (#1690)', () => {
       (client: ReviewApiClient) => client.selectReviewer(null, 3),
       reviewerAccessPayload({
         cost_evidence: {
-          schema_version: 'reviewer-cost-evidence-v2',
           models: [
             {
               model: 'openai/gpt-6-luna',
@@ -5181,18 +5636,6 @@ describe('reviewer-access write decoding (#1690)', () => {
         },
       }),
       'invalid_cost_evidence',
-    ],
-    [
-      'POST /api/v1/reviewer-access/codex/device',
-      (client: ReviewApiClient) => client.startCodexDevice(3),
-      { access, device: { ...device, user_code: null } },
-      'invalid_codex_device_response',
-    ],
-    [
-      'POST /api/v1/reviewer-access/codex/recheck',
-      (client: ReviewApiClient) => client.recheckCodex(),
-      { ...device, state: 'ready' },
-      'invalid_codex_device_response',
     ],
     [
       'POST /api/v1/reviewer-access/description-model/test',
@@ -5698,6 +6141,9 @@ describe('answer types of read and mutate (#1730)', () => {
     // An operation with no decoder documents only 204, the only answer
     // `request()` accepts from it (#1731).
     expectTypeOf<RequestAnswer<'POST', '/api/v1/session/logout'>>().toEqualTypeOf<undefined>()
+    expectTypeOf<
+      RequestAnswer<'POST', '/api/v1/session/logout-others'>
+    >().toEqualTypeOf<undefined>()
     expectTypeOf<RequestAnswer<'POST', `/api/v1/${ActivityCommandPath}`>>().toEqualTypeOf<
       Answer<'_ActivityResponse'> | undefined
     >()
@@ -5711,15 +6157,16 @@ describe('answer types of read and mutate (#1730)', () => {
       RequestAnswer<'GET', `/api/v1/review-cases/${string}/x/evidence`>
     >().toEqualTypeOf<Unrouted>()
     expectTypeOf<RequestAnswer<'GET', '/api/v1/review-cases/'>>().toEqualTypeOf<Unrouted>()
-    // A hole fills only a parameter, never a named segment such as `device`.
+    // A hole fills only a parameter, never a named segment such as `refresh`.
     expectTypeOf<
-      RequestAnswer<'GET', `/api/v1/reviewer-access/codex/${string}`>
+      RequestAnswer<'GET', `/api/v1/reviewer-access/openrouter/${string}`>
     >().toEqualTypeOf<Unrouted>()
     expectTypeOf<Unrouted>().not.toExtend<Answer<'_CaseDetailResponse'>>()
     expectTypeOf<'/api/v1/settings'>().toExtend<RoutablePath<'GET'>>()
     expectTypeOf<'/api/v1/nothing'>().not.toExtend<RoutablePath<'GET'>>()
     expectTypeOf<`/api/v1/attention${string}`>().not.toExtend<RoutablePath<'GET'>>()
     expectTypeOf<'/api/v1/session/logout'>().toExtend<RoutablePath<'POST'>>()
+    expectTypeOf<'/api/v1/session/logout-others'>().toExtend<RoutablePath<'POST'>>()
   })
 })
 
@@ -5745,6 +6192,9 @@ describe('policy decoding (#1692)', () => {
     reason: null,
     target_state: 'available',
   }
+  // A comparison side also carries the server's refusal sentence (#1819); a
+  // sampled work's field does not.
+  const side = { ...impact, refusal: null }
   const sampled = (comparison: Record<string, unknown> = {}, cases = 1) =>
     policyPreview({
       libraries: [
@@ -5764,10 +6214,11 @@ describe('policy decoding (#1692)', () => {
               media_kind: 'ebook',
               fields: [
                 {
-                  active: { ...impact, desired_value: 'Old tag', qualified_value: 'Old tag' },
-                  draft: impact,
+                  active: { ...side, desired_value: 'Old tag', qualified_value: 'Old tag' },
+                  draft: side,
                   active_destination: 'ask',
                   draft_destination: 'automatic',
+                  destination: 'subtitle',
                   changed: true,
                   ...comparison,
                 },
@@ -5855,7 +6306,7 @@ describe('policy decoding (#1692)', () => {
     ['P-X1: a comparison per sampled work', sampled({}, 2), 'invalid_policy_preview_comparisons'],
     [
       'P-X2: both sides of a comparison name one field',
-      sampled({ active: { ...impact, field: 'genres' } }),
+      sampled({ active: { ...side, field: 'genres' } }),
       'invalid_policy_preview_field',
     ],
   ])('refuses a preview that fails %s as a 502', async (_check, answer, code) => {
@@ -5865,6 +6316,16 @@ describe('policy decoding (#1692)', () => {
     expect(refusal).toBeInstanceOf(ApiError)
     expect(refusal).not.toBeInstanceOf(AmbiguousMutationError)
     expect(refusal).toMatchObject({ status: 502, code })
+  })
+
+  it('refuses a comparison side without its refusal sentence as a 502 (#1819)', async () => {
+    const refusal = await answering(sampled({ draft: impact }))
+      .client.previewPolicy(draft)
+      .catch((error: unknown) => error)
+    expect(refusal).toBeInstanceOf(ResponseDecodeError)
+    expect(refusal).toMatchObject(
+      refused('required@/libraries/0/comparisons/0/fields/0/draft/refusal'),
+    )
   })
 
   it('accepts an activation of the requested policy', async () => {
@@ -5989,5 +6450,1911 @@ describe('the retained original as a cover candidate (#1363)', () => {
     ['another source', { source_kinds: ['open_library'] }],
   ])('refuses an original with %s', async (_name, overrides) => {
     await expect(read(retained(overrides))).rejects.toThrow(ApiError)
+  })
+
+  // An original the decoder refused has no size or preview at all (#1362).
+  const previewless = { height: null, width: null, preview_sha256: null, transport_sha256: null }
+
+  it('maps an original the decoder refused with no size or preview', async () => {
+    const [mapped] = (await read(retained(previewless))).candidates
+    expect(mapped).toMatchObject({
+      candidateKind: 'retained',
+      height: null,
+      previewSha256: null,
+      width: null,
+      selectable: true,
+    })
+  })
+
+  it.each(Object.keys(previewless))('refuses an original missing only its %s', async (key) => {
+    await expect(read(retained({ [key]: null }))).rejects.toThrow(
+      expect.objectContaining({ code: 'contradictory_retained_cover' }),
+    )
+  })
+
+  it.each(['candidate', 'larger_copy'])('refuses a %s with no preview', async (kind) => {
+    expect(() =>
+      mapCoverConsideration(
+        coverConsideration({
+          candidates: [coverCandidate({ candidate_kind: kind, ...previewless })],
+          ready: true,
+          choice_contexts: [
+            choiceContext(),
+            choiceContext({ alternative_id: 'candidate-1', selection: 'proposed' }),
+          ],
+          policy: coverPolicyReport(),
+        }) as Parameters<typeof mapCoverConsideration>[0],
+      ),
+    ).toThrow(expect.objectContaining({ code: 'missing_cover_preview' }))
+  })
+})
+
+describe('a larger copy of the current cover as a candidate (#1363)', () => {
+  const read = (candidate: unknown) =>
+    mapCoverConsideration(
+      coverConsideration({
+        candidates: [candidate],
+        ready: true,
+        choice_contexts: [
+          choiceContext(),
+          choiceContext({ alternative_id: 'candidate-1', selection: 'proposed' }),
+        ],
+        policy: coverPolicyReport(),
+      }) as Parameters<typeof mapCoverConsideration>[0],
+    )
+
+  it('keeps its kind beside its confirmed identity and rank', () => {
+    const [mapped] = read(coverCandidate({ candidate_kind: 'larger_copy' })).candidates
+    expect(mapped).toMatchObject({
+      candidateKind: 'larger_copy',
+      matchState: 'same_book',
+      deterministicRank: 1,
+      selectable: true,
+    })
+  })
+
+  it('refuses one with no confirmed match', () => {
+    expect(() =>
+      read(
+        coverCandidate({
+          candidate_kind: 'larger_copy',
+          identity: coverIdentity({ outcome: 'unknown' }),
+          match_state: 'match_not_confirmed',
+          selectable: false,
+          deterministic_rank: null,
+          deterministic_rank_key: null,
+          state: 'excluded',
+        }),
+      ),
+    ).toThrow(expect.objectContaining({ code: 'contradictory_cover_identity' }))
+  })
+})
+
+describe('a full comparison with a larger copy and a Put back (#1363, Codex R1)', () => {
+  // Twelve reviewed previews, the larger copy and the retained original.
+  const consideration = (cards: number) => {
+    const card = (ordinal: number) => {
+      const reference = `candidate-${String(ordinal)}`
+      const kind =
+        ordinal === cards - 1 ? 'retained' : ordinal === cards - 2 ? 'larger_copy' : 'candidate'
+      return kind === 'retained'
+        ? coverCandidate({
+            artifact_id: `artifact-${String(ordinal)}`,
+            candidate_kind: 'retained',
+            deterministic_rank: null,
+            deterministic_rank_key: null,
+            identity: null,
+            match_state: 'match_not_confirmed',
+            ordinal,
+            reference,
+            source_kinds: ['retained'],
+            state: 'available',
+          })
+        : coverCandidate({
+            artifact_id: `artifact-${String(ordinal)}`,
+            candidate_kind: kind,
+            deterministic_rank: null,
+            deterministic_rank_key: [1, 0, -10000, -100, -100, ordinal, reference],
+            identity: coverIdentity({ candidate_reference: reference }),
+            incumbent: ordinal === 0,
+            manual_eligible: ordinal !== 0,
+            ordinal,
+            reference,
+            selectable: ordinal !== 0,
+            state: ordinal === 0 ? 'excluded' : 'available',
+          })
+    }
+    return coverConsideration({
+      candidates: Array.from({ length: cards }, (_, ordinal) => card(ordinal)),
+      choice_contexts: [
+        choiceContext(),
+        ...Array.from({ length: cards - 1 }, (_, index) =>
+          choiceContext({
+            alternative_id: `candidate-${String(index + 1)}`,
+            selection: 'proposed',
+          }),
+        ),
+      ],
+      incumbent: { reference: 'candidate-0', state: 'available' },
+      policy: coverPolicyReport({ acceptable_candidate_references: [] }),
+      ready: true,
+    })
+  }
+
+  it('reads all fourteen cards', async () => {
+    const read = await retryCover(consideration(14))
+    expect(read.candidates.map((candidate) => candidate.candidateKind)).toEqual([
+      ...Array<string>(12).fill('candidate'),
+      'larger_copy',
+      'retained',
+    ])
+  })
+
+  it('refuses a fifteenth card', async () => {
+    const refusal: unknown = await retryCover(consideration(15)).catch((error: unknown) => error)
+    expect(refusal).toMatchObject({ at: '/candidates' })
+  })
+})
+
+describe('a cover that contradicts the book (#1790)', () => {
+  const unconfirmed = (
+    identity: Record<string, unknown>,
+    overrides: Record<string, unknown> = {},
+  ) =>
+    coverCandidate({
+      identity: coverIdentity(identity),
+      manual_eligible: false,
+      match_state: 'match_not_confirmed',
+      selectable: false,
+      deterministic_rank: null,
+      deterministic_rank_key: null,
+      state: 'excluded',
+      ...overrides,
+    })
+  const read = (candidate: unknown, overrides: Record<string, unknown> = {}) =>
+    mapCoverConsideration(
+      coverConsideration({
+        candidates: [candidate],
+        choice_contexts: [choiceContext()],
+        policy: coverPolicyReport({ acceptable_candidate_references: [] }),
+        ...overrides,
+      }) as Parameters<typeof mapCoverConsideration>[0],
+    )
+
+  it.each([
+    ['a different book', 'conflict', ['unrelated_identifier'], 'book'],
+    ['a different work', 'conflict', ['edition_work_contradiction'], 'book'],
+    ['a different edition', 'conflict', ['manifestation_publication_incompatible'], 'edition'],
+    ['a different creator', 'unknown', ['retained_creator_or_contributor_disagreement'], 'creator'],
+  ])('names %s', (_name, outcome, reasons, contradiction) => {
+    const [mapped] = read(unconfirmed({ outcome, reasons })).candidates
+    expect(mapped).toMatchObject({ contradiction, manualEligible: false })
+  })
+
+  it('leaves an unconfirmed cover with no contradiction unmarked', () => {
+    const [mapped] = read(
+      unconfirmed(
+        { outcome: 'unknown', reasons: ['insufficient_identity_evidence'] },
+        { manual_eligible: true },
+      ),
+      {
+        ready: true,
+        choice_contexts: [
+          choiceContext(),
+          choiceContext({ alternative_id: 'candidate-1', selection: 'proposed' }),
+        ],
+      },
+    ).candidates
+    expect(mapped?.manualEligible).toBe(true)
+    expect(mapped).not.toHaveProperty('contradiction')
+  })
+
+  it('never marks the current cover', () => {
+    const [mapped] = read(
+      unconfirmed({ outcome: 'conflict', reasons: ['unrelated_identifier'] }, { incumbent: true }),
+      { incumbent: { reference: 'candidate-1', state: 'available' }, ready: true },
+    ).candidates
+    expect(mapped?.incumbent).toBe(true)
+    expect(mapped).not.toHaveProperty('contradiction')
+  })
+
+  it('never marks the retained original', () => {
+    const [mapped] = read(
+      coverCandidate({
+        candidate_kind: 'retained',
+        deterministic_rank: null,
+        deterministic_rank_key: null,
+        identity: null,
+        match_state: 'match_not_confirmed',
+        reference: 'retained-1',
+        source_kinds: ['retained'],
+        state: 'available',
+      }),
+      {
+        policy: null,
+        ready: true,
+        choice_contexts: [
+          choiceContext(),
+          choiceContext({ alternative_id: 'retained-1', selection: 'proposed' }),
+        ],
+      },
+    ).candidates
+    expect(mapped?.candidateKind).toBe('retained')
+    expect(mapped).not.toHaveProperty('contradiction')
+  })
+
+  it('refuses a contradicting cover the server says can be chosen', () => {
+    expect(() =>
+      read(
+        unconfirmed(
+          { outcome: 'conflict', reasons: ['unrelated_identifier'] },
+          { manual_eligible: true },
+        ),
+      ),
+    ).toThrow(expect.objectContaining({ code: 'contradictory_cover_manual_eligibility' }))
+  })
+})
+
+// Covers → Taste profile's read (#1372): decoded whole, then the named checks.
+const readTasteProfile = (document: unknown) =>
+  new ReviewApiClient({
+    csrf,
+    fetch: vi.fn<typeof fetch>(async () => Response.json(document)),
+  }).getTasteProfile()
+const tasteDocument = {
+  schema_version: 'review-taste-profile-v5',
+  configured: true,
+  chosen: 30,
+  since_upgrade: false,
+  required: 25,
+  daily_limit: 8,
+  build: null,
+  profile: {
+    version: 2,
+    kind: 'built',
+    built_at: 20,
+    decisions: 30,
+    rules: [
+      { number: 1, section: 'drawn_to', text: 'Bold art.', provenance: 'model' },
+      { number: 2, section: 'avoid', text: 'Busy type.', provenance: 'owner' },
+    ],
+  },
+  versions: [
+    { version: 2, kind: 'built', created_at: 20, decisions: 30 },
+    { version: 1, kind: 'built', created_at: 10, decisions: 25 },
+  ],
+  judge: { configured: true, daily_limit: 5000, stopped: null, retry_after: null, failed: 0 },
+  confirmed: { confirmed: 0, suggested: 0 },
+  automatic_available: false,
+}
+// An edit version keeps its build's facts and its rules' numbers, with gaps.
+const editedTasteDocument = {
+  ...tasteDocument,
+  profile: {
+    ...tasteDocument.profile,
+    version: 3,
+    kind: 'edited',
+    rules: [
+      { number: 4, section: 'drawn_to', text: 'Calm type.', provenance: 'owner' },
+      { number: 2, section: 'avoid', text: 'Busy type!', provenance: 'edited' },
+    ],
+  },
+  versions: [
+    { version: 3, kind: 'edited', created_at: 30, decisions: 30 },
+    ...tasteDocument.versions,
+  ],
+}
+const failedBuild = (failure: string, retryAfter: number | null) => ({
+  build_id: `taste_build_${'a'.repeat(32)}`,
+  state: 'failed',
+  failure,
+  retry_after: retryAfter,
+})
+
+// Covers' picks (#1372 PR 3): the calibration set, decoded whole.
+describe('cover calibration read (#1372 PR 3)', () => {
+  const calibrationWork = (index: number) => ({
+    authors: ['An Author'],
+    choosable: true,
+    cover: {
+      height: 900,
+      preview_sha256: 'a'.repeat(64),
+      url: `/api/v1/library/cover?preview=${'a'.repeat(64)}`,
+      width: 600,
+    },
+    group: 'kept',
+    hold: null,
+    media_kind: 'epub',
+    review_case_id: `review_case_${String(index).padStart(64, '0')}`,
+    suggestion: null,
+    switched: null,
+    title: `Work ${String(index)}`,
+    unreadable_cover: false,
+  })
+  const readCalibration = (document: unknown) => {
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json(document))
+    return {
+      fetcher,
+      read: new ReviewApiClient({ csrf, fetch: fetcher }).getCoverCalibration(),
+    }
+  }
+
+  it('reads the set from its route as decoded', async () => {
+    const document = {
+      items: [calibrationWork(1), calibrationWork(2)],
+      schema_version: 'review-cover-calibration-v3',
+    }
+    const { fetcher, read } = readCalibration(document)
+    const view = await read
+    expectTypeOf(view.items).toEqualTypeOf<CoverCalibrationView['items']>()
+    expect(view).toEqual(document)
+    expect(fetcher.mock.calls[0]?.[0]).toBe('/api/v1/covers/calibration')
+  })
+
+  it('refuses an extra member and more than 25 works', async () => {
+    await expect(
+      readCalibration({ items: [], schema_version: 'review-cover-calibration-v3', next: null })
+        .read,
+    ).rejects.toMatchObject({ code: 'invalid_response' })
+    await expect(
+      readCalibration({
+        items: Array.from({ length: 26 }, (_, index) => calibrationWork(index)),
+        schema_version: 'review-cover-calibration-v3',
+      }).read,
+    ).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+})
+
+describe('taste profile decoder (#1372)', () => {
+  it('admits a profile, its versions and each build state', async () => {
+    expect(await readTasteProfile(tasteDocument)).toEqual(tasteDocument)
+    const building = {
+      ...tasteDocument,
+      build: { ...failedBuild('unavailable', null), state: 'building', failure: null },
+    }
+    expect((await readTasteProfile(building)).build?.state).toBe('building')
+    for (const [failure, retryAfter] of [
+      ['ceiling', 86_400],
+      ['unknown_charge', 86_400],
+      ['interrupted', null],
+    ] as const)
+      expect(
+        (await readTasteProfile({ ...tasteDocument, build: failedBuild(failure, retryAfter) }))
+          .build?.failure,
+      ).toBe(failure)
+  })
+
+  it.each([
+    ['a profile with no versions', { versions: [] }],
+    ['versions with no profile', { profile: null }],
+    ['a profile that is not the newest version', { versions: tasteDocument.versions.slice(1) }],
+    [
+      'versions out of order',
+      {
+        versions: [...tasteDocument.versions].reverse(),
+        profile: { ...tasteDocument.profile, version: 1, built_at: 10 },
+      },
+    ],
+    [
+      'a built profile not built when its version was',
+      { profile: { ...tasteDocument.profile, built_at: 19 } },
+    ],
+    [
+      'a profile of another kind than its version',
+      { profile: { ...tasteDocument.profile, kind: 'edited' } },
+    ],
+    [
+      'a built profile not numbered from 1',
+      {
+        profile: {
+          ...tasteDocument.profile,
+          rules: [
+            { number: 1, section: 'drawn_to', text: 'Bold art.', provenance: 'model' },
+            { number: 3, section: 'avoid', text: 'Busy type.', provenance: 'model' },
+          ],
+        },
+      },
+    ],
+    [
+      'rules numbered out of order',
+      {
+        profile: {
+          ...tasteDocument.profile,
+          rules: [
+            { number: 2, section: 'drawn_to', text: 'Bold art.', provenance: 'model' },
+            { number: 1, section: 'avoid', text: 'Busy type.', provenance: 'model' },
+          ],
+        },
+      },
+    ],
+    [
+      'an edited profile repeating a number',
+      {
+        ...editedTasteDocument,
+        profile: {
+          ...editedTasteDocument.profile,
+          rules: [
+            { number: 2, section: 'drawn_to', text: 'Calm type.', provenance: 'owner' },
+            { number: 2, section: 'avoid', text: 'Busy type!', provenance: 'edited' },
+          ],
+        },
+      },
+    ],
+    [
+      'rules out of section order',
+      {
+        profile: {
+          ...tasteDocument.profile,
+          rules: [
+            { number: 1, section: 'avoid', text: 'Busy type.', provenance: 'model' },
+            { number: 2, section: 'drawn_to', text: 'Bold art.', provenance: 'model' },
+          ],
+        },
+      },
+    ],
+    ['a ceiling with no reset time', { build: failedBuild('ceiling', null) }],
+    ['a reset time on another failure', { build: failedBuild('unavailable', 86_400) }],
+    [
+      'a running build with a failure',
+      { build: { ...failedBuild('unavailable', null), state: 'building' } },
+    ],
+  ])('refuses %s', async (_name, change) => {
+    await expect(readTasteProfile({ ...tasteDocument, ...change })).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_taste_profile',
+    })
+  })
+
+  it('refuses a member the contract does not name', async () => {
+    await expect(
+      readTasteProfile({ ...tasteDocument, references: ['taste_image_0'] }),
+    ).rejects.toBeInstanceOf(Error)
+  })
+
+  it('admits an edited profile whose rules keep their numbers with gaps', async () => {
+    expect(await readTasteProfile(editedTasteDocument)).toEqual(editedTasteDocument)
+  })
+
+  it.each([
+    [{ action: 'edit', number: 4, text: 'Calm serif type.' }],
+    [{ action: 'add', section: 'trade_offs', text: 'Takes a sharper copy.' }],
+    [{ action: 'remove', number: 2 }],
+  ] as const)('posts one rule edit with the version shown: %j', async (edit) => {
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json(editedTasteDocument))
+    const client = new ReviewApiClient({ csrf, fetch: fetchMock, buildIdentity: 'c'.repeat(64) })
+    await expect(client.editTasteRule(3, edit)).resolves.toEqual(editedTasteDocument)
+    const [url, init] = fetchMock.mock.calls[0] ?? []
+    expect(url).toBe('/api/v1/covers/taste/rules')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(init?.body as string)).toEqual({ version: 3, ...edit })
+  })
+
+  it('treats an unreadable answer to a rule edit as an uncertain write', async () => {
+    const client = new ReviewApiClient({
+      csrf,
+      fetch: vi.fn<typeof fetch>(async () =>
+        Response.json({ ...editedTasteDocument, versions: [] }),
+      ),
+      buildIdentity: 'c'.repeat(64),
+    })
+    const error = await client
+      .editTasteRule(3, { action: 'remove', number: 2 })
+      .catch((e: unknown) => e)
+    expect(uncertainWriteOutcome(error)).toBe(true)
+  })
+
+  it('sends a rule in the spelling the server admits', () => {
+    expect(normalizeTasteRule('  Bold\u00a0 art\n\tnow  ')).toBe('Bold art now')
+    expect(normalizeTasteRule('Cafe\u0301')).toBe('Caf\u00e9')
+  })
+
+  it.each([
+    ['', 'rule_empty'],
+    ['é'.repeat(401), 'rule_too_long'],
+    ['😀'.repeat(400), null],
+    ['See https://example.invalid', 'address'],
+    ['Covers like www.example.invalid', 'address'],
+    ['Covers in /books/covers/ here', 'address'],
+    // The browser lets these through; the server refuses the second (S13).
+    ['and/or both', null],
+    ['password=hunter2 style', null],
+  ] as const)('refuses %j as %s', (text, refusal) => {
+    expect(tasteRuleRefusal(text, [], null)).toBe(refusal)
+  })
+
+  it('refuses words past the profile’s bound unless they replace a rule', () => {
+    // 30 rules of 40 words is 1,200; ten more words refuses.
+    const rules = Array.from({ length: 30 }, (_unused, index) => ({
+      number: index + 1,
+      text: Array.from({ length: 40 }, () => 'a').join(' '),
+    }))
+    const ten = Array.from({ length: 10 }, () => 'w').join(' ')
+    expect(tasteRuleRefusal(ten, rules, null)).toBe('profile_full')
+    expect(tasteRuleRefusal(ten, rules, 1)).toBeNull()
+  })
+
+  it('counts the profile’s characters in code points', () => {
+    const rules = Array.from({ length: 20 }, (_unused, index) => ({
+      number: index + 1,
+      text: '😀'.repeat(400),
+    }))
+    expect(tasteRuleRefusal('😀'.repeat(192), rules, null)).toBeNull()
+    expect(tasteRuleRefusal('😀'.repeat(193), rules, null)).toBe('profile_full')
+  })
+
+  it('binds taste prices to the saved taste profile model', async () => {
+    const metadata = {
+      model: 'example/vision',
+      observed_at: 1,
+      prompt_price: '0.000001',
+      completion_price: null,
+      image_price: '0',
+      request_price: null,
+    }
+    const value = reviewerAccessPayload({
+      taste_mapping: { engine: 'openrouter', model: 'example/vision' },
+      taste_metadata: metadata,
+    })
+    expect((await readReviewerAccess(value)).taste_metadata).toEqual(metadata)
+    await expect(
+      readReviewerAccess({
+        ...value,
+        taste_mapping: { engine: 'openrouter', model: 'example/other' },
+      }),
+    ).rejects.toMatchObject({ status: 502, code: 'invalid_taste_metadata' })
+    await expect(
+      readReviewerAccess({ ...value, taste_metadata: { ...metadata, image_price: 'NaN' } }),
+    ).rejects.toMatchObject({ status: 502, code: 'invalid_cover_metadata' })
+    // Prices without a saved model are refused too.
+    await expect(readReviewerAccess({ ...value, taste_mapping: null })).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_taste_metadata',
+    })
+    // A Codex taste choice is no longer a view value (#2056).
+    await expect(
+      readReviewerAccess(reviewerAccessPayload({ taste_mapping: { engine: 'codex' } })),
+    ).rejects.toMatchObject({ status: 502, code: 'invalid_response' })
+  })
+
+  it('binds judge prices to the saved suggestion model (#1372 PR 4)', async () => {
+    const metadata = {
+      model: 'example/vision',
+      observed_at: 1,
+      prompt_price: '0.000001',
+      completion_price: null,
+      image_price: '0',
+      request_price: null,
+    }
+    const value = reviewerAccessPayload({
+      judge_mapping: { engine: 'openrouter', model: 'example/vision' },
+      judge_metadata: metadata,
+    })
+    expect((await readReviewerAccess(value)).judge_metadata).toEqual(metadata)
+    await expect(
+      readReviewerAccess({
+        ...value,
+        judge_mapping: { engine: 'openrouter', model: 'example/other' },
+      }),
+    ).rejects.toMatchObject({ status: 502, code: 'invalid_taste_metadata' })
+    await expect(readReviewerAccess({ ...value, judge_mapping: null })).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_taste_metadata',
+    })
+    await expect(
+      readReviewerAccess(reviewerAccessPayload({ judge_mapping: { engine: 'codex' } })),
+    ).rejects.toMatchObject({ status: 502, code: 'invalid_response' })
+  })
+
+  it('refuses a reviewer-access answer without the judge members', async () => {
+    // Every answer carries them; a stub without them fails the read whole.
+    const rest = Object.fromEntries(
+      Object.entries(reviewerAccessPayload()).filter(([key]) => !key.startsWith('judge_')),
+    )
+    await expect(readReviewerAccess(rest)).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    })
+  })
+})
+
+describe('Library progress (#1335)', () => {
+  const answering = (response: Response) =>
+    new ReviewApiClient({ csrf, fetch: vi.fn<typeof fetch>(async () => response) })
+
+  it('reads the captured answer as Library counts per library and per field', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json(libraryProgressCapture.body))
+    const view = await new ReviewApiClient({ csrf, fetch: fetchMock }).getLibraryProgress()
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/library/progress')
+    expect(view).toEqual({
+      totals: { all: 2, attention: 1, clear: 0, notMatched: 1, failed: 0, flagged: 0, new: 0 },
+      libraries: [
+        {
+          connection: 'primary',
+          library: 'audiobooks',
+          libraryDisplayName: 'audiobooks',
+          counts: { all: 1, attention: 0, clear: 0, notMatched: 1, failed: 0, flagged: 0, new: 0 },
+        },
+        {
+          connection: 'primary',
+          library: 'ebooks',
+          libraryDisplayName: 'ebooks',
+          counts: { all: 1, attention: 1, clear: 0, notMatched: 0, failed: 0, flagged: 0, new: 0 },
+        },
+      ],
+      fields: [{ destination: 'title', needYou: 1 }],
+    })
+  })
+
+  it('refuses a field outside the vocabulary or one nobody needs', async () => {
+    const body = libraryProgressCapture.body
+    await expect(
+      answering(
+        Response.json({ ...body, fields: [{ destination: 'shelf', need_you: 1 }] }),
+      ).getLibraryProgress(),
+    ).rejects.toMatchObject(refused('enum@/fields/0/destination'))
+    await expect(
+      answering(
+        Response.json({ ...body, fields: [{ destination: 'title', need_you: 0 }] }),
+      ).getLibraryProgress(),
+    ).rejects.toMatchObject(refused('min@/fields/0/need_you'))
+    await expect(
+      answering(Response.json({ ...body, run_id: 'run-1' })).getLibraryProgress(),
+    ).rejects.toBeInstanceOf(ResponseDecodeError)
+  })
+
+  it('hands an expired session to sign-in and keeps a storage fault as 503', async () => {
+    const expired = vi.fn()
+    await expect(
+      new ReviewApiClient({
+        csrf,
+        fetch: vi.fn(async () => Response.json({ error: { code: 'session' } }, { status: 401 })),
+        onSessionExpired: expired,
+      }).getLibraryProgress(),
+    ).rejects.toBeInstanceOf(SessionExpiredError)
+    await vi.waitFor(() => expect(expired).toHaveBeenCalledOnce())
+    await expect(
+      answering(
+        Response.json(
+          { error: { code: 'unavailable' }, schema_version: 'review-error-v1' },
+          { status: 503 },
+        ),
+      ).getLibraryProgress(),
+    ).rejects.toMatchObject({ status: 503, code: 'unavailable' })
+  })
+
+  it('refuses an answer from another build and raises the shell recovery', async () => {
+    const mismatch = vi.fn()
+    await expect(
+      new ReviewApiClient({
+        csrf,
+        buildIdentity: 'c'.repeat(64),
+        fetch: vi.fn(async () =>
+          Response.json(libraryProgressCapture.body, {
+            headers: { 'x-ml-build-identity': 'e'.repeat(64) },
+          }),
+        ),
+        onBuildMismatch: mismatch,
+      }).getLibraryProgress(),
+    ).rejects.toBeInstanceOf(BuildMismatchError)
+    expect(mismatch).toHaveBeenCalledOnce()
+  })
+})
+
+describe('changePassword', () => {
+  const build = 'c'.repeat(64)
+  const body = {
+    current_password: 'old horse battery',
+    new_password: 'correct horse battery staple',
+    confirmation: 'correct horse battery staple',
+  }
+  const changed = () => new Response(null, { status: 204 })
+  const gone = () => Response.json({ error: { code: 'unauthorized' } }, { status: 401 })
+  const refused = (status: number, code: string) => Response.json({ error: { code } }, { status })
+  const flush = () => new Promise<void>((resolve) => window.setTimeout(resolve, 0))
+  const client = (
+    fetchMock: typeof fetch,
+    tokens: { current: () => string; renew: () => Promise<string> } = {
+      current: () => token,
+      renew: vi.fn(async () => renewedToken),
+    },
+  ) => {
+    const expired = vi.fn()
+    return {
+      expired,
+      tokens,
+      client: new ReviewApiClient({
+        csrf: tokens,
+        fetch: fetchMock,
+        buildIdentity: build,
+        onSessionExpired: expired,
+      }),
+    }
+  }
+  // The change is held in flight while another request is answered.
+  const holding = () => {
+    let release: (response: Response) => void = () => undefined
+    const fetchMock = vi.fn<typeof fetch>()
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (release = resolve)))
+    fetchMock.mockResolvedValue(gone())
+    return { fetchMock, release: (response: Response) => release(response) }
+  }
+
+  it('posts the three passwords with the build identity and CSRF token, then renews the token', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => changed())
+    const { client: http, tokens } = client(fetchMock)
+
+    await expect(http.changePassword(body)).resolves.toBeUndefined()
+
+    const [path, init] = fetchMock.mock.calls[0] ?? []
+    expect(path).toBe('/api/v1/session/password')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(init?.body as string)).toEqual(body)
+    const headers = new Headers(init?.headers)
+    expect(headers.get('x-ml-build-identity')).toBe(build)
+    expect(headers.get('x-csrf-token')).toBe(token)
+    expect(headers.get('content-type')).toBe('application/json')
+    expect(tokens.renew).toHaveBeenCalledOnce()
+  })
+
+  it('succeeds although the token renewal after the change fails', async () => {
+    const renew = vi.fn(async () => {
+      throw new SessionExpiredError()
+    })
+    const { client: http, expired } = client(
+      vi.fn<typeof fetch>(async () => changed()),
+      { current: () => token, renew },
+    )
+
+    await expect(http.changePassword(body)).resolves.toBeUndefined()
+    expect(renew).toHaveBeenCalledOnce()
+    await flush()
+    expect(expired).not.toHaveBeenCalled()
+  })
+
+  it('never sends the change again after a CSRF challenge', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => refused(403, 'csrf'))
+    const { client: http, tokens } = client(fetchMock)
+
+    await expect(http.changePassword(body)).rejects.toBeInstanceOf(CsrfRenewedError)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(tokens.renew).toHaveBeenCalledOnce()
+  })
+
+  it('discards a 401 a parallel request got while the change succeeded', async () => {
+    const { fetchMock, release } = holding()
+    const { client: http, expired } = client(fetchMock)
+
+    const change = http.changePassword(body)
+    await expect(http.getAttention({})).rejects.toBeInstanceOf(SessionExpiredError)
+    await flush()
+    expect(expired).not.toHaveBeenCalled()
+    release(changed())
+    await change
+    await flush()
+    expect(expired).not.toHaveBeenCalled()
+    // The mark clears: a later 401 goes to sign-in.
+    await expect(http.getLibrary({ lens: 'all' })).rejects.toBeInstanceOf(SessionExpiredError)
+    await vi.waitFor(() => expect(expired).toHaveBeenCalledOnce())
+  })
+
+  it('ignores a 401 answered after the change for a request that left before it', async () => {
+    const answers: ((response: Response) => void)[] = []
+    const fetchMock = vi.fn<typeof fetch>(
+      () => new Promise<Response>((resolve) => answers.push(resolve)),
+    )
+    const { client: http, expired } = client(fetchMock)
+
+    const change = http.changePassword(body)
+    const earlier = http.getAttention({})
+    answers[0]?.(changed())
+    await change
+    // The earlier request carried the replaced session's cookie.
+    answers[1]?.(gone())
+    await expect(earlier).rejects.toBeInstanceOf(SessionExpiredError)
+    await flush()
+    expect(expired).not.toHaveBeenCalled()
+    // A request that leaves on the new session and answers 401 goes to sign-in.
+    const later = http.getLibrary({ lens: 'all' })
+    answers[2]?.(gone())
+    await expect(later).rejects.toBeInstanceOf(SessionExpiredError)
+    await vi.waitFor(() => expect(expired).toHaveBeenCalledOnce())
+  })
+
+  it.each([
+    ['a refusal', refused(403, 'current_password_invalid'), { status: 403 }],
+    ['a lost answer', undefined, { name: 'AmbiguousMutationError' }],
+  ])('replays a 401 held back during the change after %s', async (_, answer, failure) => {
+    const { fetchMock, release } = holding()
+    const { client: http, expired } = client(fetchMock)
+
+    const change = http.changePassword(body)
+    await expect(http.getAttention({})).rejects.toBeInstanceOf(SessionExpiredError)
+    await flush()
+    expect(expired).not.toHaveBeenCalled()
+    if (answer === undefined)
+      release(Promise.reject(new TypeError('network')) as unknown as Response)
+    else release(answer)
+    await expect(change).rejects.toMatchObject(failure)
+    await vi.waitFor(() => expect(expired).toHaveBeenCalledOnce())
+  })
+
+  it('goes to sign-in when the change itself answers 401', async () => {
+    const { client: http, expired } = client(vi.fn<typeof fetch>(async () => gone()))
+
+    await expect(http.changePassword(body)).rejects.toBeInstanceOf(SessionExpiredError)
+    await vi.waitFor(() => expect(expired).toHaveBeenCalledOnce())
+  })
+
+  it('reports a lost answer as uncertain, and a refusal as itself', async () => {
+    const lost = client(
+      vi.fn<typeof fetch>(async () => {
+        throw new TypeError('network')
+      }),
+    )
+    await expect(lost.client.changePassword(body)).rejects.toBeInstanceOf(AmbiguousMutationError)
+    expect(lost.tokens.renew).not.toHaveBeenCalled()
+    const wrong = client(vi.fn<typeof fetch>(async () => refused(429, 'throttled')))
+    await expect(wrong.client.changePassword(body)).rejects.toMatchObject({
+      status: 429,
+      code: 'throttled',
+    })
+    expect(wrong.tokens.renew).not.toHaveBeenCalled()
+  })
+
+  it('names a 204-only operation that answers nothing', () => {
+    expectTypeOf<RequestAnswer<'POST', '/api/v1/session/password'>>().toEqualTypeOf<undefined>()
+    expectTypeOf<'/api/v1/session/password'>().toExtend<RoutablePath<'POST'>>()
+    expectTypeOf<Parameters<ReviewApiClient['changePassword']>[0]>().toEqualTypeOf<
+      components['schemas']['_PasswordChangeRequest']
+    >()
+    expect(matchOperation('POST', '/api/v1/session/password')).toBeUndefined()
+  })
+})
+
+describe('logoutOthers', () => {
+  const build = 'c'.repeat(64)
+  const route = '/api/v1/session/logout-others'
+  const ended = () => new Response(null, { status: 204 })
+  const gone = () => Response.json({ error: { code: 'unauthorized' } }, { status: 401 })
+  const refused = (status: number, code: string) => Response.json({ error: { code } }, { status })
+  const flush = () => new Promise<void>((resolve) => window.setTimeout(resolve, 0))
+  const client = (fetchMock: typeof fetch, buildIdentity: string | null = build) => {
+    const expired = vi.fn()
+    const mismatch = vi.fn()
+    const tokens = { current: () => token, renew: vi.fn(async () => renewedToken) }
+    return {
+      expired,
+      mismatch,
+      tokens,
+      client: new ReviewApiClient({
+        csrf: tokens,
+        fetch: fetchMock,
+        ...(buildIdentity === null ? {} : { buildIdentity }),
+        onSessionExpired: expired,
+        onBuildMismatch: mismatch,
+      }),
+    }
+  }
+
+  it('posts to the sign-out route with build identity and CSRF and no body', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => ended())
+    const { client: http, tokens } = client(fetchMock)
+
+    await expect(http.logoutOthers()).resolves.toBeUndefined()
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const [path, init] = fetchMock.mock.calls[0] ?? []
+    expect(path).toBe(route)
+    expect(init?.method).toBe('POST')
+    expect(init?.body).toBeUndefined()
+    const headers = new Headers(init?.headers)
+    expect(headers.get('x-ml-build-identity')).toBe(build)
+    expect(headers.get('x-csrf-token')).toBe(token)
+    expect(headers.get('content-type')).toBeNull()
+    // This session and its token are unchanged, so nothing is renewed.
+    expect(tokens.renew).not.toHaveBeenCalled()
+  })
+
+  it('never sends again after a CSRF challenge', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => refused(403, 'csrf'))
+    const { client: http, tokens } = client(fetchMock)
+
+    await expect(http.logoutOthers()).rejects.toBeInstanceOf(CsrfRenewedError)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(tokens.renew).toHaveBeenCalledOnce()
+  })
+
+  it('reports a lost answer as uncertain', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      throw new TypeError('network')
+    })
+    const { client: http } = client(fetchMock)
+
+    const failure = await http.logoutOthers().catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(AmbiguousMutationError)
+    expect(uncertainWriteOutcome(failure)).toBe(true)
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('reports a body in a 204-only answer as uncertain', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({ signed_out: 2 }))
+    const { client: http } = client(fetchMock)
+
+    const failure = await http.logoutOthers().catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(UncertainMutationError)
+    expect(failure).toMatchObject({
+      ...uncertain('no_decoder@'),
+      operation: `POST ${route}`,
+      responseStatus: 200,
+    })
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('reads a 503 as uncertain and a pre-call 503 as a refusal', async () => {
+    const lost = await client(vi.fn<typeof fetch>(async () => refused(503, 'persistence')))
+      .client.logoutOthers()
+      .catch((error: unknown) => error)
+    expect(lost).toMatchObject({ status: 503, code: 'persistence' })
+    expect(uncertainWriteOutcome(lost)).toBe(true)
+    const recovering = await client(
+      vi.fn<typeof fetch>(async () => refused(503, 'react_assets_unavailable')),
+    )
+      .client.logoutOthers()
+      .catch((error: unknown) => error)
+    expect(recovering).toMatchObject({ status: 503, code: 'react_assets_unavailable' })
+    expect(uncertainWriteOutcome(recovering)).toBe(false)
+  })
+
+  it('hands a 401 to session expiry at once', async () => {
+    const { client: http, expired } = client(vi.fn<typeof fetch>(async () => gone()))
+
+    await expect(http.logoutOthers()).rejects.toBeInstanceOf(SessionExpiredError)
+    await vi.waitFor(() => expect(expired).toHaveBeenCalledOnce())
+  })
+
+  it('holds back no 401 a parallel request gets while it is in flight', async () => {
+    let release: (response: Response) => void = () => undefined
+    const fetchMock = vi.fn<typeof fetch>()
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (release = resolve)))
+    fetchMock.mockResolvedValue(gone())
+    const { client: http, expired } = client(fetchMock)
+
+    const signingOut = http.logoutOthers()
+    await expect(http.getAttention({})).rejects.toBeInstanceOf(SessionExpiredError)
+    await vi.waitFor(() => expect(expired).toHaveBeenCalledOnce())
+    release(ended())
+    await expect(signingOut).resolves.toBeUndefined()
+    await flush()
+    expect(expired).toHaveBeenCalledOnce()
+  })
+
+  it('refuses without a build identity before sending', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+    const { client: http, mismatch } = client(fetchMock, null)
+
+    await expect(http.logoutOthers()).rejects.toBeInstanceOf(BuildMismatchError)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(mismatch).toHaveBeenCalledOnce()
+  })
+})
+
+describe('the restore point (#2164)', () => {
+  const build = 'c'.repeat(64)
+  const route = '/api/v1/restore-point'
+  const revision = 'a'.repeat(64)
+  const refused = (status: number, code: string) => Response.json({ error: { code } }, { status })
+  const client = (fetchMock: typeof fetch) => {
+    const tokens = { current: () => token, renew: vi.fn(async () => renewedToken) }
+    return {
+      tokens,
+      client: new ReviewApiClient({
+        csrf: tokens,
+        fetch: fetchMock,
+        buildIdentity: build,
+        onSessionExpired: vi.fn(),
+        onBuildMismatch: vi.fn(),
+      }),
+    }
+  }
+
+  it('reads the revision, or null when none is kept', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+    fetchMock.mockResolvedValueOnce(Response.json({ revision }))
+    fetchMock.mockResolvedValueOnce(Response.json({ revision: null }))
+    const { client: http } = client(fetchMock)
+    await expect(http.getRestorePoint()).resolves.toEqual({ revision })
+    await expect(http.getRestorePoint()).resolves.toEqual({ revision: null })
+    const [path, init] = fetchMock.mock.calls[0] ?? []
+    expect(path).toBe(route)
+    expect(init?.method).toBeUndefined()
+  })
+
+  it('refuses a revision that is not a digest', async () => {
+    const { client: http } = client(
+      vi.fn<typeof fetch>(async () => Response.json({ revision: 'epoch-0' })),
+    )
+    await expect(http.getRestorePoint()).rejects.toBeInstanceOf(ApiError)
+  })
+
+  it('deletes with the revision it read, as JSON, with build identity and CSRF', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }))
+    const { client: http } = client(fetchMock)
+
+    await expect(http.deleteRestorePoint(revision)).resolves.toBeUndefined()
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const [path, init] = fetchMock.mock.calls[0] ?? []
+    expect(path).toBe(route)
+    expect(init?.method).toBe('DELETE')
+    expect(JSON.parse(init?.body as string)).toEqual({ expected_revision: revision })
+    const headers = new Headers(init?.headers)
+    expect(headers.get('content-type')).toBe('application/json')
+    expect(headers.get('x-ml-build-identity')).toBe(build)
+    expect(headers.get('x-csrf-token')).toBe(token)
+  })
+
+  it('sends it once more after a CSRF challenge', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+    fetchMock.mockResolvedValueOnce(refused(403, 'csrf'))
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    const { client: http, tokens } = client(fetchMock)
+
+    await expect(http.deleteRestorePoint(revision)).resolves.toBeUndefined()
+
+    expect(tokens.renew).toHaveBeenCalledOnce()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const resent = new Headers(fetchMock.mock.calls[1]?.[1]?.headers)
+    expect(resent.get('x-csrf-token')).toBe(renewedToken)
+  })
+
+  it('reads a 409 as a refusal and a 503 as uncertain', async () => {
+    for (const code of ['restore_point_changed', 'restore_point_unsafe']) {
+      const failure = await client(vi.fn<typeof fetch>(async () => refused(409, code)))
+        .client.deleteRestorePoint(revision)
+        .catch((error: unknown) => error)
+      expect(failure).toMatchObject({ status: 409, code })
+      expect(uncertainWriteOutcome(failure)).toBe(false)
+    }
+    const lost = await client(vi.fn<typeof fetch>(async () => refused(503, 'unavailable')))
+      .client.deleteRestorePoint(revision)
+      .catch((error: unknown) => error)
+    expect(lost).toMatchObject({ status: 503, code: 'unavailable' })
+    expect(uncertainWriteOutcome(lost)).toBe(true)
+  })
+})
+
+describe('the book link wire (#1477)', () => {
+  const address = { connection: 'local', library: 'Books', item: 'item-1' }
+  const answering = (document: unknown, status = 200) => {
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json(document, { status }))
+    return {
+      fetchMock,
+      http: new ReviewApiClient({ csrf, fetch: fetchMock, buildIdentity: 'd'.repeat(64) }),
+    }
+  }
+  const linkRow = `owner_link_${'a'.repeat(64)}`
+  const current = (overrides: Record<string, unknown> = {}) => ({
+    creators: ['Frank Herbert'],
+    identifier: null,
+    link_row_id: linkRow,
+    paused: false,
+    provider: 'hardcover',
+    reason: null,
+    retry_at: null,
+    scope: 'work',
+    source: 'search',
+    state: 'linked',
+    title: 'Dune',
+    ...overrides,
+  })
+  const linkView = (overrides: Record<string, unknown> = {}) => ({
+    link: null,
+    offered: true,
+    prefill: { asin: null, authors: ['Frank Herbert'], isbn: null, title: 'Dune' },
+    schema_version: 'owner-link-view-v3',
+    sources: [
+      { lanes: ['title_authors', 'isbn'], marketplaces: null, provider: 'hardcover' },
+      { lanes: ['title_authors', 'asin'], marketplaces: ['us', 'uk'], provider: 'audible_catalog' },
+    ],
+    ...overrides,
+  })
+
+  it('reads the link view at the work’s address only', async () => {
+    const { fetchMock, http } = answering(linkView({ link: current() }))
+    const view = await http.getOwnerLinkView({ ...address, title: 'Dune' } as typeof address)
+    expect(view.link).toMatchObject({ state: 'linked', provider: 'hardcover' })
+    expect(view.sources).toHaveLength(2)
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      '/api/v1/library/link?connection=local&library=Books&item=item-1',
+    )
+  })
+
+  it.each([
+    ['a work link with an identifier', { link: current({ identifier: '9780441172719' }) }],
+    ['an edition link with none', { link: current({ scope: 'edition' }) }],
+    ['a retry outside waiting', { link: current({ retry_at: 10 }) }],
+    ['a reason linked does not carry', { link: current({ reason: 'format' }) }],
+    ['contradicted with no reason', { link: current({ state: 'contradicted' }) }],
+    [
+      'needs replacing for a contradiction',
+      { link: current({ state: 'needs_replacing', reason: 'runtime' }) },
+    ],
+  ])('refuses %s', async (_name, overrides) => {
+    await expect(
+      answering(linkView(overrides)).http.getOwnerLinkView(address),
+    ).rejects.toMatchObject({ status: 502, code: 'contradictory_owner_link' })
+  })
+
+  it.each([
+    [
+      'marketplaces on another source',
+      [{ lanes: ['isbn'], marketplaces: ['us'], provider: 'hardcover' }],
+    ],
+    [
+      'Audible with no marketplaces',
+      [{ lanes: ['asin'], marketplaces: null, provider: 'audible_catalog' }],
+    ],
+    ['no lanes', [{ lanes: [], marketplaces: null, provider: 'hardcover' }]],
+    ['an ASIN lane off Audible', [{ lanes: ['asin'], marketplaces: null, provider: 'hardcover' }]],
+    ['a lane twice', [{ lanes: ['isbn', 'isbn'], marketplaces: null, provider: 'hardcover' }]],
+    [
+      'a source twice',
+      [
+        { lanes: ['isbn'], marketplaces: null, provider: 'hardcover' },
+        { lanes: ['title_authors'], marketplaces: null, provider: 'hardcover' },
+      ],
+    ],
+  ])('refuses a source with %s', async (_name, sources) => {
+    await expect(
+      answering(linkView({ sources })).http.getOwnerLinkView(address),
+    ).rejects.toMatchObject({ status: 502, code: 'contradictory_owner_link_source' })
+  })
+
+  const searchCard = (overrides: Record<string, unknown> = {}) => ({
+    asin: null,
+    choosable: true,
+    contradictions: [],
+    creators: ['Frank Herbert'],
+    isbn: '9780441172719',
+    language: null,
+    narrators: [],
+    position: 0,
+    preview: false,
+    publisher: null,
+    runtime_seconds: null,
+    scopes: ['work', 'edition'],
+    subtitle: null,
+    title: 'Dune',
+    withheld: [],
+    year: 1965,
+    ...overrides,
+  })
+  const search = (overrides: Record<string, unknown> = {}) => ({
+    cards: [searchCard(), searchCard({ position: 1 })],
+    dropped: 1,
+    lane: 'title_authors',
+    marketplace: null,
+    more: true,
+    provider: 'hardcover',
+    schema_version: 'owner-search-v1',
+    search_id: 'search-1',
+    ...overrides,
+  })
+  const request = {
+    ...address,
+    asin: null,
+    authors: ['Frank Herbert'],
+    isbn: null,
+    lane: 'title_authors' as const,
+    marketplace: null,
+    provider: 'hardcover',
+    title: 'Dune',
+  }
+
+  it('reads a search that answers what was asked', async () => {
+    const { fetchMock, http } = answering(search())
+    const read = await http.searchOwnerLink(request)
+    expect(read).toMatchObject({ search_id: 'search-1', dropped: 1, more: true })
+    expect(read.cards.map((card) => card.position)).toEqual([0, 1])
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['another source', { provider: 'open_library' }],
+    ['another lane', { lane: 'isbn' }],
+    ['a marketplace off Audible', { marketplace: 'us' }],
+    ['cards out of order', { cards: [searchCard({ position: 1 }), searchCard()] }],
+    ['a choosable card without This book', { cards: [searchCard({ scopes: ['edition'] })] }],
+    [
+      'an unchoosable card with a scope',
+      { cards: [searchCard({ choosable: false, scopes: ['edition'] })] },
+    ],
+    [
+      'a scope both offered and withheld',
+      {
+        cards: [searchCard({ withheld: [{ scope: 'edition', reason: 'format_print' }] })],
+      },
+    ],
+  ])('refuses a search with %s', async (_name, overrides) => {
+    const refusal: unknown = await answering(search(overrides))
+      .http.searchOwnerLink(request)
+      .catch((error: unknown) => error)
+    expect(refusal).toMatchObject({ status: 502, code: 'contradictory_owner_search' })
+  })
+
+  it('carries a refusal’s retry time and kind', async () => {
+    const refusal: unknown = await answering(
+      { error: { code: 'source_busy', kind: 'rate_limited', retry_at: 1_800_000_000 } },
+      429,
+    )
+      .http.searchOwnerLink(request)
+      .catch((error: unknown) => error)
+    expect(refusal).toBeInstanceOf(ApiError)
+    expect(refusal).toMatchObject({
+      status: 429,
+      code: 'source_busy',
+      kind: 'rate_limited',
+      retryAt: 1_800_000_000,
+    })
+  })
+
+  it('sends a choice and a withdrawal with their key and reads what they recorded', async () => {
+    const change = (action: string) => ({
+      action,
+      link_row_id: linkRow,
+      scan_requested: true,
+      schema_version: 'owner-link-change-v1',
+    })
+    const chose = answering(change('link'))
+    await expect(
+      chose.http.chooseOwnerLink('search-1', { position: 0, scope: 'work' }, 'key-'.repeat(5)),
+    ).resolves.toMatchObject({ action: 'link' })
+    const [path, init] = chose.fetchMock.mock.calls[0] ?? []
+    expect(path).toBe('/api/v1/library/find/searches/search-1/choice')
+    expect(new Headers(init?.headers).get('idempotency-key')).toBe('key-'.repeat(5))
+    expect(JSON.parse(init?.body as string)).toEqual({ position: 0, scope: 'work' })
+
+    const withdrew = answering(change('withdraw'))
+    await withdrew.http.withdrawOwnerLink(
+      { ...address, title: 'Dune' } as typeof address,
+      linkRow,
+      'key-'.repeat(5),
+    )
+    expect(JSON.parse(withdrew.fetchMock.mock.calls[0]?.[1]?.body as string)).toEqual({
+      ...address,
+      link_row_id: linkRow,
+    })
+    const refusal: unknown = await answering(change('link'))
+      .http.withdrawOwnerLink(address, linkRow, 'key-'.repeat(5))
+      .catch((error: unknown) => error)
+    // An unsafe write's contradictory answer leaves its outcome uncertain.
+    expect(refusal).toMatchObject({ name: 'UncertainMutationError' })
+  })
+
+  it('reads a link event in a work’s History', async () => {
+    const item = {
+      identifier: 'B000000001',
+      kind: 'link_changed',
+      link_row_id: linkRow,
+      occurred_at: 5,
+      provider: 'audible_catalog',
+      review_case_id: 'case-1',
+      schema_version: 'owner-link-history-event-v2',
+      scope: 'recording',
+      source: 'search',
+      title: 'Dune',
+      with_import: false,
+    }
+    expect((await readHistory(caseHistory({ items: [item] }))).items).toEqual([
+      {
+        category: 'owner_link',
+        occurredAt: 5,
+        kind: 'link_changed',
+        source: 'search',
+        withImport: false,
+        identifier: 'B000000001',
+        provider: 'audible_catalog',
+        scope: 'recording',
+        title: 'Dune',
+      },
+    ])
+  })
+
+  it('reads a file link event, which names no source or title (#1478)', async () => {
+    const item = {
+      identifier: '9780441172719',
+      kind: 'linked',
+      link_row_id: linkRow,
+      occurred_at: 5,
+      provider: null,
+      review_case_id: 'case-1',
+      schema_version: 'owner-link-history-event-v2',
+      scope: 'edition',
+      source: 'file',
+      title: null,
+      with_import: true,
+    }
+    expect((await readHistory(caseHistory({ items: [item] }))).items).toEqual([
+      {
+        category: 'owner_link',
+        occurredAt: 5,
+        kind: 'linked',
+        source: 'file',
+        withImport: true,
+        identifier: '9780441172719',
+        provider: null,
+        scope: 'edition',
+        title: null,
+      },
+    ])
+  })
+})
+
+describe('a cover from the linked book (#1477)', () => {
+  const read = (candidate: unknown) =>
+    mapCoverConsideration(
+      coverConsideration({
+        candidates: [candidate],
+        choice_contexts: [
+          choiceContext(),
+          choiceContext({ alternative_id: 'candidate-1', selection: 'proposed' }),
+        ],
+        policy: coverPolicyReport({ acceptable_candidate_references: [] }),
+        ready: true,
+      }) as Parameters<typeof mapCoverConsideration>[0],
+    )
+  const fromLink = (overrides: Record<string, unknown> = {}) =>
+    coverCandidate({
+      identity: coverIdentity({ outcome: 'owner_link_match' }),
+      match_reason: 'linked_book',
+      match_state: 'same_book',
+      selectable: false,
+      deterministic_rank: null,
+      deterministic_rank_key: null,
+      state: 'excluded',
+      ...overrides,
+    })
+
+  it('reads as the same book, never selectable or ranked', () => {
+    const [mapped] = read(fromLink()).candidates
+    expect(mapped).toMatchObject({
+      matchState: 'same_book',
+      matchReason: 'linked_book',
+      selectable: false,
+      deterministicRank: null,
+      deterministicRankKey: null,
+    })
+  })
+
+  it('reads a title-and-author match through the link as unconfirmed', () => {
+    const [mapped] = read(
+      fromLink({
+        identity: coverIdentity({ outcome: 'owner_link_anchor_match' }),
+        match_reason: 'linked_title_and_author',
+        match_state: 'match_not_confirmed',
+        state: 'excluded',
+      }),
+    ).candidates
+    expect(mapped).toMatchObject({
+      matchState: 'match_not_confirmed',
+      matchReason: 'linked_title_and_author',
+    })
+  })
+
+  it.each([
+    ['selectable', { selectable: true }, 'contradictory_cover_identity'],
+    ['ranked', { deterministic_rank: 1 }, 'contradictory_cover_identity'],
+    [
+      'with a rank key',
+      { deterministic_rank_key: [1, 0, -10000, -100, -100, 1, 'candidate-1'] },
+      'contradictory_cover_identity',
+    ],
+    ['with another reason', { match_reason: null }, 'contradictory_cover_match_reason'],
+  ])('refuses one %s', (_name, overrides, code) => {
+    expect(() => read(fromLink(overrides))).toThrow(expect.objectContaining({ code }))
+  })
+
+  it('reads the current cover from the linked book, unranked and with no reason', () => {
+    const current = fromLink({ incumbent: true, manual_eligible: false, match_reason: null })
+    const view = mapCoverConsideration(
+      coverConsideration({
+        candidates: [current],
+        choice_contexts: [choiceContext()],
+        incumbent: { state: 'available', reference: 'candidate-1' },
+        policy: coverPolicyReport({ acceptable_candidate_references: [] }),
+        ready: true,
+      }) as Parameters<typeof mapCoverConsideration>[0],
+    )
+    expect(view.candidates[0]).toMatchObject({
+      incumbent: true,
+      matchState: 'same_book',
+      selectable: false,
+      deterministicRankKey: null,
+    })
+    expect(view.candidates[0]).not.toHaveProperty('matchReason')
+  })
+
+  it('refuses the linked-book reason on any other cover', () => {
+    expect(() => read(coverCandidate({ match_reason: 'linked_book' }))).toThrow(
+      expect.objectContaining({ code: 'contradictory_cover_match_reason' }),
+    )
+  })
+})
+
+// An owner's clear and names entry on the wire (#1523, ADR-0105): each member
+// is decoded closed, and the empty kind only where an owner decision stands.
+describe('owner clear and names on the wire', () => {
+  const EMPTY = { kind: 'empty', value: null }
+  const ownerControl = {
+    entry: null,
+    subset: null,
+    names: { max_items: 32, max_characters: 512, previous: ['Old Writer'] },
+    clear: false,
+    current: ['Ada Example'],
+    withdraw: null,
+  }
+  const readField = async (field: Record<string, unknown>) =>
+    (await readCase(caseDetail({ fields: [reviewField(field)] }))).fields[0]
+
+  it('maps names entry, the clear flag and the current value', async () => {
+    expect((await readField({ owner_control: ownerControl }))?.ownerControl).toEqual({
+      entry: null,
+      subset: null,
+      names: { maxItems: 32, maxCharacters: 512, previous: ['Old Writer'] },
+      clear: false,
+      current: ['Ada Example'],
+      withdraw: null,
+    })
+    const text = { ...ownerControl, names: null, clear: true, current: 'A Quiet Subtitle' }
+    expect((await readField({ owner_control: text }))?.ownerControl).toMatchObject({
+      clear: true,
+      current: 'A Quiet Subtitle',
+    })
+  })
+
+  it.each([
+    [{ ...ownerControl, names: { ...ownerControl.names, extra: 1 } }, 'unknown_key'],
+    [{ ...ownerControl, names: { ...ownerControl.names, max_items: 33 } }, 'const'],
+    [{ ...ownerControl, clear: undefined }, 'required'],
+    [{ ...ownerControl, current: 7 }, 'no_branch'],
+    [{ ...ownerControl, empty_previous: true }, 'unknown_key'],
+  ])('refuses an owner control the contract does not state: %j', async (control, reason) => {
+    await expect(readField({ owner_control: control })).rejects.toMatchObject({
+      reason,
+    })
+  })
+
+  it('reads a clear on an owner decision and refuses it on an automatic one', async () => {
+    const owner = await readField({
+      human_decision: decisionProjection({
+        destination: 'title',
+        outcome: 'owner_entered',
+        selected_value: EMPTY,
+      }),
+    })
+    expect(owner?.humanDecision?.selected_value).toEqual(EMPTY)
+    await expect(
+      readField({
+        automatic_decision: {
+          candidate_id: null,
+          decision_id: 'automatic-1',
+          destination: 'title',
+          occurred_at: 3,
+          outcome: 'candidate',
+          proposal_id: 'proposal-1',
+          review_case_id: 'case-1',
+          selected_value: EMPTY,
+          target_fingerprint: 'fingerprint-1',
+        },
+      }),
+    ).rejects.toThrow(ApiError)
+  })
+
+  it('reads a clear in History only on an owner decision', async () => {
+    const history = await readHistory(
+      caseHistory({
+        items: [
+          historyDecisionItem({
+            destination: 'subtitle',
+            outcome: 'owner_entered',
+            previous_value: { kind: 'text', value: 'A Quiet Subtitle' },
+            selected_value: EMPTY,
+          }),
+        ],
+      }),
+    )
+    expect(history.items[0]).toMatchObject({ category: 'owner', selectedValue: EMPTY })
+    await expect(
+      readHistory(
+        caseHistory({
+          items: [
+            {
+              decision_id: 'automatic-1',
+              destination: 'subtitle',
+              kind: 'automatic_decision_recorded',
+              occurred_at: 1,
+              origin: 'automatic_policy',
+              outcome: 'candidate',
+              previous_value: null,
+              review_case_id: 'case-1',
+              schema_version: 'automatic-decision-history-event-v1',
+              selected_value: EMPTY,
+            },
+          ],
+        }),
+      ),
+    ).rejects.toThrow(ApiError)
+  })
+
+  it('reads a v2 acknowledgement of a clear and refuses the v1 one', async () => {
+    const command = {
+      destination: 'subtitle',
+      outcome: 'owner_entered' as const,
+      proposalId: 'proposal-1',
+      selectedValue: { kind: 'empty' as const, value: null },
+      targetFingerprint: 'fingerprint-1',
+      offerDigest: 'offer-digest',
+      idempotencyKey: 'clear-subtitle',
+    }
+    const answer = (overrides: Record<string, unknown>) =>
+      new ReviewApiClient({
+        csrf,
+        buildIdentity: 'c'.repeat(64),
+        fetch: vi.fn<typeof fetch>(async () =>
+          Response.json(
+            decisionAcknowledgement({
+              destination: 'subtitle',
+              outcome: 'owner_entered',
+              selected_value: EMPTY,
+              confirmation: { status: 'unavailable' },
+              ...overrides,
+            }),
+          ),
+        ),
+      }).recordDecision('case-1', command)
+    expect(await answer({})).toMatchObject({
+      schema_version: 'human-decision-ack-v2' as const,
+      selected_value: EMPTY,
+    })
+    await expect(answer({ schema_version: 'human-decision-ack-v1' })).rejects.toMatchObject({
+      reason: 'const',
+    })
+  })
+})
+
+describe('the identifiers file wire (#1478)', () => {
+  const build = 'e'.repeat(64)
+  const preview = (overrides: Record<string, unknown> = {}) => ({
+    preview_id: 'preview-1',
+    expires_at: 1900,
+    rows: 2,
+    counts: {
+      will_link: 1,
+      already_linked: 0,
+      no_item: 1,
+      ambiguous: 0,
+      invalid_identifier: 0,
+      wrong_medium: 0,
+      repeated: 0,
+      conflicting: 0,
+      unreadable: 0,
+    },
+    will_link: [
+      {
+        row: 2,
+        title: 'Title 1',
+        authors: [],
+        identifier_kind: 'isbn',
+        identifier: '9780306406157',
+      },
+    ],
+    refused: [{ row: 3, reason: 'no_item' }],
+    schema_version: 'identifier-preview-v1',
+    ...overrides,
+  })
+  const client = (...answers: Response[]) => {
+    const fetchMock = vi.fn<typeof fetch>()
+    for (const answer of answers) fetchMock.mockResolvedValueOnce(answer)
+    const keys = { current: vi.fn(() => token), renew: vi.fn(async () => renewedToken) }
+    return {
+      fetchMock,
+      keys,
+      http: new ReviewApiClient({ csrf: keys, fetch: fetchMock, buildIdentity: build }),
+    }
+  }
+  const challenge = () => Response.json({ error: { code: 'csrf' } }, { status: 403 })
+  const file = new Blob(['path\tidentifier\nA/B\t9780306406157\n'], { type: 'text/plain' })
+
+  it('sends the file as its own bytes, as plain text, with the build and CSRF token', async () => {
+    const { fetchMock, http } = client(Response.json(preview()))
+    await expect(http.previewIdentifiers('abs', 'my books', file)).resolves.toMatchObject({
+      preview_id: 'preview-1',
+    })
+    const [path, init] = fetchMock.mock.calls[0] ?? []
+    expect(path).toBe('/api/v1/libraries/abs/my%20books/identifier-previews')
+    const headers = new Headers(init?.headers)
+    expect(headers.get('content-type')).toBe('text/plain; charset=utf-8')
+    expect(headers.get('x-ml-build-identity')).toBe(build)
+    expect(headers.get('x-csrf-token')).toBe(token)
+    expect(init?.body).toBe(file)
+  })
+
+  it('reads a row that blank lines pushed past line 5,001', async () => {
+    const pushed = preview({ refused: [{ row: 1_048_577, reason: 'no_item' }] })
+    await expect(
+      client(Response.json(pushed)).http.previewIdentifiers('abs', 'books', file),
+    ).resolves.toMatchObject({ refused: [{ row: 1_048_577 }] })
+    await expect(
+      client(
+        Response.json(preview({ refused: [{ row: 1_048_578, reason: 'no_item' }] })),
+      ).http.previewIdentifiers('abs', 'books', file),
+    ).rejects.toMatchObject({ status: 502 })
+  })
+
+  it('sends a preview again once after a CSRF renewal, with the renewed token', async () => {
+    const { fetchMock, http, keys } = client(challenge(), Response.json(preview()))
+    await http.previewIdentifiers('abs', 'books', file)
+    expect(keys.renew).toHaveBeenCalledOnce()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get('x-csrf-token')).toBe(
+      renewedToken,
+    )
+    expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(file)
+  })
+
+  it.each([
+    ['counts that do not add up to the rows', { rows: 3 }],
+    ['a will-link list that is not its count', { will_link: [] }],
+    ['a refused list that is not the rest', { refused: [] }],
+  ])('refuses a preview with %s', async (_name, overrides) => {
+    await expect(
+      client(Response.json(preview(overrides))).http.previewIdentifiers('abs', 'books', file),
+    ).rejects.toMatchObject({ status: 502, code: 'contradictory_identifier_preview' })
+  })
+
+  it('sends an import again after a CSRF renewal only with its own key', async () => {
+    const imported = {
+      import_id: `identifier_import_${'1'.repeat(64)}`,
+      linked: 1,
+      scan_requested: true,
+      schema_version: 'identifier-import-v1',
+    }
+    const { fetchMock, http } = client(challenge(), Response.json(imported))
+    await expect(http.importIdentifiers('preview-1', 'key-'.repeat(5))).resolves.toEqual(imported)
+    const [first, second] = fetchMock.mock.calls
+    expect(first?.[0]).toBe('/api/v1/identifier-previews/preview-1/import')
+    expect(new Headers(first?.[1]?.headers).get('idempotency-key')).toBe('key-'.repeat(5))
+    expect(new Headers(second?.[1]?.headers).get('idempotency-key')).toBe('key-'.repeat(5))
+    expect(first?.[1]?.body).toBeUndefined()
+  })
+
+  it('reports a lost import answer as uncertain', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('lost'))
+    const http = new ReviewApiClient({ csrf, fetch: fetchMock, buildIdentity: build })
+    await expect(http.importIdentifiers('preview-1', 'key-'.repeat(5))).rejects.toBeInstanceOf(
+      AmbiguousMutationError,
+    )
+  })
+
+  it('reads a preview’s status, and refuses an import named outside imported', async () => {
+    const status = (state: string, importId: string | null, linked: number | null) =>
+      Response.json({
+        state,
+        import_id: importId,
+        linked,
+        schema_version: 'identifier-preview-status-v1',
+      })
+    const id = `identifier_import_${'1'.repeat(64)}`
+    await expect(
+      client(status('imported', id, 2)).http.getIdentifierPreviewStatus('preview-1'),
+    ).resolves.toMatchObject({ state: 'imported', linked: 2 })
+    await expect(
+      client(status('open', id, 2)).http.getIdentifierPreviewStatus('preview-1'),
+    ).rejects.toMatchObject({ code: 'contradictory_identifier_preview' })
+    await expect(
+      client(status('imported', null, null)).http.getIdentifierPreviewStatus('preview-1'),
+    ).rejects.toMatchObject({ code: 'contradictory_identifier_preview' })
+  })
+
+  it('reads an import’s live state and withdraws it with a key', async () => {
+    const id = `identifier_import_${'1'.repeat(64)}`
+    const state = (still: number, withdrawn: boolean) =>
+      Response.json({
+        import_id: id,
+        linked: 3,
+        still_linked: still,
+        withdrawn,
+        schema_version: 'identifier-import-v1',
+      })
+    const read = client(state(2, false))
+    await expect(read.http.getIdentifierImport(id)).resolves.toMatchObject({ still_linked: 2 })
+    expect(read.fetchMock.mock.calls[0]?.[0]).toBe(`/api/v1/identifier-imports/${id}`)
+    for (const [still, withdrawn] of [
+      [4, false],
+      [1, true],
+    ] as const)
+      await expect(
+        client(state(still, withdrawn)).http.getIdentifierImport(id),
+      ).rejects.toMatchObject({ code: 'contradictory_identifier_import' })
+    const withdrew = client(
+      Response.json({
+        import_id: id,
+        withdrawn: 2,
+        scan_requested: true,
+        schema_version: 'identifier-import-withdrawal-v1',
+      }),
+    )
+    await expect(
+      withdrew.http.withdrawIdentifierImport(id, 'key-'.repeat(5)),
+    ).resolves.toMatchObject({ withdrawn: 2 })
+    expect(withdrew.fetchMock.mock.calls[0]?.[0]).toBe(`/api/v1/identifier-imports/${id}/withdraw`)
+  })
+
+  it('refuses a file link that names a source, a title or the whole work', async () => {
+    const view = (link: Record<string, unknown>) =>
+      Response.json({
+        link: {
+          creators: [],
+          identifier: '9780306406157',
+          link_row_id: `owner_link_${'a'.repeat(64)}`,
+          paused: false,
+          provider: null,
+          reason: null,
+          retry_at: null,
+          scope: 'edition',
+          source: 'file',
+          state: 'linked',
+          title: null,
+          ...link,
+        },
+        offered: true,
+        prefill: { asin: null, authors: [], isbn: null, title: null },
+        schema_version: 'owner-link-view-v3',
+        sources: [],
+      })
+    const address = { connection: 'abs', library: 'books', item: 'item-1' }
+    await expect(client(view({})).http.getOwnerLinkView(address)).resolves.toMatchObject({
+      link: { source: 'file', provider: null },
+    })
+    for (const link of [
+      { provider: 'hardcover' },
+      { title: 'Dune' },
+      { scope: 'work', identifier: null },
+      { source: 'search' },
+    ])
+      await expect(client(view(link)).http.getOwnerLinkView(address)).rejects.toMatchObject({
+        code: 'contradictory_owner_link',
+      })
+  })
+})
+
+// The taste preview's read (#1372 PR 5, K7): decoded whole, then its bounds.
+const readTastePreview = (document: unknown) =>
+  new ReviewApiClient({
+    csrf,
+    fetch: vi.fn<typeof fetch>(async () => Response.json(document)),
+  }).getTastePreview('unprotected')
+const previewItem = (n: number) => ({
+  review_case_id: `review_case_${String(n).repeat(64)}`,
+  title: 'Example Title',
+  authors: ['Example Author'],
+  media_kind: 'epub',
+  current: null,
+  new: null,
+  reason: null,
+  rules: [{ number: 1, section: 'drawn_to', text: 'Bold art.' }],
+  answer: null,
+})
+const previewDocument = {
+  schema_version: 'review-taste-preview-v1',
+  version: 2,
+  checked: 7,
+  found: [previewItem(1)],
+  state: 'checking',
+  rerun: true,
+}
+
+describe('taste preview decoder (#1372 PR 5)', () => {
+  it('asks for the protection and admits a preview', async () => {
+    const read = vi.fn<typeof fetch>(async () => Response.json(previewDocument))
+    await expect(
+      new ReviewApiClient({ csrf, fetch: read }).getTastePreview('protected'),
+    ).resolves.toEqual(previewDocument)
+    expect(read.mock.calls[0]?.[0]).toBe('/api/v1/covers/taste/preview?protection=protected')
+  })
+  it.each([
+    ['five found still checking', { found: [1, 2, 3, 4, 5].map(previewItem) }],
+    ['100 checked still checking', { checked: 100, found: [], rerun: false }],
+    ['more found than checked', { checked: 0 }],
+    ['a rerun with nothing found', { found: [], rerun: true }],
+    ['the same work twice', { found: [previewItem(1), previewItem(1)] }],
+  ])('refuses %s', async (_name, change) => {
+    await expect(readTastePreview({ ...previewDocument, ...change })).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_taste_preview',
+    })
+  })
+})
+
+describe('the upgrade notice wire (#2039)', () => {
+  const answering = (body: unknown, status = 200) => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      body === undefined ? new Response(null, { status }) : Response.json(body, { status }),
+    )
+    return {
+      client: new ReviewApiClient({ csrf, fetch: fetchMock, buildIdentity: 'c'.repeat(64) }),
+      fetchMock,
+    }
+  }
+  const notice = {
+    regeneration_id: 'regeneration_1',
+    preparing: false,
+    kept: 12,
+    asked_again: 3,
+    not_yet_checked: 0,
+    set_aside: [
+      {
+        kind: 'resume_closed',
+        connection: 'primary',
+        library: 'ebooks',
+        item_id: 'item-1',
+        destination: 'authors',
+        title: 'Dune',
+        review_case_id: null,
+      },
+    ],
+    set_aside_total: 1,
+    policy_check_settled: true,
+    reviewer_requests: 2,
+  }
+
+  it('reads the notice, and nothing once there is none', async () => {
+    for (const body of [
+      upgradeNoticeCapture.body,
+      upgradeNoticeSetAsideCapture.body,
+      { schema_version: 'upgrade-notice-v2', notice },
+    ]) {
+      const { client, fetchMock } = answering(body)
+      await expect(client.getUpgradeNotice()).resolves.toEqual(body)
+      expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/upgrade-notice')
+    }
+  })
+
+  it('refuses a notice with a negative count', async () => {
+    await expect(
+      answering({
+        schema_version: 'upgrade-notice-v2',
+        notice: { ...notice, kept: -1 },
+      }).client.getUpgradeNotice(),
+    ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
+  })
+
+  it('refuses a settled policy check as a listed work, and a v1 notice', async () => {
+    const policy = { ...notice.set_aside[0], kind: 'policy_settled' }
+    for (const body of [
+      { schema_version: 'upgrade-notice-v2', notice: { ...notice, set_aside: [policy] } },
+      { schema_version: 'upgrade-notice-v1', notice },
+    ])
+      await expect(answering(body).client.getUpgradeNotice()).rejects.toMatchObject({
+        name: 'ResponseDecodeError',
+      })
+  })
+
+  it('dismisses the named regeneration and accepts the 204', async () => {
+    const { client, fetchMock } = answering(undefined, 204)
+    await expect(client.dismissUpgradeNotice('regeneration/1')).resolves.toBeUndefined()
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/upgrade-notice/regeneration%2F1/dismiss')
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST')
+  })
+
+  it('reads a stale dismissal as a refusal', async () => {
+    const { client } = answering(
+      { schema_version: 'review-error-v1', error: { code: 'stale' } },
+      409,
+    )
+    await expect(client.dismissUpgradeNotice('regeneration_1')).rejects.toMatchObject({
+      status: 409,
+      code: 'stale',
+    })
   })
 })

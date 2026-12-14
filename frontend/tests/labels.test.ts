@@ -33,6 +33,7 @@ import {
   destinationLabel,
   destinationPhrase,
   fieldStateLabels,
+  fieldObservationText,
   languageName,
   observationText,
   lookupLabels,
@@ -48,6 +49,7 @@ import {
   transitionLabels,
   writeHoldReasons,
   writeStateLabels,
+  coverReasonLine,
 } from '../src/labels'
 
 // Each closed code family beside the map that names it for the owner.
@@ -221,11 +223,51 @@ describe('owner labels (#1286)', () => {
   })
 })
 
+describe('field observation text (#1894)', () => {
+  it.each([
+    // Its own field's prefix goes: the heading above already names the field.
+    ['Title: A Book', null, 'title', 'A Book'],
+    [
+      'ISBN: 9781250077004. Not offered as a choice. It belongs to one edition.',
+      null,
+      'isbn',
+      '9781250077004. Not offered as a choice. It belongs to one edition.',
+    ],
+    // The language is named first, then the prefix goes.
+    ['Language: en', 'en', 'language', 'English (en)'],
+    // Negative control: a prefix naming another field stays.
+    ['Subtitle: A Story', null, 'title', 'Subtitle: A Story'],
+    ['Title: en', null, 'language', 'Title: en'],
+    // Text without a prefix, or with the label only mid-sentence, is left alone.
+    ['A Book', null, 'title', 'A Book'],
+    ['The Title: A Book', null, 'title', 'The Title: A Book'],
+  ] as const)('reads %j stating %j under %j as %j', (observation, language, destination, shown) => {
+    expect(fieldObservationText({ observation, language }, destination as TargetDestination)).toBe(
+      shown,
+    )
+  })
+})
+
 describe('optional choice conditions (#1557)', () => {
   it('leaves off exactly the conditions that ask the owner to choose', () => {
     const asking = materialComparisonReasons.filter((code) =>
       /yourself|needs you/u.test(materialReasonLabel(code) ?? ''),
     )
     expect([...choiceRequestReasons].sort()).toEqual([...asking].sort())
+  })
+})
+
+describe('cover reason lines (#1866)', () => {
+  const base = { audiobook: false, before: null, after: null, language: null }
+  it.each([
+    [true, 'Audiobookshelf had no image for the cover.'],
+    [false, 'Mechanical Librarian could not read the previous cover.'],
+  ])('says why an unreadable cover was switched when filled is %j', (filled, line) => {
+    expect(coverReasonLine('unreadable', { ...base, filled })).toBe(line)
+  })
+  it('leaves a fill out of every other reason', () => {
+    expect(coverReasonLine('edition_preference', { ...base, filled: true })).toBe(
+      "A cover from this book's edition.",
+    )
   })
 })

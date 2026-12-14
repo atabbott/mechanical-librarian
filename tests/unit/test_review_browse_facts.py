@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -30,8 +31,10 @@ from mechanical_librarian.domain.cover_evidence import (
 )
 from mechanical_librarian.domain.human_decision import HumanDecision, decision_actions
 from mechanical_librarian.domain.identifiers import canonical_json
+from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_report import (
     PROVIDER_AUTHORITIES,
+    ClaimKind,
     FileFacts,
     MetadataReport,
     ProviderLaneObservation,
@@ -123,6 +126,18 @@ def _canonical_report_facts(report: MetadataReport) -> LibraryReportFacts:
             ),
             None,
         ),
+        # Every candidate title claim, as the Looks wrong rules compare it (#1334).
+        source_titles=tuple(
+            sorted(
+                {
+                    " ".join(unicodedata.normalize("NFC", claim.value).split())
+                    for provider in report.providers
+                    for candidate in provider.candidates
+                    for claim in candidate.claims
+                    if claim.kind is ClaimKind.TITLE and type(claim.value) is str
+                }
+            )
+        ),
     )
 
 
@@ -209,18 +224,28 @@ def _library_rows(case_document: str | None, report_document: str):
     terminal = _terminal_document("unreadable_media", "track_3")
     decided = _human_decisions(case_document)
     return (
-        (case_document, report_document, (), (), (), (), None, 2),
-        (case_document, report_document, decided, (), (), (), None, 1),
-        (case_document, report_document, (), ("title",), ("cover",), (), None, 0),
-        (case_document, report_document, (), (), (), ("authors",), terminal, 1),
-        (None, report_document, (), (), (), (), None, 0),
-        (None, terminal, (), (), (), (), None, 0),
+        (case_document, report_document, (), (), (), (), None, 2, 0),
+        (case_document, report_document, decided, (), (), (), None, 1, 0),
+        (case_document, report_document, (), ("title",), ("cover",), (), None, 0, 0),
+        (case_document, report_document, (), (), (), ("authors",), terminal, 1, 0),
+        (None, report_document, (), (), (), (), None, 0, 0),
+        (None, terminal, (), (), (), (), None, 0, 0),
     )
 
 
 def _attention_rows(case_document: str, report_document: str):
     return tuple(
-        (case_document, report_document, destination.value, 3, outcome, cause, flag)
+        (
+            case_document,
+            report_document,
+            destination.value,
+            3,
+            outcome,
+            cause,
+            flag,
+            False,
+            None,
+        )
         for destination in TargetDestination
         for outcome, cause, flag in (
             (None, None, True),
@@ -240,6 +265,9 @@ def _pages(case_document: str, report_document: str) -> str:
         0,
         (None,) * len(library_rows),
         0,
+        0,
+        0,
+        ListingPositions(0, 0, 0),
     )
     repository.read_review_attention.return_value = ReviewAttentionSnapshot(
         attention_rows,
@@ -541,7 +569,9 @@ def test_lineage_disagreement_still_refuses() -> None:
             read(case_document, other)
 
 
-def test_a_detail_read_parses_its_report_four_times(tmp_path: Path) -> None:
+def test_a_repeat_detail_read_parses_its_report_only_for_its_cover(
+    tmp_path: Path,
+) -> None:
     fixture = OwnerResponsivenessFixture(tmp_path, 10, mixed=True)
     try:
         review_case_id = fixture.cases[2].review_case_id
@@ -559,17 +589,13 @@ def test_a_detail_read_parses_its_report_four_times(tmp_path: Path) -> None:
             fixture.application.case_detail(review_case_id)
     finally:
         fixture.close()
-    # Down from 13 before #1191, and from 5 before #1202. What remains, by
-    # caller chain:
-    # - `get_review_case`, through `_validated_report_row`, once for the
-    #   snapshot's case, whose document `get_review_case_decisions` reuses;
-    # - `get_review_case_source_report`, through `_validated_report_row`, whose
-    #   typed report the snapshot now carries to `review_web._read`;
+    # Down from 13 before #1191, from 5 before #1202, and from 4 before #2115,
+    # since the case read and the source report reuse what the first read
+    # validated. What remains is the cover consideration's own checks:
     # - `current_cover_consideration_document`, in
     #   `compact_cover_consideration`;
     # - `project_for_review`, once, in `_validated_cover_consideration`.
     assert Counter(callers) == {
-        "_validated_report_row": 2,
         "compact_cover_consideration": 1,
         "_validated_cover_consideration": 1,
     }

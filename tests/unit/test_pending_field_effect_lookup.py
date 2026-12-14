@@ -15,6 +15,7 @@ import itertools
 import json
 import re
 import sqlite3
+from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -25,11 +26,21 @@ from mechanical_librarian.adapters.persistence import field_effects, metadata_po
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _ACTIVE_GENERATION_DESCRIPTION_SQL,
     _AUTOMATIC_POSTURE_SQL,
+    _AUTOMATIC_UNANSWERED_SQL,
+    _CARRIED_DESCRIPTION_PUBLISHED_SQL,
+    _CARRIED_PUBLISHED_SQL,
+    _COVER_UNANSWERED_SQL,
+    _DESCRIPTION_NOT_SETTLED_SQL,
+    _DESCRIPTION_UNANSWERED_SQL,
     _FIELD_EFFECT_HOLDS_DECISION_SQL,
+    _RECORD_NAMES_AUTHORED_SQL,
+    _RECORD_NAMES_HUMAN_SQL,
+    _RECORDED_ONLY_EXCLUDED_SQL,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
 )
+from mechanical_librarian.adapters.persistence.owner_field_answers import next_ordinal
 from mechanical_librarian.adapters.persistence.review_sql import (
     _active_generation_automatic_sql,
     _episode_decision_sql,
@@ -45,6 +56,7 @@ from mechanical_librarian.domain.description_advice import DescriptionAdviceBind
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support.pending_case_reads import assert_case_reads_partition
 from tests.unit.test_review_read_indexes import (
     _plan,
     _representative_database,
@@ -82,7 +94,6 @@ _ORIGINAL_RELEASED = _ORIGINAL_PREDICATE.replace(
 _DECISION_ARM = (
     "SEARCH field_effects USING INDEX field_effects_decision (decision_id=?)"
 )
-_PRIOR_ARM = "SEARCH prior USING INDEX field_effects_decision (decision_id=?)"
 _REPLANS = itertools.count()
 _COMPANION_ARM = (
     "SEARCH field_effects USING INDEX field_effects_companion_decision (<expr>=?)"
@@ -123,12 +134,16 @@ def store(tmp_path: Path) -> Iterator[tuple[sqlite3.Connection, list[str]]]:
                 automatic["policy_generation"],
             ),
         )
+        ordinal = next_ordinal(connection)
         connection.execute(
-            "INSERT INTO human_decisions(decision_id,review_case_id,proposal_id,"
+            "INSERT INTO human_decisions(ordinal,decision_id,review_case_id,proposal_id,"
             "target_fingerprint,destination,actor,outcome,selected_value_document,"
-            "idempotency_digest,request_digest,occurred_at,document) "
-            "VALUES(?,?,?,?,'authors','owner','accept','null',?,?,?,?)",
+            "idempotency_digest,request_digest,occurred_at,document,"
+            "connection_name,library_name,item_id,target_field_document) "
+            "VALUES(?,?,?,?,?,'authors','owner','accept','null',?,?,?,?,"
+            "'primary','books','work','null')",
             (
+                ordinal,
                 human_id,
                 case,
                 "review_proposal_" + _digest(f"proposal-{index}"),
@@ -138,6 +153,14 @@ def store(tmp_path: Path) -> Iterator[tuple[sqlite3.Connection, list[str]]]:
                 occurred_at,
                 json.dumps({"decision_id": human_id}),
             ),
+        )
+        # Each is the record's answer for its field, so it plans (ADR-0108).
+        connection.execute(
+            "INSERT INTO owner_field_answers(connection_name,library_name,item_id,"
+            "destination,source,answer_id,ordinal,outcome,value_document,"
+            "recorded_at,review_case_id,episode,carry_eligible) "
+            "VALUES('primary','books',?,'authors','human',?,?,'accept','null',?,?,0,1)",
+            (f"work-{index}", human_id, ordinal, occurred_at, case),
         )
     connection.commit()
     pending = [
@@ -162,8 +185,8 @@ def _calls(
         "cursor": lambda: repository.pending_field_effect_decision_documents(
             3, (0, "automatic_decision_8")
         ),
-        "example": lambda: repository.pending_field_effect_activity_example_document(),
         "counts": lambda: repository.pending_field_effect_decision_counts(),
+        "plan": lambda: repository.pending_field_effect_plan_entries(2, 60, ("books",)),
     }
 
 
@@ -183,6 +206,27 @@ def _statements(connection: sqlite3.Connection) -> dict[str, str]:
 def _original(statement: str) -> str:
     assert statement.count(_CURRENT_PREDICATE) == 1
     return statement.replace(_CURRENT_PREDICATE, _ORIGINAL_RELEASED)
+
+
+def _record(connection: sqlite3.Connection, decision_id: str) -> None:
+    """Make an owner decision this module inserts the record's answer for a
+    field of its own, so it plans as any owner answer the record names
+    (ADR-0108). A cover answer names a selection, which this store lacks, so
+    its row goes in with foreign keys off; no read here follows the name."""
+    connection.commit()
+    connection.execute("PRAGMA foreign_keys=OFF")
+    connection.execute(
+        "INSERT INTO owner_field_answers(connection_name,library_name,item_id,"
+        "destination,source,answer_id,ordinal,outcome,value_document,recorded_at,"
+        "review_case_id,episode,carry_eligible,cover_selection_id) "
+        "SELECT connection_name,library_name,decision_id,destination,'human',"
+        "decision_id,ordinal,outcome,'null',occurred_at,review_case_id,0,1,"
+        "CASE destination WHEN 'cover' THEN 'cover_selection_' || decision_id END "
+        "FROM human_decisions WHERE decision_id=?",
+        (decision_id,),
+    )
+    connection.commit()
+    connection.execute("PRAGMA foreign_keys=ON")
 
 
 def _effect(
@@ -209,6 +253,16 @@ def _effect(
     )
 
 
+def _landed(connection: sqlite3.Connection, label: str) -> None:
+    """Append the event that took the effect `label` to verified: the write
+    lands when it is appended (#1523)."""
+    connection.execute(
+        "INSERT INTO field_effect_events(event_id,plan_id,sequence,kind,occurred_at,"
+        "document) VALUES(?,?,1,'verified',1,'{}')",
+        ("effect_event_" + _digest("landed-" + label), "effect_plan_" + _digest(label)),
+    )
+
+
 def _companion(decision_id: object) -> str:
     return json.dumps(
         {"plan": {"subtitle_companion": {"authority": {"decision_id": decision_id}}}}
@@ -223,7 +277,8 @@ _INDEXES_1204 = (
     "field_effects_ready",
     "field_effects_waiting",
     "field_effects_target",
-    "description_decisions_case",
+    "owner_authored_descriptions_case",
+    "automatic_description_decisions_case",
 )
 
 
@@ -271,6 +326,7 @@ def test_current_statements_equal_the_original_across_effect_shapes(
     before = repository.pending_field_effect_decision_counts()
     assert sum(int(str(row["count"])) for row in before) >= len(pending)
     _assert_oracle(connection)
+    assert_case_reads_partition(repository)
 
     # Effect naming a decision as its own authority, no companion.
     _effect(connection, "own", pending[0], json.dumps({"plan": {}}))
@@ -309,6 +365,7 @@ def test_current_statements_equal_the_original_across_effect_shapes(
         _effect(connection, label, "human_decision_" + label, document)
     connection.commit()
     _assert_oracle(connection)
+    assert_case_reads_partition(repository)
 
     after = {
         json.loads(document)["decision_id"]
@@ -322,6 +379,100 @@ def test_current_statements_equal_the_original_across_effect_shapes(
         for row in repository.pending_field_effect_decision_counts()
     )
     assert excluded == 5
+
+
+def _counted(repository: SQLiteMetadataReportRepository) -> dict[tuple[str, ...], int]:
+    return {
+        (
+            str(row["connection"]),
+            str(row["library"]),
+            str(row["origin"]),
+            str(row["destination"]),
+        ): int(str(row["count"]))
+        for row in repository.pending_field_effect_decision_counts()
+    }
+
+
+def _assert_plan_lists_the_counted(repository: SQLiteMetadataReportRepository) -> None:
+    counted = _counted(repository)
+    entries = repository.pending_field_effect_plan_entries(None, 100_000, ("books",))
+    assert Counter(entry[:4] for entry in entries) == counted
+    documents = repository.field_effect_plan_documents(
+        tuple(entry[4] for entry in entries[:100])
+    )
+    assert all(
+        json.loads(documents[entry[4]])["decision_id"] == entry[4]
+        for entry in entries[:100]
+    )
+    # File order: library, then work, so a work's rows are adjacent.
+    works = [entry[5] for entry in entries]
+    assert works == sorted(works)
+    first = repository.pending_field_effect_plan_entries(1, 100_000, ("books",))
+    assert Counter(entry[:4] for entry in first) == dict.fromkeys(counted, 1)
+    # Each group keeps its first decisions by id.
+    assert all(
+        entry[4] == min(row[4] for row in entries if row[:4] == entry[:4])
+        for entry in first
+    )
+    assert (
+        repository.pending_field_effect_plan_entries(None, 3, ("books",)) == entries[:3]
+    )
+
+
+def test_plan_entries_list_exactly_the_counted_decisions(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """The write plan's rows are the counts statement's decisions (#1336)."""
+    connection, pending = store
+    repository = SQLiteMetadataReportRepository(connection)
+    assert {key[2] for key in _counted(repository)} == {"automatic", "human"}
+    _assert_plan_lists_the_counted(repository)
+    _effect(connection, "own", pending[0], json.dumps({"plan": {}}))
+    _effect(connection, "terminal", pending[1], _companion(pending[2]), "superseded")
+    _effect(connection, "companion", "human_decision_absent", _companion(pending[3]))
+    _effect(
+        connection,
+        "released",
+        pending[4],
+        json.dumps({"failure": "connection", **json.loads(_companion(pending[5]))}),
+        "stale",
+    )
+    connection.commit()
+    _assert_plan_lists_the_counted(repository)
+
+    # Negative control: without the effect filter the rows list a decision the
+    # counts exclude, so the two would disagree.
+    statement = (
+        _statements(connection)["plan"]
+        .replace("WHERE ordinal<=2 ", "WHERE ordinal<=100000 ")
+        .replace("LIMIT 60", "LIMIT 100000")
+    )
+    assert statement.count(_CURRENT_PREDICATE) == 1
+    listed = connection.execute(statement).fetchall()
+    assert Counter(row[:4] for row in listed) == _counted(repository)
+    unfiltered = connection.execute(
+        statement.replace(_CURRENT_PREDICATE, "1 ")
+    ).fetchall()
+    assert Counter(row[:4] for row in unfiltered) != _counted(repository)
+    assert pending[0] in {row[4] for row in unfiltered} - {row[4] for row in listed}
+
+
+@pytest.mark.parametrize(
+    ("per_group", "limit"),
+    [(0, 1), (101, 1), (True, 1), (None, 0), (None, 100_001), (None, False)],
+    ids=["zero", "over", "bool", "no-rows", "over-limit", "bool-limit"],
+)
+def test_plan_entries_refuse_an_unbounded_read(
+    store: tuple[sqlite3.Connection, list[str]], per_group: object, limit: object
+) -> None:
+    repository = SQLiteMetadataReportRepository(store[0])
+    with pytest.raises(FieldEffectError, match="invalid_limit"):
+        repository.pending_field_effect_plan_entries(per_group, limit, ())  # type: ignore[arg-type]
+    with pytest.raises(FieldEffectError, match="invalid_limit"):
+        repository.pending_field_effect_plan_entries(None, 1, ["books"])  # type: ignore[arg-type]
+    with pytest.raises(FieldEffectError, match="invalid_limit"):
+        repository.field_effect_plan_documents(("x",) * 101)
+    assert repository.field_effect_plan_documents(()) == {}
 
 
 def test_companion_cast_preserves_the_original_comparison_affinity() -> None:
@@ -384,7 +535,7 @@ def _replanned(connection: sqlite3.Connection, statement: str) -> tuple[str, ...
 
 # Every name these statements give field_effects. A scan, or an index SQLite
 # builds for one statement, walks every effect ever recorded.
-_EFFECTS = r"(field_effects|effect|prior)\b"
+_EFFECTS = r"(field_effects|effect)\b"
 
 
 def _scans_effects(plan: tuple[str, ...]) -> bool:
@@ -399,25 +550,18 @@ def test_every_pending_call_shape_reaches_effects_by_index_only(
 ) -> None:
     connection, _ = store
     statements = _statements(connection)
-    assert set(statements) == {"documents", "cursor", "example", "counts"}
+    assert set(statements) == {"documents", "cursor", "counts", "plan"}
     for name, statement in statements.items():
         plan = _plan(connection, statement, ())
         assert not _scans_effects(plan), name
         assert _DECISION_ARM in plan and _COMPANION_ARM in plan, name
-        # The corrective keep_current's predecessor, through the case's
-        # description decisions rather than an automatic index over effects.
-        assert _PRIOR_ARM in plan, name
         # The original predicate is the per-candidate scan being removed.
         assert _scans_effects(_plan(connection, _original(statement), ()))
 
 
 @pytest.mark.parametrize(
     "index_name",
-    [
-        "field_effects_decision",
-        "field_effects_companion_decision",
-        "description_decisions_case",
-    ],
+    ["field_effects_decision", "field_effects_companion_decision"],
 )
 def test_dropping_any_index_restores_the_effect_scan(
     store: tuple[sqlite3.Connection, list[str]], index_name: str
@@ -471,12 +615,6 @@ def test_malformed_effect_json_is_refused_at_write_and_still_at_read(
 # not among them.
 _JSON = "json_extract(document," + _COMPANION_PATH + ")"
 _EFFECT_JSON = "json_extract(effect.document," + _COMPANION_PATH + ")"
-_RECORDED_HISTORY = (
-    "SELECT earlier.decision_id,earlier.ordinal FROM human_decisions earlier "
-    "WHERE earlier.review_case_id=? AND earlier.destination=? AND earlier.ordinal<? "
-    "UNION ALL SELECT earlier.decision_id,-1 FROM automatic_decisions earlier "
-    "WHERE earlier.review_case_id=? AND earlier.destination=?"
-)
 _RECORDED_AUTHORITY = (
     "SELECT decision_id,ordinal FROM human_decisions earlier WHERE "
     "earlier.review_case_id=? AND earlier.destination=? AND earlier.ordinal<("
@@ -486,12 +624,16 @@ _RECORDED_AUTHORITY = (
 )
 _RECORDED_CASE = (
     "SELECT destination,decision_id FROM automatic_decisions WHERE review_case_id=? "
-    "UNION ALL SELECT 'cover',selection.decision_id FROM current_review_case_lineages lineage "
-    "JOIN current_cover_selection_authorities current ON "
-    "current.connection_name=lineage.connection_name AND "
-    "current.library_name=lineage.library_name AND current.item_id=lineage.item_id "
-    "JOIN cover_selection_authorities selection ON selection.selection_id=current.selection_id "
-    "WHERE lineage.review_case_id=? UNION ALL "
+    + "".join(
+        "UNION ALL SELECT 'cover',selection.decision_id FROM current_review_case_lineages "
+        f"lineage JOIN {kind}_cover_pointers current ON "
+        "current.connection_name=lineage.connection_name AND "
+        "current.library_name=lineage.library_name AND current.item_id=lineage.item_id "
+        f"JOIN {kind}_cover_selections selection ON selection.selection_id=current.selection_id "
+        "WHERE lineage.review_case_id=? "
+        for kind in ("owner", "automatic")
+    )
+    + "UNION ALL "
     "SELECT destination,decision_id FROM human_decisions WHERE review_case_id=?"
 )
 _ORIGINAL_LOOKUPS = {
@@ -502,11 +644,6 @@ _ORIGINAL_LOOKUPS = {
     + _JSON
     + "=?) AND (state IN ('claimed','applying','reconciling') OR "
     "(state='verified' AND ?)) LIMIT 1",
-    "history": "SELECT effect.document FROM field_effects effect JOIN ("
-    + _RECORDED_HISTORY
-    + ") recorded ON (recorded.decision_id=effect.decision_id OR recorded.decision_id="
-    + _EFFECT_JSON
-    + ") WHERE effect.state='verified' ORDER BY recorded.ordinal DESC LIMIT 1",
     "authority": "SELECT effect.document FROM field_effects effect JOIN ("
     + _RECORDED_AUTHORITY
     + ") recorded ON (recorded.decision_id=effect.decision_id OR recorded.decision_id="
@@ -521,6 +658,30 @@ _ORIGINAL_LOOKUPS = {
     "OR (effect.state='verified' AND recorded.destination='cover') "
     "ORDER BY recorded.destination",
 }
+_RECORDED_ORDER = "ORDER BY recorded.ordinal DESC LIMIT 1"
+# #1523 later read the write that landed last rather than the latest
+# decision's, by the event that took it to verified. History no longer asks:
+# it reads the write frozen with each decision (#1973).
+_LANDED_LAST_ORDER = (
+    "ORDER BY (SELECT MAX(landed.rowid) FROM field_effect_events landed "
+    "WHERE landed.plan_id=effect.plan_id AND landed.kind='verified') DESC LIMIT 1"
+)
+_LANDED_LAST = {"authority": _LANDED_LAST_ORDER}
+
+
+def _original_lookup(name: str) -> str:
+    original = _ORIGINAL_LOOKUPS[name]
+    if name not in _LANDED_LAST:
+        return original
+    assert original.count(_RECORDED_ORDER) == 1
+    return original.replace(_RECORDED_ORDER, _LANDED_LAST[name])
+
+
+def _authority_unbound(
+    repository: SQLiteMetadataReportRepository, decision: HumanDecision
+) -> None:
+    with pytest.raises(FieldEffectError, match="authority_binding"):
+        repository.field_effect_authority_source(decision)
 
 
 def _lookups(
@@ -569,12 +730,10 @@ def _lookups(
             lambda: repository.record_human_decision(later),
             "SELECT 1 FROM field_effects WHERE rowid IN",
         ),
-        "history": (
-            lambda: repository.get_review_case_history(case_id, 20),
-            "SELECT earlier.decision_id,earlier.ordinal",
-        ),
         "authority": (
-            lambda: repository.field_effect_authority_source(later),
+            # With no write to go back from, the keep binds nothing (#1523);
+            # its predecessor lookup has run by then.
+            lambda: _authority_unbound(repository, later),
             "SELECT ordinal FROM human_decisions WHERE decision_id=",
         ),
         "override": (
@@ -589,22 +748,11 @@ def _lookups(
             for statement in _traced_selects(connection, call)
             if marker in statement and _FIELD_EFFECT_COMPANION_DECISION_SQL in statement
         }
-    (ordinal,) = connection.execute(
-        "SELECT ordinal FROM human_decisions WHERE decision_id=?",
-        (later.decision_id,),
-    ).fetchone()
-    # History asks once per event; keep the later decision's question.
-    traced["history"] = {
-        statement
-        for statement in traced["history"]
-        if f"earlier.ordinal<{ordinal} " in statement
-    }
     parameters: dict[str, tuple[object, ...]] = {
         "revoke": (earlier_id, earlier_id),
         "replacement": (earlier_id, earlier_id, False),
-        "history": (case_id, destination, ordinal, case_id, destination),
         "authority": (case_id, destination, later.decision_id, case_id, destination),
-        "override": (case_id, case_id, case_id),
+        "override": (case_id,) * 4,
     }
     lookups = {}
     for name, statements in traced.items():
@@ -619,7 +767,7 @@ def _assert_lookup_oracle(
 ) -> None:
     originals = _before_1204(
         connection,
-        [(_ORIGINAL_LOOKUPS[name], values) for name, (_, values) in lookups.items()],
+        [(_original_lookup(name), values) for name, (_, values) in lookups.items()],
     )
     for (name, (statement, _)), original in zip(
         lookups.items(), originals, strict=True
@@ -642,13 +790,17 @@ def test_remaining_authority_lookups_equal_the_original(
         for name, (statement, _) in lookups.items():
             seen[name].add(repr(connection.execute(statement).fetchall()))
 
-    # Own authority, verified: the predecessor and history lookups find it.
+    # A plan whose row predates every write below, verified only after them.
+    _effect(connection, "own-revived", earlier, json.dumps({"plan": {"n": 3}}))
+    compare()
+    # Own authority, verified: the predecessor lookup finds it.
     _effect(
         connection, "own-verified", earlier, json.dumps({"plan": {"n": 1}}), "verified"
     )
+    _landed(connection, "own-verified")
     compare()
     # A later companion claim on the same decision ties on its ordinal; the
-    # lower rowid wins, as the original's scan order made it.
+    # write that landed later wins.
     _effect(
         connection,
         "companion-verified",
@@ -656,11 +808,9 @@ def test_remaining_authority_lookups_equal_the_original(
         _companion(earlier),
         "verified",
     )
+    _landed(connection, "companion-verified")
     compare()
-    connection.execute(
-        "DELETE FROM field_effects WHERE plan_id=?",
-        ("effect_plan_" + _digest("own-verified"),),
-    )
+    # Another own write landing after both wins over them.
     _effect(
         connection,
         "own-verified-later",
@@ -668,7 +818,19 @@ def test_remaining_authority_lookups_equal_the_original(
         json.dumps({"plan": {"n": 2}}),
         "verified",
     )
+    _landed(connection, "own-verified-later")
     compare()
+    # Revived in its old row, it lands last and wins over the later rows.
+    connection.execute(
+        "UPDATE field_effects SET state='verified' WHERE plan_id=?",
+        ("effect_plan_" + _digest("own-revived"),),
+    )
+    _landed(connection, "own-revived")
+    compare()
+    for name in _LANDED_LAST:
+        assert connection.execute(lookups[name][0]).fetchall() == [
+            (json.dumps({"plan": {"n": 3}}),)
+        ], name
     # Live states each lookup filters on, by either authority, in either order.
     for state in ("planned", "claimed", "retryable", "applying", "superseded"):
         _effect(
@@ -712,7 +874,14 @@ def test_remaining_authority_lookups_reach_effects_by_index_only(
         assert any(
             "INDEX field_effects_companion_decision " in step for step in plan
         ), name
-        assert _scans_effects(_plan(connection, _ORIGINAL_LOOKUPS[name], parameters))
+        if name in _LANDED_LAST:
+            # When each write landed is read by the events' (plan_id,sequence) key.
+            assert any(
+                step.startswith("SEARCH landed USING INDEX ") and "(plan_id=?)" in step
+                for step in plan
+            ), name
+            assert not any(step.startswith("SCAN landed") for step in plan), name
+        assert _scans_effects(_plan(connection, _original_lookup(name), parameters))
     for index_name, definition in (
         ("field_effects_decision", _FIELD_EFFECTS_DECISION_INDEX_SQL),
         (
@@ -993,8 +1162,11 @@ def test_consent_revocation_supersedes_in_its_original_order(
 
 
 def test_description_application_history_breaks_tied_times_as_displayed(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from tests.support.description_advice import qualify_description_advice
+
+    qualify_description_advice(monkeypatch)
     from mechanical_librarian.adapters.field_effect_authority import (
         PersistedFieldEffectAuthority,
     )
@@ -1159,8 +1331,11 @@ def test_description_advice_history_breaks_tied_times_by_attempt_id(
 
 
 def test_description_decision_history_breaks_tied_times_by_decision_id(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from tests.support.description_advice import qualify_description_advice
+
+    qualify_description_advice(monkeypatch)
     from mechanical_librarian.domain.description_advice import (
         AuthoredDescriptionDecision,
     )
@@ -1177,24 +1352,44 @@ def test_description_decision_history_breaks_tied_times_by_decision_id(
                     **admitted.model_dump(exclude={"decision_id"}),
                     "idempotency_digest": digit * 64,
                     "occurred_at": 10**9,
+                    "origin": origin,
                 }
             )
-            for digit in "bcdef0"
+            for digit, origin in zip(
+                "bcdef0", ("human", "automatic_policy") * 3, strict=True
+            )
         ),
         key=lambda decision: decision.decision_id,
     )
-    # Six decisions tie on one second, stored in ascending decision-id order.
+    # Six decisions tie on one second, stored in ascending decision-id order,
+    # the owner's and Automatic's in their own halves (#2038).
     for decision in tied:
-        repository._connection.execute(
-            "INSERT INTO description_decisions VALUES(?,?,?,?,?)",
-            (
-                decision.decision_id,
-                binding.review_case_id,
-                candidate.candidate_id,
-                decision.idempotency_digest,
-                decision.to_json(),
-            ),
+        values = (
+            decision.decision_id,
+            binding.review_case_id,
+            candidate.candidate_id,
+            decision.idempotency_digest,
+            decision.to_json(),
         )
+        if decision.origin == "human":
+            repository._connection.execute(
+                "INSERT INTO owner_authored_descriptions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+                (
+                    *values,
+                    "primary",
+                    "ebooks",
+                    "item-1",
+                    candidate.to_json(),
+                    next_ordinal(repository._connection),
+                    0,
+                    None,
+                ),
+            )
+        else:
+            repository._connection.execute(
+                "INSERT INTO automatic_description_decisions VALUES(?,?,?,?,?)",
+                values,
+            )
     repository._connection.commit()
     limited = repository.get_review_case_history(binding.review_case_id, 4)
     assert [
@@ -1243,10 +1438,12 @@ def _automatic_lineage(outcome: str) -> tuple[str, str]:
     )
 
 
+# A pin or unpin row is never the latest owner decision (#1346).
+_NOT_A_PIN_ROW = " AND current.outcome NOT IN ('pin','unpin')"
 _CURRENT_OWNER_DECISION = (
     "human.ordinal=(SELECT MAX(current.ordinal) FROM human_decisions current "
     "WHERE current.review_case_id=human.review_case_id AND "
-    "current.destination=human.destination)"
+    "current.destination=human.destination" + _NOT_A_PIN_ROW + ")"
 )
 _LINEAGE_REWRITES = {
     "documents": (
@@ -1269,6 +1466,67 @@ _LINEAGE_REWRITES = {
 }
 # SHA-256 of each statement's text at 2dcf75cd, as this module's store traces it.
 _HUMAN_PLANS = "human.outcome IN ('accept','owner_entered')"
+# #1523 let a keep on a clearable field the case read empty go back to empty.
+_KEEP_GOES_BACK_TO_EMPTY = (
+    (
+        "AND ((human.destination IN ('genres','narrators','publisher','subtitle') "
+        "AND json_extract(target.value,'$.state') IN ('null','empty','missing')) OR "
+        "json_extract(target.value,'$.state')='value' AND ",
+        "AND json_extract(target.value,'$.state')='value' AND ",
+    ),
+    (
+        "length(json_extract(target.value,'$.value'))>0))) AND EXISTS",
+        "length(json_extract(target.value,'$.value'))>0)) AND EXISTS",
+    ),
+    # #1523 also read a keep's earlier write in the case's own episode only.
+    (
+        "WHERE prior.state='verified' AND +prior.rowid>COALESCE((SELECT "
+        "effect_floor FROM review_case_episodes WHERE "
+        "review_case_id=human.review_case_id),0)))",
+        "WHERE prior.state='verified'))",
+    ),
+)
+
+
+def _before_1523(statement: str) -> str:
+    for after, before in _KEEP_GOES_BACK_TO_EMPTY:
+        statement = statement.replace(after, before)
+    return statement
+
+
+# A keep is pending when it follows the write frozen with it when it was
+# recorded, no longer when some earlier verified write of its case exists.
+_FOLLOWS_FROZEN = (
+    (
+        "human.outcome='keep_current' AND json_extract(human.document,'$.follows') "
+        "IS NOT NULL AND ",
+        "human.outcome='keep_current' AND ",
+    ),
+    (
+        "length(json_extract(target.value,'$.value'))>0))))",
+        "length(json_extract(target.value,'$.value'))>0))) AND EXISTS (SELECT 1 FROM "
+        "field_effects prior JOIN (SELECT decision_id,ordinal FROM human_decisions "
+        "earlier WHERE earlier.review_case_id=human.review_case_id AND "
+        "earlier.destination=human.destination AND earlier.ordinal<human.ordinal "
+        "UNION ALL SELECT decision_id,-1 FROM automatic_decisions earlier WHERE "
+        "earlier.review_case_id=human.review_case_id AND "
+        "earlier.destination=human.destination UNION ALL SELECT decision_id,-1 FROM "
+        "description_decisions earlier WHERE earlier.review_case_id=human.review_case_id "
+        "AND human.destination='description') recorded ON "
+        "recorded.decision_id=prior.decision_id WHERE prior.state='verified' AND "
+        "+prior.rowid>COALESCE((SELECT effect_floor FROM review_case_episodes WHERE "
+        "review_case_id=human.review_case_id),0)))",
+    ),
+)
+
+
+def _before_frozen_follows(statement: str) -> str:
+    for after, before in _FOLLOWS_FROZEN:
+        assert statement.count(after) == 1
+        statement = statement.replace(after, before)
+    return statement
+
+
 _HELD_DESCRIPTION = (
     " WHERE (json_extract(d.document,'$.origin')='human' OR NOT EXISTS ("
     "SELECT 1 FROM field_effect_manual_holds hold WHERE "
@@ -1278,18 +1536,154 @@ _HELD_DESCRIPTION = (
 _STATEMENTS_1204 = {
     "documents": "e62a8aca670e77687afeda2585f588070e80386e773408a62ef496edca4e4d16",
     "cursor": "820b901727766eaf3a516804cfe1cbd283381fd59b3f9ce36eea506539448608",
-    "example": "7aa5ac04c56ef298a1b0f1e05b08a2cce050309bec37fd2706c4d9cb629a769f",
     "counts": "6efa0744ef03ff2d0723e653f68c6ee54cbf941cdd295f921f9055918a1f8f0c",
+    # The write plan's rows (#1336) share the counts relation; its text came
+    # later, so this pins its own restoration.
+    "plan": "d723f12f367e5f44a58312fcb92d9c64633b4ced8e150f4181faa57c16be61e2",
 }
 
 
 def _before_1205(name: str, statement: str) -> str:
     for before, after in _LINEAGE_REWRITES[
-        "counts" if name == "counts" else "documents"
+        "counts" if name in {"counts", "plan"} else "documents"
     ]:
         assert statement.count(after) == 1, name
         statement = statement.replace(after, before)
     return statement
+
+
+# #2038 split the description decisions into the owner's ledger half and
+# Automatic's derived half; one table held both, told apart by origin.
+_SPLIT_2038 = (
+    (
+        "'description','human' FROM current_description_decisions p JOIN "
+        "owner_authored_descriptions d ON d.decision_id=p.decision_id UNION ALL "
+        "SELECT d.decision_id,d.review_case_id,'description','automatic' FROM "
+        "current_description_decisions p JOIN automatic_description_decisions d "
+        "ON d.decision_id=p.decision_id WHERE NOT EXISTS (",
+        "'description',CASE json_extract(d.document,'$.origin') WHEN 'human' THEN "
+        "'human' ELSE 'automatic' END FROM current_description_decisions p JOIN "
+        "description_decisions d ON d.decision_id=p.decision_id WHERE "
+        "(json_extract(d.document,'$.origin')='human' OR (NOT EXISTS (",
+    ),
+    (
+        "FROM current_description_decisions p JOIN owner_authored_descriptions d "
+        "ON d.decision_id=p.decision_id JOIN current_review_case_lineages l "
+        "ON l.review_case_id=d.review_case_id UNION ALL SELECT d.decision_id,"
+        "json_extract(d.document,'$.occurred_at'),d.document FROM "
+        "current_description_decisions p JOIN automatic_description_decisions d "
+        "ON d.decision_id=p.decision_id JOIN current_review_case_lineages l "
+        "ON l.review_case_id=d.review_case_id WHERE NOT EXISTS (",
+        "FROM current_description_decisions p JOIN description_decisions d "
+        "ON d.decision_id=p.decision_id JOIN current_review_case_lineages l "
+        "ON l.review_case_id=d.review_case_id WHERE "
+        "(json_extract(d.document,'$.origin')='human' OR (NOT EXISTS (",
+    ),
+)
+
+
+# It split the cover selections too: Automatic's current one had been read
+# from the one pointer and selection table by kind.
+_COVER_SPLIT_2038 = (
+    (
+        "FROM automatic_cover_pointers current JOIN automatic_cover_selections "
+        "selection ON",
+        "FROM current_cover_selection_authorities current JOIN "
+        "cover_selection_authorities selection ON",
+    ),
+    (
+        "ON lineage.review_case_id=consideration.review_case_id WHERE ",
+        "ON lineage.review_case_id=consideration.review_case_id WHERE "
+        "selection.kind='automatic' AND ",
+    ),
+)
+
+
+def _before_2038(statement: str) -> str:
+    """One description decisions table again, told apart by origin, and
+    one cover selection table told apart by kind."""
+    (now, then), *_ = (step for step in _SPLIT_2038 if step[0] in statement)
+    assert statement.count(now) == 1
+    closing = _ACTIVE_GENERATION_DESCRIPTION_SQL + ")"
+    assert statement.count(closing) == 1
+    statement = statement.replace(now, then).replace(
+        closing, _ACTIVE_GENERATION_DESCRIPTION_SQL + ")))"
+    )
+    for now, then in _COVER_SPLIT_2038:
+        assert statement.count(now) == 1, now
+        statement = statement.replace(now, then)
+    return statement
+
+
+# #2038 C2b read the record of the owner's answers in place of the case's
+# hold: an owner's row plans while the record names it, and an automatic one
+# while the record holds no answer for its book's field and no owner decision
+# on its case still keeps Automatic off it.
+_RECORD_2038B = (
+    (
+        _RECORD_NAMES_HUMAN_SQL,
+        "NOT EXISTS (SELECT 1 FROM field_effect_manual_holds returned WHERE "
+        "returned.review_case_id=human.review_case_id AND "
+        "returned.destination=human.destination AND returned.active=0)",
+    ),
+    (
+        _AUTOMATIC_UNANSWERED_SQL,
+        "NOT EXISTS (SELECT 1 FROM human_decisions human WHERE "
+        "human.review_case_id=automatic.review_case_id AND "
+        "human.destination=automatic.destination AND NOT EXISTS ("
+        "SELECT 1 FROM field_effect_manual_holds returned WHERE "
+        "returned.review_case_id=automatic.review_case_id AND "
+        "returned.destination=automatic.destination AND returned.active=0)) "
+        "AND NOT EXISTS (SELECT 1 FROM field_effect_manual_holds hold WHERE "
+        "hold.review_case_id=automatic.review_case_id AND "
+        "hold.destination=automatic.destination AND hold.active=1)",
+    ),
+    ("WHERE " + _COVER_UNANSWERED_SQL + " AND ", "WHERE "),
+    (" WHERE " + _RECORD_NAMES_AUTHORED_SQL + " UNION ALL", " UNION ALL"),
+    (
+        _DESCRIPTION_UNANSWERED_SQL,
+        "NOT EXISTS (SELECT 1 FROM field_effect_manual_holds hold WHERE "
+        "hold.review_case_id=d.review_case_id AND "
+        "hold.destination='description' AND hold.active=1)",
+    ),
+)
+
+
+def _before_2038b(statement: str) -> str:
+    """The case's hold again, in place of the record."""
+    for now, then in _RECORD_2038B:
+        assert statement.count(now) == 1, now
+        statement = statement.replace(now, then)
+    return statement
+
+
+def _before_2040(statement: str) -> str:
+    """Remove the question check's owner-arm tests (#2040): a `settled` row
+    plans nothing, and a carried row waits for its case's package. The counts
+    statement joins the packages already, so only the plan's statements
+    carry that second test."""
+    assert statement.count(_RECORDED_ONLY_EXCLUDED_SQL) == 1
+    assert statement.count(_CARRIED_PUBLISHED_SQL) == (
+        "SELECT human.decision_id,human.occurred_at,human.document" in statement
+    )
+    return statement.replace(_CARRIED_PUBLISHED_SQL, "").replace(
+        _RECORDED_ONLY_EXCLUDED_SQL,
+        "json_extract(human.document,'$.application') IS NOT 'recorded_only' AND ",
+    )
+
+
+def _before_2153(statement: str) -> str:
+    """Remove #2153's owner-description tests: a carried description waits
+    for its case's package, as a carried owner decision does, which only
+    the plan's statements test (the counts statement joins the packages
+    already); and one carried on a written chain is settled, in every
+    statement."""
+    documents = "SELECT human.decision_id,human.occurred_at,human.document" in statement
+    assert statement.count(_CARRIED_DESCRIPTION_PUBLISHED_SQL) == documents
+    assert statement.count(_DESCRIPTION_NOT_SETTLED_SQL) == 1
+    return statement.replace(_CARRIED_DESCRIPTION_PUBLISHED_SQL, "").replace(
+        _DESCRIPTION_NOT_SETTLED_SQL, ""
+    )
 
 
 def _before_1568(statement: str) -> str:
@@ -1366,14 +1760,30 @@ def test_lineage_membership_restores_the_1204_text(
     # an automatic description under the owner's hold as it holds the rest;
     # #1358 then left an earlier episode's decision unplanned, and #1568 left
     # an automatic one unplanned outside the Automatic posture, and #1573
-    # one of an earlier policy generation.
+    # one of an earlier policy generation; #1346 left pin and unpin rows out
+    # of the owner's latest decision; a keep then read the write frozen with
+    # it rather than any earlier write of its case.
     restored = {
         name: hashlib.sha256(
-            _before_1568(_before_1573(_before_1205(name, statement)))
+            _before_1523(
+                _before_frozen_follows(
+                    _before_1568(
+                        _before_1573(
+                            _before_1205(
+                                name,
+                                _before_2038(
+                                    _before_2038b(_before_2040(_before_2153(statement)))
+                                ),
+                            )
+                        )
+                    )
+                )
+            )
             .replace(_HUMAN_PLANS, "human.outcome='accept'", 1)
             .replace(_HELD_DESCRIPTION, "", 1)
             .replace(_FIELD_EFFECT_HOLDS_DECISION_SQL, _HELD_1204)
             .replace(_episode_decision_sql("human") + " AND ", "")
+            .replace(_NOT_A_PIN_ROW, "")
             .encode()
         ).hexdigest()
         for name, statement in _statements(connection).items()
@@ -1388,6 +1798,7 @@ def test_lineage_membership_equals_the_correlated_test_across_lineage_shapes(
     repository = SQLiteMetadataReportRepository(connection)
     statements = _statements(connection)
     before = _assert_lineage_oracle(connection, statements)
+    assert_case_reads_partition(repository)
     automatic = [value for value in pending if value.startswith("automatic_")]
     cases = dict(
         connection.execute(
@@ -1436,11 +1847,14 @@ def test_lineage_membership_equals_the_correlated_test_across_lineage_shapes(
     ).fetchone()
     cover_id = "human_decision_" + _digest("cover-owner")
     connection.execute(
-        "INSERT INTO human_decisions(decision_id,review_case_id,proposal_id,"
+        "INSERT INTO human_decisions(ordinal,decision_id,review_case_id,proposal_id,"
         "target_fingerprint,destination,actor,outcome,selected_value_document,"
-        "idempotency_digest,request_digest,occurred_at,document) "
-        "VALUES(?,?,?,?,'cover','owner','accept','null',?,?,0,?)",
+        "idempotency_digest,request_digest,occurred_at,document,"
+        "connection_name,library_name,item_id,target_field_document) "
+        "VALUES(?,?,?,?,?,'cover','owner','accept','null',?,?,0,?,"
+        "'primary','books','work','null')",
         (
+            next_ordinal(connection),
             cover_id,
             cover_case,
             "review_proposal_" + _digest("cover-proposal"),
@@ -1461,10 +1875,12 @@ def test_lineage_membership_equals_the_correlated_test_across_lineage_shapes(
             cover_id,
         ),
     )
+    _record(connection, cover_id)
     _forget_lineage(connection, cover_case)
     connection.commit()
     after = _assert_lineage_oracle(connection, statements)
     assert after != before
+    assert_case_reads_partition(repository)
     ids = _pending_ids(connection, statements["documents"])
     assert len(ids) == len(set(ids))
     assert cover_id in ids
@@ -1501,21 +1917,24 @@ def test_lineage_membership_refuses_malformed_documents_as_before(
         "AND destination='authors'",
         (case_id,),
     ).fetchone()
-    # A corrective keep_current after a verified effect of the case's earlier
-    # owner decision reads the case's review document.
+    # A corrective keep_current that follows a verified effect of the case's
+    # earlier owner decision reads the case's review document.
     later_id = "human_decision_" + _digest("corrective")
     connection.execute(
-        "INSERT INTO human_decisions(decision_id,review_case_id,proposal_id,"
+        "INSERT INTO human_decisions(ordinal,decision_id,review_case_id,proposal_id,"
         "target_fingerprint,destination,actor,outcome,selected_value_document,"
-        "idempotency_digest,request_digest,occurred_at,document) "
-        "SELECT ?,review_case_id,proposal_id,target_fingerprint,destination,actor,"
-        "'keep_current',selected_value_document,?,?,occurred_at+1,? "
+        "idempotency_digest,request_digest,occurred_at,document,"
+        "connection_name,library_name,item_id,target_field_document) "
+        "SELECT ?,?,review_case_id,proposal_id,target_fingerprint,destination,actor,"
+        "'keep_current',selected_value_document,?,?,occurred_at+1,?,"
+        "connection_name,library_name,item_id,target_field_document "
         "FROM human_decisions WHERE ordinal=?",
         (
+            next_ordinal(connection),
             later_id,
             _digest("corrective-idempotency"),
             _digest("corrective-request"),
-            json.dumps({"decision_id": later_id}),
+            json.dumps({"decision_id": later_id, "follows": earlier_id}),
             ordinal,
         ),
     )
@@ -1542,14 +1961,27 @@ def test_lineage_membership_refuses_malformed_documents_as_before(
     connection.execute("PRAGMA ignore_check_constraints=OFF")
     connection.commit()
     answers = _assert_lineage_oracle(connection, statements)
-    # Every statement that reads past the first pending row reaches the
-    # corrupted document, lineage or not; the unordered example stops first.
+    # Every statement reaches the corrupted document, lineage or not.
     refused = ("refused", "malformed JSON")
     assert [name for name, answer in answers.items() if answer == refused] == [
         "documents",
         "cursor",
         "counts",
+        "plan",
     ]
+    # A case read refuses the corrupted document of its own case and never
+    # reaches another case's (#2115).
+    repository = SQLiteMetadataReportRepository(connection)
+    with pytest.raises(FieldEffectError, match="persistence"):
+        repository.pending_field_effect_case_decision_documents(case_id)
+    others = connection.execute(
+        "SELECT DISTINCT review_case_id FROM automatic_decisions "
+        "WHERE review_case_id<>?",
+        (case_id,),
+    ).fetchall()
+    assert others
+    for (other,) in others:
+        repository.pending_field_effect_case_decision_documents(other)
 
 
 def _plan_tree(connection: sqlite3.Connection, statement: str) -> list[tuple[str, ...]]:
@@ -1630,40 +2062,6 @@ def test_lineage_lists_are_built_once_and_arms_keep_their_scans(
             "+automatic.review_case_id IN", "automatic.review_case_id IN"
         )
         assert "SCAN automatic" not in _arm_drivers(connection, bare), name
-
-
-def test_example_keeps_rowid_order_without_an_order_by(
-    store: tuple[sqlite3.Connection, list[str]],
-) -> None:
-    connection, pending = store
-    statement = _statements(connection)["example"]
-    # Only automatic decisions remain pending: a live effect claims each owner
-    # decision.
-    for value in pending:
-        if value.startswith("human_"):
-            _effect(connection, "claimed-" + value, value, "{}")
-    rows = connection.execute(
-        "SELECT decision_id,review_case_id FROM automatic_decisions ORDER BY rowid"
-    ).fetchall()
-    pending_rows = [row for row in rows if row[0] in pending]
-    first, later = next(
-        (first, later)
-        for index, first in enumerate(pending_rows)
-        for later in pending_rows[index + 1 :]
-        if later[1] < first[1]
-    )
-    for value, _ in rows:
-        if value not in (first[0], later[0]):
-            _effect(connection, "claimed-" + value, value, "{}")
-    connection.commit()
-    (answer,) = connection.execute(statement).fetchall()
-    assert json.loads(answer[0])["decision_id"] == first[0]
-    assert [answer] == connection.execute(_before_1205("example", statement)).fetchall()
-    bare = statement.replace(
-        "+automatic.review_case_id IN", "automatic.review_case_id IN"
-    )
-    (other,) = connection.execute(bare).fetchall()
-    assert json.loads(other[0])["decision_id"] == later[0]
 
 
 @pytest.mark.parametrize("reactivation", [False, True])
@@ -1751,3 +2149,81 @@ def test_an_earlier_generation_automatic_decision_is_not_pending(
     assert origins() == {"human"}
     connection.execute("UPDATE metadata_policy_state SET generation=generation-1")
     assert documents() == before
+
+
+def _case_statement(connection: sqlite3.Connection, review_case_id: str) -> str:
+    repository = SQLiteMetadataReportRepository(connection)
+    (statement,) = (
+        traced
+        for traced in _traced_selects(
+            connection,
+            lambda: repository.pending_field_effect_case_decision_documents(
+                review_case_id
+            ),
+        )
+        if "field_effects" in traced
+    )
+    return statement
+
+
+def test_the_case_read_reaches_each_arm_by_its_case_index(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """A case read searches each arm by case, never scanning a decision table:
+    it costs one case, not the library (#2115)."""
+    connection, _ = store
+    (case_id,) = connection.execute(
+        "SELECT review_case_id FROM automatic_decisions LIMIT 1"
+    ).fetchone()
+    statement = _case_statement(connection, case_id)
+    plan = _plan(connection, statement, ())
+    # The current description pointer has no decision index, so it may be
+    # scanned, as SQLite 3.40.1 does for both description arms: it holds at
+    # most one narrow row per case, and each description is then found by key.
+    assert not [
+        step
+        for step in plan
+        if re.match(
+            r"SCAN (human|automatic(_decisions)?|selection|consideration|current|d)\b",
+            step,
+        )
+    ], plan
+    for arm in (
+        "SEARCH human USING INDEX human_decisions_case_destination (review_case_id=?)",
+        "SEARCH automatic USING INTEGER PRIMARY KEY (rowid=?)",
+        "SEARCH automatic_decisions USING COVERING INDEX "
+        "sqlite_autoindex_automatic_decisions_3 (review_case_id=?)",
+        "SEARCH lineage USING INDEX current_review_case_lineages_case "
+        "(review_case_id=?)",
+    ):
+        assert arm in plan, arm
+    assert sum(step.startswith("SEARCH d USING INDEX ") for step in plan) == 2, plan
+    # The published list is still built once, beside the case's own rowids.
+    assert _lineage_memberships(connection, statement) == (2, 1)
+
+
+@pytest.mark.parametrize(
+    "review_case_id",
+    ["", "review_case_" + "A" * 64, "review_case_" + "a" * 63, None, b"review_case_"],
+)
+def test_the_case_read_refuses_anything_but_a_case_id(
+    store: tuple[sqlite3.Connection, list[str]], review_case_id: object
+) -> None:
+    connection, _ = store
+    repository = SQLiteMetadataReportRepository(connection)
+    with pytest.raises(FieldEffectError, match="invalid_limit"):
+        repository.pending_field_effect_case_decision_documents(
+            review_case_id  # type: ignore[arg-type]  # reason: the refusal of a non-text case id is the contract under test.
+        )
+
+
+def test_the_revision_moves_with_a_committed_change(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    connection, pending = store
+    repository = SQLiteMetadataReportRepository(connection)
+    before = repository.field_effect_revision()
+    assert repository.field_effect_revision() == before
+    _effect(connection, "revision", pending[0], "{}")
+    connection.commit()
+    assert repository.field_effect_revision() != before

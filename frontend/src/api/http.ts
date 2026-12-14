@@ -25,14 +25,45 @@ export const lits =
   ) =>
     values
 type LibraryDto = ResponseSchema<'_LibraryResponse'>
+type LibraryCountsDto = ResponseSchema<'_ReviewCounts'>
+type LibraryProgressDto = ResponseSchema<'_LibraryProgressResponse'>
 type LibraryCoverDto = ResponseSchema<'_LibraryCover'>
 type ReportDetailDto = ResponseSchema<'_ReportDetailResponse'>
 type AttentionDto = ResponseSchema<'_AttentionResponse'>
 // The Covers view reads its page as decoded: every member is already the
 // closed shape a tab renders, so nothing is renamed (#1633).
 export type CoversView = ResponseSchema<'_CoversResponse'>
+// Duplicates (#1342): one group per work held more than once.
+export type DuplicatesView = ResponseSchema<'_DuplicatesResponse'>
+export type DuplicatesMatch = DuplicatesView['match']
+export type DuplicateGroup = DuplicatesView['groups'][number]
+export type DuplicateMember = DuplicateGroup['members'][number]
+export type DuplicateTier = DuplicateGroup['tier']
 export type CoverWorkView = CoversView['items'][number]
 export type CoverTab = CoversView['view']
+// Taste profile is a Covers tab with no page of books (#1372). Picks is the
+// calibration screen, reached only from Start; it is never a shown tab.
+export type CoversTab = CoverTab | 'taste' | 'picks'
+// The works calibration offers now, in the order to pick (#1372 PR 3).
+export type CoverCalibrationView = ResponseSchema<'_CoverCalibrationResponse'>
+export type TasteProfileView = ResponseSchema<'_TasteProfileResponse'>
+// What Automatic would switch by taste, from what has been checked so far
+// under the version in use (#1372 PR 5, K7).
+export type TastePreviewView = ResponseSchema<'_TastePreviewResponse'>
+export type TasteProtection = 'protected' | 'unprotected'
+// The two taste tasks Settings configures: the profile and the suggestions.
+export type TasteTask = 'cover_taste_build' | 'cover_taste_judge'
+export type CoverTasteSuggestion = ResponseSchema<'_CoverTasteSuggestion'>
+export type TasteBuildFailure = NonNullable<NonNullable<TasteProfileView['build']>['failure']>
+export type TasteSection = ResponseSchema<'_TasteRule'>['section']
+type TasteRuleRequest =
+  Schema<'_TasteRuleEdit'> | Schema<'_TasteRuleAdd'> | Schema<'_TasteRuleRemove'>
+// One owner edit of the version the editor opened on (#1372 PR 2 S12).
+export type TasteRuleEdit = TasteRuleRequest extends infer R
+  ? R extends TasteRuleRequest
+    ? Omit<R, 'version'>
+    : never
+  : never
 type CaseDetailDto = ResponseSchema<'_CaseDetailResponse'>
 type ReviewFieldDto = ResponseSchema<'_ReviewField'>
 type DescriptionCandidateDto = ResponseSchema<'DescriptionAdviceCandidate'>
@@ -40,7 +71,8 @@ type DescriptionBindingDto = ResponseSchema<'DescriptionAdviceBinding'>
 type OwnerControlDto = ResponseSchema<'_OwnerControl'>
 type EvidenceDto = ResponseSchema<'_EvidenceResponse'>
 type HistoryDto = ResponseSchema<'_HistoryResponse'>
-type ChoiceContextDto = ResponseSchema<'_ChoiceContext'>
+type ChoiceContextDto = ResponseSchema<'_ChoiceContext'> &
+  Partial<Pick<ResponseSchema<'_FieldChoiceContext'>, 'match_basis'>>
 type CoverObservationDto = ResponseSchema<'_CoverObservation'>
 type CoverConsiderationDto = ResponseSchema<'_CoverConsiderationResponse'>
 type ProviderOutcomeDto = ResponseSchema<'_ProviderOutcome'>
@@ -52,6 +84,7 @@ type DecisionAcknowledgementDto =
   | ResponseSchema<'_DescriptionSelectionAcknowledgement'>
 export type SettingsView = ResponseSchema<'SettingsView'>
 export type SettingsWrite = Schema<'_SettingsWriteRequest'>
+export type PasswordChange = Schema<'_PasswordChangeRequest'>
 export type AppearanceView = ResponseSchema<'_AppearanceResponse'>
 // The closed OpenRouter failures an owner may see, each with its own remedy.
 const reviewerFailureCodes = [
@@ -74,11 +107,15 @@ export type ReviewerEngineStatus = ResponseSchema<'ReviewerEngineStatus'>
 export type ReviewerState = ReviewerEngineStatus['state']
 export type ReviewerReason = NonNullable<ReviewerEngineStatus['reason']>
 export type DescriptionModelMetadata = ResponseSchema<'DescriptionModelMetadata'>
-export type ReviewerTask = 'cover_observation' | 'description_rewrite'
+export type CoverModelMetadata = ResponseSchema<'CoverModelMetadata'>
+export type ReviewerTask =
+  'cover_observation' | 'description_rewrite' | 'cover_taste_build' | 'cover_taste_judge'
 export type ReviewerAccessView = ResponseSchema<'ReviewerAccessView'>
-export type CodexDeviceAuthState = ResponseSchema<'_CodexDeviceAuthResponse'>
-export type CodexDeviceStartResult = ResponseSchema<'_CodexDeviceStartResponse'>
-export type ContainedDescriptionDisclosure = ResponseSchema<'CodexDescriptionDisclosure'>
+// Direct Anthropic and OpenAI access (ADR-0109): keys, each task's lab
+// choice, the pinned family table and each task's measured family.
+export type ReviewerLabAccessView = ResponseSchema<'ReviewerLabAccessView'>
+export type LabEngine = 'anthropic' | 'openai'
+export type ModelFamily = ReviewerLabAccessView['families'][number]['family']
 
 // These validators live at the DTO mapping boundary so the editor cannot
 // silently become stricter than the generated API contract. Their names make
@@ -143,7 +180,27 @@ export const attentionStates = [
 ] as const
 lits<Schema<'_LibraryWork'>['attention_state']>()(attentionStates)
 export type AttentionState = (typeof attentionStates)[number]
-export type LibraryLens = 'all' | AttentionState
+// Looks wrong and New cut across the four lenses above (#1334, #1351).
+export type LibraryLens = 'all' | AttentionState | 'flagged' | 'new'
+// The closed rule list a Library row's findings name, in its order (#1334).
+export const valueFlagRules = [
+  'title_part_number',
+  'title_disc_number',
+  'title_is_author',
+  'title_has_author',
+  'title_all_capitals',
+  'title_all_lower_case',
+  'title_announcement',
+  'credit_label',
+] as const
+lits<Schema<'_LibraryValueFlag'>['rule']>()(valueFlagRules)
+export type ValueFlagRule = (typeof valueFlagRules)[number]
+export type TitleFlagRule = Exclude<ValueFlagRule, 'credit_label'>
+// Only a contributor list carries a credit label; every other rule reads the
+// title. The schema cannot state the pairing, so `mapLibrary` checks it.
+export type ValueFlagView =
+  | { destination: 'title'; rule: TitleFlagRule }
+  | { destination: 'authors' | 'narrators'; rule: 'credit_label' }
 // Why a work with no case reads as it does: nothing to decide, a preparation
 // that could not finish, or the reason no provider matched it (#1407).
 export const workSummaryStates = [
@@ -165,6 +222,8 @@ export const DECISION_OUTCOMES = [
   'reject',
   'owner_entered',
   'withdraw',
+  'pin',
+  'unpin',
 ] as const
 lits<Schema<'_HistoryDecisionItem'>['outcome']>()(DECISION_OUTCOMES)
 export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number]
@@ -172,10 +231,13 @@ export type DecisionAction = Extract<DecisionOutcome, 'accept' | 'keep_current'>
 
 export interface LibrarySearch {
   lens: LibraryLens
-  /** Library's Covers view (#1633); absent is Works. */
-  view?: 'covers'
+  /** Library's Covers (#1633) or Duplicates (#1342) view; absent is Works. */
+  view?: 'covers' | 'duplicates'
+  /** Duplicates: the open group's key, and the match level when not the default. */
+  group?: string
+  match?: DuplicatesMatch
   /** The Covers tab, and the book whose covers are open in it. */
-  tab?: CoverTab
+  tab?: CoversTab
   cover?: string
   q?: string
   cursor?: string
@@ -212,6 +274,8 @@ export interface ProviderOutcomeView {
   coverOnly: boolean
   providerRequests: number
   laneKind: ProviderQueryKind
+  /** A title and author lane searched with the linked record's own title and authors (#1477). */
+  anchored: boolean
   provider: string
   reason: string
   status: ProviderStatus
@@ -276,7 +340,15 @@ export type TargetFieldState = (typeof TARGET_FIELD_STATES)[number]
 // read, `audio` (an audiobook) or `unknown`.
 export const MEDIA_KINDS = ['epub', 'm4b', 'm4a', 'mp3', 'audio', 'unknown'] as const
 export type MediaKind = (typeof MEDIA_KINDS)[number]
-export const PROVIDER_QUERY_KINDS = ['isbn', 'work', 'asin', 'discovery', 'none'] as const
+export const PROVIDER_QUERY_KINDS = [
+  'isbn',
+  'work',
+  'asin',
+  'discovery',
+  'none',
+  'link',
+  'record',
+] as const
 export type ProviderQueryKind = (typeof PROVIDER_QUERY_KINDS)[number]
 export const PROVIDER_STATUSES = [
   'disabled',
@@ -375,6 +447,9 @@ export const PREPARATION_FAILURE_STATUSES = [
   'missing_required_input',
   'malformed_retained_data',
   'internal_failure',
+  'item_no_media',
+  'item_unreadable',
+  'item_oversized',
   'unknown',
 ] as const
 export type PreparationFailureStatus = (typeof PREPARATION_FAILURE_STATUSES)[number]
@@ -503,6 +578,8 @@ export interface MediaHealthObservationView {
 }
 export interface PreparationFailureView {
   attempt: number
+  // The failure is the work's Book matching check, which gave up (#1355).
+  checkGivenUp: boolean
   diagnosticReference: string
   mediaHealth: readonly MediaHealthObservationView[]
   provider: string
@@ -516,6 +593,8 @@ export interface WorkSummaryFieldView {
   destination: TargetDestination
   state: TargetFieldState
   value: string
+  // A description's formatted copy, shown in place of its text (#1995).
+  formatted?: string | null
 }
 export interface WorkSummaryView {
   fields: readonly WorkSummaryFieldView[]
@@ -571,6 +650,8 @@ export interface ReportDetailView {
   coverSurface: AudioSurface | null
   evidence: readonly ReportEvidenceView[]
   evidenceTruncated: boolean
+  /** The work's Audiobookshelf connection, which addresses its book link (#1477). */
+  connection: string
   item: string
   library: string
   libraryDisplayName?: string
@@ -600,6 +681,8 @@ export interface LibraryWorkView {
   libraryDisplayName?: string
   mediaKind: MediaKind
   attentionCount: number
+  // The fields an owner pin holds on this work (ADR-0085, Amendment 2).
+  pinnedCount: number
   attention: AttentionState
   // Where this work opens, and what opens there. A work with a review case
   // points at that case; a work with only a published report points at the
@@ -612,16 +695,58 @@ export interface LibraryWorkView {
   preparationOutcomes: readonly ProviderOutcomeView[]
   summary: WorkSummaryView | null
   cover?: LibraryCoverView
+  /** What looks wrong with the current values, one finding per rule (#1334). */
+  valueFlags: readonly ValueFlagView[]
+  /**
+   * Whether the header offers Find this book, by the link view's own rule, so
+   * the header shows its final entry with the row (#1477).
+   */
+  findOffered: boolean
+  /** The work's book link state and source, or null when it has none (#1477). */
+  link: LibraryLinkView | null
 }
+export interface LibraryLinkView {
+  state: OwnerLinkState
+  /** `file` for a link from an identifiers file, which names no source (#1478). */
+  source: 'search' | 'file'
+  provider: OwnerLinkProvider | null
+}
+export interface LibraryCounts {
+  attention: number
+  all: number
+  clear: number
+  notMatched: number
+  failed: number
+  flagged: number
+  /** Works first listed since the owner's last visit (#1351). */
+  new: number
+}
+/** How far Library's listing had got when the server answered (#1351). */
+export type LibraryListing = Schema<'_LibraryListing'>
 export interface LibraryView {
   lens: LibraryLens
+  listing: LibraryListing
   query?: string
   nextCursor?: string
   previousCursor?: string
   page: number
-  counts: { attention: number; all: number; clear: number; notMatched: number; failed: number }
+  counts: LibraryCounts
   works: readonly LibraryWorkView[]
 }
+// Library's counts in total and per library, and the works whose field
+// Attention lists, per field (#1335). Computed by the server on each read.
+export interface LibraryProgressView {
+  totals: LibraryCounts
+  libraries: readonly {
+    connection: string
+    library: string
+    libraryDisplayName: string
+    counts: LibraryCounts
+  }[]
+  fields: readonly { destination: TargetDestination; needYou: number }[]
+}
+// Why the record's earlier answer is asked again, and that answer (#2039).
+export type AskedAgainView = ResponseSchema<'_AskedAgain'>
 export interface AttentionItemView {
   id: string
   destination: TargetDestination
@@ -631,6 +756,7 @@ export interface AttentionItemView {
   libraryDisplayName?: string
   mediaKind: MediaKind
   classificationReason?: string
+  askedAgain?: AskedAgainView | null
   notices: readonly string[]
   provenance: readonly string[]
   workAttentionCount: number
@@ -658,6 +784,9 @@ export interface ChoiceContextView {
   recommendation: 'no_recommendation' | 'recommended'
   recommendationReason: string
   selection: 'current' | 'proposed'
+  // A value offered because its source record has the book's title and
+  // author, though not a confirmed match (#1355); null for any other.
+  matchBasis?: 'title_and_author' | null
 }
 export type DescriptionAdviceView = ResponseSchema<'_DescriptionAdviceResponse'>
 // The branch that chose a field's sentence; Library decides rows from it (#1791).
@@ -682,12 +811,26 @@ export interface ReviewFieldView {
   // The requested checks finished with failures; the hold stays and nothing
   // retries them, so the owner can request them again.
   manualReturnFailed: boolean
+  // The record's open Resume for the field failed, whether or not the field
+  // offers Resume; outside the offer only a status line says so (C2b-21).
+  resumeFailed: boolean
+  // Why the record's earlier answer is asked again here, on a field asked
+  // for that reason (#2039).
+  askedAgain: AskedAgainView | null
   currentValue: string
   currentRaw: unknown
+  // A description's formatted copy, which its card shows in place of the
+  // visible text (#1995); names and sentences keep the visible text.
+  currentFormatted?: string | null
   proposedValues: readonly ResponseSchema<'_ProposedValue'>[]
+  // Each proposed value's formatted copy, beside it (#1995).
+  proposedFormatted?: readonly (string | null)[]
   choiceContexts: readonly ChoiceContextView[]
   proposalId: string
   targetFingerprint: string
+  // The digest of what this field offers now; a choice sends it back so the
+  // server refuses one made against an offer that has since changed (#1355).
+  offerDigest: string
   humanDecision: ResponseSchema<'_DecisionProjection'> | null
   inventoryRole?: 'primary' | 'contextual'
   automaticDecision:
@@ -706,9 +849,32 @@ export interface ReviewFieldView {
   corroborationSources: readonly string[]
   descriptionAdvice?: DescriptionAdviceView | null
   ownerControl?: OwnerControlView | null
+  // This case's own write set the field, so what the case read before it is
+  // no longer the library's value (#1523).
+  writtenByCase?: boolean
+  // The owner's accept holds the value the case's latest write already put
+  // there, so it has nothing to write (ADR-0105).
+  noChangeRequired?: boolean
+  // The value the case read is a description stored with formatting that a
+  // restore from here would lose, so there is no way back to it (#1424).
+  restoreUnavailable?: boolean
+  // A refused pin waits only for the next scan to read the written value
+  // back: the field's change is written (#1984).
+  changeWritten?: boolean
+  // An owner pin on the field with the value it keeps: in force, waiting for
+  // the chosen value to be read back, or changed. And whether a pin or an
+  // unpin is accepted now (ADR-0085, Amendment 2): a pin is available, or
+  // waits for a change to the field to be written (J2).
+  pin: {
+    state: 'in_force' | 'waiting' | 'changed'
+    value: ResponseSchema<'_TargetField'>
+  } | null
+  pinControl: { pin: 'available' | 'change_waiting' | null; unpin: boolean } | null
   currentCoverSelectionId?: string | null
   currentCoverSelectionArtifactId?: string | null
   coverConsideration?: CoverConsiderationView | null
+  // The taste judge's pending suggestion and the rules it cited (#1372 PR 4b).
+  coverTasteSuggestion?: CoverTasteSuggestion | null
 }
 // F59's owner controls (ADR-0085): each part is what the store would accept now.
 export interface OwnerControlView {
@@ -717,7 +883,14 @@ export interface OwnerControlView {
     maxItems: number
     options: readonly { value: string; current: boolean; proposed: boolean; previous: boolean }[]
   } | null
-  withdraw: 'available' | 'automatic_hold' | 'in_progress' | 'written' | null
+  // Names entry, one per line: authors, and narrators on an audiobook (#1523).
+  names: { maxItems: number; maxCharacters: number; previous: readonly string[] | null } | null
+  // An emptied field records a clear here (#1523).
+  clear: boolean
+  // What owner entry compares with: on the case that wrote the field, the
+  // written value (#1523).
+  current: string | readonly string[] | null
+  withdraw: 'available' | 'in_progress' | 'written' | null
 }
 export interface CoverObservationView {
   candidateReference: string
@@ -738,27 +911,40 @@ export interface CoverObservationView {
 }
 export interface CoverCandidateView {
   artifactId: string
-  /** `retained` is the original an automatic switch replaced: Put back (#1363). */
-  candidateKind: 'candidate' | 'retained'
+  /**
+   * `retained` is the original an automatic switch replaced: Put back (#1363).
+   * `larger_copy` is a larger original of the current cover's own picture.
+   */
+  candidateKind: 'candidate' | 'larger_copy' | 'retained'
+  /** Why a proposed cover cannot be chosen: a source says it belongs to a different book or edition, or names a different author or contributor (#1790). */
+  contradiction?: 'book' | 'edition' | 'creator'
   deterministicCitations: readonly string[]
   deterministicRank: number | null
   deterministicRankKey: readonly (number | string)[] | null
-  height: number
+  /** Null, with `previewSha256` and `width`, only for a retained original the decoder refused (#1362). */
+  height: number | null
   identity: Readonly<Record<string, unknown>> | null
   incumbent: boolean
   matchState: 'same_edition' | 'same_book' | 'match_not_confirmed'
-  /** A proposed cover from the matched book; the recording stays unconfirmed (#1642). */
-  matchReason?: 'matched_book'
+  /**
+   * A proposed cover from the matched book; the recording stays unconfirmed
+   * (#1642). `title_and_author`: from a record Book matching counts as the same
+   * book by title and author; the match stays unconfirmed (#1355).
+   * `linked_book`: from the record the owner linked the work to;
+   * `linked_title_and_author`: same title and author as that record, still
+   * unconfirmed (#1477).
+   */
+  matchReason?: 'matched_book' | 'title_and_author' | 'linked_book' | 'linked_title_and_author'
   observation: CoverObservationView | null
   originalSha256: string
   ordinal: number
-  previewSha256: string
+  previewSha256: string | null
   reference: string
   selectable: boolean
   manualEligible: boolean
   sourceKinds: readonly CoverSourceKind[]
   state: 'acceptable' | 'available' | 'excluded' | 'recommended'
-  width: number
+  width: number | null
 }
 export interface CoverConsiderationView {
   choiceContexts: readonly ChoiceContextView[]
@@ -771,6 +957,8 @@ export interface CoverConsiderationView {
   }
   omissions: readonly Readonly<Record<string, unknown>>[]
   policy: Readonly<Record<string, unknown>> | null
+  /** The measured cover rules' stage from the policy report (#1363). */
+  stage?: Pick<ResponseSchema<'_CoverStage'>, 'language' | 'outcome' | 'reason'> | null
   providerFetching: boolean
   ready: boolean
   policyPreferences: {
@@ -779,7 +967,7 @@ export interface CoverConsiderationView {
     readonly preferMinimalComposition: boolean
   }
   policyReference: string
-  reviewerEngine: 'codex' | 'openrouter' | null
+  reviewerEngine: 'codex' | 'anthropic' | 'openai' | 'openrouter' | null
   reviewerModel: string | null
   reviewerAccessRevision: number | null
   reviewerStatus: string
@@ -810,6 +998,12 @@ export interface CaseDetailView {
   comparisonNotices: readonly string[]
   mediaHealth: readonly MediaHealthObservationView[]
   writesConsented: boolean
+  // The work waits for its check against a changed Book matching setting:
+  // its choices are refused until the check finishes (#1355).
+  checking: boolean
+  // That check gave up: saving Book matching again, or a restart in file
+  // mode, retries it. Its choices stay disabled (#1355).
+  checkGivenUp: boolean
   fields: readonly ReviewFieldView[]
 }
 export interface EvidenceObservationView {
@@ -827,7 +1021,13 @@ export interface EvidenceView {
 }
 export interface HistoryValueView {
   kind: string
-  value: string | boolean | readonly string[] | readonly { name: string; sequence: string | null }[]
+  // `null` only for an owner's clear, whose kind is `empty` (#1523).
+  value:
+    | string
+    | boolean
+    | readonly string[]
+    | readonly { name: string; sequence: string | null }[]
+    | null
 }
 export type HistoryItemView = (
   | {
@@ -837,6 +1037,10 @@ export type HistoryItemView = (
       model: string
       engine: string
       candidate: DescriptionCandidateDto | null
+      // The advice as it is written: its formatted copy and visible text,
+      // both null where it can't be read (#2003).
+      formatted?: string | null
+      visibleText?: string | null
       selected: boolean
       // Who chose the advice. Read only on a choice; null when the event
       // carries no decision.
@@ -852,6 +1056,11 @@ export type HistoryItemView = (
       outcome: DecisionOutcome
       previousValue: HistoryValueView | null
       selectedValue: HistoryValueView | null
+      // Each description value's formatted copy (#2003).
+      previousFormatted?: string | null
+      selectedFormatted?: string | null
+      // A carried answer's root original's day: the choice it kept (#2039).
+      keptFrom?: number | null
     }
   | {
       category: 'automatic'
@@ -859,10 +1068,18 @@ export type HistoryItemView = (
       outcome: AutomaticOutcome
       previousValue: HistoryValueView | null
       selectedValue: HistoryValueView | null
+      previousFormatted?: string | null
+      selectedFormatted?: string | null
     }
   | {
       category: 'preview'
       dispositions: readonly { count: number; outcome: PreviewDisposition }[]
+    }
+  | {
+      // Book matching changed what this field offers, so it asks again
+      // (#1355). The line itself lands with the History copy.
+      category: 'matching_changed'
+      destination: TargetDestination
     }
   | {
       category: 'cover'
@@ -882,12 +1099,66 @@ export type HistoryItemView = (
       supersedesAutomatic: boolean
     }
   | { category: 'transition'; outcome: TransitionOutcome; reason: string }
+  | {
+      // A book link the owner made, changed or withdrew (#1477). A
+      // withdrawal names the link it ended.
+      category: 'owner_link'
+      kind: OwnerLinkHistoryKind
+      // A link from an identifiers file names no source and no title, only
+      // its identifier (#1478).
+      source: 'search' | 'file'
+      withImport: boolean
+      identifier: string | null
+      provider: OwnerLinkProvider | null
+      scope: OwnerLinkScope
+      title: string | null
+    }
 ) & { occurredAt: number | null }
 export interface HistoryView {
   items: readonly HistoryItemView[]
   nextCursor?: string
 }
+// Find this book (#1477). The link view, a search's cards and what a choose or
+// withdraw recorded are read as decoded; the mappers below add the checks the
+// schema cannot state.
+export type OwnerLinkView = ResponseSchema<'_OwnerLinkView'>
+export type OwnerLinkCurrent = NonNullable<OwnerLinkView['link']>
+export type OwnerLinkSource = OwnerLinkView['sources'][number]
+export type OwnerLinkProvider = OwnerLinkSource['provider']
+export type OwnerSearchLane = OwnerLinkSource['lanes'][number]
+export type OwnerLinkScope = OwnerLinkCurrent['scope']
+export type OwnerLinkState = OwnerLinkCurrent['state']
+export type OwnerLinkReason = NonNullable<OwnerLinkCurrent['reason']>
+export type OwnerSearchView = ResponseSchema<'_OwnerSearchResponse'>
+export type OwnerSearchCard = OwnerSearchView['cards'][number]
+export type OwnerLinkChange = ResponseSchema<'_OwnerLinkChange'>
+export type OwnerLinkHistoryKind = ResponseSchema<'_HistoryOwnerLinkItem'>['kind']
+export type OwnerSearchRequest = Schema<'_OwnerSearchBody'>
+// Link many works from an identifiers file (#1478): the held preview, its
+// status after an uncertain import, what an import recorded and its live
+// state, and what Withdraw this import withdrew.
+export type IdentifierPreviewView = ResponseSchema<'_IdentifierPreview'>
+export type IdentifierCountKey = keyof IdentifierPreviewView['counts']
+export type IdentifierWillLinkRow = IdentifierPreviewView['will_link'][number]
+export type IdentifierRefusedRow = IdentifierPreviewView['refused'][number]
+export type IdentifierPreviewStatusView = ResponseSchema<'_IdentifierPreviewStatus'>
+export type IdentifierImportedView = ResponseSchema<'_IdentifierImported'>
+export type IdentifierImportStatusView = ResponseSchema<'_IdentifierImportStatus'>
+export type IdentifierImportWithdrawalView = ResponseSchema<'_IdentifierImportWithdrawal'>
+/** The catalogue address a book link belongs to. Never shown on the page. */
+export interface WorkAddress {
+  connection: string
+  library: string
+  item: string
+}
 export type PreparationView = ResponseSchema<'_PreparationResponse'>
+// The notice after an upgrade (#2039): null when no regeneration has run or
+// its notice was dismissed.
+export type UpgradeNoticeView = ResponseSchema<'_UpgradeNoticeResponse'>
+export type UpgradeNotice = NonNullable<UpgradeNoticeView['notice']>
+// The restore point an upgrade keeps (#2164): an opaque revision, or null
+// when none is kept.
+export type RestorePointView = ResponseSchema<'_RestorePointResponse'>
 // The preparation controls `preparationAction` sends, under
 // `/api/v1/review-preparation/`; each segment hole is one encoded name.
 export type PreparationActionPath =
@@ -1025,7 +1296,7 @@ export type PolicyCommandAnswer<P extends PolicyCommandPath> =
   | NoContent<'POST', `/api/v1/metadata-policy/${P}`>
 export type PolicyActivationView = ResponseSchema<'_PolicyActivationResponse'>
 // The activity family is decoded centrally (#1691): its views are the
-// response-truth types, and only the example adds a label of its own.
+// response-truth types.
 type ActivityDto = ResponseSchema<'_ActivityResponse'>
 // The Activity commands `activityCommand` sends, under `/api/v1/`.
 export type ActivityCommandPath =
@@ -1072,7 +1343,6 @@ export interface ActivitySearch {
 }
 export type ActivityLedgerView = ResponseSchema<'_ActivityLedger'>
 export type ActivityWaitingView = ResponseSchema<'_ActivityWaiting'>
-export type ActivityExampleView = ResponseSchema<'_ActivityExample'> & { work_label: string }
 export type ActivitySuspensionView = ResponseSchema<'_ActivitySuspension'>
 export type ProviderRecoveryActivityView = ResponseSchema<'_ProviderRecoveryActivity'>
 export type ProviderRecoveryDispatchReason =
@@ -1082,10 +1352,17 @@ export type ProviderRecoveryFailureReason = ProviderRecoveryActivityView['failur
 export type ActivityLapsedConsentView = ResponseSchema<'_ActivityLapsedConsent'>
 export type ActivityDisplayView = ActivityDto
 
-export type ActivityPermissionReadinessView = Omit<
-  ResponseSchema<'_ActivityPermissionReadiness'>,
-  'example'
-> & { example: ActivityExampleView | null }
+export type ActivityPermissionReadinessView = ResponseSchema<'_ActivityPermissionReadiness'>
+/** Every prepared change, grouped, with a bounded set of example rows (#1336). */
+export type WritePlanView = ResponseSchema<'_WritePlan'>
+export type WritePlanGroupView = WritePlanView['groups'][number]
+export type WritePlanRowView = WritePlanGroupView['rows'][number]
+export type WritePlanFormat = 'csv' | 'json'
+/** A write plan file as received: its bytes, type and the name to save it under. */
+export interface WritePlanFile {
+  readonly blob: Blob
+  readonly filename: string
+}
 
 /**
  * The inputs Activity's consent section reads, and nothing else. Library's
@@ -1167,8 +1444,10 @@ export interface DecisionCommand {
   destination: string
   outcome: DecisionOutcome
   proposalId: string
-  selectedValue?: Schema<'_ProposedValue'> | null
+  // An owner's clear is the closed empty value (#1523).
+  selectedValue?: Schema<'_ProposedValue'> | Schema<'_EmptyValue'> | null
   targetFingerprint: string
+  offerDigest: string
   idempotencyKey: string
   considerationId?: string
   coverConfirmation?: { expected_selection_id: string | null; confirm_unverified_match: boolean }
@@ -1187,31 +1466,60 @@ export interface ReviewHttp {
   getReviewerAccess(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<ReviewerAccessView>
   refreshOpenRouter(signal?: AbortSignal, task?: ReviewerTask): Promise<ReviewerAccessView>
   configureOpenRouter(
-    value: { expected_revision: number; api_key: string; model: string; task?: ReviewerTask },
+    value: { expected_revision: number; api_key: string; model?: string; task?: ReviewerTask },
     signal?: AbortSignal,
   ): Promise<ReviewerAccessView>
-  describeContainedDescription(): Promise<ContainedDescriptionDisclosure>
+  getReviewerLabAccess(
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<ReviewerLabAccessView>
+  // Without a family and task only the key is checked and saved.
+  configureLab(
+    engine: LabEngine,
+    value: {
+      expected_revision: number
+      api_key: string
+      family?: ModelFamily
+      task?: ReviewerTask
+    },
+    signal?: AbortSignal,
+  ): Promise<ReviewerLabAccessView>
+  clearLab(
+    engine: LabEngine,
+    expectedRevision: number,
+    signal?: AbortSignal,
+  ): Promise<ReviewerLabAccessView>
   testDescriptionModel(
     value: { expected_revision: number; api_key: string; model: string },
     signal?: AbortSignal,
   ): Promise<DescriptionModelMetadata>
+  testTasteModel(
+    value: { expected_revision: number; api_key: string; model: string },
+    signal?: AbortSignal,
+    task?: TasteTask,
+  ): Promise<CoverModelMetadata>
   clearOpenRouter(expectedRevision: number, signal?: AbortSignal): Promise<ReviewerAccessView>
   selectReviewer(
-    engine: 'codex' | null,
+    engine: null,
     expectedRevision: number,
     signal?: AbortSignal,
     task?: ReviewerTask,
   ): Promise<ReviewerAccessView>
-  startCodexDevice(expectedRevision: number, signal?: AbortSignal): Promise<CodexDeviceStartResult>
-  getCodexDevice(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<CodexDeviceAuthState>
-  recheckCodex(signal?: AbortSignal): Promise<CodexDeviceAuthState>
-  cancelCodexDevice(signal?: AbortSignal): Promise<CodexDeviceAuthState>
-  clearCodex(expectedRevision: number, signal?: AbortSignal): Promise<ReviewerAccessView>
   getLibrary(
     search: LibrarySearch,
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<LibraryView>
+  getLibraryProgress(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<LibraryProgressView>
+  /**
+   * Records one use of Library (#1351). `listing` is what a rendered New lens
+   * showed; every other use sends null, which keeps the visit going.
+   */
+  recordLibraryVisit(listing: LibraryListing | null, signal?: AbortSignal): Promise<void>
+  getUpgradeNotice(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<UpgradeNoticeView>
+  dismissUpgradeNotice(regenerationId: string, signal?: AbortSignal): Promise<void>
+  getRestorePoint(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<RestorePointView>
+  deleteRestorePoint(expectedRevision: string, signal?: AbortSignal): Promise<void>
   getReportDetail(
     detailUrl: string,
     signal?: AbortSignal,
@@ -1229,6 +1537,34 @@ export interface ReviewHttp {
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<CoversView>
+  /** Library → Duplicates: every work held more than once, at one match level. */
+  getDuplicates(
+    match: DuplicatesMatch,
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<DuplicatesView>
+  /** Covers → picks: up to 25 works whose cover the owner can pick now. */
+  getCoverCalibration(
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<CoverCalibrationView>
+  /** Covers → Taste profile: the profile in use, its versions and build. */
+  getTasteProfile(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<TasteProfileView>
+  getTastePreview(
+    protection: TasteProtection,
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<TastePreviewView>
+  /** Try again after the failed build `buildId`; it counts against the daily limit. */
+  retryTasteBuild(buildId: string, signal?: AbortSignal): Promise<TasteProfileView>
+  /** Try again for the works whose check against `version`, in use, failed. */
+  retryTasteJudge(version: number, signal?: AbortSignal): Promise<TasteProfileView>
+  /** Covers → Taste profile: save one rule edit as a new version at once. */
+  editTasteRule(
+    version: number,
+    edit: TasteRuleEdit,
+    signal?: AbortSignal,
+  ): Promise<TasteProfileView>
   getCaseDetail(
     reviewCaseId: string,
     signal?: AbortSignal,
@@ -1296,6 +1632,15 @@ export interface ReviewHttp {
     workClass?: ReadWorkClass,
   ): Promise<ActivityPermissionReadinessView>
   getActivityConsent(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<ActivityConsentView>
+  /**
+   * Fetch the whole write plan as one file. `onRows` hears how many changes
+   * have arrived so far, counted from the body's line feeds.
+   */
+  downloadActivityWritePlan(
+    format: WritePlanFormat,
+    signal?: AbortSignal,
+    onRows?: (rows: number) => void,
+  ): Promise<WritePlanFile>
   getActivityTransitions(
     eventId: string,
     afterSequence?: number,
@@ -1308,6 +1653,58 @@ export interface ReviewHttp {
     signal?: AbortSignal,
   ): Promise<ActivityView | undefined>
   logout(signal?: AbortSignal): Promise<void>
+  changePassword(value: PasswordChange, signal?: AbortSignal): Promise<void>
+  logoutOthers(signal?: AbortSignal): Promise<void>
+  /** Whether Find this book is offered for a work, and its current link (#1477). */
+  getOwnerLinkView(
+    address: WorkAddress,
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<OwnerLinkView>
+  /** Ask one source; the cards stay with the server, which hands back positions. */
+  searchOwnerLink(request: OwnerSearchRequest, signal?: AbortSignal): Promise<OwnerSearchView>
+  /** Link the work to one card of the search; the key is reused when the same attempt is retried. */
+  chooseOwnerLink(
+    searchId: string,
+    choice: { position: number; scope: OwnerLinkScope },
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<OwnerLinkChange>
+  withdrawOwnerLink(
+    address: WorkAddress,
+    linkRowId: string,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<OwnerLinkChange>
+  /** Decide an identifiers file against a saved library; nothing is recorded (#1478). */
+  previewIdentifiers(
+    connection: string,
+    library: string,
+    file: Blob,
+    signal?: AbortSignal,
+  ): Promise<IdentifierPreviewView>
+  /** Whether a preview was imported, after an import whose answer was lost. */
+  getIdentifierPreviewStatus(
+    previewId: string,
+    signal?: AbortSignal,
+  ): Promise<IdentifierPreviewStatusView>
+  /** Link every will-link row of the preview; the key is reused only to replay this import. */
+  importIdentifiers(
+    previewId: string,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<IdentifierImportedView>
+  /** How many of an import's links are still current, read when its Details open. */
+  getIdentifierImport(
+    importId: string,
+    signal?: AbortSignal,
+    workClass?: ReadWorkClass,
+  ): Promise<IdentifierImportStatusView>
+  withdrawIdentifierImport(
+    importId: string,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<IdentifierImportWithdrawalView>
 }
 
 export interface CsrfTokenStore {
@@ -1326,6 +1723,13 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
+    // Why a refusal applies, where the code has reasons: `offer_changed` says
+    // whether the work waits for its check or the field's offer changed (#1355).
+    readonly reason: string | null = null,
+    // When a refused search may be asked again, and which way it failed
+    // (`review-error-v1`, #1477).
+    readonly retryAt: number | null = null,
+    readonly kind: string | null = null,
   ) {
     super(`Review API request failed (${String(status)}: ${code})`)
     this.name = 'ApiError'
@@ -1469,6 +1873,15 @@ export class ReviewApiClient implements ReviewHttp {
   private signingOut = false
   private signedOut = false
   private expiryWhileSigningOut = false
+  // Set while a password change is in flight: the change ends every other
+  // session, so a parallel request may answer 401 although this browser stays
+  // signed in on its new session. Unlike the sign-out mark it always clears:
+  // success discards a held expiry, and any failure replays it.
+  private changingPassword = false
+  private expiryWhileChangingPassword = false
+  // Moves when a password change gives this browser its new session. A 401
+  // for a request that left before then answers the replaced session.
+  private sessionGeneration = 0
   constructor(private readonly options: HttpClientOptions) {
     this.fetch = options.fetch ?? globalThis.fetch.bind(globalThis)
     this.onSessionExpired =
@@ -1489,6 +1902,9 @@ export class ReviewApiClient implements ReviewHttp {
     if (search.q) p.set('q', search.q)
     if (search.cursor) p.set('cursor', search.cursor)
     return mapLibrary(await this.read(`/api/v1/library?${p}`, signal, workClass))
+  }
+  async getLibraryProgress(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
+    return mapLibraryProgress(await this.read('/api/v1/library/progress', signal, workClass))
   }
   // The address is the one the library row handed back, followed rather than
   // rebuilt: an item id may hold any character a target permits, and only the
@@ -1536,10 +1952,9 @@ export class ReviewApiClient implements ReviewHttp {
     )
   }
   // Reviewer access is decoded whole (#1690). Every command, including the
-  // model test and the contained disclosure, maps its answer inside `mutate`:
-  // an answer that fails decoding or a named check is uncertain, never a
-  // refusal. The test and the disclosure write nothing, so that is the
-  // conservative direction (ADR-0091).
+  // model test, maps its answer inside `mutate`: an answer that fails decoding
+  // or a named check is uncertain, never a refusal. The test writes nothing,
+  // so that is the conservative direction (ADR-0091).
   async getReviewerAccess(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
     return mapReviewerAccess(await this.read('/api/v1/reviewer-access', signal, workClass))
   }
@@ -1556,7 +1971,7 @@ export class ReviewApiClient implements ReviewHttp {
     )
   }
   async configureOpenRouter(
-    value: { expected_revision: number; api_key: string; model: string; task?: ReviewerTask },
+    value: { expected_revision: number; api_key: string; model?: string; task?: ReviewerTask },
     signal?: AbortSignal,
   ) {
     return this.mutate(
@@ -1570,16 +1985,43 @@ export class ReviewApiClient implements ReviewHttp {
       reviewerAccess,
     )
   }
-  async describeContainedDescription() {
+  async getReviewerLabAccess(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
+    // Decoded whole; the generated decoder ties each family to its engine.
+    return this.read('/api/v1/reviewer-access/labs', signal, workClass)
+  }
+  async configureLab(
+    engine: LabEngine,
+    value: {
+      expected_revision: number
+      api_key: string
+      family?: ModelFamily
+      task?: ReviewerTask
+    },
+    signal?: AbortSignal,
+  ) {
     return this.mutate(
-      '/api/v1/reviewer-access/description-model/contained',
-      {},
+      engine === 'anthropic'
+        ? '/api/v1/reviewer-access/anthropic'
+        : '/api/v1/reviewer-access/openai',
+      value,
+      signal,
       undefined,
-      undefined,
-      'POST',
+      'PUT',
       false,
       false,
-      (value) => value,
+    )
+  }
+  async clearLab(engine: LabEngine, expectedRevision: number, signal?: AbortSignal) {
+    return this.mutate(
+      engine === 'anthropic'
+        ? '/api/v1/reviewer-access/anthropic'
+        : '/api/v1/reviewer-access/openai',
+      { expected_revision: expectedRevision },
+      signal,
+      undefined,
+      'DELETE',
+      false,
+      false,
     )
   }
   async testDescriptionModel(
@@ -1597,6 +2039,24 @@ export class ReviewApiClient implements ReviewHttp {
       (answer) => mapDescriptionMetadata(answer),
     )
   }
+  async testTasteModel(
+    value: { expected_revision: number; api_key: string; model: string },
+    signal?: AbortSignal,
+    task: TasteTask = 'cover_taste_build',
+  ) {
+    return this.mutate(
+      task === 'cover_taste_build'
+        ? '/api/v1/reviewer-access/taste-model/test'
+        : '/api/v1/reviewer-access/judge-model/test',
+      { ...value, task },
+      signal,
+      undefined,
+      'POST',
+      false,
+      false,
+      (answer) => mapCoverMetadata(answer),
+    )
+  }
   async clearOpenRouter(expectedRevision: number, signal?: AbortSignal) {
     return this.mutate(
       '/api/v1/reviewer-access/openrouter',
@@ -1610,7 +2070,7 @@ export class ReviewApiClient implements ReviewHttp {
     )
   }
   async selectReviewer(
-    engine: 'codex' | null,
+    engine: null,
     expectedRevision: number,
     signal?: AbortSignal,
     task?: ReviewerTask,
@@ -1626,62 +2086,6 @@ export class ReviewApiClient implements ReviewHttp {
       reviewerAccess,
     )
   }
-  async startCodexDevice(expectedRevision: number, signal?: AbortSignal) {
-    return this.mutate(
-      '/api/v1/reviewer-access/codex/device',
-      { expected_revision: expectedRevision },
-      signal,
-      undefined,
-      'POST',
-      false,
-      false,
-      (value): CodexDeviceStartResult => {
-        const { access, device } = value
-        return { access: mapReviewerAccess(access), device: mapCodexDevice(device) }
-      },
-    )
-  }
-  async getCodexDevice(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
-    return mapCodexDevice(
-      await this.read('/api/v1/reviewer-access/codex/device', signal, workClass),
-    )
-  }
-  async recheckCodex(signal?: AbortSignal) {
-    return this.mutate(
-      '/api/v1/reviewer-access/codex/recheck',
-      {},
-      signal,
-      undefined,
-      'POST',
-      false,
-      false,
-      codexDevice,
-    )
-  }
-  async cancelCodexDevice(signal?: AbortSignal) {
-    return this.mutate(
-      '/api/v1/reviewer-access/codex/device/cancel',
-      {},
-      signal,
-      undefined,
-      'POST',
-      false,
-      false,
-      codexDevice,
-    )
-  }
-  async clearCodex(expectedRevision: number, signal?: AbortSignal) {
-    return this.mutate(
-      '/api/v1/reviewer-access/codex',
-      { expected_revision: expectedRevision },
-      signal,
-      undefined,
-      'DELETE',
-      false,
-      false,
-      reviewerAccess,
-    )
-  }
   async getCovers(
     view: CoverTab,
     at: { cursor?: string; cover?: string } = {},
@@ -1692,6 +2096,64 @@ export class ReviewApiClient implements ReviewHttp {
     if (at.cursor) p.set('cursor', at.cursor)
     if (at.cover) p.set('cover', at.cover)
     return await this.read(`/api/v1/covers?${p}`, signal, workClass)
+  }
+  async getDuplicates(
+    match: DuplicatesMatch,
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const p = new URLSearchParams({ match })
+    return await this.read(`/api/v1/library/duplicates?${p}`, signal, workClass)
+  }
+  async getCoverCalibration(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
+    return await this.read('/api/v1/covers/calibration', signal, workClass)
+  }
+  async getTasteProfile(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
+    return mapTasteProfile(await this.read('/api/v1/covers/taste', signal, workClass))
+  }
+  async getTastePreview(
+    protection: TasteProtection,
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const p = new URLSearchParams({ protection })
+    return mapTastePreview(await this.read(`/api/v1/covers/taste/preview?${p}`, signal, workClass))
+  }
+  async retryTasteBuild(buildId: string, signal?: AbortSignal) {
+    return this.mutate(
+      '/api/v1/covers/taste/retry',
+      { build_id: buildId },
+      signal,
+      undefined,
+      'POST',
+      false,
+      false,
+      mapTasteProfile,
+    )
+  }
+  async retryTasteJudge(version: number, signal?: AbortSignal) {
+    return this.mutate(
+      '/api/v1/covers/taste/suggestions/retry',
+      { version },
+      signal,
+      undefined,
+      'POST',
+      false,
+      false,
+      mapTasteProfile,
+    )
+  }
+  async editTasteRule(version: number, edit: TasteRuleEdit, signal?: AbortSignal) {
+    return this.mutate(
+      '/api/v1/covers/taste/rules',
+      { version, ...edit } satisfies TasteRuleRequest,
+      signal,
+      undefined,
+      'POST',
+      false,
+      false,
+      mapTasteProfile,
+    )
   }
   async getAttention(
     search: AttentionSearch,
@@ -1835,6 +2297,7 @@ export class ReviewApiClient implements ReviewHttp {
       idempotencyKey,
       proposalId,
       targetFingerprint,
+      offerDigest,
       selectedValue,
       destination,
       outcome,
@@ -1849,6 +2312,7 @@ export class ReviewApiClient implements ReviewHttp {
         proposal_id: proposalId,
         selected_value: selectedValue ?? null,
         target_fingerprint: targetFingerprint,
+        offered_alternatives_digest: offerDigest,
         consideration_id: considerationId ?? null,
         cover_confirmation: coverConfirmation ?? null,
       },
@@ -1972,12 +2436,42 @@ export class ReviewApiClient implements ReviewHttp {
     signal?: AbortSignal,
     workClass: ReadWorkClass = 'foreground',
   ): Promise<ActivityPermissionReadinessView> {
-    const value = await this.read('/api/v1/activity/permission-readiness', signal, workClass)
-    const { example } = value
-    return {
-      ...value,
-      example: example === null ? null : { ...example, work_label: 'Work details unavailable' },
+    return await this.read('/api/v1/activity/permission-readiness', signal, workClass)
+  }
+
+  async downloadActivityWritePlan(
+    format: WritePlanFormat,
+    signal?: AbortSignal,
+    onRows?: (rows: number) => void,
+  ): Promise<WritePlanFile> {
+    // Fetched rather than linked, so a stale tab, an expired session and a
+    // refusal surface as they do for every read (#1336).
+    const response = await this.request<Response>(
+      `/api/v1/activity/write-plan?format=${format}`,
+      { headers: { 'X-ML-Work-Class': 'foreground' }, ...(signal ? { signal } : {}) },
+      { unsafe: false, raw: true },
+    )
+    const type = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json'
+    const filename = `mechanical-librarian-write-plan.${format}`
+    const reader = response.body?.getReader()
+    if (!reader) return { blob: await response.blob(), filename }
+    const chunks: Uint8Array[] = []
+    let lines = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        chunks.push(value)
+        for (const byte of value) if (byte === 10) lines += 1
+        // Each change is one line, after the head's one line.
+        onRows?.(Math.max(lines - 1, 0))
+      }
+    } catch (error) {
+      // A connection that ends mid-file is never a complete file.
+      if (error instanceof DOMException && error.name === 'AbortError') throw error
+      throw new NetworkUnavailableError()
     }
+    return { blob: new Blob(chunks as BlobPart[], { type }), filename }
   }
 
   async getActivityConsent(
@@ -2027,6 +2521,188 @@ export class ReviewApiClient implements ReviewHttp {
     }
   }
 
+  // Never sent again after a CSRF challenge: the owner presses again. The new
+  // session's token is not in the answer, so the page token is renewed after
+  // the change; a failed renewal is left to the next unsafe request.
+  async changePassword(value: PasswordChange, signal?: AbortSignal) {
+    this.changingPassword = true
+    try {
+      await this.mutate('/api/v1/session/password', value, signal)
+    } catch (error) {
+      const held = this.expiryWhileChangingPassword
+      this.changingPassword = this.expiryWhileChangingPassword = false
+      if (held) this.reportSessionExpiry()
+      throw error
+    }
+    this.changingPassword = this.expiryWhileChangingPassword = false
+    this.sessionGeneration += 1
+    try {
+      await this.options.csrf.renew(signal)
+    } catch {
+      // The next unsafe request renews the token itself.
+    }
+  }
+
+  // Ends every other session and leaves this one, its cookie and its CSRF
+  // token as they were, so nothing is renewed or held back afterwards. Never
+  // sent again after a CSRF challenge: the owner presses again.
+  async logoutOthers(signal?: AbortSignal) {
+    await this.mutate('/api/v1/session/logout-others', undefined, signal)
+  }
+
+  async getOwnerLinkView(
+    address: WorkAddress,
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const { connection, library, item } = address
+    const p = new URLSearchParams({ connection, library, item })
+    return mapOwnerLinkView(await this.read(`/api/v1/library/link?${p}`, signal, workClass))
+  }
+  // A search writes nothing the owner keeps, so an unreadable answer is a 502;
+  // it is never sent twice, because a second request counts against the hour.
+  async searchOwnerLink(request: OwnerSearchRequest, signal?: AbortSignal) {
+    return this.mutate(
+      '/api/v1/library/find/searches',
+      request,
+      signal,
+      undefined,
+      'POST',
+      false,
+      true,
+      (value) => mapOwnerSearch(value, request),
+    )
+  }
+  async chooseOwnerLink(
+    searchId: string,
+    choice: { position: number; scope: OwnerLinkScope },
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ) {
+    return this.mutate(
+      `/api/v1/library/find/searches/${encodeURIComponent(searchId)}/choice`,
+      choice,
+      signal,
+      { 'idempotency-key': idempotencyKey },
+      'POST',
+      false,
+      false,
+      (value) => mapOwnerLinkChange(value, choice.scope === 'work' ? null : 'link'),
+    )
+  }
+  async withdrawOwnerLink(
+    address: WorkAddress,
+    linkRowId: string,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ) {
+    return this.mutate(
+      '/api/v1/library/link/withdraw',
+      {
+        connection: address.connection,
+        library: address.library,
+        item: address.item,
+        link_row_id: linkRowId,
+      },
+      signal,
+      { 'idempotency-key': idempotencyKey },
+      'POST',
+      false,
+      false,
+      (value) => mapOwnerLinkChange(value, 'withdraw'),
+    )
+  }
+
+  // A preview records nothing and replaces the session's earlier one, so a
+  // CSRF renewal sends it again and an unreadable answer is a 502. The file
+  // goes as its own bytes: the server reads strict UTF-8 itself (#1478).
+  async previewIdentifiers(connection: string, library: string, file: Blob, signal?: AbortSignal) {
+    return this.mutate(
+      `/api/v1/libraries/${encodeURIComponent(connection)}/${encodeURIComponent(library)}/identifier-previews`,
+      file,
+      signal,
+      undefined,
+      'POST',
+      true,
+      true,
+      mapIdentifierPreview,
+    )
+  }
+  async getIdentifierPreviewStatus(previewId: string, signal?: AbortSignal) {
+    return mapIdentifierPreviewStatus(
+      await this.read(`/api/v1/identifier-previews/${encodeURIComponent(previewId)}`, signal),
+    )
+  }
+  async importIdentifiers(previewId: string, idempotencyKey: string, signal?: AbortSignal) {
+    return this.mutate(
+      `/api/v1/identifier-previews/${encodeURIComponent(previewId)}/import`,
+      undefined,
+      signal,
+      { 'idempotency-key': idempotencyKey },
+    )
+  }
+  async getIdentifierImport(
+    importId: string,
+    signal?: AbortSignal,
+    workClass: ReadWorkClass = 'foreground',
+  ) {
+    const value = await this.read(
+      `/api/v1/identifier-imports/${encodeURIComponent(importId)}`,
+      signal,
+      workClass,
+    )
+    if (value.still_linked > value.linked || (value.withdrawn && value.still_linked > 0))
+      throw new ApiError(502, 'contradictory_identifier_import')
+    return value
+  }
+  async withdrawIdentifierImport(importId: string, idempotencyKey: string, signal?: AbortSignal) {
+    return this.mutate(
+      `/api/v1/identifier-imports/${encodeURIComponent(importId)}/withdraw`,
+      undefined,
+      signal,
+      { 'idempotency-key': idempotencyKey },
+    )
+  }
+
+  // Recording a use twice is the same use, so a CSRF renewal sends it again.
+  async recordLibraryVisit(listing: LibraryListing | null, signal?: AbortSignal) {
+    await this.mutate('/api/v1/library/visit', { listing }, signal, undefined, 'POST', true)
+  }
+
+  async getUpgradeNotice(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
+    return await this.read('/api/v1/upgrade-notice', signal, workClass)
+  }
+  // One dismissal per regeneration, so a CSRF renewal sends it again; a
+  // notice another tab dismissed or a newer regeneration replaced is a 409
+  // `stale` refusal.
+  async dismissUpgradeNotice(regenerationId: string, signal?: AbortSignal) {
+    await this.mutate(
+      `/api/v1/upgrade-notice/${encodeURIComponent(regenerationId)}/dismiss`,
+      undefined,
+      signal,
+      undefined,
+      'POST',
+      true,
+    )
+  }
+
+  async getRestorePoint(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
+    return await this.read('/api/v1/restore-point', signal, workClass)
+  }
+  // The delete names the revision it read, and a second one finds none kept,
+  // so a CSRF renewal sends it again; a changed or unsafe restore point is a
+  // 409 refusal.
+  async deleteRestorePoint(expectedRevision: string, signal?: AbortSignal) {
+    await this.mutate(
+      '/api/v1/restore-point',
+      { expected_revision: expectedRevision },
+      signal,
+      undefined,
+      'DELETE',
+      true,
+    )
+  }
+
   private async read<P extends RoutablePath<'GET'>>(
     path: P,
     signal?: AbortSignal,
@@ -2062,7 +2738,10 @@ export class ReviewApiClient implements ReviewHttp {
     }
     const headers = new Headers(extraHeaders)
     headers.set('x-ml-build-identity', this.buildIdentity)
-    if (body !== undefined) headers.set('content-type', 'application/json')
+    // A file is sent as its own bytes, as plain text (#1478); every other body is JSON.
+    const file = body instanceof Blob
+    if (body !== undefined)
+      headers.set('content-type', file ? 'text/plain; charset=utf-8' : 'application/json')
     // `sideEffectFree` only lets a CSRF-renewed request be sent again;
     // `writesNothing` says the command changes nothing, so an answer that fails
     // decoding or a named check is a 502 rather than an uncertain write (#1685).
@@ -2071,7 +2750,7 @@ export class ReviewApiClient implements ReviewHttp {
       {
         method,
         headers,
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        ...(body !== undefined ? { body: file ? body : JSON.stringify(body) } : {}),
         ...(signal ? { signal } : {}),
       },
       {
@@ -2094,11 +2773,14 @@ export class ReviewApiClient implements ReviewHttp {
       resend = false,
       uncertain = false,
       map,
+      raw = false,
     }: {
       unsafe: boolean
       resend?: boolean
       uncertain?: boolean
       map?: (value: V) => R
+      /** Answer the checked response itself: a file, never a decoded body. */
+      raw?: boolean
     },
   ): Promise<R> {
     // A write the network lost may have landed. Only the network calls make
@@ -2121,6 +2803,7 @@ export class ReviewApiClient implements ReviewHttp {
         this.fetch(path, { ...init, headers, credentials: 'same-origin', cache: 'no-store' }),
       )
     }
+    const session = this.sessionGeneration
     let response = await send(unsafe ? this.options.csrf.current() : undefined)
     if (unsafe && response.status === 403 && (await challengeCode(response)) === 'csrf') {
       let token: string
@@ -2141,7 +2824,7 @@ export class ReviewApiClient implements ReviewHttp {
       throw new BuildMismatchError()
     }
     if (response.status === 401) {
-      this.reportSessionExpiry()
+      this.reportSessionExpiry(session)
       throw new SessionExpiredError()
     }
     if (!response.ok) {
@@ -2156,6 +2839,7 @@ export class ReviewApiClient implements ReviewHttp {
       }
       throw error
     }
+    if (raw) return response as R
     const method = init.method ?? 'GET'
     const operation = matchOperation(method, path)
     const failed = (at: string, reason: string) => {
@@ -2209,9 +2893,14 @@ export class ReviewApiClient implements ReviewHttp {
     }
   }
 
-  private reportSessionExpiry() {
+  private reportSessionExpiry(session = this.sessionGeneration) {
+    if (session !== this.sessionGeneration) return
     if (this.signingOut) {
       this.expiryWhileSigningOut = true
+      return
+    }
+    if (this.changingPassword) {
+      this.expiryWhileChangingPassword = true
       return
     }
     if (this.sessionExpiryReported) return
@@ -2230,69 +2919,22 @@ const record = (value: unknown): value is Record<string, unknown> =>
 // The checks the reviewer-access schema cannot state (ADR-0091); the decoder
 // has already enforced every field (#1690). A status must fit the slot that
 // carries it (X40-X43 and the three `reviewerStatus` rows).
-const codexStates = new Set<ReviewerState>([
-  'ready',
-  'configured',
-  'starting',
-  'issued',
-  'waiting',
-  'validating',
-  'usable',
-  'expired',
-  'cancelled',
-  'failed',
-  'interrupted',
-  'host_unsupported',
-  'not_provisioned',
-])
 const openRouterStates = new Set<ReviewerState>([
   'unconfigured',
   'configured',
   'usable',
   ...reviewerFailureCodes,
 ])
-const codexProvisioningReasons = new Set<ReviewerReason>([
-  'profile_not_provisioned',
-  'profile_unreadable',
-  'profile_contract_mismatch',
-])
-const codexHostReasons = new Set<ReviewerReason>([
-  'host_evidence_unavailable',
-  'cgroup_limit_below_1_gib',
-  'headroom_below_1_gib',
-])
-const codexFailureReasons = new Set<ReviewerReason>([
-  'permission_or_profile',
-  'permission_or_process',
-  'protocol_or_process',
-  'restart_interrupted',
-])
 const openRouterFailures = new Set<ReviewerState>(reviewerFailureCodes)
-// The OpenRouter model grammar on the status model, which the schema shares
-// with the codex slot, so it cannot carry either pattern (X43).
+// The OpenRouter model grammar on the status model, which the schema cannot
+// carry as a pattern (X43).
 const openRouterModel =
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,190}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,31})?$/u
-const codexModel = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
-const reviewerStatus = (value: ReviewerEngineStatus, engine: 'codex' | 'openrouter') => {
+const reviewerStatus = (value: ReviewerEngineStatus) => {
   const { state, reason, model, tier } = value
-  if (value.engine !== engine) return false
-  if (engine === 'codex')
-    return (
-      codexStates.has(state) &&
-      (state === 'not_provisioned' ? model === null : model !== null && codexModel.test(model)) &&
-      tier === null &&
-      (state === 'not_provisioned'
-        ? reason !== null && codexProvisioningReasons.has(reason)
-        : state === 'host_unsupported'
-          ? reason !== null && codexHostReasons.has(reason)
-          : state === 'failed' || state === 'interrupted'
-            ? reason !== null && codexFailureReasons.has(reason)
-            : reason === null)
-    )
   const named = model !== null && openRouterModel.test(model)
   return (
     openRouterStates.has(state) &&
-    value.host_headroom_bytes === null &&
     (state === 'unconfigured'
       ? model === null && tier === null && reason === null
       : state === 'configured'
@@ -2322,6 +2964,98 @@ const mapDescriptionMetadata = (value: DescriptionModelMetadata): DescriptionMod
   return value
 }
 
+const mapCoverMetadata = (value: CoverModelMetadata): CoverModelMetadata => {
+  if (
+    ![value.prompt_price, value.completion_price, value.image_price, value.request_price].every(
+      (price) => price === null || boundedPrice(price),
+    )
+  )
+    throw new ApiError(502, 'invalid_cover_metadata')
+  return value
+}
+
+// The profile shown is the newest version, kept as its first row; a built
+// profile's rules are numbered from 1 in section order, an edited one's keep
+// their numbers with gaps; a failure is named exactly when the build failed
+// (#1372).
+const tasteSections = lits<TasteSection>()([
+  'drawn_to',
+  'avoid',
+  'trade_offs',
+  'keep_or_switch',
+] as const)
+export const mapTasteProfile = (value: TasteProfileView): TasteProfileView => {
+  const { profile, versions, build } = value
+  const rules = profile?.rules ?? []
+  const first = versions[0]
+  if (
+    (profile === null) !== (first === undefined) ||
+    (profile !== null &&
+      (profile.version !== first?.version ||
+        profile.kind !== first.kind ||
+        (profile.kind === 'built' && profile.built_at !== first.created_at))) ||
+    versions.some(
+      (row, index) => index > 0 && row.version >= (versions[index - 1]?.version ?? 0),
+    ) ||
+    new Set(rules.map((rule) => rule.number)).size !== rules.length ||
+    rules.some(
+      (rule, index) =>
+        (profile?.kind === 'built' && rule.number !== index + 1) ||
+        tasteSections.indexOf(rule.section) <
+          tasteSections.indexOf(rules[index - 1]?.section ?? 'drawn_to'),
+    ) ||
+    (build !== null &&
+      ((build.state === 'failed') !== (build.failure !== null) ||
+        (build.retry_after !== null) !==
+          (build.failure === 'ceiling' || build.failure === 'unknown_charge'))) ||
+    // A stopped judge names when it resumes, and only then (#1372 PR 4b).
+    (value.judge.stopped === null) !== (value.judge.retry_after === null) ||
+    value.confirmed.confirmed > value.confirmed.suggested
+  )
+    throw new ApiError(502, 'invalid_taste_profile')
+  return value
+}
+
+// The preview's own invariants: it ends at five switches or 100 covers
+// checked, finds no more than it checked, and says it is a rerun only of a
+// switch it found (#1372 PR 5, K7).
+export const mapTastePreview = (value: TastePreviewView): TastePreviewView => {
+  if (
+    value.found.length > value.checked ||
+    ((value.found.length === 5 || value.checked === 100) && value.state !== 'done') ||
+    (value.rerun && value.found.length === 0) ||
+    new Set(value.found.map((item) => item.review_case_id)).size !== value.found.length
+  )
+    throw new ApiError(502, 'invalid_taste_preview')
+  return value
+}
+
+// The editor's request-side checks (#1372 PR 2 S12): the server is the
+// authority and refuses anything these let through, such as hidden characters.
+export const tasteRuleMaximum = 400
+export const tasteCodePoints = (value: string) => Array.from(value).length
+// The canonical spelling the server admits: NFC, whitespace collapsed, trimmed.
+export const normalizeTasteRule = (value: string) =>
+  value.normalize('NFC').replace(/\s+/gu, ' ').trim()
+const tasteAddress = /(https?:|www\.|:\/\/|[\\/][\w-]+[\\/])/i
+export type TasteRuleRefusal = 'rule_empty' | 'rule_too_long' | 'address' | 'profile_full'
+// What a normalised rule text is refused for, if anything, beside the other
+// rules it would join (`replacing` is the rule it rewrites, if any).
+export const tasteRuleRefusal = (
+  text: string,
+  rules: readonly { number: number; text: string }[],
+  replacing: number | null,
+): TasteRuleRefusal | null => {
+  if (text === '') return 'rule_empty'
+  if (tasteCodePoints(text) > tasteRuleMaximum) return 'rule_too_long'
+  if (tasteAddress.test(text)) return 'address'
+  const kept = rules.filter((rule) => rule.number !== replacing).map((rule) => rule.text)
+  const all = [...kept, text]
+  const words = all.reduce((total, rule) => total + rule.split(' ').length, 0)
+  const characters = all.reduce((total, rule) => total + tasteCodePoints(rule), 0)
+  return words > 1_200 || characters > 8_192 ? 'profile_full' : null
+}
+
 // The measured-cost accounting (X44), its prices (X45) and one row per model
 // and task (X46).
 const mapCostEvidence = ({ models }: ReviewerAccessView['cost_evidence']): void => {
@@ -2345,9 +3079,8 @@ const mapCostEvidence = ({ models }: ReviewerAccessView['cost_evidence']): void 
 }
 
 const mapReviewerAccess = (value: ReviewerAccessView): ReviewerAccessView => {
-  if (!reviewerStatus(value.codex, 'codex') || !reviewerStatus(value.openrouter, 'openrouter'))
-    throw new ApiError(502, 'invalid_reviewer_access_response')
-  if (value.description !== null && !reviewerStatus(value.description, value.description.engine))
+  if (!reviewerStatus(value.openrouter)) throw new ApiError(502, 'invalid_reviewer_access_response')
+  if (value.description !== null && !reviewerStatus(value.description))
     throw new ApiError(502, 'invalid_description_reviewer')
   mapCostEvidence(value.cost_evidence)
   // Cover prices are observed for exactly the saved OpenRouter cover model.
@@ -2365,22 +3098,20 @@ const mapReviewerAccess = (value: ReviewerAccessView): ReviewerAccessView => {
   )
     throw new ApiError(502, 'invalid_cover_metadata')
   if (value.description_metadata !== null) mapDescriptionMetadata(value.description_metadata)
+  // Taste and judge prices are observed for exactly the saved OpenRouter model.
+  for (const [mapping, metadata] of [
+    [value.taste_mapping, value.taste_metadata],
+    [value.judge_mapping, value.judge_metadata],
+  ] as const) {
+    if (metadata === null) continue
+    if (mapping?.engine !== 'openrouter' || mapping.model !== metadata.model)
+      throw new ApiError(502, 'invalid_taste_metadata')
+    mapCoverMetadata(metadata)
+  }
   return value
 }
 const reviewerAccess = (value: ReviewerAccessView) => mapReviewerAccess(value)
 
-// Issued and waiting carry the sign-in prompt, and no other state does (X47).
-const mapCodexDevice = (value: CodexDeviceAuthState): CodexDeviceAuthState => {
-  const prompt = [value.verification_url, value.user_code, value.expires_in_seconds]
-  if (
-    value.state === 'issued' || value.state === 'waiting'
-      ? prompt.includes(null)
-      : prompt.some((part) => part !== null)
-  )
-    throw new ApiError(502, 'invalid_codex_device_response')
-  return value
-}
-const codexDevice = (value: CodexDeviceAuthState) => mapCodexDevice(value)
 // A settings answer is decoded before `mutate` hands it here; the decoder
 // fills a library's omitted language list with its default, the empty list.
 const settingsView = (value: SettingsView) => value
@@ -2402,12 +3133,16 @@ const mapProviderOutcome = (value: ProviderOutcomeDto): ProviderOutcomeView => (
   coverOnly: value.cover_only,
   providerRequests: value.provider_requests,
   laneKind: value.lane_kind,
+  anchored: value.anchored,
   provider: value.provider,
   reason: value.reason,
   status: value.status,
 })
-// Formats any target or proposed value. It throws nothing: the Activity
-// example's before and after values are decoded to `unknown`.
+// Formats any target or proposed value. It throws nothing: a value decoded
+// to `unknown` reads as unavailable rather than as a shape to decode.
+// An owner's clear carries no value; it reads as what happened (#1523).
+export const CLEARED_TEXT = 'Cleared'
+export const isClear = (value: { kind: string } | null | undefined) => value?.kind === 'empty'
 export const displayValue = (value: unknown): string =>
   value === null
     ? 'Unavailable'
@@ -2415,8 +3150,9 @@ export const displayValue = (value: unknown): string =>
       ? String(value)
       : Array.isArray(value)
         ? value.map(displayValue).join(' · ')
-        : record(value) && typeof value.name === 'string'
-          ? `${value.name}${typeof value.sequence === 'string' ? ` · ${value.sequence}` : ''}`
+        : // A series membership reads `Name (position)`, as Activity states it.
+          record(value) && typeof value.name === 'string'
+          ? `${value.name}${typeof value.sequence === 'string' && value.sequence ? ` (${value.sequence})` : ''}`
           : 'Unavailable'
 // A target field that holds no value says whether Audiobookshelf has none or
 // could not be read, in Audiobookshelf's own name (#1286).
@@ -2555,6 +3291,7 @@ export const mapReportDetail = (value: ReportDetailDto): ReportDetailView => ({
     value: claim.value,
   })),
   evidenceTruncated: value.evidence_truncated,
+  connection: value.connection,
   item: value.item,
   library: value.library,
   libraryDisplayName: value.library_display_name ?? value.library,
@@ -2582,22 +3319,43 @@ export const mapReportDetail = (value: ReportDetailDto): ReportDetailView => ({
   title: value.title,
 })
 
+const mapLibraryCounts = (value: LibraryCountsDto): LibraryCounts => ({
+  attention: value.needs_attention,
+  all: value.all,
+  clear: value.no_attention_needed,
+  notMatched: value.not_matched,
+  failed: value.preparation_failed,
+  flagged: value.flagged,
+  new: value.new,
+})
+
+const mapLibraryProgress = (value: LibraryProgressDto): LibraryProgressView => ({
+  totals: mapLibraryCounts(value.totals),
+  libraries: value.libraries.map((library) => ({
+    connection: library.connection,
+    library: library.library,
+    libraryDisplayName: library.library_display_name,
+    counts: mapLibraryCounts(library.counts),
+  })),
+  fields: value.fields.map((field) => ({
+    destination: field.destination,
+    needYou: field.need_you,
+  })),
+})
+
 export const mapLibrary = (value: LibraryDto): LibraryView => ({
   lens: value.lens,
+  listing: value.listing,
   ...(value.query ? { query: value.query } : {}),
   ...(value.next_cursor ? { nextCursor: value.next_cursor } : {}),
   ...(value.previous_cursor ? { previousCursor: value.previous_cursor } : {}),
   page: value.page,
-  counts: {
-    attention: value.counts.needs_attention,
-    all: value.counts.all,
-    clear: value.counts.no_attention_needed,
-    notMatched: value.counts.not_matched,
-    failed: value.counts.preparation_failed,
-  },
+  counts: mapLibraryCounts(value.counts),
   works: value.items.map((item) => {
     const preparation = item.preparation
     const summary = item.summary
+    if (item.link !== null && fileLinkContradicts(item.link))
+      throw new ApiError(502, 'contradictory_owner_link')
     return {
       id: item.review_case_id ?? item.work_id,
       ...(item.review_case_id ? { reviewCaseId: item.review_case_id } : {}),
@@ -2608,6 +3366,7 @@ export const mapLibrary = (value: LibraryDto): LibraryView => ({
       libraryDisplayName: item.library_display_name ?? item.library,
       mediaKind: item.media_kind,
       attentionCount: item.attention_count,
+      pinnedCount: item.pinned_count,
       attention: item.attention_state,
       detailUrl: item.detail_url,
       detailKind: item.detail_kind,
@@ -2616,6 +3375,7 @@ export const mapLibrary = (value: LibraryDto): LibraryView => ({
           ? null
           : {
               attempt: preparation.attempt,
+              checkGivenUp: preparation.check_given_up,
               diagnosticReference: preparation.diagnostic_reference,
               mediaHealth: mapMediaHealth(preparation.media_health),
               provider: preparation.provider,
@@ -2634,14 +3394,30 @@ export const mapLibrary = (value: LibraryDto): LibraryView => ({
                 destination: field.destination,
                 state: field.state,
                 value: targetValueText(field.state, field.value),
+                formatted: field.formatted,
               })),
               reason: summary.reason,
               state: summary.state,
             },
       ...(item.cover === null ? {} : { cover: mapLibraryCover(item.cover) }),
+      valueFlags: item.value_flags.map(mapValueFlag),
+      findOffered: item.find_offered,
+      link:
+        item.link === null
+          ? null
+          : { state: item.link.state, source: item.link.source, provider: item.link.provider },
     }
   }),
 })
+
+// The pairing the value-flag schema cannot state (ADR-0091): a credit label
+// names a contributor list, and every other rule the title (#1334).
+const mapValueFlag = (value: ResponseSchema<'_LibraryValueFlag'>): ValueFlagView => {
+  const { destination, rule } = value
+  if (destination === 'title' && rule !== 'credit_label') return { destination, rule }
+  if (destination !== 'title' && rule === 'credit_label') return { destination, rule }
+  throw new ApiError(502, 'invalid_value_flag')
+}
 
 // A cover is shown only from the route that serves the preview its report
 // binds, named by that same digest, so a row cannot point the image elsewhere.
@@ -2671,6 +3447,7 @@ export const mapAttention = (value: AttentionDto): AttentionView => ({
     libraryDisplayName: item.library_display_name ?? item.library,
     mediaKind: item.media_kind,
     classificationReason: item.classification_reason,
+    ...(item.asked_again ? { askedAgain: item.asked_again } : {}),
     notices: item.notices,
     provenance: item.provenance,
     workAttentionCount: item.work_attention_count,
@@ -2684,6 +3461,18 @@ const mapDescriptionCandidate = (value: DescriptionCandidateDto): DescriptionCan
   if (!value.output.description.trim()) throw new ApiError(502, 'invalid_description_text')
   return value
 }
+// One formatted copy beside each proposed value, and only a description's
+// (ADR-0091, #1995).
+const mapProposedFormatted = (field: ReviewFieldDto): readonly (string | null)[] => {
+  if (
+    field.proposed_formatted.length !== field.proposed_values.length ||
+    (field.destination !== 'description' &&
+      field.proposed_formatted.some((value) => value !== null))
+  )
+    throw new ApiError(502, 'invalid_proposed_formatted')
+  return field.proposed_formatted
+}
+
 const mapDescriptionAdvice = (value: DescriptionAdviceView): DescriptionAdviceView => {
   if (value.application_outcome !== null && value.selection === null)
     throw new ApiError(502, 'invalid_description_application_outcome')
@@ -2742,6 +3531,8 @@ export const mapCaseDetail = (value: CaseDetailDto): CaseDetailView => {
       value.recording_admission_basis,
     ),
     writesConsented: value.writes_consented,
+    checking: value.checking,
+    checkGivenUp: value.check_given_up,
     fields: value.fields.map(mapReviewField),
   }
 }
@@ -2760,15 +3551,24 @@ const mapReviewField = (field: ReviewFieldDto): ReviewFieldView => ({
   manualHold: field.manual_hold,
   manualReturnRequested: field.manual_return_requested,
   manualReturnFailed: field.manual_return_failed,
+  resumeFailed: field.resume_failed,
+  askedAgain: field.asked_again,
   navigationRole: field.navigation_role,
   // An empty or unreadable current value says which, in Audiobookshelf's
-  // name, rather than one word for both (#1286).
-  currentValue: targetValueText(field.current.state, field.current.value),
+  // name, rather than one word for both (#1286). A cover's value is an
+  // artifact id, so it reads as the current cover, never as the id (#1363).
+  currentValue:
+    field.destination === 'cover' && field.current.state === 'value'
+      ? 'Current cover'
+      : targetValueText(field.current.state, field.current.value),
   currentRaw: field.current.value,
+  currentFormatted: field.current.formatted ?? null,
   proposedValues: field.proposed_values,
+  proposedFormatted: mapProposedFormatted(field),
   choiceContexts: mapChoiceContexts(field.choice_contexts, field.proposed_values.length),
   proposalId: field.proposal_id,
   targetFingerprint: field.target_fingerprint,
+  offerDigest: field.offer_digest,
   humanDecision: field.human_decision,
   inventoryRole: field.inventory_role,
   automaticDecision: field.automatic_decision,
@@ -2783,13 +3583,27 @@ const mapReviewField = (field: ReviewFieldDto): ReviewFieldView => ({
   descriptionAdvice:
     field.description_advice === null ? null : mapDescriptionAdvice(field.description_advice),
   ownerControl: field.owner_control === null ? null : mapOwnerControl(field.owner_control),
+  writtenByCase: field.written_by_case,
+  noChangeRequired: field.no_change_required,
+  restoreUnavailable: field.restore_unavailable,
+  pin: field.pin,
+  changeWritten: field.change_written,
+  pinControl: field.pin_control,
   coverConsideration:
     field.cover_consideration === null ? null : mapCoverConsideration(field.cover_consideration),
   currentCoverSelectionArtifactId: field.current_cover_selection_artifact_id,
   currentCoverSelectionId: field.current_cover_selection_id,
+  coverTasteSuggestion: field.cover_taste_suggestion,
 })
 
-const mapOwnerControl = ({ entry, subset, withdraw }: OwnerControlDto): OwnerControlView => ({
+const mapOwnerControl = ({
+  entry,
+  subset,
+  names,
+  clear,
+  current,
+  withdraw,
+}: OwnerControlDto): OwnerControlView => ({
   entry:
     entry === null
       ? null
@@ -2809,6 +3623,16 @@ const mapOwnerControl = ({ entry, subset, withdraw }: OwnerControlDto): OwnerCon
             previous,
           })),
         },
+  names:
+    names === null
+      ? null
+      : {
+          maxItems: names.max_items,
+          maxCharacters: names.max_characters,
+          previous: names.previous,
+        },
+  clear,
+  current,
   withdraw,
 })
 
@@ -2825,55 +3649,11 @@ export const mapEvidence = (value: EvidenceDto): EvidenceView => ({
   sourceLedger: value.source_ledger.map(mapProviderOutcome),
 })
 
-const mapHistoryItem = (item: HistoryDto['items'][number], index: number): HistoryItemView => {
-  if ('checkpoint' in item)
-    return { category: 'transition', occurredAt: null, outcome: item.kind, reason: item.reason }
+const mapCoverHistoryItem = (
+  item: Extract<HistoryDto['items'][number], { readonly consideration: unknown }>,
+  index: number,
+): HistoryItemView => {
   const occurredAt = item.occurred_at
-  // Each item kind has its own event schema, named by its version.
-  if (item.schema_version === 'description-advice-history-v1')
-    return {
-      category: 'description',
-      occurredAt,
-      outcome: item.kind,
-      state: item.state,
-      model: item.model,
-      engine: item.engine,
-      candidate: item.candidate === null ? null : mapDescriptionCandidate(item.candidate),
-      selected: item.kind === 'description_selected',
-      chosenBy:
-        item.decision === null ? null : item.decision.origin === 'human' ? 'owner' : 'automatic',
-    }
-  // Only an owner decision states what it may go on to do; a retained F45
-  // decision is the only one that carries a reason (#968).
-  if (item.schema_version === 'human-decision-event-v1')
-    return {
-      category: 'owner',
-      applicationReason: item.application_reason,
-      outcome: item.outcome,
-      occurredAt,
-      destination: item.destination,
-      previousValue: item.previous_value,
-      selectedValue: item.selected_value,
-    }
-  if (item.schema_version === 'automatic-decision-history-event-v1')
-    return {
-      category: 'automatic',
-      outcome: item.outcome,
-      occurredAt,
-      destination: item.destination,
-      previousValue: item.previous_value,
-      selectedValue: item.selected_value,
-    }
-  if (item.schema_version === 'preview-history-event-v1')
-    return {
-      category: 'preview',
-      occurredAt,
-      // The decoder holds each key to the disposition names (propertyNames).
-      dispositions: Object.entries(item.dispositions).map(([outcome, count]) => ({
-        count,
-        outcome: outcome as PreviewDisposition,
-      })),
-    }
   const { consideration, decision } = item
   const decisionOutcome = decision?.outcome
   const ownerOutcome =
@@ -2924,10 +3704,212 @@ const mapHistoryItem = (item: HistoryDto['items'][number], index: number): Histo
   }
 }
 
+// A copy stands beside a description value only (ADR-0091, #2003); a value
+// without one is left without the key.
+const mapHistoryFormatted = (item: {
+  readonly destination: string
+  readonly previous_value: { readonly value: unknown } | null
+  readonly selected_value: { readonly value: unknown } | null
+  readonly previous_formatted?: string | null
+  readonly selected_formatted?: string | null
+}): { previousFormatted?: string; selectedFormatted?: string } => {
+  const pairs = [
+    [item.previous_formatted ?? null, item.previous_value],
+    [item.selected_formatted ?? null, item.selected_value],
+  ] as const
+  if (
+    pairs.some(
+      ([formatted, value]) =>
+        formatted !== null &&
+        (item.destination !== 'description' || value === null || value.value === null),
+    )
+  )
+    throw new ApiError(502, 'invalid_history_formatted')
+  const [[previousFormatted], [selectedFormatted]] = pairs
+  return {
+    ...(previousFormatted === null ? {} : { previousFormatted }),
+    ...(selectedFormatted === null ? {} : { selectedFormatted }),
+  }
+}
+
+const mapHistoryItem = (item: HistoryDto['items'][number], index: number): HistoryItemView => {
+  if ('checkpoint' in item)
+    return { category: 'transition', occurredAt: null, outcome: item.kind, reason: item.reason }
+  // A cover item is told apart by its consideration; it carries no version of
+  // its own, because its event's version stays in the store (#1847).
+  if ('consideration' in item) return mapCoverHistoryItem(item, index)
+  const occurredAt = item.occurred_at
+  // Each other item kind has its own event schema, named by its version.
+  if (item.schema_version === 'description-advice-history-v1')
+    return {
+      category: 'description',
+      occurredAt,
+      outcome: item.kind,
+      state: item.state,
+      model: item.model,
+      engine: item.engine,
+      candidate: item.candidate === null ? null : mapDescriptionCandidate(item.candidate),
+      ...(item.formatted == null ? {} : { formatted: item.formatted }),
+      ...(item.visible_text == null ? {} : { visibleText: item.visible_text }),
+      selected: item.kind === 'description_selected',
+      chosenBy:
+        item.decision === null ? null : item.decision.origin === 'human' ? 'owner' : 'automatic',
+    }
+  // Only an owner decision states what it may go on to do; a retained F45
+  // decision is the only one that carries a reason (#968).
+  if (item.schema_version === 'human-decision-event-v2')
+    return {
+      category: 'owner',
+      applicationReason: item.application_reason,
+      outcome: item.outcome,
+      occurredAt,
+      destination: item.destination,
+      previousValue: item.previous_value,
+      selectedValue: item.selected_value,
+      ...mapHistoryFormatted(item),
+      ...(item.kept_from === null ? {} : { keptFrom: item.kept_from }),
+    }
+  if (item.schema_version === 'automatic-decision-history-event-v1')
+    return {
+      category: 'automatic',
+      outcome: item.outcome,
+      occurredAt,
+      destination: item.destination,
+      previousValue: item.previous_value,
+      selectedValue: item.selected_value,
+      ...mapHistoryFormatted(item),
+    }
+  if (item.schema_version === 'matching-changed-history-event-v1')
+    return { category: 'matching_changed', occurredAt, destination: item.destination }
+  if (item.schema_version === 'owner-link-history-event-v2') {
+    // A file link reads by its ISBN or ASIN, which it always names.
+    if (fileLinkContradicts(item) || (item.source === 'file' && item.identifier === null))
+      throw new ApiError(502, 'contradictory_owner_link')
+    return {
+      category: 'owner_link',
+      occurredAt,
+      kind: item.kind,
+      source: item.source,
+      withImport: item.with_import,
+      identifier: item.identifier,
+      provider: item.provider,
+      scope: item.scope,
+      title: item.title,
+    }
+  }
+  // What is left is the preview event.
+  return {
+    category: 'preview',
+    occurredAt,
+    // The decoder holds each key to the disposition names (propertyNames).
+    dispositions: Object.entries(item.dispositions).map(([outcome, count]) => ({
+      count,
+      outcome: outcome as PreviewDisposition,
+    })),
+  }
+}
+
 export const mapHistory = (value: HistoryDto): HistoryView => ({
   items: value.items.map(mapHistoryItem),
   ...(value.next_cursor ? { nextCursor: value.next_cursor } : {}),
 })
+
+// Each link state carries only the reason its line names (S29).
+const linkReasonsByState: Readonly<Record<OwnerLinkState, readonly (OwnerLinkReason | null)[]>> = {
+  linked: [null],
+  preparing: [null],
+  preparation_failed: [null],
+  waiting: [null],
+  contradicted: ['format', 'runtime', 'narrators', 'variant'],
+  needs_replacing: ['missing', 'merged', 'source_disabled', 'medium_changed'],
+}
+// The checks the link view's schema cannot state: a work link names no
+// identifier and a narrower one does, only waiting carries a retry, only
+// Audible has marketplaces, and the lanes are the source's own.
+// A link from an identifiers file names no source and no title, and is never
+// a work link; a link from a search always names its source (#1478).
+const fileLinkContradicts = (link: {
+  source: 'search' | 'file'
+  provider: OwnerLinkProvider | null
+  title?: string | null
+  scope?: OwnerLinkScope
+}) =>
+  link.source === 'file'
+    ? link.provider !== null || (link.title ?? null) !== null || link.scope === 'work'
+    : link.provider === null || link.title === null
+export const mapOwnerLinkView = (value: OwnerLinkView): OwnerLinkView => {
+  const { link } = value
+  if (
+    link !== null &&
+    (fileLinkContradicts(link) ||
+      (link.scope === 'work') !== (link.identifier === null) ||
+      (link.retry_at !== null && link.state !== 'waiting') ||
+      !linkReasonsByState[link.state].includes(link.reason))
+  )
+    throw new ApiError(502, 'contradictory_owner_link')
+  for (const source of value.sources)
+    if (
+      (source.provider === 'audible_catalog') !== (source.marketplaces !== null) ||
+      source.lanes.length === 0 ||
+      (source.lanes.includes('asin') && source.provider !== 'audible_catalog') ||
+      new Set(source.lanes).size !== source.lanes.length
+    )
+      throw new ApiError(502, 'contradictory_owner_link_source')
+  if (new Set(value.sources.map((source) => source.provider)).size !== value.sources.length)
+    throw new ApiError(502, 'contradictory_owner_link_source')
+  return value
+}
+// A search answers the source and lane it was asked; its cards are numbered
+// in order, a card that cannot be chosen offers no scope, one that can always
+// offers This book, and a withheld scope is never also offered.
+export const mapOwnerSearch = (
+  value: OwnerSearchView,
+  request: Pick<OwnerSearchRequest, 'provider' | 'lane'>,
+): OwnerSearchView => {
+  if (
+    value.provider !== request.provider ||
+    value.lane !== request.lane ||
+    (value.marketplace !== null) !== (value.provider === 'audible_catalog') ||
+    value.cards.some(
+      (card, index) =>
+        card.position !== index ||
+        card.choosable !== card.scopes.includes('work') ||
+        (!card.choosable && card.scopes.length > 0) ||
+        card.withheld.some((withheld) => card.scopes.includes(withheld.scope)),
+    )
+  )
+    throw new ApiError(502, 'contradictory_owner_search')
+  return value
+}
+// The checks the identifiers file preview's schema cannot state (#1478): its
+// counts add up to its rows, and each list holds exactly the rows it counts.
+const mapIdentifierPreview = (value: IdentifierPreviewView): IdentifierPreviewView => {
+  const counted = Object.values(value.counts).reduce((total, count) => total + count, 0)
+  if (
+    counted !== value.rows ||
+    value.will_link.length !== value.counts.will_link ||
+    value.refused.length !== value.rows - value.counts.will_link
+  )
+    throw new ApiError(502, 'contradictory_identifier_preview')
+  return value
+}
+// Only an imported preview names its import and how many works it linked.
+const mapIdentifierPreviewStatus = (
+  value: IdentifierPreviewStatusView,
+): IdentifierPreviewStatusView => {
+  if ((value.state === 'imported') !== (value.import_id !== null && value.linked !== null))
+    throw new ApiError(502, 'contradictory_identifier_preview')
+  return value
+}
+// A withdraw answers a withdrawal; a choose answers a link or its replacement.
+const mapOwnerLinkChange = (
+  value: OwnerLinkChange,
+  expected: 'withdraw' | 'link' | null,
+): OwnerLinkChange => {
+  if ((expected === 'withdraw') !== (value.action === 'withdraw'))
+    throw new ApiError(502, 'contradictory_owner_link_change')
+  return value
+}
 
 const mapChoiceContexts = (
   value: readonly ChoiceContextDto[],
@@ -2946,6 +3928,7 @@ const mapChoiceContexts = (
     recommendation: item.recommendation,
     recommendationReason: item.recommendation_reason,
     selection: item.selection,
+    matchBasis: item.match_basis ?? null,
   }))
   const [current, ...proposed] = contexts
   // current-first and proposed-count; X55 (the current context names no
@@ -2993,12 +3976,20 @@ const mapCoverObservation = (
 /**
  * The retained original as the owner's way back (#1363, D2): never the
  * current cover, never reviewed or ranked, and choosable exactly while the
- * server still offers it, which it does only while its copy is kept.
+ * server still offers it, which it does only while its copy is kept. One the
+ * decoder refused has no size or preview at all (#1362).
  */
 const mapRetainedCandidate = (
   candidate: CoverConsiderationDto['candidates'][number],
 ): CoverCandidateView => {
+  const previewless = [
+    candidate.height,
+    candidate.width,
+    candidate.preview_sha256,
+    candidate.transport_sha256,
+  ].filter((value) => value === null).length
   if (
+    (previewless !== 0 && previewless !== 4) ||
     candidate.identity !== null ||
     candidate.incumbent ||
     candidate.match_state !== 'match_not_confirmed' ||
@@ -3054,31 +4045,51 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
     const expectedMatchState =
       identity.outcome === 'verified_manifestation_match'
         ? 'same_edition'
-        : identity.outcome === 'verified_work_match'
+        : identity.outcome === 'verified_work_match' || identity.outcome === 'owner_link_match'
           ? 'same_book'
           : 'match_not_confirmed'
     const confirmed = expectedMatchState !== 'match_not_confirmed'
+    // A cover from the linked book reads as the same book but is never
+    // selectable or ranked: only the owner may choose it (#1477).
+    const linkedBook = identity.outcome === 'owner_link_match'
+    // Why a proposed cover contradicts the book (#1790); the incumbent never
+    // carries one.
+    const contradiction = incumbent
+      ? undefined
+      : identity.outcome === 'conflict'
+        ? identity.reasons.includes('manifestation_publication_incompatible')
+          ? 'edition'
+          : 'book'
+        : identity.reasons.includes('retained_creator_or_contributor_disagreement')
+          ? 'creator'
+          : undefined
     const manualEligible = candidate.manual_eligible
-    if (
-      manualEligible !==
-      (!incumbent &&
-        identity.outcome !== 'conflict' &&
-        !identity.reasons.includes('retained_creator_or_contributor_disagreement'))
-    )
+    if (manualEligible !== (!incumbent && contradiction === undefined))
       throw new ApiError(502, 'contradictory_cover_manual_eligibility')
-    const { reference } = candidate
+    const { reference, height, width } = candidate
     const previewSha256 = candidate.preview_sha256
+    // Only a retained original may have no preview (#1362).
+    if (
+      height === null ||
+      width === null ||
+      previewSha256 === null ||
+      candidate.transport_sha256 === null
+    )
+      throw new ApiError(502, 'missing_cover_preview')
     const observation = mapCoverObservation(candidate.observation, reference, previewSha256)
     const matchState = candidate.match_state
     // match-state and unconfirmed-unranked; X59 (a confirmed incumbent is
     // unselectable and unranked with a key; a confirmed alternative has a key).
+    // A linked-book cover has no key, current or not: it is never ranked.
     if (
       matchState !== expectedMatchState ||
       (!confirmed && (selectable || deterministicRank !== null || deterministicRankKey !== null)) ||
       (confirmed &&
         incumbent &&
+        !linkedBook &&
         (selectable || deterministicRank !== null || deterministicRankKey === null)) ||
-      (confirmed && !incumbent && deterministicRankKey === null)
+      (linkedBook && (selectable || deterministicRank !== null || deterministicRankKey !== null)) ||
+      (confirmed && !incumbent && !linkedBook && deterministicRankKey === null)
     )
       throw new ApiError(502, 'contradictory_cover_identity')
     // match-reason. Display only: the identity, selection and rank checks
@@ -3086,13 +4097,25 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
     const matchReason = candidate.match_reason
     if (matchReason !== null && (incumbent || identity.outcome === 'conflict'))
       throw new ApiError(502, 'contradictory_cover_match_reason')
+    // A linked-book reason names exactly the outcome it came from (#1477).
+    if (
+      !incumbent &&
+      ((matchReason === 'linked_book') !== linkedBook ||
+        (matchReason === 'linked_title_and_author') !==
+          (identity.outcome === 'owner_link_anchor_match'))
+    )
+      throw new ApiError(502, 'contradictory_cover_match_reason')
+    // A larger copy is never the current cover and always confirmed (#1363).
+    if (candidate.candidate_kind === 'larger_copy' && (incumbent || !confirmed))
+      throw new ApiError(502, 'contradictory_cover_identity')
     return {
       artifactId: candidate.artifact_id,
-      candidateKind: 'candidate',
+      candidateKind: candidate.candidate_kind,
+      ...(contradiction === undefined ? {} : { contradiction }),
       deterministicCitations: candidate.deterministic_citations,
       deterministicRank,
       deterministicRankKey,
-      height: candidate.height,
+      height,
       identity,
       incumbent,
       matchState,
@@ -3106,7 +4129,7 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
       manualEligible,
       sourceKinds: candidate.source_kinds,
       state: candidate.state,
-      width: candidate.width,
+      width,
     }
   })
   // unique-references, X58 (distinct artifacts) and ordinal-position, which
@@ -3224,6 +4247,8 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
       (candidate) =>
         candidate.matchState !== 'match_not_confirmed' &&
         !candidate.incumbent &&
+        // A cover from the linked book is never selectable (#1477).
+        candidate.identity?.outcome !== 'owner_link_match' &&
         candidate.selectable !== policyOwnerReady,
     ) ||
     (providerFetching === ready && acceptable.length > 0) ||
@@ -3244,6 +4269,14 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
     incumbent: { reference: value.incumbent.reference, state: incumbentState },
     omissions: value.omissions,
     policy,
+    stage:
+      policy === null
+        ? null
+        : {
+            language: policy.stage.language,
+            outcome: policy.stage.outcome,
+            reason: policy.stage.reason,
+          },
     providerFetching,
     ready,
     policyPreferences: {
@@ -3275,5 +4308,13 @@ const structuredError = async (response: Response) => {
   }
   if (!record(value) || !record(value.error) || typeof value.error.code !== 'string')
     return new ApiError(response.status, 'invalid_error_response')
-  return new ApiError(response.status, value.error.code)
+  return new ApiError(
+    response.status,
+    value.error.code,
+    typeof value.error.reason === 'string' ? value.error.reason : null,
+    typeof value.error.retry_at === 'number' && Number.isInteger(value.error.retry_at)
+      ? value.error.retry_at
+      : null,
+    typeof value.error.kind === 'string' ? value.error.kind : null,
+  )
 }

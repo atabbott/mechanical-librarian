@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react
 import { RouterProvider, createMemoryHistory } from '@tanstack/react-router'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import {
   ApiError,
@@ -25,7 +25,10 @@ import {
   library,
   renderRoute,
   wholeText,
+  loadRouteModules,
 } from './fixtures'
+
+beforeAll(loadRouteModules)
 
 const reducedMotion = () => ({
   matches: true,
@@ -166,7 +169,7 @@ describe('Application shell', () => {
       ...createHttp(),
       getPreparation: vi.fn(async (): Promise<PreparationView> => ({
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: false,
         active: true,
         actionable: false,
@@ -223,6 +226,7 @@ describe('Application shell', () => {
             library_id: 'books',
             ready: 1,
             rescan_requested: false,
+            discovery_failure: null,
             scan_id: 'scan-1',
             state: 'processing',
             total: 7,
@@ -251,7 +255,7 @@ describe('Application shell', () => {
       ...createHttp(),
       getPreparation: vi.fn(async (): Promise<PreparationView> => ({
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: false,
         active: false,
         actionable: true,
@@ -307,6 +311,7 @@ describe('Application shell', () => {
             library_id: 'books',
             ready: 5,
             rescan_requested: false,
+            discovery_failure: null,
             scan_id: 'scan-1',
             state: 'completed_with_failures',
             stages: [
@@ -331,18 +336,10 @@ describe('Application shell', () => {
     expect(screen.getByRole('button', { name: 'Dismiss preparation' })).toBeVisible()
 
     fireEvent.click(screen.getByRole('button', { name: 'Preparation needs attention' }))
-    expect(await screen.findByText('Complete · some books could not finish')).toBeVisible()
-    expect(
-      screen.getByText(
-        // A finished scan's split is its buckets below, in the same words.
-        '7 of 7 checked',
-      ),
-    ).toBeVisible()
-    // A finished scan lists the buckets books actually reached, not a wall of
-    // zeros for the ones nothing did.
-    expect(
-      [...document.querySelectorAll('.preparation-stages dt')].map((term) => term.textContent),
-    ).toEqual(['Ready to browse', 'Could not finish'])
+    expect(await screen.findByText('Complete · some works could not finish')).toBeVisible()
+    // The popover counts works; the stage buckets stay in the Library panel (#1494).
+    expect(screen.getByText('7 of 7 works checked')).toBeVisible()
+    expect(document.querySelector('.preparation-stages')).toBeNull()
     expect(screen.queryByText('Not started')).toBeNull()
     expect(screen.queryByText('Reading your files')).toBeNull()
   })
@@ -365,6 +362,7 @@ describe('Application shell', () => {
       library_id: name.toLowerCase(),
       ready,
       rescan_requested: false,
+      discovery_failure: null,
       scan_id: scanId,
       state,
       total: ready + recorded + notMatched + blocked,
@@ -380,7 +378,7 @@ describe('Application shell', () => {
       presentation: NonNullable<PreparationView['presentation']> | null,
     ): PreparationView => ({
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: false,
       actionable: true,
@@ -457,7 +455,7 @@ describe('Application shell', () => {
     // The latched first finishes survive only as Prepared history.
     expect(screen.queryByRole('progressbar', { name: /^Prepared/u })).toBeNull()
     expect(
-      screen.getByText('Prepared', { selector: '.preparation-completions strong' }),
+      screen.getByText('Prepared', { selector: '.preparation-completions small' }),
     ).toBeVisible()
 
     fireEvent.click(screen.getByRole('button', { name: 'Preparation needs attention' }))
@@ -465,23 +463,13 @@ describe('Application shell', () => {
     const audiobooks = screen.getByText('Audiobooks', { selector: 'strong' }).closest('article')
     const magazines = screen.getByText('Magazines', { selector: 'strong' }).closest('article')
     if (!books || !audiobooks || !magazines) throw new Error('each library has its own row')
-    // A finished row states its split once, in its buckets, in the run line's
-    // words: the run line is the Books buckets, the one library in the run.
-    const buckets = (row: Element) =>
-      [...row.querySelectorAll('.preparation-stages div')].map((bucket) => [
-        bucket.querySelector('dt')?.textContent,
-        bucket.querySelector('dd')?.textContent,
-      ])
-    expect(within(books).getByText('Complete · some books could not finish')).toBeVisible()
-    expect(within(books).getByText('4 of 4 checked')).toBeVisible()
-    expect(buckets(books)).toEqual([
-      ['Ready to browse', '1'],
-      ['Not matched', '1'],
-      ['Could not finish', '2'],
-    ])
+    // Each row counts works checked; the split stays in the run line (#1494).
+    expect(within(books).getByText('Complete · some works could not finish')).toBeVisible()
+    expect(within(books).getByText('4 of 4 works checked')).toBeVisible()
+    expect(books.querySelector('.preparation-stages')).toBeNull()
     expect(within(audiobooks).getByText('Complete · not in this run')).toBeVisible()
-    expect(within(audiobooks).getByText('1 of 1 checked')).toBeVisible()
-    expect(buckets(audiobooks)).toEqual([['Recorded, nothing to decide', '1']])
+    expect(within(audiobooks).getByText('1 of 1 works checked')).toBeVisible()
+    expect(audiobooks.querySelector('.preparation-stages')).toBeNull()
     expect(within(magazines).getByText('Not scanned yet')).toBeVisible()
 
     // Figures not yet known read as an ellipsis, and nothing is marked.
@@ -508,7 +496,7 @@ describe('Application shell', () => {
         ...createHttp(),
         getPreparation: vi.fn(async (): Promise<PreparationView> => ({
           ...idlePreparation,
-          schema_version: 'review-preparation-v2',
+          schema_version: 'review-preparation-v3',
           recovery_required: false,
           active: true,
           actionable: false,
@@ -525,6 +513,7 @@ describe('Application shell', () => {
               library_id: 'books',
               ready: 0,
               rescan_requested: false,
+              discovery_failure: null,
               scan_id: 'scan-1',
               state: 'discovering',
               total: 2,
@@ -555,7 +544,7 @@ describe('Application shell', () => {
       ...createHttp(),
       getPreparation: vi.fn(async (): Promise<PreparationView> => ({
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: true,
         active: true,
         actionable: true,
@@ -572,6 +561,7 @@ describe('Application shell', () => {
             library_id: 'books',
             ready: 1,
             rescan_requested: false,
+            discovery_failure: null,
             scan_id: 'scan-1',
             state: 'completed_with_failures',
             total: 4,
@@ -584,7 +574,7 @@ describe('Application shell', () => {
     await user.click(trigger)
     expect(screen.getByRole('heading', { name: 'Preparation stopped' })).toBeVisible()
     expect(screen.getByText(/Restart the Mechanical Librarian service/)).toBeVisible()
-    expect(screen.getByText('2 of 4 checked')).toBeVisible()
+    expect(screen.getByText('2 of 4 works checked')).toBeVisible()
     for (const name of ['Scan now', 'Retry', 'Pause']) {
       const control = screen.getByRole('button', { name })
       expect(control).toHaveAttribute('aria-disabled', 'true')
@@ -604,7 +594,7 @@ describe('Application shell', () => {
       ...createHttp(),
       getPreparation: vi.fn(async (): Promise<PreparationView> => ({
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: false,
         active: true,
         actionable: false,
@@ -621,6 +611,7 @@ describe('Application shell', () => {
             library_id: 'books',
             ready: 0,
             rescan_requested: false,
+            discovery_failure: null,
             scan_id: 'scan-1',
             state: 'discovering',
             total: 2,
@@ -634,8 +625,9 @@ describe('Application shell', () => {
     await user.click(trigger)
     // A state reads in the owner's words, never as the store's identifier; the
     // transport refuses a state the label table does not name (#1286).
-    expect(screen.getByText('Finding your books')).toBeVisible()
-    expect(screen.getByText(wholeText('1 of 2 checked · 0 ready to browse'))).toBeVisible()
+    expect(screen.getByText('Finding works')).toBeVisible()
+    expect(screen.getByText('1 of 2 works checked')).toBeVisible()
+    expect(screen.queryByText(/ready to browse/u)).toBeNull()
     expect(
       screen.getByText(
         'Scan now prepares a library again, including the books that could not finish.',
@@ -660,13 +652,78 @@ describe('Application shell', () => {
     expect(screen.queryByRole('heading', { name: 'Background activity' })).toBeNull()
   })
 
+  it.each(['/library?lens=all', '/settings?group=connection'])(
+    'hands focus to the Settings route when the popover key link is followed from %s (#1494 R4)',
+    async (start) => {
+      const user = userEvent.setup()
+      const { view: settingsView } = await import('./settingsFixtures')
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getSettings: vi.fn(async () => settingsView()),
+        getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+          ...idlePreparation,
+          libraries: [
+            {
+              stages: [],
+              blocked: 0,
+              recorded: 0,
+              not_matched: 0,
+              checked: 2,
+              connection: 'primary',
+              library: 'Books',
+              library_id: 'books',
+              ready: 2,
+              rescan_requested: false,
+              discovery_failure: null,
+              scan_id: null,
+              state: 'completed',
+              total: 2,
+            },
+          ],
+          provider_throttling: {
+            generation: 1,
+            retry: 'available',
+            entries: [
+              {
+                library: 'Books',
+                adapter: 'google_books',
+                state: 'waiting',
+                reasons: ['quota_exhausted'],
+                deferred: 5,
+                next_retry_at: null,
+                remedy: 'add_api_key',
+                notice_at: null,
+                untried: false,
+              },
+            ],
+            answered: [],
+          },
+        })),
+      }
+      renderRoute(start, http)
+      await user.click(
+        await screen.findByRole('button', { name: 'Preparation idle. A source needs you.' }),
+      )
+      const popover = await screen.findByRole('region', { name: 'Background activity' })
+      await user.click(within(popover).getByRole('link', { name: 'Add a Google Books API key' }))
+      expect(screen.queryByRole('region', { name: 'Background activity' })).toBeNull()
+      const main = document.getElementById('main-content')
+      await waitFor(() => expect(main).toHaveAttribute('data-restored-path', '/settings'))
+      await waitFor(() => {
+        const active = document.activeElement
+        expect(active).not.toBe(document.body)
+        expect(main?.contains(active)).toBe(true)
+      })
+    },
+  )
+
   it('closes the preparation panel when focus tabs off either end of it', async () => {
     const user = userEvent.setup()
     const http: ReviewHttp = {
       ...createHttp(),
       getPreparation: vi.fn(async (): Promise<PreparationView> => ({
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: false,
         active: true,
         actionable: false,
@@ -683,6 +740,7 @@ describe('Application shell', () => {
             library_id: 'books',
             ready: 0,
             rescan_requested: false,
+            discovery_failure: null,
             scan_id: 'scan-1',
             state: 'processing',
             total: 2,
@@ -725,7 +783,7 @@ describe('Application shell', () => {
     async (state, title, action, disabled) => {
       const preparation: PreparationView = {
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: false,
         active: true,
         actionable: false,
@@ -742,6 +800,7 @@ describe('Application shell', () => {
             library_id: 'books',
             ready: 1,
             rescan_requested: false,
+            discovery_failure: null,
             scan_id: 'scan-1',
             state: 'processing',
             total: 3,
@@ -754,6 +813,7 @@ describe('Application shell', () => {
             state,
             affected: 2,
             updated_at: 1,
+            next_check_at: null,
           },
         ],
       }
@@ -824,7 +884,7 @@ describe('Application shell', () => {
   it('reads the library summary on Activity only while a connection notice is shown', async () => {
     const paused = (connections: NonNullable<PreparationView['connections']>): PreparationView => ({
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: true,
       actionable: false,
@@ -850,6 +910,7 @@ describe('Application shell', () => {
             state: 'paused',
             affected: 1,
             updated_at: 1,
+            next_check_at: null,
           },
         ]),
       ),
@@ -880,7 +941,7 @@ describe('Application shell', () => {
   it('does not restore a completed connection incident from retained recovered state', async () => {
     const recovered: PreparationView = {
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: true,
       actionable: false,
@@ -893,6 +954,7 @@ describe('Application shell', () => {
           state: 'recovered',
           affected: 0,
           updated_at: 2,
+          next_check_at: null,
         },
       ],
     }
@@ -913,20 +975,28 @@ describe('Application shell', () => {
   it('sums simultaneous connection holds while keeping one focused recovery control', async () => {
     const preparation: PreparationView = {
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: true,
       actionable: false,
       paused: false,
       libraries: [],
       connections: [
-        { connection: 'primary', code: 'unavailable', state: 'paused', affected: 2, updated_at: 1 },
+        {
+          connection: 'primary',
+          code: 'unavailable',
+          state: 'paused',
+          affected: 2,
+          updated_at: 1,
+          next_check_at: null,
+        },
         {
           connection: 'secondary',
           code: 'authorization',
           state: 'checking',
           affected: 3,
           updated_at: 2,
+          next_check_at: null,
         },
       ],
     }
@@ -950,7 +1020,7 @@ describe('Application shell', () => {
     async (code, expected) => {
       const preparation: PreparationView = {
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: false,
         active: true,
         actionable: false,
@@ -963,6 +1033,7 @@ describe('Application shell', () => {
             state: 'paused',
             affected: 1,
             updated_at: 1,
+            next_check_at: null,
           },
         ],
       }
@@ -979,8 +1050,107 @@ describe('Application shell', () => {
           within(notice).getByRole('link', { name: 'Settings → Audiobookshelf' }),
         ).toHaveAttribute('href', '/settings?group=connection')
       else expect(within(notice).queryByRole('link')).toBeNull()
+      // No automatic check is pending, so the notice says no time (#2186).
+      expect(notice.querySelector('[aria-live="off"]')).toBeNull()
     },
   )
+
+  describe('the next automatic connection check (#2186)', () => {
+    const held = (next_check_at: number | null): PreparationView => ({
+      ...idlePreparation,
+      schema_version: 'review-preparation-v3',
+      recovery_required: false,
+      active: true,
+      actionable: false,
+      paused: false,
+      libraries: [],
+      connections: [
+        {
+          connection: 'primary',
+          code: 'unavailable',
+          state: 'paused',
+          affected: 2,
+          updated_at: 1,
+          next_check_at,
+        },
+      ],
+    })
+    const copyOf = (notice: HTMLElement) => notice.querySelector('strong + span')?.textContent
+
+    it('says when the next automatic check is due in a quiet part of the notice', async () => {
+      const next = Math.floor(Date.now() / 1000) + 900
+      const http: ReviewHttp = { ...createHttp(), getPreparation: vi.fn(async () => held(next)) }
+      renderRoute('/library?lens=all', http)
+
+      const notice = await screen.findByRole('region', { name: 'Library connection' })
+      expect(copyOf(notice)).toMatch(
+        /^Audiobookshelf did not answer\. 2 works are paused\. Next automatic check .+\.$/u,
+      )
+      const when = within(notice).getByText(`Next automatic check ${formatWhen(next, new Date())}.`)
+      expect(when.closest('[aria-live]')).toHaveAttribute('aria-live', 'off')
+      expect(notice).toHaveAttribute('aria-live', 'polite')
+      expect(within(notice).getByRole('button', { name: 'Check connection again' })).toBeVisible()
+    })
+
+    it('says the check is due once its time passes while the page stays open', async () => {
+      vi.useFakeTimers()
+      try {
+        const next = Math.floor(Date.now() / 1000) + 60
+        const http: ReviewHttp = { ...createHttp(), getPreparation: vi.fn(async () => held(next)) }
+        // A live stream: no polling re-reads the view, so only the notice's
+        // own timer can change the line.
+        renderRoute('/library?lens=all', http, createLiveStream())
+        await vi.waitFor(() => expect(screen.getByText(/^Next automatic check /u)).toBeVisible(), {
+          interval: 0,
+        })
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000)
+        })
+        const notice = screen.getByRole('region', { name: 'Library connection' })
+        expect(copyOf(notice)).toBe(
+          'Audiobookshelf did not answer. 2 works are paused. Automatic check due now.',
+        )
+        expect(http.getPreparation).toHaveBeenCalledOnce()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('keeps today’s copy when no automatic check will run', async () => {
+      const http: ReviewHttp = { ...createHttp(), getPreparation: vi.fn(async () => held(null)) }
+      renderRoute('/library?lens=all', http)
+
+      const notice = await screen.findByRole('region', { name: 'Library connection' })
+      expect(copyOf(notice)).toBe('Audiobookshelf did not answer. 2 works are paused.')
+      expect(notice.querySelector('[aria-live="off"]')).toBeNull()
+    })
+
+    it('changes only the quiet time when a live update moves the next check', async () => {
+      const updates = createLiveStream()
+      const first = Math.floor(Date.now() / 1000) + 900
+      const later = first + 3600
+      let current = held(first)
+      const http: ReviewHttp = { ...createHttp(), getPreparation: vi.fn(async () => current) }
+      renderRoute('/library?lens=all', http, updates)
+
+      const notice = await screen.findByRole('region', { name: 'Library connection' })
+      await within(notice).findByText(`Next automatic check ${formatWhen(first, new Date())}.`)
+      const title = notice.querySelector('strong')
+      const counts = notice.querySelector('dl')?.textContent
+      const quiet = notice.querySelector('[aria-live="off"]')
+      current = held(later)
+      act(() => updates.announce({ sequence: 1, subject: null, topic: 'preparation' }))
+
+      await within(notice).findByText(`Next automatic check ${formatWhen(later, new Date())}.`)
+      expect(notice.querySelector('[aria-live="off"]')).toBe(quiet)
+      expect(notice.querySelector('strong')).toBe(title)
+      expect(title).toHaveTextContent(/^Library connection failed$/u)
+      expect(notice.querySelector('dl')?.textContent).toBe(counts)
+      expect(
+        copyOf(notice)?.startsWith('Audiobookshelf did not answer. 2 works are paused. '),
+      ).toBe(true)
+    })
+  })
 
   it('announces checking immediately and settles the retained route authoritatively', async () => {
     const user = userEvent.setup()
@@ -990,10 +1160,11 @@ describe('Application shell', () => {
       state: 'paused' as const,
       affected: 2,
       updated_at: 1,
+      next_check_at: null,
     }
     const paused: PreparationView = {
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: true,
       actionable: false,
@@ -1049,10 +1220,11 @@ describe('Application shell', () => {
         state: 'paused' as const,
         affected: 2,
         updated_at: 1,
+        next_check_at: null,
       }
       const paused: PreparationView = {
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: false,
         active: true,
         actionable: false,
@@ -1137,10 +1309,11 @@ describe('Application shell', () => {
       state: 'paused' as const,
       affected: 2,
       updated_at: 1,
+      next_check_at: null,
     }
     const paused: PreparationView = {
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: true,
       actionable: false,
@@ -1174,10 +1347,11 @@ describe('Application shell', () => {
       connection: 'primary',
       code: 'unavailable' as const,
       affected: 2,
+      next_check_at: null,
     }
     const view = (state: 'paused' | 'recovered', updated_at: number): PreparationView => ({
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: true,
       actionable: false,
@@ -1225,10 +1399,11 @@ describe('Application shell', () => {
         state: 'paused' as const,
         affected: 2,
         updated_at: 1,
+        next_check_at: null,
       }
       const paused: PreparationView = {
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: false,
         active: true,
         actionable: false,
@@ -1298,10 +1473,11 @@ describe('Application shell', () => {
         state: 'paused' as const,
         affected: 2,
         updated_at: 1,
+        next_check_at: null,
       }
       const paused: PreparationView = {
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: false,
         active: true,
         actionable: false,
@@ -1340,7 +1516,7 @@ describe('Application shell', () => {
   it('moves focus to the route target when the connection notice goes while its Settings link has focus', async () => {
     const paused: PreparationView = {
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: true,
       actionable: false,
@@ -1353,6 +1529,7 @@ describe('Application shell', () => {
           state: 'paused' as const,
           affected: 2,
           updated_at: 1,
+          next_check_at: null,
         },
       ],
     }
@@ -1380,7 +1557,7 @@ describe('Application shell', () => {
     // library leaves nothing for it to control.
     const active: PreparationView = {
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: true,
       actionable: false,
@@ -1397,6 +1574,7 @@ describe('Application shell', () => {
           library_id: 'books',
           ready: 1,
           rescan_requested: false,
+          discovery_failure: null,
           scan_id: 'scan-1',
           state: 'processing',
           total: 3,
@@ -1405,7 +1583,7 @@ describe('Application shell', () => {
     }
     const inactive: PreparationView = {
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: false,
       actionable: false,
@@ -1439,13 +1617,14 @@ describe('Application shell', () => {
       library_id: 'books',
       ready: 3,
       rescan_requested: false,
+      discovery_failure: null,
       scan_id: 'scan-1',
       state,
       total: 3,
     })
     const view = (state: ScanState, overrides: Partial<PreparationView> = {}): PreparationView => ({
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: state !== 'completed',
       actionable: false,
@@ -1766,7 +1945,7 @@ describe('Application shell', () => {
       }
       const active: PreparationView = {
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: false,
         active: true,
         actionable: false,
@@ -1895,7 +2074,7 @@ describe('Application shell', () => {
       ...createHttp(),
       getPreparation: vi.fn(async (): Promise<PreparationView> => ({
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: false,
         active: true,
         actionable: false,
@@ -1948,7 +2127,7 @@ describe('Application shell', () => {
     const updates = createLiveStream()
     const initial: PreparationView = {
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: true,
       actionable: false,
@@ -2021,7 +2200,7 @@ describe('Application shell', () => {
     }
     const initial: PreparationView = {
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: true,
       actionable: false,
@@ -2112,7 +2291,7 @@ describe('Application shell', () => {
     const updates = createLiveStream()
     const initial: PreparationView = {
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: true,
       actionable: false,
@@ -2168,7 +2347,7 @@ describe('Application shell', () => {
     }
     const degraded: PreparationView = {
       ...idlePreparation,
-      schema_version: 'review-preparation-v2',
+      schema_version: 'review-preparation-v3',
       recovery_required: false,
       active: true,
       actionable: false,
@@ -2282,6 +2461,22 @@ describe('Theme rule', () => {
     expect(document.cookie).toContain('ml_theme=light')
   })
 
+  it('shows the theme switch and Sign out as icons with their names and tooltips (#1494)', async () => {
+    document.cookie = 'ml_theme=light; Path=/'
+    renderRoute('/library?lens=all')
+    const theme = await screen.findByRole('button', { name: 'Use dark mode' })
+    const signOut = screen.getByRole('button', { name: 'Sign out' })
+    for (const button of [theme, signOut]) {
+      expect(button.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+      const tooltip = button.querySelector('.masthead-tooltip')
+      expect(tooltip).toHaveAttribute('aria-hidden', 'true')
+      // The tooltip is the only text, and it says the name.
+      expect(button).toHaveTextContent(tooltip?.textContent ?? '', { normalizeWhitespace: true })
+      expect(tooltip?.textContent).toBe(button.getAttribute('aria-label'))
+    }
+    expect(theme).not.toHaveTextContent(/^(Light|Dark)/u)
+  })
+
   it('keeps a saved choice over the system preference', async () => {
     systemDark()
     document.cookie = 'ml_theme=light; Path=/'
@@ -2355,6 +2550,39 @@ describe('Theme rule', () => {
     await screen.findByRole('button', { name: 'Use dark mode' })
     system.change(true)
     expect(document.documentElement.dataset.theme).toBe('light')
+  })
+
+  it('keeps the masthead switch and the Settings choice in step on one page (#1341)', async () => {
+    const system = liveSystem()
+    const user = userEvent.setup()
+    const { view: settingsView } = await import('./settingsFixtures')
+    const http: ReviewHttp = { ...createHttp(), getSettings: vi.fn(async () => settingsView()) }
+    renderRoute('/settings?group=appearance', http)
+    const choice = within(await screen.findByRole('group', { name: 'Theme' }))
+    const pressed = () => choice.getByRole('button', { pressed: true }).textContent
+    expect(pressed()).toBe('Follow system')
+
+    await user.click(screen.getByRole('button', { name: 'Use dark mode' }))
+    expect(pressed()).toBe('Dark')
+    await user.click(screen.getByRole('button', { name: 'Use light mode' }))
+    expect(pressed()).toBe('Light')
+
+    await user.click(choice.getByRole('button', { name: 'Dark' }))
+    expect(screen.getByRole('button', { name: 'Use light mode' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await user.click(choice.getByRole('button', { name: 'Follow system' }))
+    expect(screen.getByRole('button', { name: 'Use dark mode' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+    system.change(true)
+    expect(screen.getByRole('button', { name: 'Use light mode' })).toBeVisible()
+    expect(pressed()).toBe('Follow system')
+    expect(document.cookie).not.toContain('ml_theme')
+    cleanup()
+    expect(system.listeners.size).toBe(0)
   })
 })
 

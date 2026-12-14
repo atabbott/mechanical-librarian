@@ -21,6 +21,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -29,12 +30,17 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
+from mechanical_librarian.adapters.persistence.owner_field_answers import next_ordinal
 from mechanical_librarian.adapters.persistence.review_sql import (
     _ATTENTION_FACT_SOURCE_SQL,
     _COVER_UNRESOLVED_OUTCOME_SQL,
     _VERIFIED_CURRENT_COVER_SQL,
+    _pin_record_sql,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.domain.cover_automatic_decision import (
+    SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
+)
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     publish_audiobook_preview,
@@ -42,9 +48,14 @@ from tests.support.audiobook_reports import (
 from tests.support.metadata_report_schemas import (
     AUTOMATIC_DECIDED_SQL,
     HUMAN_DECIDED_SQL,
+    MANUAL_READY_COVER_ATTENTION_SQL,
+    MEASURED_COVER_ATTENTION_SQL,
+    PRE_1346_ATTENTION_FACT_SOURCE_SQL,
     PRIOR_AUTOMATIC_DECIDED_SQL,
     PRIOR_HUMAN_DECIDED_SQL,
+    pre_2038_attention_sql,
 )
+from tests.support.owner_field_record import insert_record_row
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 from tests.unit.test_browse_attention_statements import (
     _automatic_decision,
@@ -70,9 +81,12 @@ _PARENTS = {
         ("review_cases", "report_id"),
     ),
     "cover_considerations": (("current_cover_considerations", "consideration_id"),),
-    "cover_selection_authorities": (
-        ("current_cover_selection_authorities", "selection_id"),
-    ),
+    "automatic_cover_selections": (("automatic_cover_pointers", "selection_id"),),
+}
+# A parent whose child's validation, not a foreign key, names it: the case's
+# chosen description names a decision of one half (#2038).
+_VALIDATED_PARENTS = {
+    "owner_authored_descriptions": ("current_description_decisions", "decision_id"),
 }
 _OPERATIONS = ("insert", "update", "delete")
 # The fact source as main held it before #1249 removed the audiobook clause
@@ -89,7 +103,10 @@ _KEPT_COVER_SQL = " AND NOT " + _VERIFIED_CURRENT_COVER_SQL
 _RAW_REFRESH_SQL = "THEN " + _COVER_UNRESOLVED_OUTCOME_SQL + " END"
 _FACT_REFRESH_SQL = "THEN result.unresolved_choice END"
 _PRE_1249_ATTENTION_FACT_SOURCE_SQL = (
-    _ATTENTION_FACT_SOURCE_SQL.replace(_NARRATORS_ASK, "", 1)
+    PRE_1346_ATTENTION_FACT_SOURCE_SQL.replace(
+        MEASURED_COVER_ATTENTION_SQL, MANUAL_READY_COVER_ATTENTION_SQL, 1
+    )
+    .replace(_NARRATORS_ASK, "", 1)
     .replace(
         "OR result.manual_bibliographic_attention=1",
         "OR facts.format <> 'epub' OR result.manual_bibliographic_attention=1",
@@ -100,10 +117,15 @@ _PRE_1249_ATTENTION_FACT_SOURCE_SQL = (
     .replace(_KEPT_COVER_SQL, "", 1)
     .replace(_RAW_REFRESH_SQL, _FACT_REFRESH_SQL, 1)
 )
-# The #1249 comparison holds every later rule fixed, so it keeps #1310's.
-_PRE_1249_WITH_KEPT_COVER_SQL = _PRE_1249_ATTENTION_FACT_SOURCE_SQL.replace(
-    "'$.manual_ready')=1)", "'$.manual_ready')=1)" + _KEPT_COVER_SQL, 1
-).replace(_FACT_REFRESH_SQL, _RAW_REFRESH_SQL, 1)
+# The #1249 comparison holds every later rule fixed, so it keeps #1310's and
+# #1363's.
+_PRE_1249_WITH_KEPT_COVER_SQL = (
+    _PRE_1249_ATTENTION_FACT_SOURCE_SQL.replace(
+        "'$.manual_ready')=1)", "'$.manual_ready')=1)" + _KEPT_COVER_SQL, 1
+    )
+    .replace(_FACT_REFRESH_SQL, _RAW_REFRESH_SQL, 1)
+    .replace(MANUAL_READY_COVER_ATTENTION_SQL, MEASURED_COVER_ATTENTION_SQL, 1)
+)
 
 
 def _facts(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
@@ -211,7 +233,7 @@ def _steps(repository: SQLiteMetadataReportRepository) -> Iterator[_Step]:
         "package insert",
         (("current_review_packages", "insert"),),
         lambda: run(
-            "INSERT INTO current_review_packages VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO current_review_packages VALUES(?,?,?,?,?,?,?,?,?)",
             saved["package"],
         ),
     )
@@ -405,7 +427,12 @@ def _steps(repository: SQLiteMetadataReportRepository) -> Iterator[_Step]:
             repository, quiet, (("description", "abstention", "ask"),)
         ),
     )
-    authored = f"description_decision_{_hex('authored')}"
+    # The chosen advice names a decision of one half (#2038).
+    authored = f"automatic_decision_{_hex('authored')}"
+    run(
+        "INSERT INTO automatic_description_decisions VALUES(?,?,?,?,?)",
+        (authored, quiet, f"description_candidate_{_hex('authored')}", "a" * 64, "{}"),
+    )
     yield (
         "description authored",
         (("current_description_decisions", "insert"),),
@@ -604,40 +631,81 @@ def _steps(repository: SQLiteMetadataReportRepository) -> Iterator[_Step]:
     cover = _attentive(connection, "cover")
     yield (
         "owner selects a cover",
-        (("current_cover_selection_authorities", "insert"),),
+        (("owner_cover_pointers", "insert"),),
         lambda: _cover_selection(repository, cover[3], "owner", cover[3]),
     )
     yield (
         "owner selection withdrawn",
-        (("current_cover_selection_authorities", "delete"),),
+        (("owner_cover_pointers", "delete"),),
         lambda: (
             save(
                 "selection",
-                "SELECT * FROM current_cover_selection_authorities "
+                "SELECT * FROM owner_cover_pointers "
                 "WHERE (connection_name,library_name,item_id)=(?,?,?)",
                 *cover[:3],
             ),
-            run("DELETE FROM current_cover_selection_authorities"),
+            run("DELETE FROM owner_cover_pointers"),
         ),
     )
     yield (
         "owner selection restored",
-        (("current_cover_selection_authorities", "insert"),),
+        (("owner_cover_pointers", "insert"),),
         lambda: run(
-            "INSERT INTO current_cover_selection_authorities VALUES(?,?,?,?)",
+            "INSERT INTO owner_cover_pointers VALUES(?,?,?,?)",
             saved["selection"],
+        ),
+    )
+    other = _attentive(connection, "cover")
+    yield (
+        "owner selection moves to another work",
+        (("owner_cover_pointers", "update"),),
+        lambda: run(
+            "UPDATE owner_cover_pointers SET connection_name=?,library_name=?,"
+            "item_id=?,selection_id=? WHERE (connection_name,library_name,item_id)"
+            "=(?,?,?)",
+            (
+                *other[:3],
+                _cover_selection(repository, other[3], "owner", other[3], point=False),
+                *cover[:3],
+            ),
+        ),
+    )
+    yield (
+        "automation selects the current comparison's cover",
+        (("automatic_cover_pointers", "insert"),),
+        lambda: _cover_selection(repository, cover[3], "automatic", cover[3]),
+    )
+    yield (
+        "automation's selection withdrawn",
+        (("automatic_cover_pointers", "delete"),),
+        lambda: (
+            save(
+                "automatic",
+                "SELECT * FROM automatic_cover_pointers "
+                "WHERE (connection_name,library_name,item_id)=(?,?,?)",
+                *cover[:3],
+            ),
+            run("DELETE FROM automatic_cover_pointers"),
+        ),
+    )
+    yield (
+        "automation's selection restored",
+        (("automatic_cover_pointers", "insert"),),
+        lambda: run(
+            "INSERT INTO automatic_cover_pointers VALUES(?,?,?,?)",
+            saved["automatic"],
         ),
     )
     stale = f"cover_selection_{_hex('stale')}"
     yield (
-        "selection becomes automation for another consideration",
-        (("current_cover_selection_authorities", "update"),),
+        "automation moves to another consideration",
+        (("automatic_cover_pointers", "update"),),
         lambda: (
             run(
-                "INSERT INTO cover_selection_authorities(selection_id,connection_name,"
-                "library_name,item_id,kind,decision_id,consideration_id,"
+                "INSERT INTO automatic_cover_selections(selection_id,connection_name,"
+                "library_name,item_id,decision_id,consideration_id,"
                 "supersedes_selection_id,occurred_at,document) "
-                "VALUES(?,?,?,?,'automatic',?,?,NULL,1,?)",
+                "VALUES(?,?,?,?,?,?,NULL,1,?)",
                 (
                     stale,
                     *cover[:3],
@@ -646,14 +714,14 @@ def _steps(repository: SQLiteMetadataReportRepository) -> Iterator[_Step]:
                     json.dumps(
                         {
                             "decision_document": json.dumps(
-                                {"schema_version": "cover-automatic-decision-v3"}
+                                {"schema_version": COVER_AUTOMATIC_DECISION_SCHEMA}
                             )
                         }
                     ),
                 ),
             ),
             run(
-                "UPDATE current_cover_selection_authorities SET selection_id=? "
+                "UPDATE automatic_cover_pointers SET selection_id=? "
                 "WHERE (connection_name,library_name,item_id)=(?,?,?)",
                 (stale, *cover[:3]),
             ),
@@ -687,6 +755,158 @@ def _steps(repository: SQLiteMetadataReportRepository) -> Iterator[_Step]:
         lambda: run("DELETE FROM field_effect_suspensions"),
     )
 
+    # The record holds an owner's answer from an earlier case against
+    # Automatic's decision and asks the field; the same answer given on this
+    # case settles it; a Resume open over it lets Automatic settle, and its
+    # failure holds the field again (ADR-0108, C2b-15).
+    held = _attentive(connection, "title")
+    earlier = "review_case_" + _hex("earlier")
+    held_key = (
+        "WHERE (connection_name,library_name,item_id,destination)=(?,?,?,'title')"
+    )
+    yield (
+        "automation decides the held field",
+        (("automatic_decisions", "insert"),),
+        lambda: _automatic_decision(repository, held[3], "title"),
+    )
+    yield (
+        "the owner's earlier answer holds the field",
+        (("owner_field_answers", "insert"),),
+        lambda: insert_record_row(
+            connection,
+            held[3],
+            "title",
+            answer_id=f"human_decision_{_hex('held')}",
+            answered_on=earlier,
+        ),
+    )
+    yield (
+        "the answer is this case's own",
+        (("owner_field_answers", "update"),),
+        lambda: run(
+            f"UPDATE owner_field_answers SET review_case_id=? {held_key}",
+            (held[3], *held[:3]),
+        ),
+    )
+    yield (
+        "the answer is an earlier case's again",
+        (("owner_field_answers", "update"),),
+        lambda: run(
+            f"UPDATE owner_field_answers SET review_case_id=? {held_key}",
+            (earlier, *held[:3]),
+        ),
+    )
+    # The question check leaves the earlier answer waiting for its plan,
+    # which settles the field, then for a Resume that is not open, which
+    # does not (ADR-0108, Attention; #2040). Both stay provisional, so the
+    # rows can still be rewritten in place below.
+    yield (
+        "the question check leaves the answer waiting",
+        (("carry_outcomes", "insert"),),
+        lambda: run(
+            "INSERT INTO carry_outcomes(answer_id,review_case_id,episode,"
+            "connection_name,library_name,item_id,destination,outcome,"
+            "carried_decision_id,checked_at,derived_epoch) "
+            "VALUES(?,?,0,?,?,?,'title','deferred',NULL,1,0)",
+            (f"human_decision_{_hex('held')}", held[3], *held[:3]),
+        ),
+    )
+    yield (
+        "the question check waits on a Resume no longer open",
+        (("carry_outcomes", "update"),),
+        lambda: run(
+            "UPDATE carry_outcomes SET outcome='resume_pending' WHERE review_case_id=?",
+            (held[3],),
+        ),
+    )
+    requested = f"owner_field_event_{_hex('requested')}"
+    yield (
+        "a Resume opens over it",
+        (("owner_field_answers", "update"),),
+        lambda: (
+            run(
+                "INSERT INTO owner_field_events(event_id,connection_name,library_name,"
+                "item_id,destination,kind,request_id,over_ordinal,scan_id,answer_id,"
+                "occurred_at) VALUES(?,?,?,?,'title','resume_requested',NULL,1,"
+                "'scan',NULL,1)",
+                (requested, *held[:3]),
+            ),
+            run(
+                "UPDATE owner_field_answers SET open_resume_id=? "
+                "WHERE (connection_name,library_name,item_id,destination)=(?,?,?,?)",
+                (requested, *held[:3], "title"),
+            ),
+        ),
+    )
+    yield (
+        "the Resume fails",
+        (("owner_field_events", "insert"),),
+        lambda: run(
+            "INSERT INTO owner_field_events(event_id,connection_name,library_name,"
+            "item_id,destination,kind,request_id,over_ordinal,scan_id,answer_id,"
+            "occurred_at) VALUES(?,?,?,?,'title','resume_failed',?,1,NULL,NULL,2)",
+            (f"owner_field_event_{_hex('failed')}", *held[:3], requested),
+        ),
+    )
+    yield (
+        "the answer leaves the record",
+        (("owner_field_answers", "delete"),),
+        lambda: run(
+            "DELETE FROM owner_field_answers "
+            "WHERE (connection_name,library_name,item_id,destination)=(?,?,?,?)",
+            (*held[:3], "title"),
+        ),
+    )
+
+    # A changed pin asks a quiet field, a pin in force settles it again, and
+    # its answer leaving the record takes the question with it (ADR-0085,
+    # Amendment 2; ADR-0108).
+    pinned = _quiet(connection, "isbn")
+    changed = "0" * 64
+    in_force = (
+        "(SELECT ml_pin_fingerprint('isbn',field.value) FROM review_cases pinned,"
+        "json_each(pinned.document,'$.target.fields') field "
+        "WHERE pinned.review_case_id=? "
+        "AND json_extract(field.value,'$.destination')='isbn')"
+    )
+    key = (
+        "WHERE destination='isbn' AND (connection_name,library_name,item_id)="
+        "(SELECT connection_name,library_name,item_id "
+        "FROM current_review_case_lineages WHERE review_case_id=?)"
+    )
+    yield (
+        "a changed pin asks",
+        (("owner_field_answers", "insert"),),
+        lambda: insert_record_row(
+            connection,
+            pinned,
+            "isbn",
+            answer_id=f"human_decision_{_hex('pinned')}",
+            pin_fingerprint=changed,
+        ),
+    )
+    yield (
+        "the pin is in force again",
+        (("owner_field_answers", "update"),),
+        lambda: run(
+            f"UPDATE owner_field_answers SET pin_fingerprint={in_force} {key}",
+            (pinned, pinned),
+        ),
+    )
+    yield (
+        "the pin changes again",
+        (("owner_field_answers", "update"),),
+        lambda: run(
+            f"UPDATE owner_field_answers SET pin_fingerprint=? {key}",
+            (changed, pinned),
+        ),
+    )
+    yield (
+        "the pinned answer leaves the record",
+        (("owner_field_answers", "delete"),),
+        lambda: run(f"DELETE FROM owner_field_answers {key}", (pinned,)),
+    )
+
 
 def _columns(connection: sqlite3.Connection, table: str) -> list[str]:
     return [str(row[1]) for row in connection.execute(f"PRAGMA table_info({table})")]
@@ -717,7 +937,9 @@ def test_input_map_names_every_table_the_derivation_reads(tmp_path: Path) -> Non
             )
             if re.search(rf"\b{row[0]}\b", _ATTENTION_FACT_SOURCE_SQL)
         }
-        assert tables == set(schema._ATTENTION_INPUTS) | set(_PARENTS)
+        assert tables == (
+            set(schema._ATTENTION_INPUTS) | set(_PARENTS) | set(_VALIDATED_PARENTS)
+        )
         assert connection.execute("PRAGMA foreign_keys").fetchone() == (1,)
         triggers = dict(
             connection.execute(
@@ -757,6 +979,13 @@ def test_input_map_names_every_table_the_derivation_reads(tmp_path: Path) -> Non
                 assert any(
                     (row[2], row[3]) == (table, column)
                     for row in connection.execute(f"PRAGMA foreign_key_list({child})")
+                ), (table, child)
+        for table, (child, column) in _VALIDATED_PARENTS.items():
+            assert refused(table) == {"update", "delete"}, table
+            for operation in ("insert", "update"):
+                assert (
+                    f"FROM {table} WHERE decision_id=NEW.{column}"
+                    in triggers[f"{child}_validate_{operation}"]
                 ), (table, child)
         assert len([name for name in triggers if "_refresh_attention_" in name]) == sum(
             len(ops) for ops, _ in schema._ATTENTION_INPUTS.values()
@@ -815,7 +1044,10 @@ def test_every_maintained_write_keeps_facts_equal_to_their_derivation(
     }
 
 
-@pytest.mark.parametrize("trigger", sorted(schema._ATTENTION_INPUT_TRIGGERS))
+@pytest.mark.parametrize(
+    "trigger",
+    sorted(schema._ATTENTION_INPUT_TRIGGERS),
+)
 def test_a_missing_maintenance_trigger_is_caught(
     _state: Path, tmp_path: Path, trigger: str
 ) -> None:
@@ -938,6 +1170,7 @@ def test_one_decision_refreshes_one_field_at_any_library_size() -> None:
                     "WHERE review_case_id IS NOT NULL ORDER BY item_id LIMIT 1"
                 ).fetchone()[0]
                 steps = 0
+                ordinal = next_ordinal(connection)
 
                 def progress() -> int:
                     nonlocal steps
@@ -946,12 +1179,14 @@ def test_one_decision_refreshes_one_field_at_any_library_size() -> None:
 
                 connection.set_progress_handler(progress, 100)
                 connection.execute(
-                    "INSERT INTO human_decisions(decision_id,review_case_id,"
+                    "INSERT INTO human_decisions(ordinal,decision_id,review_case_id,"
                     "proposal_id,target_fingerprint,destination,actor,outcome,"
                     "selected_value_document,idempotency_digest,request_digest,"
-                    "occurred_at,document) VALUES(?,?,?,?,'title','owner','accept',"
-                    "'null',?,?,1,'{}')",
+                    "occurred_at,document,connection_name,library_name,item_id,"
+                    "target_field_document) VALUES(?,?,?,?,?,'title','owner','accept',"
+                    "'null',?,?,1,'{}','primary','books','work','null')",
                     (
+                        ordinal,
                         f"human_decision_{_hex(case_id)}",
                         case_id,
                         f"review_proposal_{_hex(case_id)}",
@@ -1071,14 +1306,18 @@ def _predecessor(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
 
 
 def test_the_predecessor_oracle_is_mains_fact_source_before_1249() -> None:
+    # Main read one cover selection table then (#2038).
     assert (
-        hashlib.sha256(_PRE_1249_ATTENTION_FACT_SOURCE_SQL.encode()).hexdigest()
+        hashlib.sha256(
+            pre_2038_attention_sql(_PRE_1249_ATTENTION_FACT_SOURCE_SQL).encode()
+        ).hexdigest()
         == "1513216e8213975ceedf17f5ddd01cf7f3ba4c8ab6c68678f9013399bc7b9d86"
     )
     # Exactly two edits: the audiobook clause leaves, and narrators asks
     # beside authors; #1285 later lets a withdrawn field ask again, #1310
-    # keeps a verified current cover out of the cover branch, and #1573 lets
-    # only the active generation's automatic decision settle a field.
+    # keeps a verified current cover out of the cover branch, #1573 lets
+    # only the active generation's automatic decision settle a field, and
+    # #1363 splits the cover branch by the measured stage.
     assert _ATTENTION_FACT_SOURCE_SQL.count(_NARRATORS_ASK) == 1
     assert _PRE_1249_ATTENTION_FACT_SOURCE_SQL.count(_AUTHORS_ASK) == 1
     assert (
@@ -1088,7 +1327,8 @@ def test_the_predecessor_oracle_is_mains_fact_source_before_1249() -> None:
         .replace(PRIOR_AUTOMATIC_DECIDED_SQL, AUTOMATIC_DECIDED_SQL, 1)
         .replace("'$.manual_ready')=1)", "'$.manual_ready')=1)" + _KEPT_COVER_SQL, 1)
         .replace(_FACT_REFRESH_SQL, _RAW_REFRESH_SQL, 1)
-        == _ATTENTION_FACT_SOURCE_SQL
+        .replace(MANUAL_READY_COVER_ATTENTION_SQL, MEASURED_COVER_ATTENTION_SQL, 1)
+        == PRE_1346_ATTENTION_FACT_SOURCE_SQL
     )
 
 
@@ -1098,6 +1338,7 @@ def test_ebook_facts_equal_the_predecessor_derivation(_state: Path) -> None:
         path = Path(directory) / "state.sqlite3"
         shutil.copyfile(_state, path)
         with closing(sqlite3.connect(path)) as connection:
+            schema._register_casefold(connection)
             assert connection.execute(
                 "SELECT count(*) FROM metadata_report_browse_facts WHERE format<>'epub'"
             ).fetchone() == (0,)
@@ -1162,3 +1403,214 @@ def test_a_recordings_settled_fill_has_no_attention_fact(tmp_path: Path) -> None
         assert "asin" not in {row[4] for row in _facts(connection)}
         # Control: the predecessor derivation counted it on the format alone.
         assert "asin" in {row[4] for row in _predecessor(connection)}
+
+
+def test_pinning_and_a_changed_pin_keep_the_facts_equal_to_the_live_attention(
+    tmp_path: Path,
+) -> None:
+    """Each pin step refreshes the field's fact, and the Library agrees (#1346)."""
+    from mechanical_librarian.application.review_web import BrowseReviewLibrary
+    from tests.support.owner_values import rewritten
+    from tests.unit.test_owner_answer_holds import _store
+
+    store, report, _ = _store(tmp_path, title="ask")
+    connection = store.repository._connection
+
+    def title_asked() -> bool:
+        facts = _facts(connection)
+        assert facts == _derived(connection)
+        (item,) = cast(
+            "list[dict[str, object]]",
+            BrowseReviewLibrary(store.repository).library(
+                lens="all", search=None, limit=25, cursor=None
+            )["items"],
+        )
+        assert item["attention_count"] == len(facts)
+        return any(fact[4] == "title" for fact in facts)
+
+    store.publish(report)
+    assert title_asked()
+    store.decide("pin")
+    assert not title_asked()
+    store.publish(rewritten(report, title="Another Example Title"))
+    assert title_asked()
+    store.publish(rewritten(report, publisher="Changed Elsewhere"))
+    assert not title_asked()
+    store.publish(rewritten(report, title="Another Example Title"))
+    store.decide("unpin")
+    assert title_asked()
+    store.close()
+
+
+def test_a_pin_over_a_chosen_value_keeps_the_facts_equal_to_the_live_attention(
+    tmp_path: Path,
+) -> None:
+    """A pin on a chosen value leaves the field settled by its choice, an
+    unpin leaves the choice, and a pinned choice never read back asks; the
+    facts and the Library agree at each step (#1346, K-D15)."""
+    from mechanical_librarian.application.review_web import BrowseReviewLibrary
+    from tests.support.owner_values import rewritten
+    from tests.unit.test_owner_answer_holds import _store
+
+    store, report, _ = _store(tmp_path, title="ask")
+    connection = store.repository._connection
+
+    def title_asked(pinned: int) -> bool:
+        facts = _facts(connection)
+        assert facts == _derived(connection)
+        (item,) = cast(
+            "list[dict[str, object]]",
+            BrowseReviewLibrary(store.repository).library(
+                lens="all", search=None, limit=25, cursor=None
+            )["items"],
+        )
+        assert (item["attention_count"], item["pinned_count"]) == (len(facts), pinned)
+        return any(fact[4] == "title" for fact in facts)
+
+    store.publish(report)
+    assert title_asked(0)
+    store.decide("owner_entered", {"kind": "text", "value": "The Silent Orchard"})
+    assert not title_asked(0)
+    store.decide("pin")
+    assert not title_asked(1)
+    store.decide("unpin")
+    assert not title_asked(0)
+    store.decide("pin")
+    store.decide("owner_entered", {"kind": "text", "value": "Another Chosen Title"})
+    assert not title_asked(0)
+    store.decide("pin")
+    assert not title_asked(1)
+    # The choice was never written, so the next case carries its pin as changed.
+    store.publish(rewritten(report, publisher="Changed Elsewhere"))
+    assert title_asked(1)
+    store.decide("unpin")
+    assert title_asked(0)
+    store.close()
+
+
+def _kept_store_attention(tmp_path: Path, *, pin: bool):
+    """A written work kept for its recent write, with the reader of what it
+    asks: the facts, which equal their derivation, and the Library's count."""
+    from mechanical_librarian.application.review_web import BrowseReviewLibrary
+    from tests.support.owner_values import OwnerStore
+    from tests.support.review_cases import _report
+
+    store = OwnerStore(tmp_path, _report())
+    connection = store.repository._connection
+
+    def asked() -> tuple[object, ...]:
+        facts = _facts(connection)
+        assert facts == _derived(connection)
+        (item,) = cast(
+            "list[dict[str, object]]",
+            BrowseReviewLibrary(store.repository).library(
+                lens="all", search=None, limit=25, cursor=None
+            )["items"],
+        )
+        assert item["attention_count"] == len(facts)
+        assert store.repository.count_current_attention_fields(None, ()) == len(facts)
+        return tuple(fact[4] for fact in facts)
+
+    assert "title" in asked()
+    written = "Exact evaluator candidate"
+    decision = store.decide("owner_entered", {"kind": "text", "value": written})
+    if pin:
+        store.decide("pin")
+    store.write(decision)
+    (verified_at,) = connection.execute(
+        "SELECT MAX(occurred_at) FROM field_effect_events WHERE kind='verified'"
+    ).fetchone()
+    store.publish(_report(written, competing=False), now=verified_at + 1)
+    assert store.repository.review_case_kept(store.case.review_case_id)
+    return store, asked, verified_at
+
+
+def test_a_kept_case_asks_nothing_its_earlier_case_answered(
+    tmp_path: Path,
+) -> None:
+    """A case kept for a recent write has nothing to decide, so the earlier
+    case's answer, which nothing carried here, settles its field rather than
+    asking it: no attention fact and no count (#1523, S18; C2b-15, C2b-18)."""
+    store, asked, _ = _kept_store_attention(tmp_path, pin=False)
+    assert asked() == ()
+    store.close()
+
+
+def test_a_changed_pin_on_a_kept_case_asks(tmp_path: Path) -> None:
+    """A pin whose value changed elsewhere asks on a kept case as on any
+    case; while the pinned value stays, nothing is asked (#1523, S18)."""
+    from tests.support.review_cases import _report
+
+    store, asked, verified_at = _kept_store_attention(tmp_path, pin=True)
+    assert asked() == ()
+    store.publish(_report("Changed Elsewhere", actionable=False), now=verified_at + 2)
+    assert store.repository.review_case_kept(store.case.review_case_id)
+    assert asked() == ("title",)
+    store.close()
+
+
+def _transition_reason(connection: sqlite3.Connection) -> str:
+    return connection.execute(
+        "SELECT transition.reason FROM current_review_case_lineages pointer "
+        "JOIN review_case_transitions transition "
+        "ON transition.transition_id=pointer.transition_id"
+    ).fetchone()[0]
+
+
+def test_a_changed_pin_keeps_a_case_with_nothing_else_to_decide(
+    tmp_path: Path,
+) -> None:
+    """A work never written, whose pinned value changed elsewhere while no
+    source proposes anything, keeps a case that asks the pin instead of
+    retiring silently. It is kept like a written work's case, so it asks for
+    no cover or description advice (ADR-0105)."""
+    from tests.support.owner_values import OwnerStore
+    from tests.support.review_cases import _report
+
+    store = OwnerStore(tmp_path, _report())
+    store.decide("pin")
+    assert (
+        store.admit(_report("Changed Elsewhere", actionable=False), now=store.clock())
+        == "superseded"
+    )
+    assert _transition_reason(store.repository._connection) == "actionable"
+    assert store.repository.review_case_kept(store.case.review_case_id)
+    # The record keeps the pin, which reads as changed on the kept case.
+    assert store.repository._connection.execute(
+        "SELECT "
+        + _pin_record_sql(":case", "'title'", True)
+        + ","
+        + _pin_record_sql(":case", "'title'", False),
+        {"case": store.case.review_case_id},
+    ).fetchall() == [(0, 1)]
+    assert [fact[4] for fact in _facts(store.repository._connection)] == ["title"]
+    # Read back with the pinned value, the work has nothing to ask again.
+    assert store.admit(_report(actionable=False), now=store.clock()) == "retired"
+    assert _facts(store.repository._connection) == []
+    store.close()
+
+
+def test_a_pin_still_in_force_lets_a_case_with_nothing_to_decide_retire(
+    tmp_path: Path,
+) -> None:
+    """A pin that still holds its value asks nothing, so the work retires
+    when nothing is left to decide, with or without a scan time."""
+    from tests.support.owner_values import OwnerStore
+    from tests.support.review_cases import _report
+
+    store = OwnerStore(tmp_path, _report())
+    store.decide("pin")
+    assert store.admit(_report(actionable=False), now=store.clock()) == "retired"
+    store.close()
+
+
+def test_a_changed_pin_keeps_the_case_without_a_scan_time(tmp_path: Path) -> None:
+    """Only the recent-write rule needs the scan's time; a changed pin keeps
+    the case on any admission."""
+    from tests.support.owner_values import OwnerStore
+    from tests.support.review_cases import _report
+
+    store = OwnerStore(tmp_path, _report())
+    store.decide("pin")
+    assert store.admit(_report("Changed Elsewhere", actionable=False)) == "superseded"
+    store.close()

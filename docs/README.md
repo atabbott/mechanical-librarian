@@ -22,17 +22,27 @@ How the pipeline prepares each work, stage by stage:
 ## Reference
 
 - [Configuration](reference/configuration.md), its
-  [schema](reference/config-v9.schema.json) and an
+  [schema](reference/config.schema.json) and an
   [example](examples/synthetic-config.json)
 - [Review HTTP API](reference/review-openapi-v1.json) (generated)
 - [Compatibility and clean-state rules](reference/compatibility.md)
+- [Identifiers file](reference/identifiers-file.md): the format Import
+  identifiers reads
 - [Glossary](reference/glossary.md)
 
 ## Product
 
 - [Scope and non-goals](product/scope.md)
 - [Roadmap](product/roadmap.md)
-- [Review experience](product/review-experience.md)
+- [Review experience](product/review-experience.md) and its pages:
+  - [Duplicates](product/duplicates.md)
+  - [Find this book](product/find-this-book.md)
+  - [First review](product/first-review.md) guide
+  - [Library progress](product/library-progress.md)
+  - [Looks wrong](product/looks-wrong.md)
+  - [Review keys](product/review-keys.md)
+  - [Taste profile](product/cover-taste-profile.md)
+  - [Write plan](product/write-plan.md)
 - [Automation policy](product/automation-policy.md) and
   [qualification records](product/rich-metadata-qualification.md)
 - [Admission-rule ledger](product/admission-rule-ledger.md): every early
@@ -52,7 +62,9 @@ How the pipeline prepares each work, stage by stage:
 - [Domain model](architecture/domain-model.md)
 - [Application service contracts](architecture/service-port-contracts.md)
 - [SQLite topology](architecture/sqlite-topology.md)
-- [Security and threat model](architecture/security.md)
+- [Security and threat model](architecture/security.md), with
+  [provider egress](architecture/provider-egress.md) as part of it
+- [Parser confinement](architecture/parser-confinement.md)
 - [Data privacy](architecture/data-privacy.md)
 - [AI trust boundary](architecture/ai-boundary.md)
 - [Architecture decisions (ADRs)](architecture/decisions/README.md)
@@ -66,14 +78,21 @@ How the pipeline prepares each work, stage by stage:
 - [Work management](development/work-management.md)
 - [Delivery and merging](development/slice-delivery.md)
 - [Release engineering](development/release-engineering.md)
-- [Contributor workbench](development/contributor-workbench.md),
-  [ebook evidence batches](operations/ebook-evidence-batches.md),
-  [cold-start report](operations/cold-start-report.md),
-  [work-route measurement](operations/work-route-measurement.md),
-  [Hardcover series sample](operations/hardcover-series-sample.md),
-  [provider evidence replay](development/provider-evidence-replay.md),
-  [reviewer cost measurement](development/reviewer-cost-measurement.md) and
-  [recoverability qualification](development/recoverability-qualification.md)
+- [Contributor workbench](development/contributor-workbench.md) and the
+  maintainer runbooks:
+  - [Cold-start report](operations/cold-start-report.md)
+  - [Cover observation smoke](operations/cover-observation-smoke.md)
+  - [Description advice qualification](operations/description-advice-qualification.md)
+  - [Ebook evidence batches](operations/ebook-evidence-batches.md)
+  - [Hardcover series sample](operations/hardcover-series-sample.md)
+  - [Match-dropout measurement](operations/match-dropout-measurement.md)
+  - [Model qualifier](operations/model-qualifier.md)
+  - [Owner labels](operations/owner-labels.md)
+  - [Provider evidence replay](development/provider-evidence-replay.md)
+  - [Rebuild checks](operations/rebuild-checks.md)
+  - [Recoverability qualification](development/recoverability-qualification.md)
+  - [Reviewer cost measurement](development/reviewer-cost-measurement.md)
+  - [Work-route measurement](operations/work-route-measurement.md)
 
 ## Research
 

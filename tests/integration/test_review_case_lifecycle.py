@@ -27,7 +27,11 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectOperation,
     project_decision_value,
 )
-from mechanical_librarian.domain.human_decision import HumanDecision
+from mechanical_librarian.domain.human_decision import (
+    COVER_SELECTION_AUTHORITY_SCHEMA,
+    HumanDecision,
+    HumanDecisionError,
+)
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -40,6 +44,7 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.audiobook_reports import admitted_audiobook_report
+from tests.support.cover_selections import ALL_COVER_POINTERS, ALL_COVER_SELECTIONS
 from tests.support.genre_reports import genre_report
 from tests.support.owner_values import OwnerStore, rewritten
 
@@ -488,7 +493,12 @@ def test_reselecting_the_previous_value_on_the_successor_writes_it_back(tmp_path
         store.close()
 
 
-def test_description_advice_uses_real_persisted_admission_and_guarded_installed_lifecycle():
+def test_description_advice_uses_real_persisted_admission_and_guarded_installed_lifecycle(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from tests.support.description_advice import qualify_description_advice
+
+    qualify_description_advice(monkeypatch)
     from mechanical_librarian.adapters.field_effect_authority import (
         PersistedFieldEffectAuthority,
     )
@@ -826,21 +836,26 @@ def test_multiline_incumbent_description_persists_and_applies(
     (
         ("Plain incumbent description.", True),
         ("Fish &amp; chips for the incumbent.", True),
-        ("<p>Fish &amp; chips</p><p>for the <b>incumbent</b>.</p>", False),
+        # Formatting all in the closed set is written back as its copy (#1995).
+        ("<p>Fish &amp; chips</p><p>for the <b>incumbent</b>.</p>", True),
+        ('<p>See <a href="https://example.org">the incumbent</a>.</p>', False),
         ("&lt;b&gt;bold incumbent text.", False),
         ("Already &amp;amp; escaped incumbent.", False),
         ("&lt;img src=x onerror=alert(1)&gt;Incumbent.", False),
     ),
-    ids=("plain", "entity", "formatted", "escaped_tag", "double", "handler"),
+    ids=("plain", "entity", "formatted", "link", "escaped_tag", "double", "handler"),
 )
 def test_a_corrective_restore_writes_back_only_a_form_the_service_keeps_exactly(
-    tmp_path: Path, stored: str, restorable: bool
+    tmp_path: Path, stored: str, restorable: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Keeping the current description after a verified write restores it (#1424).
 
     Only text that the library stores exactly as written, or with nothing but
-    a bare ampersand or angle bracket escaped, is written back. Formatting the
-    restore would flatten is refused before any request reaches the library.
+    a bare ampersand or angle bracket escaped, is written back, or formatting
+    all in the closed set, written as its own copy (#1995). A link or other
+    formatting the restore would lose is refused when the keep is recorded,
+    and a keep recorded before that refusal is refused before any request
+    reaches the library.
     """
     import html
     from types import SimpleNamespace
@@ -851,6 +866,7 @@ def test_a_corrective_restore_writes_back_only_a_form_the_service_keeps_exactly(
     from mechanical_librarian.adapters.field_effect_runtime import (
         PersistedEffectConsent,
     )
+    from mechanical_librarian.adapters.persistence import decisions
     from mechanical_librarian.domain.readable_activity import failure_reason
     from tests.support.audiobookshelf_targets import (
         FieldEffectTargetCase,
@@ -864,8 +880,11 @@ def test_a_corrective_restore_writes_back_only_a_form_the_service_keeps_exactly(
     desired = "A different description from local metadata."
     library = FieldEffectTargetCase()
     library.detail["media"]["metadata"]["description"] = stored
-    # Every pinned Audiobookshelf escapes a bare ampersand and angle bracket.
-    library.stored_description = lambda value: html.escape(value, quote=False)
+    # Every pinned Audiobookshelf escapes a bare ampersand and angle bracket,
+    # and keeps the tags of a formatted copy, whose text is already escaped.
+    library.stored_description = lambda value: (
+        value if value.startswith("<") else html.escape(value, quote=False)
+    )
     snapshot = target_snapshot({"title": "Current title", "description": stored})
     report = MetadataReport.create(
         target=TargetFacts("primary", "ebooks", "item-1", snapshot.fields),
@@ -903,7 +922,10 @@ def test_a_corrective_restore_writes_back_only_a_form_the_service_keeps_exactly(
         )
 
         def applied(decision: HumanDecision) -> FieldEffectOperation:
-            repository.record_human_decision(decision)
+            # The stored decision: a keep carries the write it goes back on.
+            decision = HumanDecision.from_json(
+                repository.record_human_decision(decision)
+            )
             source = repository.field_effect_authority_source(decision)
             operation = service.plan(
                 decision,
@@ -926,19 +948,29 @@ def test_a_corrective_restore_writes_back_only_a_form_the_service_keeps_exactly(
         assert applied(accept).state == "verified"
         assert library.detail["media"]["metadata"]["description"] == desired
         library.requests.clear()
-        restored = applied(
-            HumanDecision.create(
-                case,
-                proposal_id=accept.proposal_id,
-                target_fingerprint=case.target_fingerprint,
-                destination="description",
-                actor="owner",
-                outcome="keep_current",
-                selected_value=None,
-                idempotency_key="restore-keep-current-0001",
-                occurred_at=1_000,
-            )
+        keep = HumanDecision.create(
+            case,
+            proposal_id=accept.proposal_id,
+            target_fingerprint=case.target_fingerprint,
+            destination="description",
+            actor="owner",
+            outcome="keep_current",
+            selected_value=None,
+            idempotency_key="restore-keep-current-0001",
+            occurred_at=1_000,
         )
+        if not restorable:
+            recorded = "SELECT count(*) FROM human_decisions"
+            before = repository._connection.execute(recorded).fetchone()
+            with pytest.raises(HumanDecisionError) as refusal:
+                repository.record_human_decision(keep)
+            assert refusal.value.code == "restore_unavailable"
+            assert repository._connection.execute(recorded).fetchone() == before
+            # A keep recorded before the store refused one still never writes.
+            monkeypatch.setattr(
+                decisions, "description_unrestorable", lambda _case: False
+            )
+        restored = applied(keep)
         if not restorable:
             assert (restored.state, restored.failure) == (
                 "stale",
@@ -947,8 +979,8 @@ def test_a_corrective_restore_writes_back_only_a_form_the_service_keeps_exactly(
             assert library.requests == []
             assert library.detail["media"]["metadata"]["description"] == desired
             assert failure_reason("restore_unavailable") == (
-                "This description's formatting can't be restored from here. "
-                "Restore it in Audiobookshelf"
+                "This description has a link or formatting Mechanical Librarian "
+                "can't write. Restore it in Audiobookshelf"
             )
             # The refusal asks the owner to act; it is not healthy progress.
             assert [
@@ -963,6 +995,43 @@ def test_a_corrective_restore_writes_back_only_a_form_the_service_keeps_exactly(
             # report, read after the owner restores it, admits a new case.
             summary = repository.field_effect_activity_summary
             assert summary()["owner_action_required"] == 1
+            # Its own row reads as the change it tried, closed in the word its
+            # write's row uses and saying why; it never went back (#1523).
+            from mechanical_librarian.application.continuous_field_effects import (
+                ContinuousGuardedApplication,
+            )
+            from mechanical_librarian.domain.activity_records import (
+                activity_result_label,
+            )
+
+            (refused,) = [
+                event
+                for event in ContinuousGuardedApplication(
+                    repository,
+                    {},
+                    {},
+                    PersistedFieldEffectAuthority(repository),
+                    (("primary", "ebooks"),),
+                    lambda: 9_000,
+                    lambda *_: None,
+                    activity_only=True,
+                ).activity()["events"]
+                if event["destination"] == "description"
+                and event["category"] == "owner"
+                and str(event["change"]).startswith(f"{desired} \u2192 ")
+            ]
+            assert (refused["state"], refused["failure"]) == (
+                "stale",
+                "restore_unavailable",
+            )
+            assert activity_result_label("stale", "restore_unavailable") == "Closed"
+            said = {
+                str(item["label"]): str(item["value"])
+                for item in cast(list[dict[str, object]], refused["evidence"])
+            }
+            assert said["Written value"] == desired
+            assert said["What happened"] == failure_reason("restore_unavailable")
+            assert "Kept" not in str(refused["change"])
             later = MetadataReport.create(
                 target=TargetFacts(
                     "primary",
@@ -987,9 +1056,10 @@ def test_a_corrective_restore_writes_back_only_a_form_the_service_keeps_exactly(
             # The library holds the bytes it held before the first write.
             assert library.detail["media"]["metadata"]["description"] == stored
             assert [request.method for request in library.requests].count("PATCH") == 1
-            # The restore's own row says what it kept, never the value its
-            # corrective write overwrote; the accept row still names what
-            # its write replaced (#1286).
+            # The restore's own row reads as the change it made, from the
+            # value the accept wrote to the value before that change, never
+            # as a keep of a current value (#1286, #1523); the accept row
+            # still names what its write replaced.
             from mechanical_librarian.application.continuous_field_effects import (
                 ContinuousGuardedApplication,
             )
@@ -1014,21 +1084,15 @@ def test_a_corrective_restore_writes_back_only_a_form_the_service_keeps_exactly(
                     for item in cast(list[dict[str, object]], event["evidence"])
                 }
                 for event in events
-                if event["state"] in {"keep_current", "accept"}
+                if event["state"] in {"went_back", "accept"}
             }
-            (kept,) = [event for event in events if event["state"] == "keep_current"]
-            assert str(kept["change"]).startswith("Kept ")
-            assert desired not in str(kept["change"])
-            assert (
-                facts["keep_current"]["Current value"]
-                == facts["keep_current"]["Selected value"]
-                != desired
-            )
+            assert not [e for e in events if e["state"] == "keep_current"]
+            (back,) = [event for event in events if event["state"] == "went_back"]
+            before = facts["went_back"]["Value before your change"]
+            assert facts["went_back"]["Written value"] == desired != before
+            assert str(back["change"]) == f"{desired} \u2192 {before}"
             assert facts["accept"]["New value"] == desired
-            assert (
-                facts["accept"]["Previous value"]
-                == facts["keep_current"]["Current value"]
-            )
+            assert facts["accept"]["Previous value"] == before
     finally:
         repository.close()
         library.close()
@@ -1446,6 +1510,9 @@ def test_owner_confirmed_unknown_cover_lifecycle(
     payload = dict(
         proposal_id=proposal["proposal_id"],
         target_fingerprint=case.target_fingerprint,
+        offered_alternatives_digest=next(
+            field for field in inspected["fields"] if field["destination"] == "cover"
+        )["offer_digest"],
         destination="cover",
         outcome="accept",
         selected_value={"kind": "cover", "value": candidates[0]["artifact_id"]},
@@ -1531,7 +1598,7 @@ def test_owner_confirmed_unknown_cover_lifecycle(
                     "SELECT count(*) FROM human_decisions"
                 ).fetchone() == (0,)
                 assert repository._connection.execute(
-                    "SELECT count(*) FROM cover_selection_authorities"
+                    "SELECT count(*) FROM " + ALL_COVER_SELECTIONS
                 ).fetchone() == (0,)
                 if damage == "directory":
                     blob.rmdir()
@@ -1583,7 +1650,7 @@ def test_owner_confirmed_unknown_cover_lifecycle(
         "SELECT count(*) FROM human_decisions"
     ).fetchone() == (1,)
     first_selection = repository._connection.execute(
-        "SELECT selection_id FROM current_cover_selection_authorities"
+        "SELECT selection_id FROM " + ALL_COVER_POINTERS
     ).fetchone()[0]
     inspected = InspectCurrentReviewCase(repository, covers).run(case_id)
     chosen_field = next(
@@ -1603,10 +1670,10 @@ def test_owner_confirmed_unknown_cover_lifecycle(
     covers = bind(repository)
     retained = json.loads(
         repository._connection.execute(
-            "SELECT document FROM cover_selection_authorities"
+            "SELECT document FROM " + ALL_COVER_SELECTIONS
         ).fetchone()[0]
     )
-    assert retained["schema_version"] == "cover-selection-authority-v3"
+    assert retained["schema_version"] == COVER_SELECTION_AUTHORITY_SCHEMA
     assert retained["observed_identity"]["outcome"] == "unknown"
     assert (retained["candidate_kind"], retained["retained_plan_id"]) == (
         "candidate",
@@ -1629,11 +1696,11 @@ def test_owner_confirmed_unknown_cover_lifecycle(
             else:
                 del altered[mutation]
             trigger = clone.execute(
-                "SELECT sql FROM sqlite_master WHERE name='cover_selection_authorities_no_update'"
+                "SELECT sql FROM sqlite_master WHERE name='owner_cover_selections_no_update'"
             ).fetchone()[0]
-            clone.execute("DROP TRIGGER cover_selection_authorities_no_update")
+            clone.execute("DROP TRIGGER owner_cover_selections_no_update")
             clone.execute(
-                "UPDATE cover_selection_authorities SET document=?",
+                "UPDATE owner_cover_selections SET document=?",
                 (json.dumps(altered, sort_keys=True, separators=(",", ":")),),
             )
             clone.execute(trigger)
@@ -1714,7 +1781,7 @@ def test_owner_confirmed_unknown_cover_lifecycle(
         repository._connection.commit()
         assert repository.get_field_effect(operation.plan.plan_id).state == "planned"
         assert repository._connection.execute(
-            "SELECT selection_id FROM current_cover_selection_authorities"
+            "SELECT selection_id FROM " + ALL_COVER_POINTERS
         ).fetchone() == (first_selection,)
     target.seed(operation.plan)
     if effect_state == "verified":
@@ -1888,7 +1955,6 @@ def test_owner_confirmed_unknown_cover_lifecycle(
 def test_exact_cover_reviewer_configuration_http_persistence_and_selection_drift(
     tmp_path, model
 ):
-    from unittest.mock import Mock
 
     import httpx
 
@@ -1907,11 +1973,6 @@ def test_exact_cover_reviewer_configuration_http_persistence_and_selection_drift
     from mechanical_librarian.application.reviewer_access import (
         ReviewerAccessOperations,
     )
-    from mechanical_librarian.application.reviewer_contracts import (
-        CodexDeviceAuthState,
-        ReviewerProvisioningStatus,
-    )
-    from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
     from tests.support.cover_producers import _qualified_cover_report
 
     report, proposals = _qualified_cover_report(tmp_path)
@@ -1982,14 +2043,6 @@ def test_exact_cover_reviewer_configuration_http_persistence_and_selection_drift
     def bind(repo):
         access = ReviewerAccessOperations(
             repo.reviewer_access_store(),
-            codex_auth=Mock(
-                passive_status=Mock(return_value=CodexDeviceAuthState("ready"))
-            ),
-            codex_provisioning=lambda _: ReviewerProvisioningStatus(
-                False, "profile_not_provisioned"
-            ),
-            codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-            codex_binding=Mock(),
             openrouter_factory=lambda key, selected: OpenRouterReviewer(
                 key, selected, transport=httpx.MockTransport(http)
             ),
@@ -2020,7 +2073,6 @@ def test_exact_cover_reviewer_configuration_http_persistence_and_selection_drift
     assert first["reviewer_status"] == "completed"
     assert first["reviewer_model"] == model
     assert len(chats) == 1
-    access.close()
     repository.close()
     repository = open_repository(database, create=False)
     access, service = bind(repository)
@@ -2033,5 +2085,4 @@ def test_exact_cover_reviewer_configuration_http_persistence_and_selection_drift
     evidence = service.observe(request)
     with pytest.raises(CoverConsiderationError, match="stale|changed"):
         service.ensure(case_id, report.to_json(), proposal, reviewer_evidence=evidence)
-    access.close()
     repository.close()

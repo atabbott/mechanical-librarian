@@ -17,7 +17,7 @@ tested, generated artifacts reproduce, and the gate passes at the exact head.
 | Tier | Runs | Proves | Where |
 | --- | --- | --- | --- |
 | `fast` | `tests/unit`, `tests/integration`, `tests/architecture` | Behaviour, focused integration and static architecture rules | Gate: `fast-source` and three shard jobs |
-| `browser` | `tests/browser` | The built React workspace in Chromium | Gate: `protected-browser` |
+| `browser` | `tests/browser` | The built React workspace in Chromium | Gate: three browser shard jobs, required as `protected-browser` |
 | `slow` | `tests/slow` | Scale, endurance, resource ceilings and exhaustive corpora, through the installed wheel | Maintainer-manual |
 | `required-installed` | A fixed fast subset plus `tests/installed` | The code runs from the installed wheel, not the checkout | Gate: `exact-installed` |
 | `probe` | `tests/slow/test_audio_probe.py` | Real audio probing with the image's own pinned `ffprobe` | Gate: `container-image` |
@@ -97,12 +97,20 @@ from one file for `browser`. The result matches a serial run's. The tier is
 refused if any unit refuses or leaves no record, or a split loses a collected
 case. A test that passes only after another file has run is a defect.
 
-`--shard K/N` (fast, with `--workers`) runs one share of the tier. Every shard
-computes the same split from the per-file times in
-`scripts/fast_tier_timings.json`, estimating unlisted files from their size. A
-stale table only unbalances shards; it never drops or repeats a file. Refresh
-it with `uv run python scripts/run_test_tier.py fast --workers 4
---record-timings`.
+`--shard K/N` runs one share of the tier: `fast` with `--workers`, `browser`
+serially without it. Every shard computes the same split, `fast` by file from
+the times in `scripts/fast_tier_timings.json` and `browser` by test function
+from `scripts/browser_tier_timings.json`, estimating unlisted files from their
+size and unlisted functions from their parameter sets. `fast` shard 1 is dealt
+less, because the gate job that runs it runs the source checks first; the
+allowance is `_FAST_SHARD_ONE_HEAD_START` in the runner, dropped where it would
+leave shard 1 no file and recalibrated whenever the table is recorded on a
+different machine. A function's parameter
+sets stay in one shard, and a browser shard runs its cases in the tier's own
+order and is refused unless it ran exactly the cases its split names. A stale
+table only unbalances shards; it never drops or repeats a case. Refresh them
+with `uv run python scripts/run_test_tier.py fast --workers 4 --record-timings`
+and `uv run python scripts/run_test_tier.py browser --record-timings`.
 
 ### Local Linux fast checks
 
@@ -166,24 +174,39 @@ paths, SQL, credentials or request values.
 ## The gate
 
 Every pull-request head runs `fast-source`, `fast-source-2` to `fast-source-4`,
-`exact-installed`, `protected-browser`, `container-image` and
-`dependency-audit`, and all are required. The workflow also runs on every push
-to `main`, so two green pull requests cannot break `main` together unnoticed.
-Each job checks out `github.event.pull_request.head.sha || github.sha`; a newer
-head cancels only pull-request runs.
+`exact-installed`, `protected-browser`, `container-image`,
+`container-lifecycle` and `dependency-audit`. All but `container-lifecycle`
+are required checks; `protected-browser` stands for the three browser shard
+jobs. Pull requests also run `dependency-review`, which checks the licences of
+the dependencies they add or change
+([automated scanning](dependencies.md#automated-scanning)); it is not a
+required check until the owner adds it to the ruleset. The workflow also runs
+on every push to `main`, so two green pull requests cannot break `main`
+together unnoticed. Each job that checks out the tree checks out
+`github.event.pull_request.head.sha || github.sha`; a newer head cancels only
+pull-request runs.
 
 - **Fast tier.** `fast-source` runs the source checks then shard 1; the shard
   jobs run 2 to 4, each with `--workers 2 --shard K/4`. `fast-source` has 25
   minutes including setup.
-- **Browser tier.** `protected-browser` runs serially, giving each test a
-  180-second deadline; timing-bound browser tests assume one Chromium per
-  runner. It caches the Chromium payload per Playwright version, saving it
-  only after `scripts/verify_playwright_browser.py` accepts its layout and
-  tree digest. It does not detect corruption of a payload within one Playwright version.
+- **Browser tier.** Three shard jobs each run a third of the tier with
+  `--shard K/3`, serially, giving each test a 180-second deadline;
+  timing-bound browser tests assume one Chromium per runner. The required
+  `protected-browser` check is a job that waits for all three and passes only
+  if every one passed, so the ruleset names one check. Each shard has 15
+  minutes including setup. The payload cache is kept per Playwright version
+  and saved, by shard 1 only, after `scripts/verify_playwright_browser.py`
+  accepts its layout and tree digest. It does not detect corruption of a
+  payload within one Playwright version.
 - **Container image.** `container-image` builds the shipped image at the same
   revision, so a Dockerfile regression fails the gate. It extracts the pinned
   `ffprobe` and SQLite for the `probe` and `shipped-sqlite` tiers and never
   starts or pushes the image.
+- **Container lifecycle.** `container-lifecycle` builds its own image, with no
+  layer cache, from an archive of the same revision, then starts it on an
+  existing configuration, restarts it, runs the recovery fixtures inside it and
+  takes it through first-run setup over HTTPS and HTTP. It pushes nothing and
+  has 20 minutes including setup.
 - **Exact installed artifact.** `scripts/qualify_exact_artifact.py` proves that
   what merges is what the source says. It builds the wheel from a clean
   checkout at the given SHA, installs it without dependency resolution into a
@@ -294,6 +317,22 @@ These rules apply to every new test, beside the code economy rules in
   that effect does not appear in the scenario, prove the interval in a focused
   test; do not weaken the assertion. A timer-count delta is not proof. Use
   real timers only where no timer is measured.
+- **Import a document's current version; never spell it.** Each versioned
+  document's label (such as an owner-settings or config version) is one
+  constant in the module that owns it, and Python tests and scripts import it.
+  `tests/architecture/test_document_versions.py` pins each literal once and
+  fails on any other copy, so a version bump edits the constant and its pin
+  line, then regenerates the compatibility page with
+  `scripts/compatibility_versions.py --write`. A stored document's version
+  never reaches the browser, so browser fixtures don't spell one. Older or
+  next versions in refusal tests and frozen fixtures stay literal.
+- **Regenerate the browser's wire fixtures; never edit or hand-merge them.**
+  The JSON files `tests/unit/test_browser_wire_fixtures.py` checks are written
+  by `ML_WRITE_WIRE_FIXTURES=1 uv run pytest tests/unit/test_browser_wire_fixtures.py`
+  with sorted keys, formatted by the frontend's Prettier (run `npm ci` in
+  `frontend/` first). After a response changes, or a merge from `main`
+  conflicts in one of them, take either side, run that command and review the
+  diff.
 
 ## Fixtures, hostile input and privacy
 
@@ -346,23 +385,48 @@ disposable library holds one generated audiobook for the audiobook
 destinations. A destination whose shape the service rejects is recorded as
 `field_unavailable`, and the other destinations still run. An unreachable
 service, a key without write authority, or a write the service accepted but
-did not make fails the run instead. Every run also drives the installed
+did not make fails the run instead. On the audiobook, owner values are
+entered, gone back on and cleared for subtitle, publisher, genres and
+narrators, and names entered for authors and narrators; each clear must read
+back raw as `null` or `[]`. Every run also drives the installed
 application against two disposable libraries through preparation, owner
 decisions, consent, continuous scheduling, pause and resume, rescan,
-external-drift regeneration and restart recovery. It composes that
+external-drift regeneration and restart recovery. On the work whose subtitle
+the owner chose, it goes back by clearing the subtitle, which offers no empty
+previous value, pins the clear, and checks that the next scan keeps the field
+held, pinned and out of Attention. It composes that
 application as the product does: preparation, continuous scheduling and the
 review application all queue at the root repository's one operation
 admission.
 
+A last phase drives [Find this book](../product/find-this-book.md) through
+the installed routes, with only each source's HTTP boundary synthetic. A
+junk-titled EPUB in its own library is searched on Open Library and linked as
+This book; the next preparation must leave Not matched, read the record
+through the link, ask Hardcover with the linked title, and offer description,
+genres and cover for review with no automatic decision and no cover
+selection. The owner's description is then written and read back. A
+generated audiobook is linked as This recording, its ASIN must reach the
+Audible catalog, Audnexus and AudioSilo, and a product outside the file's
+runtime band is offered as This book only. The EPUB's link is then withdrawn:
+History shows the link and the withdrawal, and the next preparation reads no
+link or anchored lane. An identifiers file then links the EPUB again by the
+path the service gives it, beside a row that matches no work; the work is
+prepared as a file link, the import has one Activity row, and Withdraw this
+import ends its link.
+
 `--corpus` replaces those libraries' two generated EPUBs with a private
 operator batch: a directory outside the repository holding 6 to 8 `*.epub`
 files, or the run fails `operator_corpus_invalid`. The aggregate
-`audiobookshelf-field-effect-v3` receipt holds the source SHA, image digests,
+`audiobookshelf-field-effect-v6` receipt holds the source SHA, image digests,
 field outcomes, the installed lifecycle summary, the outcome for each of seven
-synthetic descriptions and, with a batch, `operator_corpus: true` and each
-image's `operator_cases`. It never holds credentials, tokens, source metadata
+synthetic descriptions, the owner-value steps, the going-back summary, the
+link phase's observations, the import's among them (`installed_owner_link`) and, with a batch,
+`operator_corpus: true` and each image's `operator_cases`. It never holds
+credentials, tokens, source metadata
 or image bytes.
 
-The container lifecycle (`scripts/qualify_container_lifecycle.py`) and the
-[recoverability envelope](recoverability-qualification.md) have their own
-maintainer-manual qualifiers.
+The container lifecycle (`scripts/qualify_container_lifecycle.py`) runs in
+the gate's `container-lifecycle` job. The
+[recoverability envelope](recoverability-qualification.md) has its own
+maintainer-manual qualifier.

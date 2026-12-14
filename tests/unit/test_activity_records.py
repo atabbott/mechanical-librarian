@@ -16,6 +16,7 @@ import pytest
 from mechanical_librarian.domain import readable_activity
 from mechanical_librarian.domain.activity_records import (
     activity_result_label,
+    activity_search_text,
     readable_activity_event,
 )
 from mechanical_librarian.domain.metadata_policy import DESTINATIONS, OPTION_CATALOGUE
@@ -117,9 +118,12 @@ def _facts(event: dict[str, object]) -> dict[str, str]:
     (
         ("accept", "Accepted"),
         ("keep_current", "Kept current"),
+        ("went_back", "Went back"),
         ("reject", "Rejected"),
         ("owner_entered", "Entered by you"),
         ("withdraw", "Withdrawn"),
+        ("pin", "Pinned"),
+        ("unpin", "Unpinned"),
         ("completed", "Cover advice completed"),
         ("unavailable", "Cover advice unavailable"),
         ("failed", "Cover advice failed"),
@@ -135,6 +139,9 @@ def _facts(event: dict[str, object]) -> dict[str, str]:
         ("stale", "Closed"),
         ("superseded", "Replaced"),
         ("abandoned", "Stopped"),
+        ("linked", "Linked"),
+        ("link_changed", "Link changed"),
+        ("link_withdrawn", "Link withdrawn"),
         ("unrecognized durable state", "Recorded"),
     ),
 )
@@ -237,7 +244,7 @@ def test_a_change_reads_as_a_sentence_and_as_a_column() -> None:
     assert keep_change("authors", ["Ursula K. Le Guin"]).sentence == (
         "Kept Authors as Ursula K. Le Guin"
     )
-    assert set_change("subtitle", "A subtitle", None).sentence == "Removed Subtitle"
+    assert set_change("subtitle", "A subtitle", None).sentence == "Cleared Subtitle"
     # An unchanged value is a keep, never a set from a value to itself.
     assert set_change("title", "Same", "Same").compact == "Kept Same"
 
@@ -294,6 +301,88 @@ def test_an_owner_keep_states_one_retained_value_and_no_new_one() -> None:
     assert "New value" not in _facts(event)
 
 
+@pytest.mark.parametrize(
+    "written, failure, state, result",
+    (
+        ("verified", None, "went_back", "Went back"),
+        # Until its write back verifies, it reads in that write's own word.
+        ("planned", None, "planned", "Planned"),
+        ("applying", None, "applying", "Applying"),
+        ("stale", "restore_unavailable", "stale", "Closed"),
+        ("stale", "connection", "stale", "Waiting to retry"),
+        # Not planned yet: recorded, never Kept current.
+        (None, None, "recorded", "Recorded"),
+    ),
+)
+def test_a_keep_that_goes_back_on_a_write_reads_as_that_change(
+    written: str | None, failure: str | None, state: str, result: str
+) -> None:
+    """A keep that goes back on the case's write reads from the written value
+    to the value before it; only a verified write back reads Went back
+    (#1523)."""
+    report = _titled("The Dispossessed")
+    event = _project(
+        _event(
+            state="keep_current",
+            record={
+                "source_kind": "human_decision",
+                "target_fingerprint": report.target.fingerprint,
+                "selected_value": None,
+                "went_back": {
+                    "written": "Anarres",
+                    "before": "The Dispossessed",
+                    "state": written,
+                    "failure": failure,
+                },
+            },
+        ),
+        report,
+    )
+    assert event["state"] == state
+    assert activity_result_label(state, event.get("failure")).value == result
+    assert event["change"] == "Anarres → The Dispossessed"
+    assert event["change_detail"] == "Set Title back from Anarres to The Dispossessed"
+    facts = _facts(event)
+    assert {key: facts[key] for key in list(facts)[:3]} == {
+        "Written value": "Anarres",
+        "Value before your change": "The Dispossessed",
+        "Chosen by": "You",
+    }
+    assert ("What happened" in facts) is (failure is not None)
+    assert "Kept" not in str(event) and "Current value" not in str(event)
+
+
+def test_a_cover_keep_that_goes_back_names_no_image_identity() -> None:
+    """A cover's values are opaque images, so its keep reads as set_change's
+    cover row does (#1523)."""
+    report = _titled("The Dispossessed")
+    event = _project(
+        _event(
+            state="keep_current",
+            destination="cover",
+            record={
+                "source_kind": "human_decision",
+                "target_fingerprint": report.target.fingerprint,
+                "selected_value": None,
+                "went_back": {
+                    "written": "cover_" + "a" * 64,
+                    "before": "cover_" + "b" * 64,
+                    "state": "verified",
+                    "failure": None,
+                },
+            },
+        ),
+        report,
+    )
+    assert event["state"] == "went_back"
+    assert event["change"] == "Written cover → earlier cover"
+    assert (
+        event["change_detail"]
+        == "Set Cover back from the written image to the earlier image"
+    )
+    assert "cover_" not in str(event)
+
+
 def test_an_owner_rejection_prepares_nothing_and_invents_nothing() -> None:
     report = _titled("The Left Hand of Darkness")
     event = _project(
@@ -314,6 +403,47 @@ def test_an_owner_rejection_prepares_nothing_and_invents_nothing() -> None:
     # The change column says "Left unchanged"; no fact repeats it (#1765).
     assert "Outcome" not in facts
     assert "Previous value" not in facts and "New value" not in facts
+
+
+@pytest.mark.parametrize(
+    ("state", "change", "detail", "label", "outcome"),
+    (
+        ("pin", "Pinned", "Pinned the Title value", None, None),
+        (
+            "unpin",
+            "Unpinned",
+            "Unpinned the Title field",
+            "Current value",
+            "Mechanical Librarian can ask about this field again",
+        ),
+    ),
+    ids=("pin", "unpin"),
+)
+def test_pin_and_unpin_ledger_words(
+    state: str, change: str, detail: str, label: str | None, outcome: str | None
+) -> None:
+    """A pin is not a field left unchanged, and its row names no value: the
+    value a pin keeps is its answer's (ADR-0085, Amendment 2)."""
+    report = _titled("The Dispossessed")
+    event = _project(
+        _event(
+            state=state,
+            record={
+                "source_kind": "human_decision",
+                "target_fingerprint": report.target.fingerprint,
+                "selected_value": None,
+            },
+        ),
+        report,
+    )
+    assert (event["change"], event["change_detail"]) == (change, detail)
+    facts = _facts(event)
+    if label is None:
+        assert set(facts) == {"Chosen by"}
+    else:
+        assert facts[label] == "The Dispossessed"
+    assert facts["Chosen by"] == "You"
+    assert facts.get("Outcome") == outcome
 
 
 def test_an_automatic_decision_names_the_policy_that_chose_it() -> None:
@@ -349,6 +479,34 @@ def test_an_automatic_decision_names_the_policy_that_chose_it() -> None:
         "Policy option": "Series memberships: Primary narrative",
         "Policy generation": "4",
     }
+
+
+def test_a_taste_switch_names_its_profile_version_and_no_rule() -> None:
+    """A switch the taste profile chose says which version chose it, and
+    nothing a rule says (#1372 PR 5, K10; ADR-0095)."""
+    report = _titled("Tehanu")
+    event = _project(
+        _event(
+            destination="cover",
+            event_type="metadata",
+            origin="automatic_policy",
+            state="candidate",
+            record={
+                "source_kind": "automatic_decision",
+                "target_fingerprint": report.target.fingerprint,
+                "outcome": "candidate",
+                "selected_value": {"kind": "cover", "value": "cover_" + "1" * 64},
+                "policy_category": "cover_order",
+                "policy_option": "fixed_source_order",
+                "policy_generation": 4,
+                "taste_version": 3,
+            },
+        ),
+        report,
+    )
+    facts = _facts(event)
+    assert facts["Taste profile"] == "Version 3"
+    assert list(facts)[-1] == "Taste profile"
 
 
 def test_an_automatic_keep_shows_the_unchanged_value_on_both_sides() -> None:
@@ -421,6 +579,31 @@ def test_a_no_change_decision_says_the_value_already_matched() -> None:
     assert _facts(event)["Confirmed in Audiobookshelf"] == "No change was needed"
 
 
+def test_an_owner_accept_with_nothing_to_write_says_the_value_it_kept() -> None:
+    """The owner's accept keeps the value the case's latest write holds, not
+    the value the case read (ADR-0105)."""
+    report = _titled("The Tombs of Atuan")
+    event = _project(
+        _event(
+            event_type="metadata",
+            origin="human",
+            state="no_change_required",
+            record={
+                "source_kind": "field_effect_no_change",
+                "target_fingerprint": report.target.fingerprint,
+                "kept_value": "The Farthest Shore",
+            },
+        ),
+        report,
+    )
+    assert event["change"] == "Kept The Farthest Shore"
+    assert _facts(event) == {
+        "Current value": "The Farthest Shore",
+        "Chosen by": "You",
+        "Confirmed in Audiobookshelf": "No change was needed",
+    }
+
+
 @pytest.mark.parametrize(
     ("state", "confirmation"),
     (
@@ -483,8 +666,14 @@ def test_a_write_distinguishes_its_lifecycle_while_keeping_one_change(
             "Prepared change replaced",
             "A newer decision replaced the one behind this change",
         ),
+        (
+            "stale",
+            "matching_changed",
+            "Prepared change closed",
+            "Book matching changed after this was prepared",
+        ),
     ),
-    ids=("paused", "closed", "stopped", "failed", "replaced"),
+    ids=("paused", "closed", "stopped", "failed", "replaced", "matching_changed"),
 )
 def test_a_stopped_write_says_why_and_never_claims_a_new_value(
     state: str, failure: str, compact: str, reason: str
@@ -906,10 +1095,10 @@ def _automatic(
             "A subtitle",
             None,
             True,
-            "Removed subtitle",
-            "Removed Subtitle",
+            "Cleared subtitle",
+            "Cleared Subtitle",
         ),
-        ("asin", "candidate", "B000000001", None, True, "Removed ASIN", "Removed ASIN"),
+        ("asin", "candidate", "B000000001", None, True, "Cleared ASIN", "Cleared ASIN"),
         (
             "title",
             "candidate",
@@ -997,10 +1186,10 @@ def test_an_automatic_choice_names_its_field_and_value(  # noqa: PLR0913
 
 def test_an_owner_row_keeps_its_arrow_while_absent_values_name_the_field() -> None:
     assert set_change("isbn", "1", "2").compact == "1 → 2"
-    assert set_change("isbn", "1", None).compact == "Removed ISBN"
+    assert set_change("isbn", "1", None).compact == "Cleared ISBN"
     assert keep_change("asin", None).compact == "Left ASIN unset"
-    assert set_change("subtitle", "A", None).compact == "Removed subtitle"
-    assert set_change("publishedYear", "1", None).compact == "Removed publication year"
+    assert set_change("subtitle", "A", None).compact == "Cleared subtitle"
+    assert set_change("publishedYear", "1", None).compact == "Cleared publication year"
 
 
 # Two descriptions that read alike for longer than a compact change shows.
@@ -1360,3 +1549,380 @@ def test_every_fact_fits_the_evidence_bound_for_a_maximum_length_value() -> None
     assert oversized == []
     verified = _facts(projected[3])
     assert verified["Confirmed in Audiobookshelf"] == "Matches the new value"
+
+
+# --- the owner's book link (#1477, S31) ---------------------------------------
+
+
+def _link_record(state: str, **record: object) -> dict[str, object]:
+    return _project(
+        _event(
+            destination="book_link",
+            state=state,
+            work_label="The Silent Orchard",
+            record={
+                "source_kind": "owner_link",
+                "provider": "open_library",
+                "scope": "edition",
+                "title": "The Silent Orchard: Second Edition",
+                **record,
+            },
+        ),
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "scope", "linked_as"),
+    [
+        ("linked", "work", "This book"),
+        ("link_changed", "edition", "This edition"),
+        ("linked", "recording", "This recording"),
+    ],
+    ids=["linked-work", "changed-edition", "linked-recording"],
+)
+def test_a_book_link_names_its_record_source_and_what_follows(
+    state: str, scope: str, linked_as: str
+) -> None:
+    event = _link_record(state, scope=scope)
+    assert event["field_label"] == "Book link"
+    assert event["change"] == (
+        "Linked to The Silent Orchard: Second Edition on Open Library"
+    )
+    assert event["change_detail"] == (
+        "Linked The Silent Orchard to The Silent Orchard: Second Edition on "
+        f"Open Library, {linked_as.replace('This', 'as this')}."
+    )
+    assert _facts(event) == {
+        "Source": "Open Library",
+        "Linked as": linked_as,
+        "What happens next": "Linking writes nothing to Audiobookshelf. "
+        "This work is prepared again with the link.",
+    }
+    assert (
+        activity_result_label(state).value
+        == {
+            "linked": "Linked",
+            "link_changed": "Link changed",
+        }[state]
+    )
+
+
+def test_a_withdrawn_link_names_the_link_it_ended() -> None:
+    event = _link_record("link_withdrawn")
+    assert event["change"] == (
+        "Withdrew the link to The Silent Orchard: Second Edition"
+    )
+    assert event["change_detail"] == (
+        "Withdrew the link from The Silent Orchard to The Silent Orchard: "
+        "Second Edition on Open Library."
+    )
+    assert _facts(event) == {
+        "Source": "Open Library",
+        "What happens next": "Withdrawing writes nothing to Audiobookshelf. "
+        "This work is prepared again without the link.",
+    }
+
+
+def test_a_link_row_without_a_work_label_reads_as_the_recorded_work() -> None:
+    event = _project(
+        _event(
+            destination="book_link",
+            state="linked",
+            record={
+                "source_kind": "owner_link",
+                "provider": "hardcover",
+                "scope": "work",
+                "title": "A Title",
+            },
+        ),
+        None,
+    )
+    assert event["change_detail"] == (
+        "Linked Recorded work to A Title on Hardcover, as this book."
+    )
+
+
+# --- links from an identifiers file (#1478) -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("scope", "identity", "named"),
+    [
+        ("edition", "9780306406157", "ISBN 9780306406157"),
+        ("recording", "B00TEST001", "ASIN B00TEST001"),
+    ],
+)
+def test_a_file_link_withdrawn_singly_names_its_identifier(
+    scope: str, identity: str, named: str
+) -> None:
+    event = _project(
+        _event(
+            destination="book_link",
+            state="link_withdrawn",
+            work_label="The Silent Orchard",
+            record={
+                "source_kind": "owner_link",
+                "source": "file",
+                "scope": scope,
+                "identity": identity,
+            },
+        ),
+        None,
+    )
+    assert event["change"] == f"Withdrew the link to {named}"
+    assert event["change_detail"] == (
+        f"Withdrew the link from The Silent Orchard to {named}, "
+        "from an identifiers file."
+    )
+    assert _facts(event) == {
+        "Source": "Identifiers file",
+        "What happens next": "Withdrawing writes nothing to Audiobookshelf. "
+        "This work is prepared again without the link.",
+    }
+
+
+def _import_record(kind: str, **counts: int) -> dict[str, object]:
+    record: dict[str, object] = {
+        "source_kind": "identifier_import",
+        "kind": kind,
+        "import_id": "identifier_import_" + "a" * 64,
+        "rows": 20,
+        "linked": 15,
+        "affected": 15,
+    }
+    record.update(counts)
+    return _project(
+        _event(
+            destination="links",
+            state="imported" if kind == "imported" else "withdraw",
+            work_id="Identifiers file",
+            work_label="Identifiers file",
+            record=record,
+        ),
+        None,
+    )
+
+
+def test_an_import_reads_as_one_row_with_its_counts() -> None:
+    event = _import_record("imported")
+    assert (event["work_label"], event["field_label"]) == ("Identifiers file", "Links")
+    assert (event["change"], event["change_detail"]) == (
+        "Linked 15 works",
+        "Linked 15 works from an identifiers file.",
+    )
+    assert event["category"] == "owner"
+    assert event["identifier_import_id"] == "identifier_import_" + "a" * 64
+    assert _facts(event) == {
+        "Rows in the file": "20",
+        "Linked": "15",
+        "Not linked": "5",
+        "Chosen by": "You",
+        "What happens next": "Linking writes nothing to Audiobookshelf. "
+        "Each work is prepared again with its link.",
+    }
+    assert activity_result_label("imported").value == "Imported"
+
+
+def test_one_linked_work_is_singular() -> None:
+    event = _import_record("imported", rows=1, linked=1, affected=1)
+    assert event["change"] == "Linked 1 work"
+
+
+def test_a_withdrawal_names_what_it_withdrew_and_what_changed_since() -> None:
+    event = _import_record("withdrawn", affected=13)
+    assert "identifier_import_id" not in event
+    assert (event["change"], event["change_detail"]) == (
+        "Withdrew 13 links",
+        "Withdrew 13 links with their identifiers file import.",
+    )
+    assert _facts(event) == {
+        "Linked": "15",
+        "Changed since the import": "2",
+        "Chosen by": "You",
+        "What happens next": "Withdrawing writes nothing to Audiobookshelf. "
+        "Each work is prepared again without its link.",
+    }
+    assert activity_result_label("withdraw").value == "Withdrawn"
+    single = _import_record("withdrawn", rows=1, linked=1, affected=1)
+    assert single["change"] == "Withdrew 1 link"
+    assert "Changed since the import" not in _facts(single)
+
+
+# --- a description's formatted copy beside its value (#2003) -----------------
+
+_PLAIN, _COPY = (
+    "Fish & chips. • Formatted.",
+    "<p>Fish &amp; chips.</p><p><b>Formatted.</b></p>",
+)
+_OTHER, _OTHER_COPY = (
+    "A qualified description.",
+    "<ul><li>A <em>qualified</em> description.</li></ul>",
+)
+
+
+def _formatted_report(plain: str = _PLAIN, copy: str | None = _COPY) -> MetadataReport:
+    fields = tuple(
+        TargetField(field.destination, TargetFieldState.VALUE, plain, formatted=copy)
+        if field.destination is TargetDestination.DESCRIPTION
+        else field
+        for field in default_target_fields("Recorded")
+    )
+    return _report(fields)
+
+
+def _formats(event: dict[str, object]) -> dict[str, str | None]:
+    return {
+        str(item["label"]): item.get("formatted")
+        for item in cast("list[dict[str, str]]", event["evidence"])
+    }
+
+
+def test_a_description_write_shows_each_value_with_its_own_copy() -> None:
+    event = _project(
+        _event(
+            destination="description",
+            record={
+                "source_kind": "field_effect",
+                "pre_value": _PLAIN,
+                "pre_form": _COPY,
+                "desired_value": _OTHER,
+                "desired_form": _OTHER_COPY,
+            },
+        )
+    )
+    assert _formats(event)["Previous value"] == _COPY
+    assert _formats(event)["New value"] == _OTHER_COPY
+    assert _facts(event)["New value"] == _OTHER
+    # The change line and the searched words stay the visible text.
+    assert event["change"] == f"{_PLAIN} → {_OTHER}"
+    searched = activity_search_text(
+        _event(
+            destination="description",
+            record={
+                "source_kind": "field_effect",
+                "pre_value": _PLAIN,
+                "pre_form": _COPY,
+                "desired_value": _OTHER,
+                "desired_form": _OTHER_COPY,
+            },
+        ),
+        None,
+    )
+    assert "<" not in searched and "qualified description" in searched
+
+
+def test_a_value_with_no_copy_or_another_field_carries_none() -> None:
+    plain = _project(
+        _event(
+            destination="description",
+            record={
+                "source_kind": "field_effect",
+                "pre_value": None,
+                "desired_value": "Plain <b> text",
+                "desired_form": None,
+            },
+        )
+    )
+    assert set(_formats(plain).values()) == {None}
+    # A copy is never set beside an absent value, nor on any other field.
+    absent = _project(
+        _event(
+            destination="description",
+            record={
+                "source_kind": "field_effect",
+                "pre_value": None,
+                "pre_form": _COPY,
+                "desired_value": _OTHER,
+            },
+        )
+    )
+    assert _formats(absent)["Previous value"] is None
+    title = _project(
+        _event(
+            record={
+                "source_kind": "field_effect",
+                "pre_value": "A",
+                "pre_form": _COPY,
+                "desired_value": "B",
+                "desired_form": _COPY,
+            },
+        )
+    )
+    assert set(_formats(title).values()) == {None}
+
+
+def test_a_value_read_from_the_pinned_report_shows_the_reports_copy() -> None:
+    report = _formatted_report()
+    record = {
+        "source_kind": "human_decision",
+        "target_fingerprint": report.target.fingerprint,
+    }
+    kept = _project(
+        _event(destination="description", state="keep_current", record=dict(record)),
+        report,
+    )
+    assert _formats(kept)["Current value"] == _COPY
+    assert _formats(kept)["Selected value"] == _COPY
+    automatic = _automatic("description", "candidate", report, _OTHER)
+    assert _formats(automatic)["Previous value"] == _COPY
+    # Its candidate shows only the copy its own record carries: none here.
+    assert _formats(automatic)["New value"] is None
+    check = _automatic("description", "keep_current", report)
+    assert _formats(check)["New value"] == _COPY
+
+
+def test_went_back_and_advice_values_show_their_own_copies() -> None:
+    went_back = _project(
+        _event(
+            destination="description",
+            state="keep_current",
+            record={
+                "source_kind": "human_decision",
+                "went_back": {
+                    "written": _OTHER,
+                    "written_form": _OTHER_COPY,
+                    "before": _PLAIN,
+                    "before_form": _COPY,
+                    "state": "verified",
+                    "failure": None,
+                },
+            },
+        )
+    )
+    assert _formats(went_back)["Written value"] == _OTHER_COPY
+    assert _formats(went_back)["Value before your change"] == _COPY
+    advice = _project(
+        _event(
+            destination="description",
+            state="recorded",
+            record={
+                "source_kind": "description_decision",
+                "selected_value": {"kind": "text", "value": _OTHER},
+                "selected_form": _OTHER_COPY,
+            },
+        )
+    )
+    assert _formats(advice)["Selected description"] == _OTHER_COPY
+
+
+def test_a_long_copy_is_cut_as_a_copy_within_the_fact_bound() -> None:
+    copy = "<p>" + "<b>Bold words</b> and plain words. " * 40 + "</p>"
+    plain = "Bold words and plain words. " * 40
+    event = _project(
+        _event(
+            destination="description",
+            record={
+                "source_kind": "field_effect",
+                "pre_value": None,
+                "desired_value": plain.strip(),
+                "desired_form": copy.replace(". </p>", ".</p>"),
+            },
+        )
+    )
+    formatted = _formats(event)["New value"]
+    assert formatted is not None and len(formatted) <= EVIDENCE_LIMIT
+    assert formatted.startswith("<p><b>Bold words</b>")
+    assert formatted.endswith("…</b></p>")
+    assert len(event["change"]) <= CHANGE_LIMIT + len(f"{ABSENT} → ")
+    assert "<" not in str(event["change"])

@@ -21,6 +21,7 @@ import sys
 from dataclasses import dataclass
 from typing import cast
 
+from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
 from mechanical_librarian.domain.field_effect import CONNECTION_REPLAN_LIMIT
 
 __all__ = [
@@ -35,6 +36,7 @@ __all__ = [
     "failure_reason",
     "field_phrase",
     "keep_change",
+    "went_back_change",
     "policy_destination_label",
     "policy_option_label",
     "policy_setting_label",
@@ -61,17 +63,24 @@ _COVER_TOKEN = re.compile(r"^cover_[0-9a-f]{64}$")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _WHITESPACE = re.compile(r"\s+")
 
+# Activity names an ISBN refusal in the review case's words, as a phrase
+# without the full stop (#1819).
 ISBN_REFUSAL_REASONS = {
-    "source_value_absent": "No source supplied an ISBN",
-    "source_unavailable": "The sources could not be read",
-    "source_value_malformed_or_incomplete": "The sources give an unreadable or incomplete ISBN",
-    "source_values_conflict": "The sources give different ISBNs",
-    "source_value_insufficient_association": "The sources do not tie this ISBN closely enough to this recording",
+    code: AUTOMATIC_REFUSAL_TEXT[code].removesuffix(".")
+    for code in (
+        "source_value_absent",
+        "source_unavailable",
+        "source_value_malformed_or_incomplete",
+        "source_values_conflict",
+        "source_value_insufficient_association",
+    )
 }
 
 _DESTINATION_LABELS = {
     "asin": "ASIN",
     "authors": "Authors",
+    # A work's book link (#1477), the Activity pseudo-destination.
+    "book_link": "Book link",
     "cover": "Cover",
     "description": "Description",
     "explicit": "Explicit content",
@@ -117,13 +126,14 @@ _FAILURE_REASONS = {
     "cover_retention": "Mechanical Librarian could not save a copy of the current "
     "cover, so it left the cover unchanged",
     "dependency": "Something this change depended on moved",
+    "matching_changed": "Book matching changed after this was prepared",
     "not_applied": "Audiobookshelf did not apply the change",
     "not_sent": "This change was not sent to Audiobookshelf",
     "owner_abandoned": "You stopped this change",
     "readback": "The change could not be confirmed after writing",
     "restart_readback": "The change could not be confirmed after a restart",
-    "restore_unavailable": "This description's formatting can't be restored "
-    "from here. Restore it in Audiobookshelf",
+    "restore_unavailable": "This description has a link or formatting "
+    "Mechanical Librarian can't write. Restore it in Audiobookshelf",
     "retry_exhausted": "The change stopped after its last retry",
     "target_changed": "The current value changed after this was prepared",
     "target_failure": "Audiobookshelf refused the change",
@@ -146,8 +156,13 @@ class ReadableChange:
     sentence: str
 
 
+def plain_text(value: str) -> str:
+    """Collapse control characters and whitespace runs to single spaces."""
+    return _WHITESPACE.sub(" ", _CONTROL.sub(" ", value)).strip()
+
+
 def _tidy(value: str, limit: int) -> str:
-    text = _WHITESPACE.sub(" ", _CONTROL.sub(" ", value)).strip()
+    text = plain_text(value)
     if not text:
         return ABSENT
     if len(text) <= limit:
@@ -171,8 +186,8 @@ def destination_label(destination: str) -> str:
 def field_phrase(label: str) -> str:
     """Set a field's label inside a compact sentence.
 
-    An ordinary label is lowercased ("Removed subtitle") and an all-capitals
-    acronym keeps its capitals ("Removed ISBN"); a whole sentence keeps the
+    An ordinary label is lowercased ("Cleared subtitle") and an all-capitals
+    acronym keeps its capitals ("Cleared ISBN"); a whole sentence keeps the
     label as it stands.
     """
     return label if label.isupper() else label.lower()
@@ -243,10 +258,6 @@ _POLICY_OPTION_LABELS = {
     ("description_fill", "google_visible_text"): "Visible Google text",
     ("description_fill", "replace_safe_plain_text"): "Fill empty or replace safe text",
     ("cover_order", "fixed_source_order"): "Fill from confirmed covers",
-    (
-        "cover_order",
-        "replace_if_strictly_better",
-    ): "Replace with a clearly larger cover",
     ("asin", "preserve_exact"): "Preserve exact ASIN",
     ("asin", "ebook_manifestation"): "Ebook edition ASIN",
     ("explicit", "unsupported"): "Leave flag unchanged",
@@ -338,7 +349,8 @@ def set_change(
     before = value_text(destination, previous, limit=CHANGE_LIMIT)
     after = value_text(destination, new, limit=CHANGE_LIMIT)
     if after == ABSENT:
-        return ReadableChange(f"Removed {field_phrase(field)}", f"Removed {field}")
+        # A change that ends empty reads as a clear does in the review (#1523).
+        return ReadableChange(f"Cleared {field_phrase(field)}", f"Cleared {field}")
     # Kept only when the whole values read alike, not just their first
     # CHANGE_LIMIT characters: a late difference is still a change (#1281).
     if value_text(destination, previous, limit=sys.maxsize) == value_text(
@@ -350,6 +362,25 @@ def set_change(
         if named
         else f"{before} {_ARROW} {after}",
         f"Set {field} from {before} to {after}",
+    )
+
+
+def went_back_change(
+    destination: str, written: object, before: object
+) -> ReadableChange:
+    """State a keep that went back on the case's own write: from the written
+    value to the value before it, never as a value kept (#1523)."""
+    field = destination_label(destination)
+    if destination == "cover":
+        # Cover values are opaque image identities, as in ``set_change``.
+        return ReadableChange(
+            f"Written cover {_ARROW} earlier cover",
+            f"Set {field} back from the written image to the earlier image",
+        )
+    was = value_text(destination, written, limit=CHANGE_LIMIT)
+    back = value_text(destination, before, limit=CHANGE_LIMIT)
+    return ReadableChange(
+        f"{was} {_ARROW} {back}", f"Set {field} back from {was} to {back}"
     )
 
 

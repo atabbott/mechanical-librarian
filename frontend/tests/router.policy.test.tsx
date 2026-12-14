@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import {
   AmbiguousMutationError,
@@ -22,9 +22,18 @@ import type {
   PreviewPostureView,
 } from '../src/api/http'
 import { normalizePolicySearch } from '../src/router'
-import { createHttp, idlePreparation, inertAudiobookQualification, renderRoute } from './fixtures'
+import {
+  createHttp,
+  createLiveStream,
+  idlePreparation,
+  inertAudiobookQualification,
+  renderRoute,
+  loadRouteModules,
+} from './fixtures'
 import { savedDocument, view } from './settingsFixtures'
 import { policyProfile } from './wireFixtures'
+
+beforeAll(loadRouteModules)
 
 // The real client answering every request with `body`, so a test sees what the
 // page makes of an answer the client cannot read (#1692).
@@ -65,7 +74,28 @@ const comparisons = (fields: PolicyPreviewView['libraries'][number]['cases'][num
     active_destination: 'ask',
     draft_destination: 'automatic',
     changed: draft.desired_value !== draft.current_value,
+    // The library field: one policy field can govern two (#1524).
+    destination:
+      { contributor_names: 'narrators', title_layout: 'title' }[draft.field] ?? draft.field,
   }))
+
+// The preview's listed rows, each as its work (or, for a rule no sampled work
+// reached, its field) and the group it stands under.
+const groupedRows = () =>
+  [...document.querySelectorAll('#policy-preview-outcomes .write-plan-row')].map(
+    (row) =>
+      `${(row.querySelector('strong') ?? row.closest('.write-plan-field')?.querySelector('h4') ?? row.closest('.policy-preview-library')?.querySelector('h3'))?.textContent ?? ''}: ${row.closest('details')?.querySelector('.write-plan-chooser')?.textContent ?? ''}`,
+  )
+// One listed row's three labelled values, each with any sentence beneath it.
+const rowValues = (row: Element): Record<string, (string | null)[]> =>
+  Object.fromEntries(
+    [...row.querySelectorAll('.write-plan-values > div')].map(
+      (cell): [string, (string | null)[]] => [
+        cell.querySelector('dt')?.textContent ?? '',
+        [...(cell.querySelector('dd')?.childNodes ?? [])].map((node) => node.textContent),
+      ],
+    ),
+  )
 
 describe('Policy route', () => {
   // #1756: a state read the client cannot decode names the page and says in
@@ -128,7 +158,7 @@ describe('Policy route', () => {
   })
 
   const transition = (overrides: Record<string, unknown> = {}) => ({
-    schema_version: 'metadata-policy-transition-v1' as const,
+    schema_version: 'metadata-policy-transition-v2' as const,
     transition_id: 'policy_transition_1',
     from_policy_id: 'policy-a',
     to_policy_id: 'policy-a',
@@ -139,6 +169,7 @@ describe('Policy route', () => {
     failed: 0,
     acknowledged: false,
     origin: 'baseline',
+    items_present: false,
     ...overrides,
   })
 
@@ -167,6 +198,7 @@ describe('Policy route', () => {
       completed: 9,
       total: 11,
       failed: 2,
+      items_present: true,
     })
     let read: (value: never) => void = () => undefined
     const http: ReviewHttp = {
@@ -197,6 +229,34 @@ describe('Policy route', () => {
     expect(screen.getByRole('button', { name: 'Retry failed works' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Dismiss update' })).toBeVisible()
     expect(screen.getByText(/^Active policy$/u)).toBeVisible()
+  })
+
+  // A regeneration keeps the failed count and removes the per-work rows, so
+  // nothing is left to retry; the notice and its dismissal stay (#2039).
+  it('hides Retry when the failed works have no rows left to retry', async () => {
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getPolicyTransition: vi.fn(
+        async () =>
+          transition({
+            generation: 2,
+            origin: 'activation',
+            state: 'completed_with_failures',
+            completed: 9,
+            total: 11,
+            failed: 2,
+            items_present: false,
+          }) as never,
+      ),
+    }
+    renderRoute('/policy', http)
+
+    expect(
+      await screen.findByRole('heading', { name: 'Activation completed with failures' }),
+    ).toBeVisible()
+    expect(screen.getByText('9 of 11 undecided works checked.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Dismiss update' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Retry failed works' })).toBeNull()
   })
 
   it('announces activation progress and its failure from one status region', async () => {
@@ -358,8 +418,7 @@ describe('Policy route', () => {
         // The page previews only through the typed method below.
         if (path === 'preview' || path === 'activate') throw new Error(`policyCommand ${path}`)
         if (path === failing) return sendThrough(transport, path, body)
-        if (path === 'drafts')
-          return { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' }
+        if (path === 'drafts') return { policy_id: 'policy-draft' }
         return {}
       })
       const previewPolicy = vi.fn((draft: PolicyDraft) => transport.previewPolicy(draft))
@@ -479,8 +538,7 @@ describe('Policy route', () => {
     const policyCommand = vi.fn(async (path: string): Promise<unknown> => {
       // The page previews only through the typed method below.
       if (path === 'preview' || path === 'activate') throw new Error(`policyCommand ${path}`)
-      if (path === 'drafts')
-        return { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' }
+      if (path === 'drafts') return { policy_id: 'policy-draft' }
       return {}
     })
     const previewPolicy = vi.fn(async (): Promise<PolicyPreviewView> => ({
@@ -528,10 +586,9 @@ describe('Policy route', () => {
         can_leave_preview: false,
       })),
       getPolicyState: vi.fn(async (): Promise<PolicyStateView> => ({
-        schema_version: 'metadata-policy-notebook-v1',
+        schema_version: 'metadata-policy-notebook-v2',
         policy_id: 'policy-1',
         profile: {
-          schema_version: 'metadata-policy-profile-v3',
           name: 'Default',
           options: {},
           destinations: {},
@@ -564,11 +621,16 @@ describe('Policy route', () => {
     const asin = await screen.findByRole('region', { name: 'ASIN' })
     expect(within(asin).getByRole('button', { name: 'Automatic' })).toBeEnabled()
     expect(within(asin).queryByText('Automatic not offered')).toBeNull()
+    // The card says what Automatic does on each kind of book; the setting
+    // beside it says what is chosen.
     expect(asin.querySelector('.cm-policy-media-scope')).toHaveTextContent(
-      'Ebooks: Ask me. Your choice. If set to Automatic: No automatic effect. Needs you.',
+      'Automatic on ebooks: Not offered.',
     )
     expect(asin.querySelector('.cm-policy-media-scope')).toHaveTextContent(
-      'Audiobooks: Ask me. Your choice. If set to Automatic: Fill ASIN if empty.',
+      'Automatic on audiobooks: Fill ASIN if empty.',
+    )
+    expect(asin.querySelector('.cm-policy-media-scope')).not.toHaveTextContent(
+      'No automatic effect. Needs you.',
     )
     await user.click(within(asin).getByText('Audiobook operations'))
     expect(within(asin).getByText(/Fill an empty field\. Automatic offered\./u)).toBeVisible()
@@ -582,19 +644,20 @@ describe('Policy route', () => {
     await user.click(screen.getByRole('button', { name: 'Identity' }))
     const title = await screen.findByRole('region', { name: 'Title and subtitle' })
     expect(within(title).getByRole('button', { name: 'Automatic' })).toBeDisabled()
-    expect(title.querySelector('.cm-policy-media-scope')).toHaveTextContent(
-      'Ebooks: Ask me. Your choice. If set to Automatic: No automatic effect. Needs you.',
-    )
+    // Neither kind of book offers Automatic, so the setting's note says it
+    // once and the card adds no "Not offered." lines.
+    expect(within(title).getAllByText(/not offered/iu)).toHaveLength(1)
+    expect(within(title).getByText('Automatic not offered')).toBeVisible()
+    expect(title.querySelector('.cm-policy-media-scope')).toBeNull()
   })
 
   it('says Language fills and respells the same language on both media (#1496)', async () => {
     renderRoute('/policy?section=identity', {
       ...createHttp(),
       getPolicyState: vi.fn(async (): Promise<PolicyStateView> => ({
-        schema_version: 'metadata-policy-notebook-v1',
+        schema_version: 'metadata-policy-notebook-v2',
         policy_id: 'policy-1',
         profile: {
-          schema_version: 'metadata-policy-profile-v3',
           name: 'Default',
           options: {},
           destinations: {},
@@ -626,7 +689,10 @@ describe('Policy route', () => {
     const language = await screen.findByRole('region', { name: 'Language' })
     const scope = language.querySelector('.cm-policy-media-scope')
     expect(scope).not.toBeNull()
-    expect(scope).toHaveTextContent('If set to Automatic: Fill empty or respell the same language.')
+    expect(scope).toHaveTextContent('Automatic on ebooks: Fill empty or respell the same language.')
+    expect(scope).toHaveTextContent(
+      'Automatic on audiobooks: Fill empty or respell the same language.',
+    )
     expect(scope?.textContent.match(/Fill empty or respell the same language/gu)).toHaveLength(2)
     expect(scope).not.toHaveTextContent('Fill empty only')
   })
@@ -637,10 +703,9 @@ describe('Policy route', () => {
     renderRoute('/policy?section=identity', {
       ...createHttp(),
       getPolicyState: vi.fn(async (): Promise<PolicyStateView> => ({
-        schema_version: 'metadata-policy-notebook-v1',
+        schema_version: 'metadata-policy-notebook-v2',
         policy_id: 'policy-1',
         profile: {
-          schema_version: 'metadata-policy-profile-v3',
           name: 'Default',
           options: { contributor_names: 'canonical' },
           destinations: {},
@@ -674,10 +739,9 @@ describe('Policy route', () => {
     renderRoute('/policy?section=curation', {
       ...createHttp(),
       getPolicyState: vi.fn(async (): Promise<PolicyStateView> => ({
-        schema_version: 'metadata-policy-notebook-v1',
+        schema_version: 'metadata-policy-notebook-v2',
         policy_id: 'policy-1',
         profile: {
-          schema_version: 'metadata-policy-profile-v3',
           name: 'Default',
           options: { tags: 'fill_empty' },
           destinations: {},
@@ -752,8 +816,7 @@ describe('Policy route', () => {
     const policyCommand = vi.fn(async (path: string, body?: unknown): Promise<unknown> => {
       if (path === 'validate' && ++validationCalls === 1) throw new ApiError(422, 'invalid_policy')
       if (path === 'drafts' && ++draftSaves > 1) throw new AmbiguousMutationError()
-      if (path === 'drafts')
-        return { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' }
+      if (path === 'drafts') return { policy_id: 'policy-draft' }
       if (path === 'preview') {
         activePolicyId = 'policy-preview-authority'
         return {
@@ -776,15 +839,14 @@ describe('Policy route', () => {
         }
       }
       if (path === 'activate') return transport.activatePolicy(body as PolicyActivationRequest)
-      return { policy_id: 'policy-valid', schema_version: 'metadata-policy-profile-v3' }
+      return { policy_id: 'policy-valid' }
     })
     const http: ReviewHttp = {
       ...createHttp(),
       getPolicyState: vi.fn(async (): Promise<PolicyStateView> => ({
-        schema_version: 'metadata-policy-notebook-v1',
+        schema_version: 'metadata-policy-notebook-v2',
         policy_id: activePolicyId,
         profile: {
-          schema_version: 'metadata-policy-profile-v3',
           name: 'Qualified default',
           options,
           destinations,
@@ -1028,6 +1090,10 @@ describe('Policy route', () => {
     expect(screen.getByRole('button', { name: /^Publication/ })).not.toHaveAccessibleDescription()
     await user.click(screen.getByRole('button', { name: /Curation/ }))
     await user.click(screen.getByRole('button', { name: /Additional fields/ }))
+    // The chapter takes focus a frame later. Under load that frame can land
+    // after the next press and take focus from its alert, so wait for it.
+    const unsupported = globalThis.document.getElementById('policy-unsupported')
+    await waitFor(() => expect(unsupported).toHaveFocus())
     const explicit = screen.getByRole('region', { name: 'Explicit-content flag' })
     expect(explicit.querySelector('.cm-policy-control-heading small')).toHaveTextContent(
       /^Automatic not offered$/u,
@@ -1056,19 +1122,22 @@ describe('Policy route', () => {
     // stated as not previewed rather than as unchanged.
     const outcomes = await screen.findByText('No undecided works to sample.')
     expect(outcomes).toBeVisible()
-    const unpreviewed = [
-      ...document.querySelectorAll('#policy-preview-outcomes > .is-unpreviewed'),
-    ].map((row) => row.textContent)
-    expect(unpreviewed).toEqual([
-      'HOTitle and subtitleHostile <script> libraryNot previewed.This rule takes effect on the next preparation.',
-      'HOTagsHostile <script> libraryNot previewed.This rule takes effect on the next preparation.',
+    // With no work listed, the library is one line naming its rules, and the
+    // reason is said once.
+    expect(
+      [...document.querySelectorAll('#policy-preview-outcomes > div')].map(
+        (line) => line.textContent,
+      ),
+    ).toEqual([
+      'HOHostile <script> libraryTitle and subtitle, TagsNot previewed· No work from Hostile <script> library was in this sample.',
     ])
+    expect(document.querySelector('#policy-preview-outcomes .policy-preview-library')).toBeNull()
     expect(screen.queryByText('No changes from the draft in this sample')).toBeNull()
     expect(screen.getByText('Impact preview ready')).toBeVisible()
     // #1765 A1: the panel title has no caption; the sample line says it.
     expect(screen.queryByText(/Undecided works only/u)).toBeNull()
     expect(document.querySelector('.cm-policy-preview > header small')).toBeNull()
-    expect(screen.queryByLabelText(/sampled works with changes/u)).toBeNull()
+    expect(screen.queryByLabelText(/sampled works? affected/u)).toBeNull()
     const stateCallsBeforeChange = vi.mocked(http.getPolicyState).mock.calls.length
     // Simulate A → B during preview, then B → A before activation. The
     // activation must stay bound to B, the server-issued preview authority.
@@ -1129,8 +1198,7 @@ describe('Policy route', () => {
       qualified_value: 'Complete recording cast',
     }
     const policyCommand = vi.fn<(path: string, body: unknown) => Promise<unknown>>(async (path) => {
-      if (path === 'drafts')
-        return { policy_id: 'policy-reviewed', schema_version: 'metadata-policy-profile-v3' }
+      if (path === 'drafts') return { policy_id: 'policy-reviewed' }
       if (path === 'preview')
         return {
           active_policy_id: 'policy-preview-authority',
@@ -1153,6 +1221,7 @@ describe('Policy route', () => {
                       active_destination: 'ask',
                       draft_destination: 'automatic',
                       changed: true,
+                      destination: 'narrators',
                     },
                   ],
                 },
@@ -1173,7 +1242,7 @@ describe('Policy route', () => {
             },
           ],
         }
-      return { policy_id: 'policy-valid', schema_version: 'metadata-policy-profile-v3' }
+      return { policy_id: 'policy-valid' }
     })
     const http: ReviewHttp = {
       ...createHttp(),
@@ -1183,16 +1252,31 @@ describe('Policy route', () => {
     const title = await screen.findByRole('region', { name: 'Title and subtitle' })
     await user.click(within(title).getByRole('button', { name: 'Ignore' }))
     await user.click(screen.getByRole('button', { name: 'Validate and preview' }))
-    expect(
-      await screen.findByText(
-        '· Ask me now: would propose filling the empty field with Proposed cast. Automatic in the draft: fills the empty field with Complete recording cast.',
-        { selector: '.cm-policy-impact small' },
-      ),
-    ).toBeVisible()
+    // The row stands under its library and its own field, in the group that
+    // says what happens under the draft: Automatic fills an empty field.
+    const library = (await screen.findByRole('heading', { level: 3, name: 'Fiction' })).closest(
+      'section',
+    )
+    if (!library) throw new Error('library not shown')
+    expect(within(library).getByRole('heading', { level: 4, name: 'Narrators' })).toBeVisible()
+    const group = within(library).getByRole('group')
+    expect(group).toHaveAttribute('open')
+    expect(within(group).getByText('Filled')).toBeVisible()
+    expect(within(group).getByText('1 work')).toBeVisible()
+    const row = within(group).getByRole('listitem')
+    expect(within(row).getByText('Recording book').tagName).toBe('STRONG')
+    expect(within(row).getByText('Audiobook')).toBeVisible()
+    // Under Ask me nothing is written: the value is left to the owner.
+    expect(rowValues(row)).toEqual({
+      Current: ['Not set'],
+      'Active policy': ['Proposed cast', 'Left to you'],
+      Draft: ['Complete recording cast'],
+    })
     expect(screen.queryByText(/\b(?:ask|automatic|ignore): /u)).toBeNull()
+    expect(screen.queryByText(/not previewed here/u)).toBeNull()
     expect(
       screen.getByText(
-        /^Validated · \d+ changed fields? in the sample · you changed Identity\. Activate to make it the active policy\. Reloading the page starts again from the active policy\.$/u,
+        /^Validated · \d+ fields? affected in the sample · you changed Identity\. Activate to make it the active policy\. Reloading the page starts again from the active policy\.$/u,
       ),
     ).toBeVisible()
     expect(screen.queryByText(/snapshot saved automatically/u)).toBeNull()
@@ -1226,8 +1310,7 @@ describe('Policy route', () => {
       },
     ]
     const policyCommand = vi.fn<(path: string, body: unknown) => Promise<unknown>>(async (path) => {
-      if (path === 'drafts')
-        return { policy_id: 'policy-reviewed', schema_version: 'metadata-policy-profile-v3' }
+      if (path === 'drafts') return { policy_id: 'policy-reviewed' }
       if (path === 'preview')
         return {
           active_policy_id: 'policy-preview-authority',
@@ -1267,7 +1350,7 @@ describe('Policy route', () => {
           ],
         }
       if (path === 'activate') throw new ApiError(409, 'policy_transition_is_processing')
-      return { policy_id: 'policy-valid', schema_version: 'metadata-policy-profile-v3' }
+      return { policy_id: 'policy-valid' }
     })
     const http: ReviewHttp = {
       ...createHttp(),
@@ -1277,15 +1360,13 @@ describe('Policy route', () => {
     const title = await screen.findByRole('region', { name: 'Title and subtitle' })
     await user.click(within(title).getByRole('button', { name: 'Ignore' }))
     await user.click(screen.getByRole('button', { name: 'Validate and preview' }))
+    await screen.findByText('Impact preview ready. The active policy is unchanged.')
+    expect(groupedRows()).toEqual(['Recording book: Changed'])
+    expect(screen.getByText('Same under both policies (8)')).toBeVisible()
     expect(
-      await screen.findByText('Policy change', { selector: '.cm-policy-impact > b' }),
+      screen.getByText('Ebooks: 1 sampled work · Audiobooks: 2 sampled works · 1 field affected'),
     ).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Show 1 more outcome' })).toBeNull()
-    expect(screen.getByText('Unchanged outcomes (8)')).toBeVisible()
-    expect(
-      screen.getByText('Ebooks: 1 sampled work · Audiobooks: 2 sampled works · 1 changed field'),
-    ).toBeVisible()
-    await user.click(screen.getByText('Unchanged outcomes (8)'))
+    await user.click(screen.getByText('Same under both policies (8)'))
     expect(
       screen.queryByText(/Complete recording cast/, { selector: '.cm-policy-projected-context p' }),
     ).toBeNull()
@@ -1299,20 +1380,24 @@ describe('Policy route', () => {
     expect(
       screen.queryByText(/No policy change/, { selector: '.cm-policy-projected-context p' }),
     ).toBeNull()
-    // Only changed rows carry a title, so with the unchanged outcomes open the
-    // one changed row is the only one titled, and nothing says "No policy
+    // Only changed rows are listed, so with the unchanged outcomes open the
+    // one changed row is still the only one, and nothing says "No policy
     // change" (#1765).
-    expect(
-      screen.getAllByText('Policy change', { selector: '.cm-policy-impact > b' }),
-    ).toHaveLength(1)
+    expect(groupedRows()).toEqual(['Recording book: Changed'])
     expect(screen.queryByText(/No policy change/u)).toBeNull()
-    expect(
-      screen.getByText(/Complete recording cast/, { selector: '.cm-policy-impact small' }),
-    ).toBeVisible()
+    const changedRow = () => {
+      const row = document.querySelector('#policy-preview-outcomes .write-plan-row')
+      if (!row) throw new Error('changed row not shown')
+      return rowValues(row)
+    }
+    // The same facts as before: the current value, and each policy's result.
+    expect(changedRow()).toEqual({
+      Current: ['Previous narrator'],
+      'Active policy': ['No change'],
+      Draft: ['Complete recording cast'],
+    })
     await user.click(screen.getByRole('button', { name: 'Review activation' }))
-    expect(
-      screen.getByText(/Complete recording cast/, { selector: '.cm-policy-impact small' }),
-    ).toBeVisible()
+    expect(changedRow().Draft).toEqual(['Complete recording cast'])
     await user.click(screen.getByRole('button', { name: 'Activate policy' }))
     await waitFor(() =>
       expect(policyCommand).toHaveBeenCalledWith('activate', {
@@ -1355,8 +1440,7 @@ describe('Policy route', () => {
       ),
     ]
     const policyCommand = vi.fn(async (path: string): Promise<unknown> => {
-      if (path === 'drafts')
-        return { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' }
+      if (path === 'drafts') return { policy_id: 'policy-draft' }
       if (path === 'preview')
         return {
           active_policy_id: 'policy-active',
@@ -1395,7 +1479,7 @@ describe('Policy route', () => {
             },
           ],
         }
-      return { policy_id: 'policy-valid', schema_version: 'metadata-policy-profile-v3' }
+      return { policy_id: 'policy-valid' }
     })
     const http: ReviewHttp = {
       ...createHttp(),
@@ -1409,27 +1493,33 @@ describe('Policy route', () => {
 
     expect((await screen.findAllByText('First book'))[0]).toBeVisible()
     expect(screen.getAllByText('Second book')[0]).toBeVisible()
-    expect(screen.getAllByText('Audiobook · Fiction · Title and subtitle')).toHaveLength(2)
-    expect(screen.getAllByText('Policy change')).toHaveLength(6)
-    expect(screen.getByText(/New one/, { selector: '.cm-policy-impact small' })).toBeVisible()
-    expect(screen.getByText(/New two/, { selector: '.cm-policy-impact small' })).toBeVisible()
-    expect(screen.getByText('2 sampled works with changes')).toBeVisible()
-    expect(screen.getByText(/ · 16 changed fields in the sample · /u)).toBeVisible()
-    // No design-document term reaches the owner on Policy (#1286 X5); only
-    // the Technical detail disclosure quotes the server's own codes.
-    const owner = document.body.cloneNode(true) as HTMLElement
-    for (const code of owner.querySelectorAll('code')) code.remove()
-    expect(owner.textContent).not.toMatch(
+    // Every changed row is listed under its field; a group folds, so no row
+    // is cut off after the sixth.
+    expect(groupedRows()).toHaveLength(16)
+    const titles = screen.getByRole('heading', { level: 4, name: 'Title' }).closest('div')
+    if (!titles) throw new Error('title rows not shown')
+    expect(within(titles).getByText('Changed')).toBeVisible()
+    expect(within(titles).getByText('2 works')).toBeVisible()
+    expect(within(titles).getAllByText('Audiobook')).toHaveLength(2)
+    expect([...titles.querySelectorAll('.write-plan-row')].map((row) => rowValues(row))).toEqual([
+      { Current: ['Old one'], 'Active policy': ['No change'], Draft: ['New one'] },
+      { Current: ['Old two'], 'Active policy': ['No change'], Draft: ['New two'] },
+    ])
+    expect(screen.getByText('2 sampled works affected')).toBeVisible()
+    expect(screen.getByText(/ · 16 fields affected in the sample · /u)).toBeVisible()
+    // No design-document term reaches the owner on Policy (#1286 X5), and
+    // the rows quote none of the server's own codes.
+    expect(document.querySelector('#policy-preview-outcomes code')).toBeNull()
+    expect(document.body.textContent).not.toMatch(
       /qualified|admitted|projected|bounded|manifestation|abstain/iu,
     )
-    expect(screen.getByLabelText('2 sampled works with changes')).toHaveTextContent('2')
+    expect(screen.getByLabelText('2 sampled works affected')).toHaveTextContent('2')
   })
 
   it('tracks the protected whole-draft cadence and invalidates preview after an edit', async () => {
     const user = userEvent.setup()
     const policyCommand = vi.fn(async (path: string): Promise<unknown> => {
-      if (path === 'drafts')
-        return { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' }
+      if (path === 'drafts') return { policy_id: 'policy-draft' }
       if (path === 'preview')
         return {
           active_policy_id: 'policy-active',
@@ -1449,7 +1539,7 @@ describe('Policy route', () => {
             },
           ],
         }
-      return { policy_id: 'policy-valid', schema_version: 'metadata-policy-profile-v3' }
+      return { policy_id: 'policy-valid' }
     })
     const http: ReviewHttp = {
       ...createHttp(),
@@ -1488,8 +1578,7 @@ describe('Policy route', () => {
   it('keeps every completed Policy cadence marker after successful activation', async () => {
     const user = userEvent.setup()
     const policyCommand = vi.fn(async (path: string): Promise<unknown> => {
-      if (path === 'drafts')
-        return { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' }
+      if (path === 'drafts') return { policy_id: 'policy-draft' }
       if (path === 'preview')
         return {
           active_policy_id: 'policy-active',
@@ -1501,10 +1590,10 @@ describe('Policy route', () => {
       if (path === 'activate')
         return {
           policy_id: 'policy-draft',
-          schema_version: 'metadata-policy-activation-v1',
+          schema_version: 'metadata-policy-activation-v2',
           transition: null,
         }
-      return { policy_id: 'policy-valid', schema_version: 'metadata-policy-profile-v3' }
+      return { policy_id: 'policy-valid' }
     })
     const http: ReviewHttp = {
       ...createHttp(),
@@ -1562,27 +1651,30 @@ describe('Policy route', () => {
   })
   const tagChange = previewField('tags', 'Old tag', 'New tag')
   const isbnSame = previewField('isbn_form', '9780000000002')
-  const outcomeRows = () =>
-    [...document.querySelectorAll('#policy-preview-outcomes > div')].map((row) =>
+  const outcomeRows = () => [
+    ...groupedRows(),
+    ...[...document.querySelectorAll('#policy-preview-outcomes > div')].map((row) =>
       [row.querySelector('strong'), row.querySelector('.cm-policy-impact > b')]
         .map((node) => node?.textContent)
         .join(': '),
-    )
+    ),
+  ]
 
   it.each([
     {
       name: 'a previewed rule only',
       affected: ['tags'],
       cases: [previewCase(1, [tagChange])],
-      rows: ['Work 1: Policy change'],
-      title: '1 sampled work with changes',
-      media: 'Ebooks: 1 sampled work · 1 changed field',
+      rows: ['Work 1: Changed'],
+      title: '1 sampled work affected',
+      media: 'Ebooks: 1 sampled work · 1 field affected',
     },
     {
       name: 'an unpreviewed rule only',
       affected: ['language_rendering'],
       cases: [previewCase(1, [previewField('tags', 'Kept')])],
-      rows: ['Language: Not previewed.'],
+      rows: ['Fiction: Not previewed'],
+      lineReasons: ['· This rule takes effect on the next preparation.'],
       title: 'Impact preview ready',
       media: 'Ebooks: 1 sampled work',
     },
@@ -1590,29 +1682,55 @@ describe('Policy route', () => {
       name: 'an unpreviewed rule beside an evaluated unchanged one',
       affected: ['language_rendering', 'isbn_form'],
       cases: [previewCase(1, [isbnSame])],
-      rows: ['Fiction: No changes from the draft in this sample', 'Language: Not previewed.'],
+      // One row style: both are lines, in the library's order.
+      rows: ['Fiction: No changes from the draft in this sample', 'Fiction: Not previewed'],
+      lineReasons: ['· This rule takes effect on the next preparation.'],
       title: 'Impact preview ready',
       media: 'Ebooks: 1 sampled work',
     },
     {
-      name: 'mixed previewed and unpreviewed rules beyond the six-row limit',
+      name: 'mixed previewed and unpreviewed rules across seven works',
       affected: ['language_rendering', 'tags', 'isbn_form'],
       cases: Array.from({ length: 7 }, (_, index) => previewCase(index + 1, [tagChange, isbnSame])),
       rows: [
-        ...Array.from({ length: 6 }, (_, index) => `Work ${String(index + 1)}: Policy change`),
-        'Language: Not previewed.',
+        // Groups fold, so every changed row is listed, not the first six.
+        ...Array.from({ length: 7 }, (_, index) => `Work ${String(index + 1)}: Changed`),
+        'Language: Not previewed',
       ],
-      title: '7 sampled works with changes',
-      media: 'Ebooks: 7 sampled works · 7 changed fields',
+      unreached: [['Fiction', 'Language', 'This rule takes effect on the next preparation.']],
+      title: '7 sampled works affected',
+      media: 'Ebooks: 7 sampled works · 7 fields affected',
     },
     {
       name: 'a rule previewed in one library and not in another',
       affected: ['tags'],
       cases: [previewCase(1, [tagChange])],
       unsampled: 'Nonfiction',
-      rows: ['Work 1: Policy change', 'Tags: Not previewed.'],
-      title: '1 sampled work with changes',
-      media: 'Ebooks: 1 sampled work · 1 changed field',
+      rows: ['Work 1: Changed', 'Nonfiction: Not previewed'],
+      unreached: [['Nonfiction', null, 'Tags. No work from Nonfiction was in this sample.']],
+      title: '1 sampled work affected',
+      media: 'Ebooks: 1 sampled work · 1 field affected',
+    },
+    {
+      // Libraries keep the preview's order, not the order rows come in.
+      name: 'a rule not previewed in a library listed before a changed one',
+      affected: ['tags'],
+      cases: [previewCase(1, [tagChange])],
+      unsampled: 'Comics',
+      rows: ['Comics: Not previewed', 'Work 1: Changed'],
+      unreached: [['Comics', null, 'Tags. No work from Comics was in this sample.']],
+      title: '1 sampled work affected',
+      media: 'Ebooks: 1 sampled work · 1 field affected',
+    },
+    {
+      name: 'a rule not previewed beside a library the draft leaves alone',
+      affected: ['isbn_form'],
+      cases: [previewCase(1, [isbnSame])],
+      unsampled: 'Comics',
+      rows: ['Comics: Not previewed', 'Fiction: No changes from the draft in this sample'],
+      lineReasons: ['· No work from Comics was in this sample.'],
+      title: 'Impact preview ready',
+      media: 'Ebooks: 1 sampled work',
     },
     {
       name: 'a library override pinning every edited field',
@@ -1626,7 +1744,8 @@ describe('Policy route', () => {
       name: 'no sampled work',
       affected: ['tags'],
       cases: [],
-      rows: ['Tags: Not previewed.'],
+      rows: ['Fiction: Not previewed'],
+      lineReasons: ['· No work from Fiction was in this sample.'],
       title: 'Impact preview ready',
       media: null,
     },
@@ -1636,7 +1755,8 @@ describe('Policy route', () => {
       cases: [],
       truncated: true,
       sample: 'No undecided works to sample · Additional works were not previewed',
-      rows: ['Tags: Not previewed.'],
+      rows: ['Fiction: Not previewed'],
+      lineReasons: ['· No work from Fiction was in this sample.'],
       title: 'Impact preview ready',
       media: null,
     },
@@ -1649,6 +1769,7 @@ describe('Policy route', () => {
           policy_id: 'policy-draft',
           schema_version: 'metadata-policy-preview-v1',
           active_generation: 1,
+          // The server lists libraries by name.
           libraries: [
             {
               library: 'Fiction',
@@ -1677,9 +1798,9 @@ describe('Policy route', () => {
                   },
                 ]
               : []),
-          ],
+          ].sort((a, b) => a.library.localeCompare(b.library)),
         }
-      return { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' }
+      return { policy_id: 'policy-draft' }
     })
     const http: ReviewHttp = {
       ...createHttp(),
@@ -1692,27 +1813,42 @@ describe('Policy route', () => {
     await screen.findByText('Impact preview ready. The active policy is unchanged.')
 
     expect(outcomeRows()).toEqual(example.rows)
-    expect(
-      [...document.querySelectorAll('.is-unpreviewed > span:nth-child(2) small')].map(
-        (node) => node.textContent,
-      ),
-    ).toEqual(
-      example.rows
-        .filter((row) => row.endsWith('Not previewed.'))
-        .map(() => example.unsampled ?? 'Fiction'),
+    // A rule no sampled work reached is in the Not previewed group: under its
+    // field in a sampled library, and in a library with nothing sampled as one
+    // row with no field that names the settings and says why once.
+    const unreached = [...document.querySelectorAll('.write-plan-row')].filter(
+      (row) => !row.querySelector('strong'),
     )
+    expect(
+      unreached.map((row) => [
+        row.closest('.policy-preview-library')?.querySelector('h3')?.textContent,
+        row.closest('.write-plan-field')?.querySelector('h4')?.textContent ?? null,
+        row.textContent,
+      ]),
+    ).toEqual(example.unreached ?? [])
+    for (const row of unreached) {
+      const summary = row.closest('details')?.querySelector('summary')
+      expect(summary).toHaveTextContent(/^Not previewed$/u)
+      // With no count, the count's place is still there: it carries Show or Hide.
+      expect(summary?.querySelector(':scope > .write-plan-count')).toHaveTextContent(/^$/u)
+    }
+    // With no work listed, a rule that was not previewed is a line like its
+    // neighbours, giving the reason once.
+    expect(
+      [...document.querySelectorAll('#policy-preview-outcomes > div')]
+        .filter(
+          (line) => line.querySelector('.cm-policy-impact > b')?.textContent === 'Not previewed',
+        )
+        .map((line) => line.querySelector('.cm-policy-impact > small')?.textContent),
+    ).toEqual(example.lineReasons ?? [])
     const unchangedEverywhere = screen.queryByText("No library's fields change under this draft.")
     if (example.affected.length) expect(unchangedEverywhere).toBeNull()
     else expect(unchangedEverywhere).toBeVisible()
-    for (const row of document.querySelectorAll('.is-unpreviewed'))
-      expect(row.querySelector('.cm-policy-impact')).toHaveTextContent(
-        /^Not previewed\.This rule takes effect on the next preparation\.$/u,
-      )
     expect(screen.getByText(example.title)).toBeVisible()
-    const material = screen.queryByText(/\d+ changed fields? in the sample/u)
-    if (example.rows.some((row) => row.endsWith('Policy change')))
+    const material = screen.queryByText(/\d+ fields? affected in the sample/u)
+    if (example.rows.some((row) => row.endsWith('Changed')))
       expect(material).toHaveTextContent(
-        ` · ${String(example.cases.length)} ${example.cases.length === 1 ? 'changed field' : 'changed fields'} in the sample · `,
+        ` · ${String(example.cases.length)} ${example.cases.length === 1 ? 'field' : 'fields'} affected in the sample · `,
       )
     else expect(material).toBeNull()
     const preview = document.querySelector<HTMLElement>('.cm-policy-preview')
@@ -1721,6 +1857,313 @@ describe('Policy route', () => {
     else expect(within(preview).queryByText(/^(Ebooks|Audiobooks):/u)).toBeNull()
     expect(screen.queryByText('No changed fields')).toBeNull()
     if (example.sample) expect(within(preview).getByText(example.sample)).toBeVisible()
+  })
+
+  // One compared field as the preview answers it: both sides, the settings,
+  // and the library field the row is about. A side carries the server's
+  // sentence for its reason (#1819).
+  const compared = (
+    destination: string,
+    field: string,
+    current: unknown,
+    active: readonly [string, unknown, (string | null)?],
+    draft: readonly [string, unknown, (string | null)?],
+    settings: readonly [string, string] = ['automatic', 'automatic'],
+  ) => {
+    const side = ([outcome, desired, reason]: readonly [string, unknown, (string | null)?]) => ({
+      ...previewField(field, ''),
+      current_value: current,
+      desired_value: desired,
+      qualified_value: null,
+      outcome,
+      reason: reason ?? null,
+      refusal: reason === 'automatic_unqualified' ? NOT_OFFERED : null,
+    })
+    return {
+      active: side(active),
+      draft: side(draft),
+      active_destination: settings[0],
+      draft_destination: settings[1],
+      changed: active[0] !== draft[0] || active[1] !== draft[1],
+      destination,
+    }
+  }
+  const previewOf = (
+    cases: readonly { work: string; media: string; fields: ReturnType<typeof compared>[] }[],
+  ) => ({
+    active_policy_id: 'policy-active',
+    policy_id: 'policy-draft',
+    schema_version: 'metadata-policy-preview-v1',
+    active_generation: 1,
+    libraries: [
+      {
+        library: 'Fiction',
+        affected_categories: [
+          ...new Set(cases.flatMap((item) => item.fields.map((f) => f.draft.field))),
+        ],
+        cases: cases.map((item, index) => ({ ...previewCase(index, []), work_label: item.work })),
+        comparisons: cases.map((item) => ({ media_kind: item.media, fields: item.fields })),
+        cases_total: cases.length,
+        cases_truncated: false,
+        current_unapplied_count: cases.length,
+        resolved_policy_id: 'resolved-policy',
+      },
+    ],
+  })
+  const showPreview = async (preview: ReturnType<typeof previewOf>) => {
+    const user = userEvent.setup()
+    const http: ReviewHttp = {
+      ...createHttp(),
+      policyCommand: <T,>(path: string) =>
+        Promise.resolve(path === 'preview' ? preview : { policy_id: 'policy-draft' }) as Promise<T>,
+    }
+    renderRoute('/policy?section=curation', http)
+    const tags = await screen.findByRole('region', { name: 'Tags' })
+    await user.click(within(tags).getByRole('button', { name: 'Ignore' }))
+    await user.click(screen.getByRole('button', { name: 'Validate and preview' }))
+    await screen.findByText('Impact preview ready. The active policy is unchanged.')
+    return user
+  }
+  const fieldRows = (name: string) => {
+    const field = screen.getByRole('heading', { level: 4, name }).closest('div')
+    if (!field) throw new Error(`${name} not shown`)
+    return field
+  }
+  const previewGroups = () => [
+    ...document.querySelectorAll<HTMLElement>('#policy-preview-outcomes details'),
+  ]
+  const NOT_OFFERED = 'Automatic is not offered for this kind of change, so it is left to you.'
+
+  it('groups each field of each affected work by what happens under the draft (#1524)', async () => {
+    const user = await showPreview(
+      previewOf([
+        {
+          work: 'The Glass Orchard',
+          media: 'audiobook',
+          fields: [
+            // Left to you: Automatic was asked for and is not offered.
+            compared(
+              'narrators',
+              'contributor_names',
+              null,
+              ['projected', ['Ivo North']],
+              ['suggested', ['Ivo North'], 'automatic_unqualified'],
+            ),
+            // Changed: Automatic replaces the current value.
+            compared(
+              'genres',
+              'genres',
+              ['Mystery'],
+              ['no_op', null],
+              ['projected', ['Mystery', 'Historical']],
+            ),
+            // No change: the draft leaves the field alone where the active policy fills.
+            compared(
+              'language',
+              'language_rendering',
+              null,
+              ['projected', 'English'],
+              ['no_op', null, 'policy_ignored'],
+              ['automatic', 'ignore'],
+            ),
+          ],
+        },
+        {
+          work: 'A Field Guide to Borrowed Weather',
+          media: 'audiobook',
+          fields: [
+            // Filled: Automatic writes a value where none is set.
+            compared(
+              'publishedDate',
+              'date_precision',
+              null,
+              ['suggested', '2019-03-12', 'automatic_unqualified'],
+              ['projected', '2019-03-12'],
+            ),
+            // The draft changes nothing for this work's narrators or language.
+            compared(
+              'narrators',
+              'contributor_names',
+              ['Ada Vale'],
+              ['no_op', null],
+              ['no_op', null],
+            ),
+            compared(
+              'language',
+              'language_rendering',
+              'English',
+              ['no_op', null],
+              ['no_op', null, 'policy_ignored'],
+              ['automatic', 'ignore'],
+            ),
+          ],
+        },
+        {
+          work: 'Paper Moons over Larkspur Station',
+          media: 'ebook',
+          fields: [
+            compared(
+              'cover',
+              'cover_order',
+              null,
+              ['suggested', 'Suggests a confirmed cover'],
+              ['projected', 'Fills the empty cover'],
+              ['ask', 'automatic'],
+            ),
+          ],
+        },
+        {
+          work: 'Automatic-only edition',
+          media: 'ebook',
+          fields: [
+            compared(
+              'cover',
+              'cover_order',
+              'Has a cover',
+              ['not_previewed', null, 'cover_not_compared'],
+              ['not_previewed', null, 'cover_not_compared'],
+              ['ask', 'automatic'],
+            ),
+          ],
+        },
+      ]),
+    )
+
+    // The panel's title is a heading above the libraries' own (h3).
+    expect(screen.getByRole('heading', { level: 2, name: 'Impact preview' })).toBeVisible()
+    // Only what the draft changes is listed, each under its own field, in the
+    // order the works were sampled; a count sits above that many rows.
+    expect(
+      [...document.querySelectorAll('#policy-preview-outcomes h4')].map((node) => node.textContent),
+    ).toEqual(['Narrators', 'Genres', 'Language', 'Publication date', 'Cover'])
+    expect(groupedRows()).toEqual([
+      'The Glass Orchard: Left to you',
+      'The Glass Orchard: Changed',
+      'The Glass Orchard: No change',
+      'A Field Guide to Borrowed Weather: Filled',
+      'Paper Moons over Larkspur Station: Filled',
+      'Automatic-only edition: Not previewed',
+    ])
+    for (const group of previewGroups()) {
+      expect(group).toHaveAttribute('open')
+      expect(within(group).getByText('1 work')).toBeVisible()
+      expect(within(group).getAllByRole('listitem')).toHaveLength(1)
+    }
+    const values = (name: string) => {
+      const row = fieldRows(name).querySelector('.write-plan-row')
+      if (!row) throw new Error(`${name} has no row`)
+      return rowValues(row)
+    }
+    // The sentence that says "left to you" sits under the value it leaves.
+    expect(values('Narrators')).toEqual({
+      Current: ['Not set'],
+      'Active policy': ['Ivo North'],
+      Draft: ['Ivo North', NOT_OFFERED],
+    })
+    expect(values('Genres')).toEqual({
+      Current: ['Mystery'],
+      'Active policy': ['No change'],
+      Draft: ['Mystery, Historical'],
+    })
+    expect(values('Language')).toEqual({
+      Current: ['Not set'],
+      'Active policy': ['English'],
+      Draft: ['No change', 'Set to Ignore.'],
+    })
+    expect(values('Publication date')).toEqual({
+      Current: ['Not set'],
+      'Active policy': ['2019-03-12', NOT_OFFERED],
+      Draft: ['2019-03-12'],
+    })
+    // A cover is words, with no rule sentence repeated on every fill.
+    const cover = fieldRows('Cover')
+    expect(values('Cover')).toEqual({
+      Current: ['Not set'],
+      'Active policy': ['Suggests a confirmed cover'],
+      Draft: ['Fills the empty cover'],
+    })
+    expect(cover.querySelector('details')?.querySelector('.write-plan-why')).toBeNull()
+    // A cover that could not be compared stands in the fifth group, after the
+    // others: its work and the reason alone, with no values.
+    const [, unpreviewed] = cover.querySelectorAll('details')
+    expect(unpreviewed?.querySelector('summary')).toHaveTextContent(/^Not previewed1 work$/u)
+    expect(unpreviewed?.querySelector('.write-plan-row')).toHaveTextContent(
+      /^Automatic-only edition EbookNo scan has compared this work's covers yet\.$/u,
+    )
+    expect(unpreviewed?.querySelector('dl')).toBeNull()
+    // The sampled work the draft does not change stands under no group; its
+    // unchanged fields are in the disclosure beneath, in one line each.
+    expect(screen.getByLabelText('3 sampled works affected')).toHaveTextContent('3')
+    await user.click(screen.getByText('Same under both policies (2)'))
+    expect(
+      [...document.querySelectorAll('.cm-policy-projected-context p')].map(
+        (node) => node.textContent,
+      ),
+    ).toEqual([
+      'A Field Guide to Borrowed Weather · Audiobook · Narrators: No change',
+      'A Field Guide to Borrowed Weather · Audiobook · Language: No change. Set to Ignore.',
+    ])
+    // A group folds and opens again from its own line.
+    const [first] = previewGroups()
+    if (!first) throw new Error('no group shown')
+    await user.click(within(first).getByText('Left to you'))
+    expect(first).not.toHaveAttribute('open')
+    await user.click(within(first).getByText('Left to you'))
+    expect(first).toHaveAttribute('open')
+    expect(screen.queryByText(/not previewed here/u)).toBeNull()
+  })
+
+  it.each([
+    ['cover_not_compared', "No scan has compared this work's covers yet."],
+    ['provider_fetching', 'Sources are still being fetched.'],
+    ['cover_compared_next_scan', 'The next scan compares the covers again.'],
+  ])('says why a cover is not previewed: %s (#1524)', async (reason, sentence) => {
+    await showPreview(
+      previewOf([
+        {
+          work: 'Automatic-only edition',
+          media: 'ebook',
+          fields: [
+            compared(
+              'cover',
+              'cover_order',
+              null,
+              ['not_previewed', null, reason],
+              ['not_previewed', null, reason],
+            ),
+          ],
+        },
+      ]),
+    )
+
+    expect(document.querySelector('.write-plan-row .write-plan-why')).toHaveTextContent(
+      new RegExp(`^${sentence.replace('.', '\\.')}$`, 'u'),
+    )
+    expect(groupedRows()).toEqual(['Automatic-only edition: Not previewed'])
+    expect(screen.queryByLabelText(/sampled works? affected/u)).toBeNull()
+  })
+
+  it('starts every group folded when the draft changes more than 25 rows (#1524)', async () => {
+    await showPreview(
+      previewOf(
+        Array.from({ length: 13 }, (_, index) => ({
+          work: `Work ${String(index)}`,
+          media: 'ebook',
+          fields: [
+            compared('genres', 'genres', ['Mystery'], ['no_op', null], ['projected', ['Epic']]),
+            compared('tags', 'tags', null, ['no_op', null], ['projected', ['Epic']]),
+          ],
+        })),
+      ),
+    )
+
+    const groups = previewGroups()
+    expect(groups.map((group) => group.querySelector('summary')?.textContent)).toEqual([
+      'Changed13 works',
+      'Filled13 works',
+    ])
+    for (const group of groups) expect(group).not.toHaveAttribute('open')
+    expect(groupedRows()).toHaveLength(26)
   })
 
   it('names an edited policy as custom and the matching draft by the active name', async () => {
@@ -1743,7 +2186,7 @@ describe('Policy route', () => {
           activated = true
           return {
             policy_id: 'policy-draft',
-            schema_version: 'metadata-policy-activation-v1',
+            schema_version: 'metadata-policy-activation-v2',
             transition: transition({ origin: 'activation', generation: 2, transition_id: 'mine' }),
           }
         }
@@ -1756,7 +2199,7 @@ describe('Policy route', () => {
             acknowledged,
           })
         }
-        return { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' }
+        return { policy_id: 'policy-draft' }
       },
     )
     const base = createHttp()
@@ -1765,7 +2208,6 @@ describe('Policy route', () => {
       getPolicyState: vi.fn(async () => ({
         ...(await base.getPolicyState()),
         profile: {
-          schema_version: 'metadata-policy-profile-v3' as const,
           name: active,
           options: {},
           destinations: activated ? { tags: 'ignore' } : {},
@@ -1868,7 +2310,7 @@ describe('Policy route', () => {
               },
             ],
           }
-        : { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' },
+        : { policy_id: 'policy-draft' },
     )
     const http: ReviewHttp = {
       ...createHttp(),
@@ -1884,12 +2326,13 @@ describe('Policy route', () => {
     await screen.findByText('Impact preview ready. The active policy is unchanged.')
     await waitFor(() => expect(http.getSettings).toHaveBeenCalled())
 
-    await waitFor(() => expect(screen.getByText(`Ebook · ${shown} · Tags`)).toBeVisible())
-    const unpreviewed = document.querySelector('.is-unpreviewed')
-    expect(unpreviewed?.querySelector('small')).toHaveTextContent(shown)
-    expect(unpreviewed?.querySelector('.cm-policy-work-mark')).toHaveTextContent(
-      shown.slice(0, 2).toUpperCase(),
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 3, name: shown })).toBeVisible(),
     )
+    expect(screen.getByRole('heading', { level: 4, name: 'Tags' })).toBeVisible()
+    // The rule no sampled work reached stands under the same library heading.
+    expect(groupedRows()).toEqual(['Work 1: Changed', 'Language: Not previewed'])
+    expect(document.querySelectorAll('.policy-preview-library')).toHaveLength(1)
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
@@ -1911,8 +2354,7 @@ describe('Policy route', () => {
     async (_name, activationError) => {
       const user = userEvent.setup()
       const policyCommand = vi.fn(async (path: string): Promise<unknown> => {
-        if (path === 'drafts')
-          return { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' }
+        if (path === 'drafts') return { policy_id: 'policy-draft' }
         if (path === 'preview')
           return {
             active_policy_id: 'policy-active',
@@ -1922,7 +2364,7 @@ describe('Policy route', () => {
             libraries: [],
           }
         if (path === 'activate') throw activationError
-        return { policy_id: 'policy-valid', schema_version: 'metadata-policy-profile-v3' }
+        return { policy_id: 'policy-valid' }
       })
       const http: ReviewHttp = {
         ...createHttp(),
@@ -1953,7 +2395,7 @@ describe('Policy route', () => {
       'another policy’s',
       {
         policy_id: 'policy-other',
-        schema_version: 'metadata-policy-activation-v1',
+        schema_version: 'metadata-policy-activation-v2',
         transition: null,
       },
     ],
@@ -1963,9 +2405,8 @@ describe('Policy route', () => {
     const policyCommand = vi.fn(async (path: string): Promise<unknown> => {
       // The page previews and activates only through the typed methods below.
       if (path === 'preview' || path === 'activate') throw new Error(`policyCommand ${path}`)
-      if (path === 'drafts')
-        return { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' }
-      return { policy_id: 'policy-valid', schema_version: 'metadata-policy-profile-v3' }
+      if (path === 'drafts') return { policy_id: 'policy-draft' }
+      return { policy_id: 'policy-valid' }
     })
     const activatePolicy = vi.fn((request: PolicyActivationRequest) =>
       transport.activatePolicy(request),
@@ -2007,8 +2448,7 @@ describe('Policy route', () => {
   it('retains the reviewed preview while an earlier policy transition is processing', async () => {
     const user = userEvent.setup()
     const policyCommand = vi.fn(async (path: string): Promise<unknown> => {
-      if (path === 'drafts')
-        return { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' }
+      if (path === 'drafts') return { policy_id: 'policy-draft' }
       if (path === 'preview')
         return {
           active_policy_id: 'policy-active',
@@ -2018,7 +2458,7 @@ describe('Policy route', () => {
           libraries: [],
         }
       if (path === 'activate') throw new ApiError(409, 'policy_transition_is_processing')
-      return { policy_id: 'policy-valid', schema_version: 'metadata-policy-profile-v3' }
+      return { policy_id: 'policy-valid' }
     })
     const http: ReviewHttp = {
       ...createHttp(),
@@ -2064,8 +2504,20 @@ it('saves description preferences independently next to Cover guidance and keeps
     'aria-pressed',
     'true',
   )
-  expect(screen.getByRole('region', { name: 'Cover' }).nextElementSibling).toBe(region)
-  expect(region.nextElementSibling).toHaveAccessibleName('ASIN')
+  // No release records a qualified adviser, so the switch only proposes (ADR-0099).
+  expect(
+    within(region).getByText(
+      'Ready advice is only suggested until a release shows, from your decisions, that the adviser is right often enough.',
+    ),
+  ).toBeVisible()
+  expect(within(region).queryByText(/written with your write permission/)).toBeNull()
+  // Current covers sits between Cover and Description advice (#1363).
+  expect(screen.getByRole('region', { name: 'Cover' }).nextElementSibling).toHaveAccessibleName(
+    'Current covers',
+  )
+  expect(screen.getByRole('region', { name: 'Current covers' }).nextElementSibling).toBe(region)
+  expect(region.nextElementSibling).toHaveAccessibleName('Book matching')
+  expect(region.nextElementSibling?.nextElementSibling).toHaveAccessibleName('ASIN')
   await userEvent.setup().click(choice('Remove marketing material', 'Off'))
   expect(within(region).getByText('Changed')).toBeVisible()
   expect(within(region).getByRole('status')).toHaveTextContent(
@@ -2090,6 +2542,196 @@ it('saves description preferences independently next to Cover guidance and keeps
     },
   })
   expect(within(region).getByRole('link')).toHaveAttribute('href', '/settings?group=reviewer')
+})
+
+it('saves current cover settings with their own button (#1363)', async () => {
+  const http = createHttp()
+  const initial = view()
+  http.getSettings = vi.fn(async () => initial)
+  http.writeSettings = vi.fn<ReviewHttp['writeSettings']>(async (write) => ({
+    ...initial,
+    document: savedDocument(write.document),
+  }))
+  renderRoute('/policy?section=curation', http)
+  const region = await screen.findByRole('region', { name: 'Current covers' })
+  const protection = await within(region).findByRole('group', { name: 'Replace a current cover' })
+  expect(
+    within(protection)
+      .getAllByRole('button')
+      .map((button) => button.textContent),
+  ).toEqual(['Only with a fault', 'When another is preferred', 'Never'])
+  expect(within(protection).getByRole('button', { name: 'Only with a fault' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  expect(
+    within(region).getByText(
+      'A cover with a fault gets a suggested replacement. Other covers are kept.',
+    ),
+  ).toBeVisible()
+  expect(within(region).getByRole('status')).toHaveTextContent(
+    'Saved with their own button, not with the policy.',
+  )
+  const user = userEvent.setup()
+  // Each line is true while no release can replace a cover automatically.
+  await user.click(within(protection).getByRole('button', { name: 'When another is preferred' }))
+  expect(
+    within(region).getByText(
+      'A cover gets a suggested replacement when another is preferred, including a cover you set in Audiobookshelf.',
+    ),
+  ).toBeVisible()
+  await user.click(within(protection).getByRole('button', { name: 'Never' }))
+  expect(
+    within(region).getByText(
+      'Covers are never replaced automatically. A cover with a fault gets a suggested replacement.',
+    ),
+  ).toBeVisible()
+  const edition = within(region).getByRole('group', { name: "Prefer the edition's cover" })
+  await user.click(within(edition).getByRole('button', { name: 'On' }))
+  expect(
+    within(region).getByText(
+      "A cover from this book's edition is suggested over a cover of the book in general.",
+    ),
+  ).toBeVisible()
+  expect(within(region).getByRole('status')).toHaveTextContent(
+    'Unsaved. These save with their own button, not with the policy.',
+  )
+  await user.click(within(region).getByRole('button', { name: 'Save cover settings' }))
+  await waitFor(() =>
+    expect(within(region).getByRole('status')).toHaveTextContent('Cover settings saved.'),
+  )
+  expect(http.writeSettings).toHaveBeenCalledWith({
+    expected_revision: 3,
+    secrets: [],
+    document: {
+      ...initial.document,
+      revision: 4,
+      cover_preferences: {
+        ...initial.document.cover_preferences,
+        current_protection: 'proposals_only',
+        prefer_edition: true,
+      },
+    },
+  })
+})
+
+it("says a failed cover settings read or save in the settings sections' words (#1363)", async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const initial = view()
+  let reads = 0
+  http.getSettings = vi.fn(async () => {
+    reads += 1
+    if (reads === 1) throw new ApiError(503, 'settings_unavailable')
+    return initial
+  })
+  http.writeSettings = vi.fn<ReviewHttp['writeSettings']>(async () => {
+    throw new ApiError(409, 'settings_revision_conflict')
+  })
+  renderRoute('/policy?section=curation', http)
+  const region = await screen.findByRole('region', { name: 'Current covers' })
+  const alert = await within(region).findByRole('alert')
+  expect(alert).toHaveTextContent(/^Cover settings could not be loaded\.Retry cover settings$/)
+  await user.click(within(alert).getByRole('button', { name: 'Retry cover settings' }))
+  const protection = await within(region).findByRole('group', { name: 'Replace a current cover' })
+  await user.click(within(protection).getByRole('button', { name: 'Never' }))
+  await user.click(within(region).getByRole('button', { name: 'Save cover settings' }))
+  const refusal = await within(region).findByRole('alert')
+  expect(refusal).toHaveTextContent(
+    /^Cover settings were not saved\. Reload them, then try again\.Reload cover settings$/,
+  )
+})
+
+it.each(['covers', 'advice'] as const)(
+  "takes another section's save silently, and says only unsaved edits are stale (#1363, %s first)",
+  async (first) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const initial = view()
+    let current = initial
+    http.getSettings = vi.fn(async () => current)
+    http.writeSettings = vi.fn<ReviewHttp['writeSettings']>(async (write) => {
+      current = { ...initial, document: savedDocument(write.document) }
+      return current
+    })
+    renderRoute('/policy?section=curation', http)
+    const covers = await screen.findByRole('region', { name: 'Current covers' })
+    const advice = screen.getByRole('region', { name: 'Description advice' })
+    const protection = await within(covers).findByRole('group', {
+      name: 'Replace a current cover',
+    })
+    const marketing = await within(advice).findByRole('group', {
+      name: 'Remove marketing material',
+    })
+    const saveCovers = async () => {
+      await user.click(within(protection).getByRole('button', { name: 'Never' }))
+      await user.click(within(covers).getByRole('button', { name: 'Save cover settings' }))
+      await waitFor(() =>
+        expect(within(covers).getByRole('status')).toHaveTextContent('Cover settings saved.'),
+      )
+    }
+    const saveAdvice = async () => {
+      await user.click(within(marketing).getByRole('button', { name: 'Off' }))
+      await user.click(within(advice).getByRole('button', { name: 'Save description preferences' }))
+      await waitFor(() =>
+        expect(within(advice).getByRole('status')).toHaveTextContent(
+          'Description preferences saved.',
+        ),
+      )
+    }
+    await (first === 'covers' ? saveCovers() : saveAdvice())
+    // The other section had nothing unsaved, so it took the newer settings
+    // without a message, and its own save follows on from them.
+    expect(within(covers).queryByRole('alert')).toBeNull()
+    expect(within(advice).queryByRole('alert')).toBeNull()
+    await (first === 'covers' ? saveAdvice() : saveCovers())
+    const last = vi.mocked(http.writeSettings).mock.lastCall?.[0]
+    expect(last?.expected_revision).toBe(4)
+    expect(last?.document.revision).toBe(5)
+    expect(last?.document.cover_preferences.current_protection).toBe('proposals_only')
+    expect(last?.document.description_advice.remove_marketing).toBe(false)
+  },
+)
+
+it('says unsaved cover settings are stale after another section saves (#1363)', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const initial = view()
+  let current = initial
+  http.getSettings = vi.fn(async () => current)
+  http.writeSettings = vi.fn<ReviewHttp['writeSettings']>(async (write) => {
+    current = { ...initial, document: savedDocument(write.document) }
+    return current
+  })
+  renderRoute('/policy?section=curation', http)
+  const covers = await screen.findByRole('region', { name: 'Current covers' })
+  const advice = screen.getByRole('region', { name: 'Description advice' })
+  const protection = await within(covers).findByRole('group', { name: 'Replace a current cover' })
+  await user.click(within(protection).getByRole('button', { name: 'Never' }))
+  const marketing = await within(advice).findByRole('group', {
+    name: 'Remove marketing material',
+  })
+  await user.click(within(marketing).getByRole('button', { name: 'Off' }))
+  await user.click(within(advice).getByRole('button', { name: 'Save description preferences' }))
+  expect(await within(covers).findByRole('alert')).toHaveTextContent(
+    /^Cover settings were not saved\. Reload them, then try again\.Reload cover settings$/,
+  )
+})
+
+it('shows file-managed current cover settings read-only (#1363)', async () => {
+  const http = createHttp()
+  http.getSettings = vi.fn(async () => view('file'))
+  http.writeSettings = vi.fn<ReviewHttp['writeSettings']>()
+  renderRoute('/policy?section=curation', http)
+  const region = await screen.findByRole('region', { name: 'Current covers' })
+  // The section is drawn while its settings read is still loading.
+  expect(
+    await within(region).findByText('These settings are managed by deployment configuration.'),
+  ).toBeVisible()
+  for (const button of within(region).getAllByRole('button', { pressed: false }))
+    expect(button).toBeDisabled()
+  expect(within(region).getByRole('button', { name: 'Save cover settings' })).toBeDisabled()
+  expect(http.writeSettings).not.toHaveBeenCalled()
 })
 
 it.each([
@@ -2321,10 +2963,9 @@ it('keeps explicit off until the owner chooses its representation and review mod
       can_leave_preview: false,
     })),
     getPolicyState: vi.fn(async (): Promise<PolicyStateView> => ({
-      schema_version: 'metadata-policy-notebook-v1',
+      schema_version: 'metadata-policy-notebook-v2',
       policy_id: 'policy-explicit',
       profile: {
-        schema_version: 'metadata-policy-profile-v3',
         name: 'Default',
         options: {},
         destinations: {},
@@ -2385,10 +3026,9 @@ it('says once that Automatic is not offered for an option the active policy hold
       can_leave_preview: false,
     })),
     getPolicyState: vi.fn(async (): Promise<PolicyStateView> => ({
-      schema_version: 'metadata-policy-notebook-v1',
+      schema_version: 'metadata-policy-notebook-v2',
       policy_id: 'policy-imprint',
       profile: {
-        schema_version: 'metadata-policy-profile-v3',
         name: 'Default',
         options: { publisher_preference: 'imprint' },
         destinations: { publisher_preference: 'automatic' },
@@ -2421,10 +3061,9 @@ it.each([
   async (chapter, labels) => {
     const http = createHttp()
     http.getPolicyState = vi.fn(async (): Promise<PolicyStateView> => ({
-      schema_version: 'metadata-policy-notebook-v1',
+      schema_version: 'metadata-policy-notebook-v2',
       policy_id: 'policy-empty-defaults',
       profile: {
-        schema_version: 'metadata-policy-profile-v3',
         name: 'Default',
         options: {},
         destinations: {},
@@ -2477,8 +3116,12 @@ it('explains title re-evaluation, retains retry, and restores focus after recove
   }
   renderRoute('/policy', http)
   await screen.findByRole('heading', { name: 'Library policy' })
-  const summary = screen.getByText('Mode').closest('summary')
+  const summary = screen
+    .getByText(/^(?:Preview mode|Automatic|Human review) active$/u)
+    .closest('summary')
   if (!summary) throw new Error('Safety summary missing')
+  // The summary names the active mode alone, with no separate "Mode" caption.
+  expect(summary).toHaveTextContent(/^(?:Preview mode|Automatic|Human review) active$/u)
   await user.click(summary)
   expect(
     screen.getByText(
@@ -2525,7 +3168,9 @@ it.each(['a server failure', 'an undecodable answer (#1692)'])(
     }
     renderRoute('/policy', http)
     await screen.findByRole('heading', { name: 'Library policy' })
-    const summary = screen.getByText('Mode').closest('summary')
+    const summary = screen
+      .getByText(/^(?:Preview mode|Automatic|Human review) active$/u)
+      .closest('summary')
     if (!summary) throw new Error('Safety summary missing')
     await user.click(summary)
     await user.click(screen.getByRole('button', { name: 'Pause automatic decisions' }))
@@ -2557,7 +3202,9 @@ it('keeps a refused Automatic confirmation as nothing changed', async () => {
   }
   renderRoute('/policy', http)
   await screen.findByRole('heading', { name: 'Library policy' })
-  const summary = screen.getByText('Mode').closest('summary')
+  const summary = screen
+    .getByText(/^(?:Preview mode|Automatic|Human review) active$/u)
+    .closest('summary')
   if (!summary) throw new Error('Safety summary missing')
   await user.click(summary)
   await user.click(screen.getByRole('button', { name: 'Turn on Automatic' }))
@@ -2578,7 +3225,9 @@ it('names a provider-consensus title suspension by its destination (#1286)', asy
   }
   renderRoute('/policy', http)
   await screen.findByRole('heading', { name: 'Library policy' })
-  const summary = screen.getByText('Mode').closest('summary')
+  const summary = screen
+    .getByText(/^(?:Preview mode|Automatic|Human review) active$/u)
+    .closest('summary')
   if (!summary) throw new Error('Safety summary missing')
   await user.click(summary)
   expect(screen.getByRole('button', { name: 'Recover Title suspension' })).toBeVisible()
@@ -2626,7 +3275,7 @@ it.each([
       ...createHttp(),
       getPreparation: vi.fn(async (): Promise<PreparationView> => ({
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: false,
         active: recovered,
         actionable: false,
@@ -2664,14 +3313,19 @@ it.each([
         return {} as T
       },
     }
-    const { queryClient } = renderRoute('/policy', http)
+    // With live updates connected, nothing polls preparation, so the reads
+    // counted below are the release's refresh and nothing else; a slow runner
+    // would otherwise add the degraded mode's 1.5-second poll of a running run.
+    const { queryClient } = renderRoute('/policy', http, createLiveStream())
     await screen.findByRole('heading', { name: 'Library policy' })
     await waitFor(() =>
       expect(queryClient.getQueryData(['review-preparation'])).toMatchObject({
         presentation: prior === 'missing' ? null : { state: 'completed_clean' },
       }),
     )
-    const summary = screen.getByText('Mode').closest('summary')
+    const summary = screen
+      .getByText(/^(?:Preview mode|Automatic|Human review) active$/u)
+      .closest('summary')
     if (!summary) throw new Error('Safety summary missing')
     await user.click(summary)
     await user.click(
@@ -2706,7 +3360,7 @@ it.each([
   ['ask', 'Ask me. Your choice.'],
   ['automatic', 'Automatic.'],
 ])(
-  'states selected %s behavior before eligibility in cards and activation',
+  "states Automatic's effect in cards and selected %s behavior before eligibility in activation",
   async (mode, label) => {
     const user = userEvent.setup()
     const http = createHttp()
@@ -2736,20 +3390,16 @@ it.each([
             active_generation: 7,
             libraries: [],
           }
-        : { policy_id: 'draft', schema_version: 'metadata-policy-profile-v3' }) as T
+        : { policy_id: 'draft' }) as T
     renderRoute('/policy?section=curation', http)
     const tags = await screen.findByRole('region', { name: 'Tags' })
-    expect(tags.querySelector('.cm-policy-media-scope')).toHaveTextContent(`Ebooks: ${label}`)
-    expect(tags.querySelector('.cm-policy-media-scope')).toHaveTextContent(`Audiobooks: ${label}`)
-    if (mode !== 'automatic')
-      expect(tags.querySelector('.cm-policy-media-scope')).toHaveTextContent(
-        'If set to Automatic: Fill empty only.',
-      )
-    // One label, then plain sentences: no stacked colons (#1760).
-    else
-      expect(tags.querySelector('.cm-policy-media-scope')).toHaveTextContent(
-        'Ebooks: Automatic. Fill empty only.',
-      )
+    // The card names what Automatic does whatever is selected; the setting
+    // beside it says what is chosen. One label, then a plain sentence (#1760).
+    const scope = tags.querySelector('.cm-policy-media-scope')
+    expect(scope).toHaveTextContent('Automatic on ebooks: Fill empty only.')
+    expect(scope).toHaveTextContent('Automatic on audiobooks:')
+    expect(scope).not.toHaveTextContent('If set to Automatic')
+    if (mode !== 'automatic') expect(scope).not.toHaveTextContent(label)
     await user.click(within(tags).getByRole('combobox', { name: 'Tags option' }))
     await user.click(screen.getByRole('option', { name: 'Add missing values' }))
     await user.click(screen.getByRole('button', { name: 'Validate and preview' }))
@@ -2791,11 +3441,11 @@ it('keeps the draft after a real stale envelope and binds explicit repreview to 
     }
     if (path === 'activate')
       return {
-        schema_version: 'metadata-policy-activation-v1',
+        schema_version: 'metadata-policy-activation-v2',
         policy_id: 'draft',
         transition: null,
       }
-    return { policy_id: 'draft', schema_version: 'metadata-policy-profile-v3' }
+    return { policy_id: 'draft' }
   })
   http.policyCommand = async <T,>(path: string, body?: unknown) => (await commands(path, body)) as T
   renderRoute('/policy?section=identity', http)
@@ -2873,11 +3523,11 @@ it.each([
           }
         : path === 'activate'
           ? {
-              schema_version: 'metadata-policy-activation-v1',
+              schema_version: 'metadata-policy-activation-v2',
               policy_id: 'draft',
               transition: null,
             }
-          : { policy_id: 'draft', schema_version: 'metadata-policy-profile-v3' }) as T
+          : { policy_id: 'draft' }) as T
     const { queryClient } = renderRoute('/policy?section=identity', http)
     const title = await screen.findByRole('region', { name: 'Title and subtitle' })
     await user.click(within(title).getByRole('button', { name: 'Ignore' }))
@@ -2925,7 +3575,7 @@ it.each([
               active_generation: 1,
               libraries: [],
             }
-          : { policy_id: 'draft', schema_version: 'metadata-policy-profile-v3' }) as T
+          : { policy_id: 'draft' }) as T
     renderRoute('/policy?section=identity', http)
     const title = await screen.findByRole('region', { name: 'Title and subtitle' })
     await user.click(within(title).getByRole('button', { name: 'Ignore' }))
@@ -2969,6 +3619,7 @@ it('counts a manual availability change without an elected value', async () => {
                       active_destination: 'automatic',
                       draft_destination: 'ignore',
                       changed: true,
+                      destination: 'description',
                     },
                   ],
                 },
@@ -2989,7 +3640,7 @@ it('counts a manual availability change without an elected value', async () => {
             },
           ],
         }
-      : { policy_id: 'policy-reviewed', schema_version: 'metadata-policy-profile-v3' },
+      : { policy_id: 'policy-reviewed' },
   )
   const http: ReviewHttp = {
     ...createHttp(),
@@ -2999,10 +3650,20 @@ it('counts a manual availability change without an elected value', async () => {
   const description = await screen.findByRole('region', { name: 'Description' })
   await user.click(within(description).getByRole('button', { name: 'Ignore' }))
   await user.click(screen.getByRole('button', { name: 'Validate and preview' }))
-  expect(
-    await screen.findByText('Policy change', { selector: '.cm-policy-impact > b' }),
-  ).toBeVisible()
-  expect(screen.getByText('Audiobooks: 1 sampled work · 1 changed field')).toBeVisible()
+  await screen.findByText('Impact preview ready. The active policy is unchanged.')
+  // The draft leaves the field alone where the active policy would not.
+  expect(groupedRows()).toEqual(['Synthetic Journey: No change'])
+  const row = document.querySelector('#policy-preview-outcomes .write-plan-row')
+  if (!row) throw new Error('changed row not shown')
+  expect(rowValues(row)).toEqual({
+    Current: ['Not set'],
+    'Active policy': [
+      'No change',
+      'No value would be chosen for you, and no more specific reason is known.',
+    ],
+    Draft: ['No change', 'Set to Ignore.'],
+  })
+  expect(screen.getByText('Audiobooks: 1 sampled work · 1 field affected')).toBeVisible()
   expect(screen.queryByText('No changes from the draft in this sample')).toBeNull()
 })
 
@@ -3057,10 +3718,9 @@ describe('Policy keyboard focus (#1288)', () => {
     let release: () => void = () => undefined
     const policyCommand = vi.fn(async (path: string): Promise<unknown> => {
       if (path === 'validate') await new Promise<void>((resolve) => (release = resolve))
-      if (path === 'drafts')
-        return { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' }
+      if (path === 'drafts') return { policy_id: 'policy-draft' }
       if (path === 'preview') return emptyPreview
-      return { policy_id: 'policy-valid', schema_version: 'metadata-policy-profile-v3' }
+      return { policy_id: 'policy-valid' }
     })
     const title = await renderIdentity({
       ...createHttp(),
@@ -3106,7 +3766,7 @@ describe('Policy keyboard focus (#1288)', () => {
   it('encodes the transition id in its retry and dismiss paths', async () => {
     const user = userEvent.setup()
     const transition = {
-      schema_version: 'metadata-policy-transition-v1' as const,
+      schema_version: 'metadata-policy-transition-v2' as const,
       transition_id: 'policy/transition?2',
       from_policy_id: 'policy-a',
       to_policy_id: 'policy-b',
@@ -3117,6 +3777,7 @@ describe('Policy keyboard focus (#1288)', () => {
       failed: 2,
       acknowledged: false,
       origin: 'activation',
+      items_present: true,
     }
     const fetchMock = vi.fn<typeof fetch>(async () => Response.json(transition))
     const transport = new ReviewApiClient({
@@ -3152,7 +3813,7 @@ describe('Policy keyboard focus (#1288)', () => {
     let release: () => void = () => undefined
     let retried = false
     const transition = {
-      schema_version: 'metadata-policy-transition-v1' as const,
+      schema_version: 'metadata-policy-transition-v2' as const,
       transition_id: 'policy_transition_2',
       from_policy_id: 'policy-a',
       to_policy_id: 'policy-b',
@@ -3163,6 +3824,7 @@ describe('Policy keyboard focus (#1288)', () => {
       failed: 2,
       acknowledged: false,
       origin: 'activation',
+      items_present: true,
     }
     const policyCommand = vi.fn(async (path: string): Promise<unknown> => {
       await new Promise<void>((resolve) => (release = resolve))
@@ -3197,7 +3859,7 @@ describe('Policy keyboard focus (#1288)', () => {
     const user = userEvent.setup()
     let retried = false
     const transition = {
-      schema_version: 'metadata-policy-transition-v1' as const,
+      schema_version: 'metadata-policy-transition-v2' as const,
       transition_id: 'policy_transition_2',
       from_policy_id: 'policy-a',
       to_policy_id: 'policy-b',
@@ -3208,6 +3870,7 @@ describe('Policy keyboard focus (#1288)', () => {
       failed: 2,
       acknowledged: false,
       origin: 'activation',
+      items_present: true,
     }
     const reconciled = { ...transition, state: 'completed', completed: 11, failed: 0 }
     const policyCommand = vi.fn(async (): Promise<unknown> => {
@@ -3237,7 +3900,7 @@ describe('Policy keyboard focus (#1288)', () => {
     let reads = 0
     let retried = false
     const transition = {
-      schema_version: 'metadata-policy-transition-v1' as const,
+      schema_version: 'metadata-policy-transition-v2' as const,
       transition_id: 'policy_transition_2',
       from_policy_id: 'policy-a',
       to_policy_id: 'policy-b',
@@ -3248,6 +3911,7 @@ describe('Policy keyboard focus (#1288)', () => {
       failed: 2,
       acknowledged: false,
       origin: 'activation',
+      items_present: true,
     }
     const processing = { ...transition, state: 'processing', failed: 0 }
     const reconciled = { ...transition, state: 'completed', completed: 11, failed: 0 }
@@ -3279,10 +3943,9 @@ describe('Policy keyboard focus (#1288)', () => {
   it('describes the activation review by its write-permission line', async () => {
     const user = userEvent.setup()
     const policyCommand = vi.fn(async (path: string): Promise<unknown> => {
-      if (path === 'drafts')
-        return { policy_id: 'policy-draft', schema_version: 'metadata-policy-profile-v3' }
+      if (path === 'drafts') return { policy_id: 'policy-draft' }
       if (path === 'preview') return emptyPreview
-      return { policy_id: 'policy-valid', schema_version: 'metadata-policy-profile-v3' }
+      return { policy_id: 'policy-valid' }
     })
     const title = await renderIdentity({
       ...createHttp(),
@@ -3469,4 +4132,105 @@ describe('Description preferences on an earlier build (#1742)', () => {
     await waitFor(() => expect(reload).toHaveFocus())
     expect(document.body).not.toHaveFocus()
   })
+})
+
+// Current covers names Taste profile's Switching, which it changes, and links
+// to it; the link lands on Switching (#1372 PR 5, G1).
+it.each([
+  ['suggest_only', 'Suggest only'],
+  ['automatic', 'Automatic'],
+] as const)('names Switching by taste as %s and links to it', async (value, label) => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const initial = view()
+  http.getSettings = vi.fn(async () => ({
+    ...initial,
+    document: {
+      ...initial.document,
+      cover_preferences: { ...initial.document.cover_preferences, taste_switching: value },
+    },
+  }))
+  const { router } = renderRoute('/policy?section=curation', http)
+  const region = await screen.findByRole('region', { name: 'Current covers' })
+  // The value is the link, in the control column; the row's name is plain
+  // text like the other rows' names, and names the link with it (#2015).
+  const link = await within(region).findByRole('link', { name: `Switching by taste ${label}` })
+  expect(link).toHaveAttribute('href', '/library?lens=all&view=covers&tab=taste#taste-switching')
+  expect(link).toHaveTextContent(label)
+  expect(link.closest('.settings-field-control')).not.toBeNull()
+  const row = link.closest('.settings-field-row')
+  expect(row).toHaveTextContent(`Switching by taste${label}`)
+  expect(within(region).getAllByRole('link')).toEqual([link])
+  // The row follows the three choices, before the edition's cover.
+  const protection = within(region).getByRole('group', { name: 'Replace a current cover' })
+  expect(protection.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  await user.click(link)
+  await waitFor(() => expect(router.state.location.hash).toBe('taste-switching'))
+  expect(router.state.location.search).toEqual({ lens: 'all', view: 'covers', tab: 'taste' })
+})
+
+// Never puts Switching by taste back to Suggest only in the same save, and
+// while Never is stored Policy names Suggest only, the setting in force
+// (#1372 PR 5, Q10).
+it('saves Never with Switching by taste back to Suggest only', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const initial = view()
+  const automatic = {
+    ...initial,
+    document: {
+      ...initial.document,
+      cover_preferences: {
+        ...initial.document.cover_preferences,
+        taste_switching: 'automatic' as const,
+      },
+    },
+  }
+  http.getSettings = vi.fn(async () => automatic)
+  renderRoute('/policy?section=curation', http)
+  const region = await screen.findByRole('region', { name: 'Current covers' })
+  const protection = await within(region).findByRole('group', { name: 'Replace a current cover' })
+  await user.click(within(protection).getByRole('button', { name: 'Never' }))
+  await user.click(within(region).getByRole('button', { name: 'Save cover settings' }))
+  await waitFor(() => expect(http.writeSettings).toHaveBeenCalledTimes(1))
+  expect(vi.mocked(http.writeSettings).mock.calls[0]?.[0].document.cover_preferences).toEqual({
+    ...automatic.document.cover_preferences,
+    current_protection: 'proposals_only',
+    taste_switching: 'suggest_only',
+  })
+})
+
+it('names Suggest only for Switching by taste while Never is stored with Automatic', async () => {
+  const http = createHttp()
+  const initial = view()
+  http.getSettings = vi.fn(async () => ({
+    ...initial,
+    authority: 'file' as const,
+    document: {
+      ...initial.document,
+      cover_preferences: {
+        ...initial.document.cover_preferences,
+        current_protection: 'proposals_only' as const,
+        taste_switching: 'automatic' as const,
+      },
+    },
+  }))
+  renderRoute('/policy?section=curation', http)
+  const region = await screen.findByRole('region', { name: 'Current covers' })
+  const link = await within(region).findByRole('link', { name: 'Switching by taste Suggest only' })
+  expect(link.closest('.settings-field-row')).toHaveTextContent('Switching by tasteSuggest only')
+})
+
+// Taste profile's Never line links to #current-covers: focus lands on the
+// section's heading (#1372 PR 5).
+it('focuses Current covers when the address names it', async () => {
+  window.history.replaceState({}, '', '/policy?section=curation#current-covers')
+  try {
+    renderRoute('/policy?section=curation#current-covers', createHttp())
+    const heading = await screen.findByRole('heading', { name: 'Current covers' })
+    await waitFor(() => expect(heading).toHaveFocus())
+    expect(heading.scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
+  } finally {
+    window.history.replaceState({}, '', '/')
+  }
 })

@@ -1,0 +1,186 @@
+"""The setup walkthrough's AI advice step: one key box for any service.
+
+`setup_frontend.SETUP_JS` concatenates this source between its shared helpers
+(`api`, `card`, `error`, `mutate`, `load`, `render`) and the steps after it, so
+it runs in that one script's scope and defines `renderReviewer` for `render`
+and `reviewerPreset` for the Start summary.
+"""
+
+from __future__ import annotations
+
+SETUP_REVIEWER_JS = r"""// The service a pasted key is for, by its prefix alone. The server decides
+// (`recognised_engine`); this mirrors it only for the hint.
+const keyService=value=>value.startsWith('sk-ant-')?'anthropic':value.startsWith('sk-or-')?'openrouter':value.startsWith('sk-')?'openai':null;
+const serviceNames={anthropic:'Anthropic',openai:'OpenAI',openrouter:'OpenRouter'};
+const keyHints={anthropic:'Anthropic key. All four tasks will use Claude Sonnet.',openai:'OpenAI key. All four tasks will use GPT Luna.',openrouter:'OpenRouter key. Every task will use GPT-6 Luna, except Taste profile, which uses Claude Sonnet 5.5.'};
+const keyHint=value=>!value?'Paste a key to see which service it\'s for.':keyHints[keyService(value)]||recoveryCopy('key_unrecognised');
+const keyLinks=[['Anthropic','https://platform.claude.com/settings/keys'],['OpenAI','https://platform.openai.com/api-keys'],['OpenRouter','https://openrouter.ai/settings/keys']];
+const tasks=['cover_observation','description_rewrite','cover_taste_build','cover_taste_judge'];
+// Which preset the four tasks are on: a service's, `other` for any other
+// choice, or null with none.
+const reviewerPreset=(access,labs)=>{
+  const lab=engine=>tasks.every(task=>labs.mappings[task]?.engine===engine&&labs.mappings[task].family===(engine==='anthropic'?'claude_sonnet':'gpt_luna'));
+  if(lab('anthropic'))return 'anthropic';
+  if(lab('openai'))return 'openai';
+  const routed=[access.mapping,access.description_mapping,access.taste_mapping,access.judge_mapping];
+  if(routed.every((mapping,index)=>mapping?.model===(index===2?'anthropic/claude-sonnet-5.5':'openai/gpt-6-luna')))return 'openrouter';
+  return routed.some(Boolean)||tasks.some(task=>labs.mappings[task])?'other':null
+};
+const presetLines={anthropic:'Anthropic key saved. All four tasks use Claude Sonnet.',openai:'OpenAI key saved. All four tasks use GPT Luna.',openrouter:'OpenRouter key saved. Every task uses GPT-6 Luna, except Taste profile, which uses Claude Sonnet 5.5.',other:'AI advice is set up. Change it in Settings after you start.'};
+const renderReviewer=async()=>{
+  const section=card('AI advice (optional)','An AI model can look at covers and descriptions and advise you. You still choose. You can set this up later in Settings.');
+  const form=document.createElement('form');
+  section.append(form);
+  // `control` is the field the refusal is about and `submitted` the button pressed.
+  // A field refusal sits just above that button, between the field and it; a
+  // button-only refusal sits directly under the button. Without either it opens the
+  // form, so it is scrolled into view rather than left above a phone viewport.
+  const failed=async(e,control,submitted)=>{
+    // A press that got no answer may still have been saved (Settings' words).
+    const code=submitted&&e.status===undefined?'no_answer':refusal(e);
+    // Another tab rotated this form's token; read the state again before saying so.
+    if(e.status===403&&e.message==='csrf'){
+      const typed=form.querySelector('input[name="reviewer-key"]')?.value||'';
+      const label=submitted?.textContent;
+      await load();
+      const fresh=main.querySelector('form');
+      if(!fresh)return;
+      // Still on this step: the fresh button asks for the press again, with
+      // what was typed kept. Otherwise the step changed, said at the top.
+      const again=state?.next_step==='reviewer'?[...fresh.querySelectorAll('button')].find(action=>action.textContent===label):null;
+      const field=fresh.querySelector('input[name="reviewer-key"]');
+      if(again&&field&&typed){
+        field.value=typed;
+        field.dispatchEvent(new Event('input'))
+      }
+      const node=error(fresh,again?'csrf_renewed':code);
+      if(again)again.after(node);
+      // After the redrawn card's own focus and scroll.
+      requestAnimationFrame(()=>{
+        if(again?.isConnected){
+          again.focus();
+          again.scrollIntoView?.({block:'nearest'})
+        }
+        node.scrollIntoView?.({block:'nearest'})
+      });
+      return
+    }
+    const node=error(form,code,control);
+    if(submitted)control?submitted.before(node):submitted.after(node);
+    // Bring the button in first, then its alert, so both end up on screen together.
+    submitted?.scrollIntoView?.({block:'nearest'});
+    node.scrollIntoView?.({block:'nearest'})
+  };
+  let access,labs;
+  try{[access,labs]=await Promise.all([api('/api/setup/reviewer-access'),api('/api/setup/reviewer-access/labs')])}catch(e){
+    failed(e);
+    return
+  }
+  const preset=reviewerPreset(access,labs);
+  const key=input('reviewer-key','password');
+  key.autocomplete='new-password';
+  key.maxLength=2048;
+  const keyField=field('API key from Anthropic, OpenAI or OpenRouter',key);
+  const hint=document.createElement('p');
+  hint.className='muted hint';
+  hint.id='setup-reviewer-key-hint';
+  hint.setAttribute('aria-live','polite');
+  // OpenRouter's data use is said under its own hint (U4).
+  const caveat=document.createElement('p');
+  caveat.className='muted hint';
+  caveat.id='setup-reviewer-key-caveat';
+  caveat.textContent=access.data_use_caveat;
+  // The key field is described by the caveat only while it is shown.
+  const showHint=()=>{
+    const value=key.value.trim();
+    hint.textContent=keyHint(value);
+    caveat.hidden=keyService(value)!=='openrouter';
+    key.dataset.hint=caveat.hidden?hint.id:`${hint.id} ${caveat.id}`;
+    describe(key,key.getAttribute('aria-invalid')==='true')
+  };
+  key.addEventListener('input',showHint);
+  showHint();
+  // Check key leads until a key is saved; then Continue does.
+  const check=button('Check key',!preset);
+  check.type='button';
+  check.addEventListener('click',async()=>{
+    if(check.getAttribute('aria-disabled')==='true')return;
+    const value=key.value.trim();
+    // The refusals below name the service this key is for.
+    reviewerService=serviceNames[keyService(value)]||'OpenRouter';
+    check.setAttribute('aria-disabled','true');
+    check.setAttribute('aria-live','polite');
+    check.textContent='Checking key…';
+    try{
+      await api('/api/setup/reviewer/key',{method:'POST',body:JSON.stringify({expected_revision:labs.revision,api_key:value}),mutation:true});
+      key.value='';
+      await render();
+      // The saved line says what the four tasks use; Continue is next.
+      const saved=main.querySelector('[data-reviewer-configured]');
+      const next=main.querySelector('.actions .primary');
+      announce(saved?.textContent||'');
+      requestAnimationFrame(()=>{
+        saved?.scrollIntoView?.({block:'nearest'});
+        next?.scrollIntoView?.({block:'nearest'});
+        if(next?.isConnected)next.focus({preventScroll:true})
+      })
+    }catch(e){
+      // What was typed stays for the next press, as in Settings.
+      check.removeAttribute('aria-disabled');
+      check.textContent='Check key';
+      // A refused or unrecognised key marks its field; any other refusal
+      // sits under the button.
+      failed(e,['invalid_key','key_unrecognised'].includes(refusal(e))?key:null,check)
+    }
+  });
+  const links=document.createElement('details');
+  links.className='reviewer-detail';
+  const linksSummary=document.createElement('summary');
+  linksSummary.textContent='Get a key';
+  const list=document.createElement('ul');
+  for(const [name,href] of keyLinks){
+    const item=document.createElement('li');
+    const link=document.createElement('a');
+    link.href=href;
+    link.target='_blank';
+    link.rel='noopener noreferrer';
+    link.textContent=name;
+    item.append(link);
+    list.append(item)
+  }
+  links.append(linksSummary,list);
+  const checkRow=document.createElement('div');
+  checkRow.className='reviewer-check';
+  checkRow.append(check,links);
+  form.append(keyField,hint,caveat,checkRow);
+  if(preset){
+    const saved=document.createElement('p');
+    saved.dataset.reviewerConfigured='';
+    saved.setAttribute('role','status');
+    saved.textContent=presetLines[preset];
+    form.append(saved)
+  }
+  const actions=document.createElement('div');
+  actions.className='actions';
+  const next=button('Continue',Boolean(preset));
+  next.type='button';
+  next.addEventListener('click',()=>{
+    if(mutating)return;
+    if(!preset){
+      const node=error(form,'reviewer_unchosen');
+      actions.after(node);
+      next.scrollIntoView?.({block:'nearest'});
+      node.scrollIntoView?.({block:'nearest'});
+      return
+    }
+    mutate('/api/setup/reviewer',{expected_revision:state.revision,outcome:'configured'},form,{submitted:next})
+  });
+  const skip=button('Skip for now');
+  skip.type='button';
+  skip.addEventListener('click',()=>mutate('/api/setup/reviewer',{expected_revision:state.revision,outcome:'skipped'},form,{submitted:skip}));
+  actions.append(next,skip);
+  form.append(actions)
+};
+"""
+
+__all__ = ["SETUP_REVIEWER_JS"]

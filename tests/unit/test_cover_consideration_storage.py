@@ -5,7 +5,7 @@ import json
 import sqlite3
 from contextlib import ExitStack, closing
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
@@ -18,17 +18,34 @@ from mechanical_librarian.adapters.persistence.cover_consideration_documents imp
 )
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
-from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.metadata_report import (
+    LedgerRebuildRequired,
+    MetadataReportError,
+)
+from mechanical_librarian.domain.cover_automatic_decision import (
+    SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
+)
 from mechanical_librarian.domain.field_effect import FieldEffectError
+from mechanical_librarian.domain.human_decision import COVER_SELECTION_AUTHORITY_SCHEMA
+from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
 from tests.support.cover_retention import retained_cover_case
 from tests.support.metadata_report_schemas import (
+    PRE_2038_COVER_SELECTION_AUTHORITIES_SQL,
+    PRE_2038_SCHEMA,
+    PRE_2097_DESCRIPTION_ADVICE_ATTEMPTS_SQL,
+    PRE_2097_REVIEWER_ACCESS_SECRETS_SQL,
     PRIOR_ATTENTION_FACT_OBJECTS,
     PRIOR_ATTENTION_FACT_SOURCE_SQL,
     PRIOR_AUTOMATIC_DECISIONS_SQL,
+    PRIOR_CURRENT_REVIEW_PACKAGES_SQL,
     PRIOR_HUMAN_DECISIONS_SQL,
     PRIOR_REVIEW_CASE_FIELD_FACTS_INSERT_SQL,
     PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL,
+    PRIOR_REVIEW_SCANS_SQL,
+    PRIOR_REVIEW_TRANSITIONS_SQL,
     PRIOR_REVIEW_WORK_SQL,
+    pre_2038_attention_objects,
+    undo_2038_tables,
 )
 from tests.support.report_schema_version import CURRENT_REPORT_SCHEMA
 
@@ -164,6 +181,7 @@ def test_actual_embedded_predecessor_refused_without_mutation(
     # and decision policy literals, which its own DDL carried, and #1253's
     # field-fact clause.
     with (
+        patch.multiple(schema, **cast("dict[str, Any]", PRE_2038_SCHEMA)),
         patch.object(
             schema, "_COVER_CONSIDERATIONS_SQL", fixture["cover_considerations_sql"]
         ),
@@ -197,6 +215,7 @@ def test_actual_embedded_predecessor_refused_without_mutation(
             PRIOR_REVIEW_CASE_FIELD_FACTS_INSERT_SQL,
         ),
         patch.object(schema, "_HUMAN_DECISIONS_SQL", PRIOR_HUMAN_DECISIONS_SQL),
+        patch.object(schema, "_REVIEW_TRANSITIONS_SQL", PRIOR_REVIEW_TRANSITIONS_SQL),
         patch.object(schema, "_AUTOMATIC_DECISIONS_SQL", PRIOR_AUTOMATIC_DECISIONS_SQL),
         patch.object(
             schema,
@@ -208,26 +227,61 @@ def test_actual_embedded_predecessor_refused_without_mutation(
             schema, "_ATTENTION_FACT_SOURCE_SQL", PRIOR_ATTENTION_FACT_SOURCE_SQL
         ),
         patch.object(schema, "_REVIEW_WORK_SQL", PRIOR_REVIEW_WORK_SQL),
-        # The owner selection CHECK names the version this inventory recorded.
+        patch.object(schema, "_REVIEW_SCANS_SQL", PRIOR_REVIEW_SCANS_SQL),
+        patch.object(
+            schema, "_CURRENT_REVIEW_PACKAGES_SQL", PRIOR_CURRENT_REVIEW_PACKAGES_SQL
+        ),
+        patch.object(schema, "_PACKAGE_POSITION_OBJECTS", ()),
+        # It predates the ledger's record (#2040).
+        patch.object(schema, "_create_ledger_state", lambda connection: None),
+        # Its reviewer access CHECK names v3 (#1372 moved it).
         patch.object(
             schema,
-            "_COVER_SELECTION_AUTHORITIES_SQL",
-            schema._COVER_SELECTION_AUTHORITIES_SQL.replace(
-                "'cover-selection-authority-v3'", "'cover-selection-authority-v2'"
+            "_REVIEWER_ACCESS_SQL",
+            schema._REVIEWER_ACCESS_SQL.replace(
+                f"'{REVIEWER_ACCESS_SCHEMA}'", "'reviewer-access-v3'"
             ),
+        ),
+        # Its key table held OpenRouter's key only, and a description ran on
+        # Codex or OpenRouter (#2097).
+        patch.object(
+            schema,
+            "_REVIEWER_ACCESS_SECRETS_SQL",
+            PRE_2097_REVIEWER_ACCESS_SECRETS_SQL,
+        ),
+        patch.dict(
+            schema._DESCRIPTION_ADVICE_TABLES,
+            {"description_advice_attempts": PRE_2097_DESCRIPTION_ADVICE_ATTEMPTS_SQL},
         ),
     ):
         schema._create_schema(connection)
+    # The owner selection CHECK names the version this inventory recorded.
+    undo_2038_tables(
+        connection,
+        PRE_2038_COVER_SELECTION_AUTHORITIES_SQL.replace(
+            f"'{COVER_SELECTION_AUTHORITY_SCHEMA}'", "'cover-selection-authority-v2'"
+        ).replace(
+            f"'{COVER_AUTOMATIC_DECISION_SCHEMA}'", "'cover-automatic-decision-v3'"
+        ),
+    )
     # The producer predates #1199's report browse facts, #1202's
     # history indexes, #1204's indexes, #1211's case indexes, #1232's
-    # attention facts and #1363's retained covers.
+    # attention facts, #1363's retained covers and #1355's level storage.
     connection.executescript(
         "".join(
             f"DROP {kind.upper()} {name};"
-            for kind, name, _ in reversed(PRIOR_ATTENTION_FACT_OBJECTS)
+            for kind, name, _ in reversed(
+                pre_2038_attention_objects(PRIOR_ATTENTION_FACT_OBJECTS)
+            )
         )
-        + "DROP TRIGGER metadata_reports_project_browse_facts;"
+        + "DROP TABLE library_visit;"
+        "DROP VIEW current_owner_links;"
+        "DROP TABLE owner_links;"
+        "DROP TABLE identifier_import_events;"
+        "DROP TABLE identifier_imports;"
+        "DROP TRIGGER metadata_reports_project_browse_facts;"
         "DROP TABLE metadata_report_browse_authors;"
+        "DROP TABLE metadata_report_value_flags;"
         "DROP TABLE metadata_report_browse_facts;"
         "DROP TRIGGER proposal_sets_project_browse_facts;"
         "DROP TABLE proposal_set_browse_facts;"
@@ -242,10 +296,26 @@ def test_actual_embedded_predecessor_refused_without_mutation(
         "DROP INDEX description_decisions_case;"
         "DROP INDEX current_review_case_lineages_case;"
         "DROP INDEX current_review_packages_case;"
+        "DROP INDEX review_cases_listing;"
+        "DROP INDEX cover_considerations_case;"
+        "DROP INDEX cover_considerations_currentness;"
+        "DROP INDEX cover_consideration_events_consideration_kind;"
+        "DROP INDEX description_advice_candidates_attempt;"
         "DROP TABLE review_case_episodes;"
+        "DROP TABLE review_case_level_offers;"
+        "DROP TABLE level_decision_notes;"
+        "DROP TABLE level_proposal_sets;"
+        "DROP TABLE review_case_level_reconciliation;"
+        "ALTER TABLE review_preparation_control DROP COLUMN work_identity_level;"
         "DROP TABLE retained_cover_listings;"
         "DROP TABLE retained_cover_removals;"
         "DROP TABLE retained_cover_bindings;"
+        "DROP TABLE cover_automatic_held;"
+        "DROP TABLE cover_taste_verdicts;"
+        "DROP TABLE cover_taste_judgements;"
+        "DROP TABLE cover_taste_profile_versions;"
+        "DROP TABLE cover_taste_builds;"
+        "DROP TABLE reviewer_task_requests;"
     )
     rows = connection.execute(
         "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
@@ -272,7 +342,8 @@ def test_actual_embedded_predecessor_refused_without_mutation(
     connection.commit()
     connection.close()
     before = database.read_bytes()
-    with pytest.raises(MetadataReportError, match="unavailable or incompatible"):
+    # It has no ledger record, so startup asks for a clean rebuild (ADR-0108).
+    with pytest.raises(LedgerRebuildRequired):
         open_repository(database, create=False)
     assert database.read_bytes() == before
 
@@ -447,3 +518,16 @@ def test_corrupt_report_sql_type_rolls_back_publication(tmp_path: Path) -> None:
         assert connection.execute(
             "SELECT count(*) FROM cover_considerations"
         ).fetchone() == (1,)
+
+
+@pytest.mark.parametrize(
+    "reader",
+    ["current_cover_consideration_document", "current_cover_consideration_level"],
+)
+def test_current_comparison_readers_hold_the_connection_lock(reader: str) -> None:
+    from mechanical_librarian.adapters.persistence.cover_considerations import (
+        SQLiteCoverConsiderationRepository,
+    )
+
+    method = getattr(SQLiteCoverConsiderationRepository, reader)
+    assert getattr(method, "__wrapped__", None) is not None, reader

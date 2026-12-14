@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import json
 import sqlite3
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
@@ -38,6 +39,7 @@ from mechanical_librarian.application.field_effects import (
     AuthoritySnapshot,
     GuardedFieldApplication,
 )
+from mechanical_librarian.application.regenerate_derived import Reason
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.automatic_decision import (
     F19A_QUALIFICATION_MANIFEST_SHA256,
@@ -72,6 +74,7 @@ from tests.support.audiobook_reports import (
 )
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
+from tests.support.description_advice import _prepared
 from tests.support.field_effects import (  # noqa: F401
     CAPABILITY,
     DEPENDENCY,
@@ -84,6 +87,15 @@ from tests.support.field_effects import (  # noqa: F401
     metadata_report,
 )
 from tests.support.genre_reports import genre_report
+from tests.support.ledger_copies import assert_ledger_copies
+from tests.support.ledger_partition import (
+    copied_store,
+    opens,
+    regenerate,
+    rewrite_no_change,
+    run_regeneration,
+)
+from tests.support.owner_field_record import resume
 from tests.support.owner_values import OwnerStore
 from tests.support.proposal_evidence import (
     _claim,
@@ -401,6 +413,9 @@ def test_a_qualified_automatic_no_change_is_recorded_by_normal_scheduling(
         decision.review_case_id
     )
     assert no_change["change"] == "Kept Secret History"
+    # An automatic no-change row stays Automatic's, where an owner's is listed
+    # with the owner's choices.
+    assert (no_change["event_type"], no_change["category"]) == ("metadata", "automatic")
 
     waiting = _ledger(effects, search="Waiting to retry")
     assert [(event["state"], event["destination"]) for event in waiting] == [
@@ -410,6 +425,185 @@ def test_a_qualified_automatic_no_change_is_recorded_by_normal_scheduling(
     assert [event["state"] for event in no_change_rows] == ["no_change_required"]
     assert _ledger(effects, search="retryable") == []
     assert _ledger(effects, search="no_change_required") == []
+    # Its copy is the title Activity shows for it now (ADR-0108).
+    assert (
+        assert_ledger_copies(effects.repository)["activity_no_change_automatic_policy"]
+        == 1
+    )
+    # The subtitle write Audiobookshelf may have received stops
+    # `regenerate-derived` at its gate, even with its flag, until it finishes
+    # on the previous build (ADR-0108, "The offline command"); so no
+    # regeneration meets this store as it stands.
+    outcome = run_regeneration(
+        copied_store(effects.repository, effects.database_path.parent / "copy"),
+        retire_pending=True,
+    )
+    assert outcome.kind == "gate"
+    assert [(item.reason, item.destination) for item in outcome.items] == [
+        (Reason.MAY_HAVE_RECEIVED, "subtitle")
+    ]
+    # While Automatic's decision is there the row agrees with it in full; the
+    # command's ledger-only admission cannot see that, so it reaches the gate.
+    path = copied_store(effects.repository, effects.database_path.parent / "changed")
+    rewrite_no_change(path, "target_version", "0" * 64)
+    assert not opens(path)
+    assert run_regeneration(path, retire_pending=True).kind == "gate"
+
+
+# Activity's rows whose source is ledger (ADR-0108), by the identifier each
+# row carries: an owner decision's event, a write plan (its row is the plan's
+# group), a no-change row and an owner's authored description.
+_LEDGER_ROW_IDS = (
+    "SELECT event_id FROM human_decision_events "
+    "UNION ALL SELECT plan_id FROM field_effects "
+    "UNION ALL SELECT event_id FROM field_effect_no_changes "
+    "UNION ALL SELECT decision_id FROM owner_authored_descriptions"
+)
+
+
+def _activity_paths(
+    path: Path, search: str | None = None
+) -> dict[str, dict[str, object]]:
+    """Read Activity from the store at ``path`` on the in-memory fact store and
+    on the canonical union, assert both serve the same page, and return its
+    rows by the ledger identifier each carries."""
+
+    def application(repository):
+        return ContinuousGuardedApplication(
+            repository,
+            {},
+            {},
+            PersistedFieldEffectAuthority(repository),
+            (("primary", "books"),),
+            lambda: 2_000,
+            lambda *_: None,
+            activity_only=True,
+        )
+
+    canonical = open_repository(path, create=False)
+    reader = open_repository(path, create=False, authority=canonical.authority)
+    try:
+        reader.configure_activity_page_reader()
+        actual = application(reader).activity(search=search, page_size=100)
+        # The fact store served it, rather than falling back.
+        assert reader._field_effect_activity._activity_facts is not None
+        assert actual == application(canonical).activity(search=search, page_size=100)
+    finally:
+        reader.close()
+        canonical.close()
+    _ActivityResponse.model_validate(actual)
+    events = cast(list[dict[str, object]], actual["events"])
+    return {
+        str(event.get("transition_id") or event["change_id"]): event for event in events
+    }
+
+
+def _regenerated_reading(path: Path) -> tuple[dict[str, str], set[str]]:
+    """Read the store's ledger rows on Activity, regenerate its derived
+    partition and read them again: each is listed with the same work, library
+    and work id, found by its title, and an owner's row keeps its author label
+    and value facts byte for byte. Returns the owner rows' author labels and
+    the automatic rows."""
+    connection = sqlite3.connect(path)
+    try:
+        ledger = {row_id for (row_id,) in connection.execute(_LEDGER_ROW_IDS)}
+    finally:
+        connection.close()
+    before = {
+        row_id: event
+        for row_id, event in _activity_paths(path).items()
+        if row_id in ledger
+    }
+    assert set(before) == ledger
+    regenerate(path)
+    assert opens(path)
+    after = _activity_paths(path)
+    assert ledger <= set(after)
+    owner = {row_id for row_id, event in before.items() if event["category"] == "owner"}
+    for row_id, event in before.items():
+        moved = after[row_id]
+        for key in ("work_label", "library", "destination", "category", "state"):
+            assert moved[key] == event[key], (row_id, key)
+        # Every row says the same change; Automatic's rows keep no copy of
+        # their authors, a reading ADR-0108 accepts, and the owner's read as
+        # they did.
+        assert moved["change"] == event["change"], row_id
+        if row_id in owner:
+            assert moved["author_label"] == event["author_label"], row_id
+            assert json.dumps(moved["evidence"]) == json.dumps(event["evidence"])
+    for row_id, event in before.items():
+        title = str(event["work_label"])
+        assert title != "Recorded work"
+        assert row_id in _activity_paths(path, search=title), row_id
+    return {row_id: str(before[row_id]["author_label"]) for row_id in owner}, set(
+        before
+    ) - set(owner)
+
+
+def test_activity_keeps_every_ledger_row_across_a_regeneration(
+    effects: _EffectEnvironment,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """Owner accepts, a keep, a withdrawal, a write, an owner and an automatic
+    no-change row and an owner's authored description all read as they did
+    once the derived rows they were made against are gone (ADR-0108)."""
+    # The owner's genres: an accept written, a Resume, an accept of the
+    # written value (an owner no-change row), then a keep withdrawn.
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    report = genre_report()
+    store = OwnerStore(root, None)
+    try:
+        store.automatic("genres", "replace", report.target.library)
+        store.publish(report)
+        genres = {"kind": "list", "value": ["Fantasy"]}
+        store.write(store.decide("accept", genres, destination="genres"))
+        assert resume(
+            store.repository, store.case.review_case_id, "genres", store.clock()
+        )
+        store.decide("accept", genres, destination="genres")
+        store.decide("keep_current", destination="genres")
+        store.decide("withdraw", destination="genres")
+        owner_path = copied_store(store.repository, tmp_path / "owner-store")
+    finally:
+        store.close()
+    owner, automatic = _regenerated_reading(owner_path)
+    assert len(owner) == 6 and not automatic
+    # Each keeps the report's author label, from its copy.
+    assert set(owner.values()) == {"Ada Example"}
+    # An automatic no-change row of normal scheduling.
+    _qualified_no_change_decision(effects)
+    ContinuousGuardedApplication(
+        effects.repository,
+        {("primary", "ebooks"): cast(GuardedFieldApplication, SimpleNamespace())},
+        {("primary", "ebooks"): SimpleNamespace()},
+        PersistedFieldEffectAuthority(effects.repository),
+        (("primary", "ebooks"),),
+        lambda: 10,
+        lambda *_: None,
+    ).schedule()
+    automatic_path = copied_store(effects.repository, tmp_path / "automatic-store")
+    (kept,) = (
+        event["change"]
+        for event in _activity_paths(automatic_path).values()
+        if event["state"] == "no_change_required"
+    )
+    assert kept == "Kept Secret History"
+    owner, automatic = _regenerated_reading(automatic_path)
+    assert not owner and len(automatic) == 1
+    # The owner's authored description, settled with no change.
+    (tmp_path / "authored").mkdir(mode=0o700)
+    repository, advice, binding, candidate, _ = _prepared(
+        tmp_path / "authored", same_current=True
+    )
+    try:
+        authored = advice.admit(candidate.candidate_id, binding, "human", "a" * 64, 11)
+        assert repository.record_current_field_effect_no_change(authored, 12)
+        authored_path = copied_store(repository, tmp_path / "authored-store")
+    finally:
+        repository.close()
+    owner, automatic = _regenerated_reading(authored_path)
+    assert authored.decision_id in owner and len(owner) == 2
 
 
 def test_one_preparation_gathers_only_its_automatic_checks(
@@ -2007,3 +2201,57 @@ def test_a_waiting_write_whose_authority_is_withdrawn_reads_as_stopped(
         "Nothing was sent to Audiobookshelf"
     )
     assert effects.target.read(planned.plan).value == "Paper Moons: Larkspur"
+
+
+def test_an_automatic_description_shows_its_own_citations_copy(
+    effects: _EffectEnvironment,  # noqa: F811
+) -> None:
+    """An automatic candidate shows the copy its own outcome's citations
+    agree on, in Activity and History alike (#2003)."""
+    from dataclasses import replace
+
+    from tests.support.genre_reports import OFFERED_DESCRIPTION_COPY
+
+    candidate = _target_work_candidate("catalogue", "edition-1", "work-1")
+    candidate = replace(
+        candidate,
+        claims=tuple(
+            replace(claim, formatted=OFFERED_DESCRIPTION_COPY)
+            if claim.kind is ClaimKind.DESCRIPTION
+            else claim
+            for claim in candidate.claims
+        ),
+    )
+    report = _target_work_report((("catalogue", "hardcover", (candidate,), True),))
+    decision = next(
+        value
+        for value in _automatic_decisions(
+            effects, report, "description_fill", "safe_plain_text", qualified=True
+        )
+        if value.destination == "description" and value.outcome == "candidate"
+    )
+    activity = next(
+        event for event in _ledger(effects) if event["event_id"] == decision.decision_id
+    )
+    facts = {fact["label"]: fact for fact in activity["evidence"]}
+    assert facts["New value"] == {
+        "label": "New value",
+        "value": "A qualified description.",
+        "formatted": OFFERED_DESCRIPTION_COPY,
+    }
+    assert "formatted" not in facts["Previous value"]
+    assert "<" not in str(activity["change"])
+    _ActivityEvent.model_validate(activity)
+    (item,) = (
+        item
+        for item in InspectCurrentReviewCase(effects.repository).history(
+            decision.review_case_id
+        )["items"]
+        if item.get("decision_id") == decision.decision_id
+    )
+    assert item["selected_value"] == {
+        "kind": "text",
+        "value": "A qualified description.",
+    }
+    assert item["selected_formatted"] == OFFERED_DESCRIPTION_COPY
+    assert "previous_formatted" not in item

@@ -30,6 +30,10 @@ keep each grant in step with the code it describes.
 - CI runs `uv lock --check`, locked or frozen uv operations, and `npm ci`.
 - `project.requires-python` is a supported interpreter range, not a pin, and
   automation does not manage it.
+- `.python-version` names the image's Python minor version, so `uv run` in a
+  checkout has the image's Unicode data and the owner scripts can read a copy
+  of the install's database. Automation does not manage it either; a parity
+  test fails until it moves with the `Dockerfile`'s Python.
 - Frontend manifest and lockfile bytes are build provenance, not semantic
   qualification identity ([ADR-0076](../architecture/decisions/0076-dependency-build-provenance.md)).
 
@@ -103,7 +107,8 @@ licence files.
   encodes its bounded PNG preview in a one-shot child that first sets
   `RLIMIT_AS` 256 MiB, `RLIMIT_CPU` 30 seconds, `RLIMIT_NOFILE` 64,
   `RLIMIT_NPROC` 1 and `RLIMIT_CORE` 0, replaces the `socket` entry points, and
-  on Linux installs a syscall filter that denies networking; byte and pixel
+  on Linux applies the shared parser confinement
+  ([parsers](../architecture/parser-confinement.md)); byte and pixel
   caps bound the input first. `application/cover_packet_semantics.py` only
   decodes one digest-verified, report-bound preview and treats
   decompression-bomb and unidentified-image errors as rejection. Pillow gets no
@@ -146,43 +151,6 @@ use synthetic credentials, disposable databases and loopback HTTPS.
   its `httpx2-jsfetch` dependency installs only on `emscripten`.
 - **Hypothesis** generates bounded in-memory parser and configuration test
   cases.
-
-## Contained-reviewer image artifacts
-
-The supported image includes Codex and its paired Bubblewrap from the exact
-`@openai/codex` 0.147.0 platform package. The Docker build supports `amd64`
-and `arm64` only, downloads the tarball without lifecycle scripts, verifies its
-SHA-256 before extraction, and checks the native Codex version. Node, npm and
-the package's other resources stay out of the runtime image.
-
-| Target | Registry version | Tarball SHA-256 |
-| --- | --- | --- |
-| `linux/amd64` | `0.147.0-linux-x64` | `c969740cf8297e4c31905cd551efeb2c99af5080c12c236bdf825598b250139a` |
-| `linux/arm64` | `0.147.0-linux-arm64` | `4d09bf000597768dfa070b0e7c612f0fc258ac7fab364e570104ea625f918546` |
-
-| Retained file | Licence | SHA-256 |
-| --- | --- | --- |
-| Codex licence, tag `rust-v0.147.0` | Apache-2.0 | `d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc` |
-| Bubblewrap 0.11.2 `COPYING` | LGPL-2.0-or-later | `b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c` |
-| Source archive of Codex commit `be6e8eac029b183056b7e4402879f15d2c85f61b`, including the Bubblewrap sources and build recipe | | `f0513d22bd932c53dd4eb267cc30d24b75c6dd6a72865178f092fb8913b9d6f1` |
-
-The image's checksum manifest covers all of these. They get only the
-authority in
-[ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md).
-
-The supported Compose file loads `config/seccomp/contained-reviewer.json`,
-derived from the Moby `profiles/seccomp` `seccomp/v0.2.3` default profile. Its
-added rules are described in [the seccomp notice](../../config/seccomp/README.md).
-
-| File | SHA-256 |
-| --- | --- |
-| Upstream Moby profile | `536529b665dd0972c37bfb569f5d4ac8a53592e7b00752bc39ff063ca9864c74` |
-| Checked-in derivative | `04151878f5bb17b00d216d552f8b8a8bc3683549517193e4f8d6501f1e7530ff` |
-| Moby Profiles licence (Apache-2.0), kept beside it | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
-
-No Renovate rule or runtime updater owns these artifacts. Change them through
-tracked work that updates the Dockerfile, these tables and the licence files
-together.
 
 ## Vendored typeface
 
@@ -267,11 +235,20 @@ The Mend-hosted Renovate GitHub App proposes updates within
   Python packages, npm packages and GitHub Actions. One pull request per
   package overran the hourly limit in the weekly window. Each of Node, Python,
   uv and npm keeps its own group across all its declarations, and parity tests
-  refuse a partial update.
+  refuse a partial update. Playwright has its own group too (below).
 - **Auto-merge.** Every managed update class, including lockfile maintenance,
-  requests squash auto-merge, except any major update, a new Python minor, or
-  a replacement. Those need Dependency Dashboard approval and do not
-  auto-merge.
+  requests squash auto-merge, except any major update, a new Python minor, a
+  replacement, Playwright or FFmpeg. Those need Dependency Dashboard
+  approval and do not auto-merge.
+- **FFmpeg.** The image builds FFmpeg from a source release checked against a
+  SHA-256 in the `Dockerfile` that Renovate cannot compute. Renovate watches
+  its version so a security release appears on the Dependency Dashboard. An
+  approved pull request moves only `FFMPEG_VERSION`, so it fails until the
+  checksum is updated by hand.
+- **Playwright.** A Playwright update brings a newer Chromium, so it gets its
+  own pull request and waits for approval. Approve it when someone can look
+  into a browser-test failure: 1.64.1 failed the direct-route document count
+  in `test_exact_built_shell_supports_every_direct_route_and_client_navigation`.
 
 [Delivery and merging](slice-delivery.md#renovate-platform-auto-merge-exception)
 says what an auto-merge must still pass, and
@@ -279,13 +256,52 @@ says what an auto-merge must still pass, and
 Renovate pull requests carry no closing issue.
 
 New or replacement dependencies, compatibility-policy changes, the Python
-range, and the FFmpeg and contained-reviewer bundles are manual tracked work.
+range, and moving the FFmpeg bundle are manual tracked
+work.
 Renovate publishes no releases.
 
 To stop updates, set top-level `enabled` to `false` through a tracked pull
 request. For urgent containment, a repository administrator may suspend or
 uninstall the App and record that action. Close unwanted Renovate pull requests
 unmerged; revert a merged one as a defect.
+
+## Automated scanning
+
+`dependency-audit`, a required public-gate job, scans `uv.lock` with a
+digest-pinned OSV-Scanner on every pull request and push to `main`, failing
+on any known advisory in runtime or development dependencies;
+`.github/workflows/public-gate.yml` has the command, and
+`.github/workflows/scheduled-audit.yml` reruns it weekly on `main`. Frontend checks are in
+[what merging proves](../../CONTRIBUTING.md#what-merging-proves).
+
+The only way to hold a failure open is an `osv-scanner.toml` entry naming one
+advisory, a reason and an expiry at most 90 days out; there is no severity
+floor or package exclusion. The frontend's `npm audit` goes through the same
+register: `scripts/verify_npm_advisories.py` fails on every reported advisory
+the register does not hold open.
+`tests/unit/test_security_scanning_contract.py` enforces the register and
+checks that every workflow has `contents: read`, pins actions to commits and
+sets `persist-credentials: false`.
+
+`dependency-review`, a public-gate job that runs on pull requests only,
+reviews the licence of every npm and Python dependency a pull request adds or
+changes, in every scope, using GitHub's dependency graph. It fails on a
+licence outside the frontend's accepted set in
+`frontend/scripts/check-licenses.mjs` plus `MIT-CMU` and `PSF-2.0`. It also
+accepts `Python-2.0.1` and `BSD-2-Clause-Views`, for any dependency, because
+the dependency graph reports them for typing-extensions and uri-js;
+`tests/unit/test_public_gate_contract.py` keeps the two lists in step. A
+dependency with no detected licence is reported but does not fail. It does
+not look up OpenSSF Scorecard results, and it does not check advisories: those stay with the two audits above and their one
+register.
+
+CodeQL's default setup analyses Python, TypeScript and workflows on every
+pull request and push. The owner adds `dependency-review` and the CodeQL
+checks to the default-branch ruleset; until then they report but do not block
+a merge.
+
+Not covered: triage and fixes, extra secret scanning, SBOMs and container
+image scanning.
 
 ## Automation security review
 

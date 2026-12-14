@@ -36,6 +36,9 @@ from mechanical_librarian.adapters.persistence.review_preparation import _FAILUR
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
+from mechanical_librarian.application.cover_consideration import (
+    SCHEMA_VERSION as COVER_CONSIDERATION_SCHEMA,
+)
 from mechanical_librarian.application.cover_packet_semantics import (
     canonical_packet_json,
 )
@@ -76,6 +79,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetField,
     TargetFieldState,
 )
+from mechanical_librarian.domain.owner_settings import OWNER_SETTINGS_SCHEMA
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_browse import provider_lane_facts
 from mechanical_librarian.domain.review_case import ReviewCase
@@ -114,6 +118,7 @@ def test_cover_currentness_sql_binding_fails_closed_for_unknown_and_failure(
             "provider_fetching": False,
             "manual_ready": True,
             "replay_reference": replay,
+            "cover_stage": {"arts": 2, "outcome": "keep", "reason": None},
         }
     )
 
@@ -200,6 +205,7 @@ def test_terminal_provider_taxonomy_projects_closed_safe_outcomes() -> None:
     assert all(
         set(outcome)
         == {
+            "anchored",
             "companion_isbn",
             "cover_only",
             "lane_kind",
@@ -211,6 +217,7 @@ def test_terminal_provider_taxonomy_projects_closed_safe_outcomes() -> None:
         and outcome["provider_requests"] == 0
         and outcome["companion_isbn"] is False
         and outcome["cover_only"] is False
+        and outcome["anchored"] is False
         for outcome in outcomes
     )
     assert "diagnostic" not in json.dumps(outcomes)
@@ -471,6 +478,8 @@ def test_terminal_failed_work_is_library_only_and_safe() -> None:
     )
     assert item["preparation"] == {
         "attempt": 1,
+        # A work with no case has no Book matching check to give up.
+        "check_given_up": False,
         "diagnostic_reference": "prep-adcd2c66d60d4c88",
         # A provider-credential terminal says nothing about the media.
         "media_health": [],
@@ -685,8 +694,8 @@ _NO_LIBRARY_STEP = "Library has no step that fixes this."
         ),
         (
             "multi_file_budget_exceeded",
-            "This audiobook has more audio than Mechanical Librarian reads as one book.",
-            "Use fewer or smaller audio files, then scan this library again.",
+            "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one book.",
+            "Use fewer or smaller files, or shorten their tags, then scan this library again.",
         ),
         (
             "missing_required_input",
@@ -776,6 +785,32 @@ def test_a_composed_item_names_the_track_that_refused_it() -> None:
     assert summary["reason"] == preparation["reason"]
 
 
+def test_an_oversized_audiobook_names_no_track() -> None:
+    """The track an oversized audiobook stopped on is not why it stopped.
+
+    The whole book is too large, so its recorded track root adds no sentence,
+    and the provider field still names no provider.
+    """
+    item = _library_item(
+        None, _terminal_document("multi_file_budget_exceeded", "track_3"), ()
+    )
+
+    preparation = item["preparation"]
+    summary = item["summary"]
+    assert isinstance(preparation, dict)
+    assert isinstance(summary, dict)
+    assert preparation["reason"] == (
+        "This audiobook has more files, audio or tag text than Mechanical "
+        "Librarian reads as one book."
+    )
+    assert preparation["recovery"] == (
+        "Use fewer or smaller files, or shorten their tags, then scan this "
+        "library again."
+    )
+    assert preparation["provider"] == "provider"
+    assert summary["reason"] == preparation["reason"]
+
+
 def test_a_terminal_without_a_recorded_track_reads_exactly_as_before() -> None:
     """A single-file item records no root, and its owner copy is unchanged."""
     item = _library_item(None, _terminal_document("unreadable_media", None), ())
@@ -804,7 +839,7 @@ def test_cover_state_is_inside_the_current_case_read_snapshot() -> None:
                 "report_id": report.report_id,
                 "report_document": report.to_json(),
                 "review_case_id": case_id,
-                "schema_version": "cover-consideration-v6",
+                "schema_version": COVER_CONSIDERATION_SCHEMA,
                 "supersedes_id": None,
             },
             separators=(",", ":"),
@@ -901,6 +936,7 @@ def test_cover_retry_stops_after_an_owner_outcome() -> None:
 
 def test_cover_observer_runs_outside_the_global_application_gate() -> None:
     application = object.__new__(ReviewApplication)
+    application._field_application = None
     application._gate = threading.RLock()
     application._admission = OperationAdmission()
     # A deliberate patch of the bound method on a bare instance.
@@ -953,6 +989,7 @@ def test_cover_observer_runs_outside_the_global_application_gate() -> None:
 
 def test_cover_retry_allows_a_successor_after_stale_retirement() -> None:
     application = object.__new__(ReviewApplication)
+    application._field_application = None
     application._cover_considerations = Mock()
     application._cases = Mock()
     application._cases._read.return_value = (
@@ -1036,7 +1073,8 @@ def test_attention_search_membership_uses_full_package_key(tmp_path):
         expected = browser.attention(search="alias-only", limit=10, cursor=None)
         assert expected["total"] == 0
         repository._connection.execute(
-            "INSERT INTO current_review_packages "
+            "INSERT INTO current_review_packages(connection_name,library_name,"
+            "item_id,proposal_set_id,report_id,review_case_id,checkpoint,outcome) "
             "SELECT connection_name,library_name,'alias-only',proposal_set_id,"
             "report_id,review_case_id,checkpoint,outcome FROM current_review_packages"
         )
@@ -2196,6 +2234,8 @@ def test_sqlite_library_excludes_epub_conflicting_narrators_from_attention() -> 
             "no_attention_needed": 1,
             "not_matched": 0,
             "preparation_failed": 0,
+            "flagged": 0,
+            "new": 0,
         }
         assert [item["title"] for item in first["items"]] == ["Mistborn Secret History"]
         assert first["next_cursor"] is not None
@@ -2859,6 +2899,8 @@ def test_retained_component_ask_agrees_across_detail_library_and_attention(
                 "no_attention_needed": 0,
                 "not_matched": 0,
                 "preparation_failed": 0,
+                "flagged": 0,
+                "new": 0,
             }
         )
         assert {"title", component} <= {
@@ -3566,6 +3608,8 @@ def test_terminal_catalogue_identity_uses_current_full_key_before_page_and_count
             "no_attention_needed": 0,
             "not_matched": 0,
             "preparation_failed": 3,
+            "flagged": 0,
+            "new": 0,
         }
         items = cast(list[dict[str, object]], first["items"])
         assert [item["title"] for item in items] == ["Shared 100%_ title"] * 2
@@ -3575,7 +3619,7 @@ def test_terminal_catalogue_identity_uses_current_full_key_before_page_and_count
             for item in items
         )
         assert all(
-            len(row) == 8
+            len(row) == 9
             for row in repository.read_review_library(None, 10, 0, None).rows
         )
         second = browser.library(
@@ -3625,8 +3669,9 @@ def test_terminal_catalogue_identity_uses_current_full_key_before_page_and_count
             offset: int,
             attention: bool | None,
             library_labels=(),
+            now: int = 0,
         ) -> ReviewLibraryPage:
-            rows = original_list(search, limit, offset, attention, library_labels)
+            rows = original_list(search, limit, offset, attention, library_labels, now)
             catalogue.acquire_refresh()
             catalogue.publish("a" * 64, refreshed)
             return rows
@@ -3709,7 +3754,7 @@ def test_active_labels_filter_current_and_terminal_before_count_and_page(
     repository.fail_review_pipeline_action(action, "unreadable_media", False, 14)
     document = OwnerSettingsDocument.model_validate(
         {
-            "schema_version": "owner-settings-v4",
+            "schema_version": OWNER_SETTINGS_SCHEMA,
             "revision": 1,
             "connections": [
                 {"name": connection, "endpoint": "https://example.invalid"}
@@ -3769,7 +3814,9 @@ def test_active_labels_filter_current_and_terminal_before_count_and_page(
         settings=OwnerSettingsOperations(settings),
     )
     try:
-        with patch.object(settings, "read", wraps=settings.read) as reads:
+        with patch.object(
+            settings, "read_document", wraps=settings.read_document
+        ) as reads:
             first = application.library(
                 lens="all", search="100%_", limit=1, cursor=None
             ).to_data()
@@ -3802,7 +3849,9 @@ def test_active_labels_filter_current_and_terminal_before_count_and_page(
             ).total
             == 0
         )
-        with patch.object(settings, "read", wraps=settings.read) as reads:
+        with patch.object(
+            settings, "read_document", wraps=settings.read_document
+        ) as reads:
             attention = application.attention(
                 search="100%_", limit=1, cursor=None
             ).to_data()
@@ -3894,12 +3943,14 @@ def test_combined_browse_validates_empty_marker_and_totals(
     from mechanical_librarian.application.metadata_report import MetadataReportError
 
     repository = open_repository(tmp_path / "review.sqlite")
-    marker = 8
+    # An attention row carries its pin-changed flag (#1346) and its
+    # asked-again reason (#2039) before the marker.
+    marker = 8 if surface == "library" else 10
     reached = False
 
     def corrupt_row(cursor, row):
         nonlocal reached
-        if len(cursor.description) != (13 if surface == "library" else 10):
+        if len(cursor.description) != (18 if surface == "library" else 12):
             return row
         reached = True
         values = list(row)
@@ -3926,6 +3977,51 @@ def test_combined_browse_validates_empty_marker_and_totals(
                 repository.read_current_library_page(None, 10, 0, None)
             else:
                 repository.read_current_attention_page(None, 10, 0)
+        assert reached
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    ("corruption", "column"),
+    [
+        (corruption, column)
+        for column in (13, 14, 15, 16, 17)
+        for corruption in ("over_total", "boolean", "negative", "text")
+        # A listing position is not a count of works, so All does not bound it.
+        if corruption != "over_total" or column <= 14
+    ],
+)
+def test_library_page_refuses_an_invalid_cross_cutting_total(
+    tmp_path, corruption, column
+):
+    """Looks wrong (#1334) and New (#1351) are counts no larger than All.
+
+    The three listing positions after them are non-negative integers, with no
+    bound against All.
+    """
+    from mechanical_librarian.application.metadata_report import MetadataReportError
+
+    repository = open_repository(tmp_path / "review.sqlite")
+    reached = False
+
+    def corrupt_row(cursor, row):
+        nonlocal reached
+        if len(cursor.description) != 18:
+            return row
+        reached = True
+        values = list(row)
+        values[column] = {
+            "over_total": values[9] + 1,
+            "boolean": False,
+            "negative": -1,
+        }.get(corruption, "0")
+        return tuple(values)
+
+    repository._connection.row_factory = corrupt_row
+    try:
+        with pytest.raises(MetadataReportError, match="review library is unavailable"):
+            repository.read_current_library_page(None, 10, 0, None)
         assert reached
     finally:
         repository.close()
@@ -4010,6 +4106,8 @@ def test_library_counts_are_one_summary_across_lens_cursor_and_limit() -> None:
             "no_attention_needed": 0,
             "not_matched": 1,
             "preparation_failed": 1,
+            "flagged": 0,
+            "new": 0,
         }
         observed = []
         for lens in (
@@ -4050,6 +4148,8 @@ def test_library_counts_are_one_summary_across_lens_cursor_and_limit() -> None:
                     "no_attention_needed": 0,
                     "not_matched": 0,
                     "preparation_failed": 0,
+                    "flagged": 0,
+                    "new": 0,
                 },
             ),
             (
@@ -4060,6 +4160,8 @@ def test_library_counts_are_one_summary_across_lens_cursor_and_limit() -> None:
                     "no_attention_needed": 0,
                     "not_matched": 0,
                     "preparation_failed": 1,
+                    "flagged": 0,
+                    "new": 0,
                 },
             ),
             (
@@ -4070,6 +4172,8 @@ def test_library_counts_are_one_summary_across_lens_cursor_and_limit() -> None:
                     "no_attention_needed": 0,
                     "not_matched": 1,
                     "preparation_failed": 0,
+                    "flagged": 0,
+                    "new": 0,
                 },
             ),
             (
@@ -4080,6 +4184,8 @@ def test_library_counts_are_one_summary_across_lens_cursor_and_limit() -> None:
                     "no_attention_needed": 0,
                     "not_matched": 0,
                     "preparation_failed": 0,
+                    "flagged": 0,
+                    "new": 0,
                 },
             ),
         ):
@@ -4182,6 +4288,8 @@ def test_a_failed_preparation_leaves_an_open_decision_in_needs_attention(
                 "no_attention_needed": 0,
                 "not_matched": 0,
                 "preparation_failed": 1,
+                "flagged": 0,
+                "new": 0,
             }
             listed[lens] = [
                 (cast(str, item["item"]), cast(str, item["attention_state"]))

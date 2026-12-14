@@ -35,7 +35,7 @@ export const reportDetail = (overrides: Overrides = {}) => ({
   provider_evidence: [],
   provider_evidence_truncated: false,
   report_id: `report_${'a'.repeat(64)}`,
-  schema_version: 'review-report-detail-v6',
+  schema_version: 'review-report-detail-v7',
   audiobook_review_scope: null,
   recording_admission_basis: null,
   recording_identity_basis: null,
@@ -55,6 +55,11 @@ export const choiceContext = (overrides: Overrides = {}) => ({
   ...overrides,
 })
 
+// `_FieldChoiceContext`: a field's choice context also says whether Book
+// matching offered the choice (#1355).
+export const fieldChoiceContext = (overrides: Overrides = {}) =>
+  choiceContext({ match_basis: null, ...overrides })
+
 // `_TargetIdentity`.
 export const targetIdentity = (overrides: Overrides = {}) => ({
   authors: ['Ada Example'],
@@ -72,6 +77,7 @@ export const targetField = (overrides: Overrides = {}) => ({
   destination: 'title',
   state: 'value',
   value: 'A Book',
+  formatted: null,
   ...overrides,
 })
 
@@ -81,12 +87,13 @@ export const reviewField = (overrides: Overrides = {}) => ({
   automatic_selection_sources: [],
   automatic_withheld_reason: null,
   automatic_withheld_condition: null,
-  choice_contexts: [choiceContext()],
+  choice_contexts: [fieldChoiceContext()],
   classification: 'needs_attention',
   classification_cause: 'review_needed',
   classification_reason: 'This field needs your review.',
   corroboration_sources: [],
   cover_consideration: null,
+  cover_taste_suggestion: null,
   current: targetField(),
   current_cover_selection_artifact_id: null,
   current_cover_selection_id: null,
@@ -103,13 +110,23 @@ export const reviewField = (overrides: Overrides = {}) => ({
   manual_required: false,
   manual_return_requested: false,
   manual_return_failed: false,
+  resume_failed: false,
+  asked_again: null,
   navigation_role: 'attention',
   needs_attention: true,
   notices: [],
+  offer_digest: 'd'.repeat(64),
   owner_control: null,
+  written_by_case: false,
+  no_change_required: false,
+  restore_unavailable: false,
+  pin: null,
+  change_written: false,
+  pin_control: null,
   preservation_only: false,
   proposal_id: 'proposal-1',
   proposed_values: [],
+  proposed_formatted: [],
   provenance: [],
   target_fingerprint: 'fingerprint-1',
   uncertainty: [],
@@ -119,6 +136,8 @@ export const reviewField = (overrides: Overrides = {}) => ({
 // `GET /api/v1/review-cases/{review_case_id}` 200.
 export const caseDetail = (overrides: Overrides = {}) => ({
   audiobook_review_scope: null,
+  check_given_up: false,
+  checking: false,
   comparison_notices: [],
   current: true,
   fields: [reviewField()],
@@ -126,7 +145,7 @@ export const caseDetail = (overrides: Overrides = {}) => ({
   recording_admission_basis: null,
   recording_identity_basis: null,
   review_case_id: 'case-1',
-  schema_version: 'review-case-detail-v7',
+  schema_version: 'review-case-detail-v18',
   target: targetIdentity(),
   writes_consented: false,
   ...overrides,
@@ -181,7 +200,16 @@ export const coverPolicyReport = (overrides: Overrides = {}) => ({
   policy_reference: 'cover-policy-synthetic',
   reasons: [],
   recommended_candidate_reference: null,
-  schema_version: 'cover-policy-report-v2',
+  stage: {
+    choice: null,
+    edition_preferred: false,
+    exclusions: [],
+    groups: [],
+    issues: [],
+    language: null,
+    outcome: 'keep',
+    reason: null,
+  },
   status: 'abstained',
   ...overrides,
 })
@@ -199,8 +227,9 @@ export const coverConsideration = (overrides: Overrides = {}) => ({
   policy_preferences: {
     avoid_promotional_text: false,
     avoid_tie_in_branding: false,
+    current_protection: 'protected',
+    prefer_edition: false,
     prefer_minimal_composition: false,
-    schema_version: 'cover-policy-v1',
   },
   policy_reference: 'cover-policy-synthetic',
   provider_fetching: false,
@@ -211,7 +240,6 @@ export const coverConsideration = (overrides: Overrides = {}) => ({
   reviewer_model: null,
   reviewer_status: 'unavailable',
   reviewer_unavailable_reason: null,
-  schema_version: 'cover-consideration-v6',
   supersedes_id: null,
   target_fingerprint: 'fingerprint-1',
   ...overrides,
@@ -257,11 +285,12 @@ export const historyDecisionItem = (overrides: Overrides = {}) => ({
   destination: 'title',
   event_id: 'event-1',
   kind: 'human_decision_recorded',
+  kept_from: null,
   occurred_at: 2,
   outcome: 'accept',
   previous_value: null,
   review_case_id: 'case-1',
-  schema_version: 'human-decision-event-v1',
+  schema_version: 'human-decision-event-v2',
   selected_value: null,
   ...overrides,
 })
@@ -275,7 +304,6 @@ export const historyCoverItem = (overrides: Overrides = {}) => ({
   kind: 'no_action',
   occurred_at: 3,
   review_case_id: 'case-1',
-  schema_version: 'cover-consideration-event-v1',
   ...overrides,
 })
 
@@ -297,7 +325,7 @@ export const caseHistory = (overrides: Overrides = {}) => ({
   items: [],
   next_cursor: null,
   review_case_id: 'case-1',
-  schema_version: 'review-case-history-v3',
+  schema_version: 'review-case-history-v10',
   ...overrides,
 })
 
@@ -307,7 +335,7 @@ export const decisionAcknowledgement = (overrides: Overrides = {}) => ({
   ...decisionProjection({ destination: 'title' }),
   confirmation: { case: caseDetail(), status: 'confirmed' },
   invalidation_sequences: [],
-  schema_version: 'review-decision-v1',
+  schema_version: 'human-decision-ack-v2' as const,
   ...overrides,
 })
 
@@ -317,6 +345,7 @@ export const scanProgress = (overrides: Overrides = {}) => ({
   blocked: 0,
   checked: 0,
   connection: 'primary',
+  discovery_failure: null,
   library: 'Books',
   library_id: 'books',
   not_matched: 0,
@@ -365,7 +394,7 @@ export const preparation = (overrides: Overrides = {}) => ({
   presentation: null,
   provider_throttling: null,
   recovery_required: false,
-  schema_version: 'review-preparation-v2',
+  schema_version: 'review-preparation-v3',
   ...overrides,
 })
 
@@ -381,12 +410,16 @@ export const libraryWork = (overrides: Overrides = {}) => ({
   item: 'item-1',
   library: 'Books',
   library_display_name: null,
+  find_offered: false,
+  link: null,
   media_kind: 'epub',
+  pinned_count: 0,
   preparation: null,
   preparation_outcomes: [],
   review_case_id: null,
   summary: null,
   title: 'A Book',
+  value_flags: [],
   work_id: 'library_work_1',
   ...overrides,
 })
@@ -395,18 +428,21 @@ export const libraryWork = (overrides: Overrides = {}) => ({
 export const library = (overrides: Overrides = {}) => ({
   counts: {
     all: 0,
+    flagged: 0,
     needs_attention: 0,
+    new: 0,
     no_attention_needed: 0,
     not_matched: 0,
     preparation_failed: 0,
   },
   items: [],
   lens: 'all',
+  listing: { packages: 0, reports: 0, works: 0 },
   next_cursor: null,
   page: 1,
   previous_cursor: null,
   query: null,
-  schema_version: 'review-library-v5',
+  schema_version: 'review-library-v13',
   ...overrides,
 })
 
@@ -425,6 +461,7 @@ export const activityEvent = (overrides: Overrides = {}) => ({
   evidence: [],
   failure: null,
   field_label: 'Title',
+  identifier_import_id: null,
   library: 'Fiction',
   note: null,
   occurred_at: 1,
@@ -463,7 +500,7 @@ export const activityResponse = (overrides: Overrides = {}) => ({
   paused: false,
   prepared: { automatic: 0, human: 0, total: 0 },
   provider_recovery: [],
-  schema_version: 'continuous-field-activity-v3',
+  schema_version: 'continuous-field-activity-v6',
   suspensions: [],
   waiting: { applying: 0, awaiting_permission: 0, held_for_recovery: 0, retrying: 0, scheduled: 0 },
   ...overrides,

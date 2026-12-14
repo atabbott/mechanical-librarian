@@ -7,6 +7,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "public-gate.yml"
+FRONTEND_LICENCES = ROOT / "frontend" / "scripts" / "check-licenses.mjs"
 CONTRIBUTING = ROOT / "CONTRIBUTING.md"
 
 # Commands that prepare a job rather than check the tree, and so answer to no
@@ -117,7 +118,7 @@ def test_qualifies_pull_request_heads_and_merged_main() -> None:
 
 def test_every_exact_revision_reference_resolves_for_both_events() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert workflow.count(f"ref: {EXACT_SHA}") == 8
+    assert workflow.count(f"ref: {EXACT_SHA}") == 9
     assert f'--source-sha "{EXACT_SHA}"' in workflow
     # An unguarded head reference is null on a push to `main`.
     assert "${{ github.event.pull_request.head.sha }}" not in workflow
@@ -156,29 +157,85 @@ def test_retains_the_three_independent_timeout_bounded_tiers(job: str) -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert f"  {job}:\n" in workflow
     assert "  public-gate:\n" not in workflow
-    assert "needs:" not in workflow
+    # No job waits on another except the browser check on its own shards.
+    assert workflow.count("needs:") == 1
+    assert "    needs: protected-browser\n" in workflow
+
+
+def test_the_required_browser_check_passes_only_when_every_shard_has() -> None:
+    """Hold the browser split to the one check the ruleset requires.
+
+    The ruleset names `protected-browser`, so that context must come from a
+    job that waits for every shard, runs even when one failed or was
+    cancelled, and passes on nothing but success: a skipped required check
+    counts as passing, so a gate that a failed shard could skip would let
+    that failure merge. The shards run serially on runners of their own, and
+    the `--shard` count matches the matrix, so together they run the tier.
+    """
+
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    gate = re.search(r"^  browser-gate:\n((?:(?:    .*)?\n)*)", workflow, re.M)
+    assert gate is not None
+    assert gate[1] == (
+        "    name: protected-browser\n"
+        "    needs: protected-browser\n"
+        "    if: always()\n"
+        "    runs-on: ubuntu-26.04\n"
+        "    timeout-minutes: 5\n"
+        "    steps:\n"
+        "      - name: Require every browser shard to pass\n"
+        "        env:\n"
+        "          SHARDS: ${{ needs.protected-browser.result }}\n"
+        '        run: test "$SHARDS" = success\n'
+        "\n"
+    )
+    assert workflow.count("name: protected-browser\n") == 1
+    shards = re.search(r"^  protected-browser:\n((?:(?:    .*)?\n)*)", workflow, re.M)
+    assert shards is not None
+    assert shards[1].startswith(
+        "    name: browser shard ${{ matrix.shard }} of 3\n"
+        "    runs-on: ubuntu-26.04\n"
+        "    timeout-minutes: 15\n"
+        "    strategy:\n"
+        "      fail-fast: false\n"
+        "      matrix:\n"
+        "        shard: [1, 2, 3]\n"
+    )
+    assert (
+        "run: uv run python scripts/run_test_tier.py browser --shard "
+        "${{ matrix.shard }}/3 --test-timeout-seconds 180\n"
+    ) in shards[1]
+    assert "--workers" not in shards[1]
 
 
 def test_every_job_is_bounded_and_the_source_job_gates_before_it_tests() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "  container-image:\n" in workflow
     assert "  dependency-audit:\n" in workflow
-    assert workflow.count("runs-on: ubuntu-24.04") == 8
+    assert "  dependency-review:\n" in workflow
+    assert workflow.count("runs-on: ubuntu-26.04") == 11
     assert (
-        "  fast-source:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 25\n"
+        "  fast-source:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 25\n"
     ) in workflow
     assert workflow.count("timeout-minutes: 25") == 1
     assert (
-        "  protected-browser:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20\n"
+        "  protected-browser:\n    name: browser shard ${{ matrix.shard }} of 3\n"
+        "    runs-on: ubuntu-26.04\n    timeout-minutes: 15\n"
     ) in workflow
     assert (
-        "  container-image:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 15\n"
+        "  container-image:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 15\n"
     ) in workflow
-    assert workflow.count("timeout-minutes: 15") == 1
+    assert workflow.count("timeout-minutes: 15") == 2
+    # The lifecycle qualifier builds every image stage without a layer cache.
+    assert (
+        "  container-lifecycle:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 20\n"
+    ) in workflow
     assert workflow.count("timeout-minutes: 20") == 1
+    assert "timeout-minutes: 30" not in workflow
+    assert workflow.count("timeout-minutes: 5\n") == 2
     for shard in (2, 3, 4):
         assert (
-            f"  fast-source-{shard}:\n    runs-on: ubuntu-24.04\n"
+            f"  fast-source-{shard}:\n    runs-on: ubuntu-26.04\n"
             "    timeout-minutes: 12\n"
         ) in workflow
     assert workflow.count("timeout-minutes: 12") == 3
@@ -198,7 +255,7 @@ def test_every_job_is_bounded_and_the_source_job_gates_before_it_tests() -> None
     )
 
 
-def test_the_documented_check_set_matches_the_only_workflow() -> None:
+def test_the_documented_check_set_matches_the_gate_workflow() -> None:
     """Bind CONTRIBUTING's reconciliation table to the workflow it describes.
 
     Both halves of the drift this exists to stop were real. Prose claimed
@@ -225,7 +282,19 @@ def test_the_documented_check_set_matches_the_only_workflow() -> None:
     directory = ROOT / ".github" / "workflows"
     assert sorted(
         path.name for path in directory.iterdir() if path.suffix in {".yml", ".yaml"}
-    ) == ["public-gate.yml"]
+    ) == ["public-gate.yml", "scheduled-audit.yml"]
+    # The weekly audit reruns one gate scan on `main` and gates nothing: it is
+    # started by the clock or by hand, never by a pull request or a push.
+    scheduled = (directory / "scheduled-audit.yml").read_text(encoding="utf-8")
+    # The whole block up to the next top-level key, blank lines included, and
+    # no second or quoted `on` key beside it.
+    triggers = re.search(r"^on:\n((?:[ \t].*\n|\n)*)", scheduled, re.M)
+    assert triggers is not None
+    assert (
+        triggers[1].strip("\n")
+        == '  schedule:\n    - cron: "23 5 * * 1"\n  workflow_dispatch:'
+    )
+    assert len(re.findall(r"^[\"']?on[\"']?\s*:", scheduled, re.M)) == 1
     # Automation under `.github/` is invoked by that workflow or it is nothing.
     for path in (ROOT / ".github").rglob("*"):
         if path.is_file() and path.suffix in {".py", ".sh"}:
@@ -270,6 +339,77 @@ def test_the_documented_check_set_matches_the_only_workflow() -> None:
         if not any(span in command for span in documented)
     }
     assert unmapped == SETUP_COMMANDS
+
+
+# Licences the Python closure uses beyond the frontend's accepted set: Pillow's
+# `MIT-CMU` and the `PSF-2.0` half of greenlet's `MIT AND PSF-2.0`.
+PYTHON_ONLY_LICENCES = frozenset({"MIT-CMU", "PSF-2.0"})
+# The names GitHub's dependency graph, which the review reads, gives two
+# accepted packages: typing-extensions' PSF-2.0 as `Python-2.0.1`, and uri-js's
+# BSD-2-Clause as `BSD-2-Clause AND BSD-2-Clause-Views`.
+GRAPH_LICENCE_NAMES = frozenset({"Python-2.0.1", "BSD-2-Clause-Views"})
+
+
+def test_dependency_review_checks_only_the_licences_of_changed_dependencies() -> None:
+    """Hold the pull-request licence review to the one policy it was given (#674).
+
+    The job reads GitHub's dependency graph, so it needs no checkout and no
+    write scope, and posts nothing to the pull request. Advisories stay with
+    `dependency-audit` and the frontend audit and their one register, so the
+    vulnerability check stays off. The action reviews `runtime` changes alone
+    unless told otherwise, and the graph files nearly all of the frontend under
+    `development`, so every scope is named.
+    """
+
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    job = re.search(r"^  dependency-review:\n((?:(?:    .*)?\n)*)", workflow, re.M)
+    assert job is not None
+    head, _, licences = job[1].partition("          allow-licenses: >-\n")
+    assert head == (
+        "    if: github.event_name == 'pull_request'\n"
+        "    runs-on: ubuntu-26.04\n"
+        "    timeout-minutes: 5\n"
+        "    permissions:\n"
+        "      contents: read\n"
+        "    steps:\n"
+        "      - name: Review the licences of changed dependencies\n"
+        "        uses: actions/dependency-review-action@"
+        "bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1\n"
+        "        with:\n"
+        "          license-check: true\n"
+        "          vulnerability-check: false\n"
+        "          comment-summary-in-pr: never\n"
+        "          show-openssf-scorecard: false\n"
+        "          fail-on-scopes: runtime, development, unknown\n"
+    )
+    listed = [line.strip().removesuffix(",") for line in licences.splitlines() if line]
+    assert all(
+        line.startswith("            ") for line in licences.splitlines() if line
+    )
+    assert licences.count(",") == len(listed) - 1
+    assert listed == sorted(listed)
+
+    # The list is the frontend's accepted set plus the Python-only licences and
+    # the graph's names for two accepted packages, so
+    # the two policies cannot drift apart without this failing. The action
+    # drops any entry holding an expression, so a frontend expression is listed
+    # as its parts instead.
+    block = re.search(
+        r"^const accepted = new Set\(\[\n((?:  '[^']+',\n)+)\]\)\n",
+        FRONTEND_LICENCES.read_text(encoding="utf-8"),
+        re.M,
+    )
+    assert block is not None
+    frontend = re.findall(r"'([^']+)'", block[1])
+    assert len(frontend) == 13
+    simple = {licence for licence in frontend if " " not in licence}
+    assert set(listed) == simple | PYTHON_ONLY_LICENCES | GRAPH_LICENCE_NAMES
+    assert len(listed) == len(set(listed))
+    for expression in set(frontend) - simple:
+        parts = set(re.findall(r"[A-Za-z0-9.+-]+", expression)) - {"AND", "OR"}
+        assert parts <= simple, expression
+    # Only the pull request has a base to compare; a push to `main` skips it.
+    assert workflow.count("if: github.event_name == 'pull_request'\n") == 1
 
 
 def test_builds_the_shipped_container_from_the_exact_revision() -> None:
@@ -428,7 +568,7 @@ def test_only_a_push_to_main_writes_the_actions_caches() -> None:
 
     # setup-uv keeps restoring on every event and saves only on a push.
     uv = [body for _, body in steps if "uses: astral-sh/setup-uv@" in body]
-    assert len(uv) == 7
+    assert len(uv) == 8
     for body in uv:
         assert "enable-cache: true\n" in body
         assert f"save-cache: ${{{{ {PUSH_ONLY} }}}}\n" in body
@@ -494,7 +634,7 @@ def test_every_action_is_sha_pinned_without_persisted_credentials() -> None:
         for line in workflow.splitlines()
         if line.strip().startswith("uses:")
     ]
-    assert len(uses) == 33
+    assert len(uses) == 37
     # The references are read out of the workflow at run time, so they cannot
     # become parameters without making the collected case count -- and the
     # cohort identity digest built from it -- move whenever the workflow gains

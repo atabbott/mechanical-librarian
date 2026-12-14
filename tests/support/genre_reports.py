@@ -94,21 +94,82 @@ def genre_report(
     )
 
 
+# A description stored with formatting the closed set writes back, and a
+# provider description offered with its own copy (#1995).
+STORED_DESCRIPTION = "Fish & chips. • Formatted."
+STORED_DESCRIPTION_COPY = "<p>Fish &amp; chips.</p><ul><li>Formatted.</li></ul>"
+OFFERED_DESCRIPTION_COPY = "<p><b>A qualified</b> description.</p>"
+
+
+def formatted_description_report() -> MetadataReport:
+    """The genre work whose description is stored formatted and whose
+    provider offers a formatted description (#1995)."""
+    base = genre_report()
+    providers = tuple(
+        replace(
+            provider,
+            candidates=tuple(
+                replace(
+                    candidate,
+                    claims=tuple(
+                        replace(claim, formatted=OFFERED_DESCRIPTION_COPY)
+                        if claim.kind is ClaimKind.DESCRIPTION
+                        else claim
+                        for claim in candidate.claims
+                    ),
+                )
+                for candidate in provider.candidates
+            ),
+        )
+        for provider in base.providers
+    )
+    fields = tuple(
+        TargetField(
+            TargetDestination.DESCRIPTION,
+            TargetFieldState.VALUE,
+            STORED_DESCRIPTION,
+            True,
+            STORED_DESCRIPTION_COPY,
+        )
+        if field.destination is TargetDestination.DESCRIPTION
+        else field
+        for field in base.target.fields
+    )
+    target = base.target
+    return MetadataReport.create(
+        target=TargetFacts(target.connection, target.library, target.item, fields),
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=providers,
+    )
+
+
 def publish_genre_case(
     repository: Any,
     report: MetadataReport,
     destination: str = "automatic",
     others: str = "ask",
+    tags_option: str | None = None,
+    category: str = "genres",
+    preview: bool = False,
 ):
-    """Publish an actual policy, proposal, review case and persisted outcome."""
+    """Publish an actual policy, proposal, review case and persisted outcome.
+
+    ``tags_option`` replaces the default tags option (off) when given.
+    ``category`` is the policy category ``destination`` governs. With
+    ``preview`` the owner stays in Preview, so the work is first prepared
+    there and Automatic decides nothing until it is turned on.
+    """
     destinations = {
         name: "unsupported" if name == "explicit" else others
         for name in OPTION_CATALOGUE
     }
-    destinations["genres"] = destination
-    profile = MetadataPolicyProfile.create(
-        "Genre evidence", dict(DEFAULT_OPTIONS) | {"genres": "fill_empty"}, destinations
-    )
+    destinations[category] = destination
+    options = dict(DEFAULT_OPTIONS) | {"genres": "fill_empty"}
+    if tags_option is not None:
+        options["tags"] = tags_option
+    profile = MetadataPolicyProfile.create("Genre evidence", options, destinations)
     resolved = resolve_policy(profile, report.target.library)
     repository.enter_shadow_preview(1, ())
     repository.create_metadata_policy_draft(profile.canonical_json)
@@ -119,7 +180,7 @@ def publish_genre_case(
         2,
         expected_active_generation=1,
     )
-    if destination == "automatic":
+    if destination == "automatic" and not preview:
         repository.activate_qualified_automatic(3)
     proposal = evaluate_report(
         report, resolved.resolved_id, human_review_destinations(resolved)

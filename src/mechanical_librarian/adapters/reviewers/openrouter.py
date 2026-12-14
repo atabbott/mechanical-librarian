@@ -3,20 +3,30 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import re
 import time
-from collections.abc import Callable, Iterator
 from decimal import Decimal, InvalidOperation
 
 import httpx
 
+from mechanical_librarian.adapters.reviewers.transport import BoundedTransport
 from mechanical_librarian.application.contained_reviewer_contract import (
     ContainedReviewRequest,
     admit_cover_review_request,
     canonical_json,
     unique_json_object,
+)
+from mechanical_librarian.application.cover_observation import cover_envelope
+from mechanical_librarian.application.cover_taste_contract import (
+    TASTE_OUTPUT_TOKENS,
+    AdmittedTasteBuildRequest,
+    TasteBuildReply,
+)
+from mechanical_librarian.application.cover_taste_judge_contract import (
+    TASTE_JUDGE_OUTPUT_TOKENS,
+    AdmittedTasteJudgeRequest,
+    TasteJudgeReply,
 )
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterAccountStatus,
@@ -24,6 +34,8 @@ from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterReviewerError,
     openrouter_cover_profile,
     openrouter_profile,
+    openrouter_taste_judge_profile,
+    openrouter_taste_profile,
 )
 from mechanical_librarian.domain.description_advice import (
     DESCRIPTION_INSTRUCTION,
@@ -48,6 +60,9 @@ _MAX_CATALOGUE_ENTRY = 65_536
 # the provider envelope.
 _MAX_CHAT_RESPONSE = 1_048_576
 _MAX_ERROR_RESPONSE = 8_192
+# One taste build sends up to 100 images and asks for up to 4,096 tokens, so
+# its completion phase gets a longer bound than the 30-second default.
+_TASTE_SECONDS = 300.0
 _STRUCTURE = re.compile(rb'[\[\]{},:"]')
 _STRING_END = re.compile(rb'["\\]')
 
@@ -68,22 +83,24 @@ class OpenRouterReviewer:
         self._api_key = api_key
         self._timeout_seconds = timeout_seconds
         self._model = OpenRouterTaskSelection(engine="openrouter", model=model).model
-        self._client = httpx.Client(
-            base_url=_ORIGIN,
-            headers={"Authorization": f"Bearer {api_key}"},
-            follow_redirects=False,
-            trust_env=False,
-            timeout=timeout_seconds,
-            limits=httpx.Limits(max_connections=1, max_keepalive_connections=1),
+        self._http = BoundedTransport(
+            _ORIGIN,
+            {"Authorization": f"Bearer {api_key}"},
             transport=transport,
+            timeout_seconds=timeout_seconds,
+            refusal=(_MAX_ERROR_RESPONSE, _refusal),
+            # Read through this module, so its clock is the one in force.
+            monotonic=lambda: time.monotonic(),
         )
+        # The one HTTP client, which a test swaps the transport of.
+        self._client = self._http._client
 
     def close(self) -> None:
-        self._client.close()
+        self._http.close()
 
     def _deadline(self) -> float:
         # One budget per public call: the lookups and the completion share it.
-        return time.monotonic() + self._timeout_seconds
+        return self._http.deadline()
 
     def probe(self) -> OpenRouterAccountStatus:
         status, _reasoning_supported = self._probe_capabilities(self._deadline())
@@ -95,7 +112,7 @@ class OpenRouterReviewer:
     def _probe_capabilities(
         self, deadline: float, *, description: bool = False
     ) -> tuple[OpenRouterAccountStatus, bool]:
-        key = self._json_request("GET", _KEY_PATH, _MAX_KEY_RESPONSE, deadline)
+        key = self._http.json_request("GET", _KEY_PATH, _MAX_KEY_RESPONSE, deadline)
         data = key.get("data")
         if type(data) is not dict or type(data.get("is_free_tier")) is not bool:
             raise OpenRouterReviewerError("malformed_response")
@@ -216,7 +233,7 @@ class OpenRouterReviewer:
         }
         if reasoning_supported:
             chat_body["reasoning"] = {"effort": "minimal", "exclude": True}
-        response = self._json_request(
+        response = self._http.json_request(
             "POST",
             _CHAT_PATH,
             _MAX_CHAT_RESPONSE,
@@ -252,37 +269,7 @@ class OpenRouterReviewer:
             json.JSONDecodeError,
         ) as error:
             raise OpenRouterReviewerError("malformed_response") from error
-        image_binding = canonical_json(
-            [
-                {"reference": reference, "sha256": digest}
-                for reference, digest, _payload in images
-            ]
-        )
-        execution_identity = canonical_json(
-            {
-                "profile_sha256": hashlib.sha256(profile).hexdigest(),
-                "request_sha256": request.digest,
-            }
-        )
-        envelope = {
-            "attempt_evidence": [{"dispatched": True}],
-            "execution_sha256": hashlib.sha256(
-                execution_identity.encode("utf-8")
-            ).hexdigest(),
-            "image_binding_sha256": hashlib.sha256(
-                image_binding.encode("utf-8")
-            ).hexdigest(),
-            "image_count": len(images),
-            "input_sha256": hashlib.sha256(packet).hexdigest(),
-            "request_sha256": request.digest,
-            "result": result,
-            "result_sha256": hashlib.sha256(
-                canonical_json(result).encode("utf-8")
-            ).hexdigest(),
-            "schema_version": "cover-contained-reviewer-result-v1",
-            "status": "completed",
-        }
-        return canonical_json(envelope)
+        return cover_envelope(profile, request.digest, packet, images, result)
 
     def run_description(
         self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
@@ -305,7 +292,7 @@ class OpenRouterReviewer:
         except (ValueError, UnicodeError):
             raise OpenRouterReviewerError("malformed_request") from None
         self._probe_capabilities(deadline, description=True)
-        response = self._json_request(
+        response = self._http.json_request(
             "POST",
             _CHAT_PATH,
             _MAX_CHAT_RESPONSE,
@@ -352,107 +339,130 @@ class OpenRouterReviewer:
             {"request_sha256": request.digest, "result": result.model_dump()}
         )
 
+    def run_taste_build(
+        self, profile: bytes, request: AdmittedTasteBuildRequest
+    ) -> TasteBuildReply:
+        """Send one admitted taste build and parse its closed JSON object.
+
+        Content that is not one JSON object from the selected model returns a
+        reply with no result (#1372 S7).
+        """
+        if profile != openrouter_taste_profile(self._model):
+            raise OpenRouterReviewerError("profile_mismatch")
+        if type(request) is not AdmittedTasteBuildRequest:
+            raise OpenRouterReviewerError("malformed_request")
+        text, usage_reported = self._taste_completion(
+            request.instruction,
+            request.packet_document,
+            request.data_urls(),
+            TASTE_OUTPUT_TOKENS,
+            "cover_taste_profile",
+            request.output_schema,
+        )
+        try:
+            result = (
+                None
+                if text is None
+                else json.loads(text, object_pairs_hook=unique_json_object)
+            )
+        except (ValueError, RecursionError):
+            result = None
+        return TasteBuildReply(result if type(result) is dict else None, usage_reported)
+
+    def run_taste_judge(
+        self, profile: bytes, request: AdmittedTasteJudgeRequest
+    ) -> TasteJudgeReply:
+        """Send one admitted taste judgement and return its reply text.
+
+        The verdict is admitted by the caller (#1372 PR 4, J4); a reply with
+        no readable content from the selected model has no text.
+        """
+        if profile != openrouter_taste_judge_profile(self._model):
+            raise OpenRouterReviewerError("profile_mismatch")
+        if type(request) is not AdmittedTasteJudgeRequest:
+            raise OpenRouterReviewerError("malformed_request")
+        return TasteJudgeReply(
+            *self._taste_completion(
+                request.instruction,
+                request.packet_document,
+                request.data_urls(),
+                TASTE_JUDGE_OUTPUT_TOKENS,
+                "cover_taste_verdict",
+                request.output_schema,
+            )
+        )
+
+    def _taste_completion(
+        self,
+        instruction: str,
+        packet_document: str,
+        data_urls: tuple[str, ...],
+        max_tokens: int,
+        schema_name: str,
+        output_schema: str,
+    ) -> tuple[str | None, bool]:
+        """One strict structured completion over sealed images: its content
+        text, or None, and whether the provider reported usage.
+
+        A completion that times out after it was sent, or whose 200 body cannot
+        be read, may still be charged, so it raises `TasteChargeUnknownError`
+        instead of a provider failure.
+        """
+        deadline = time.monotonic() + max(self._timeout_seconds, _TASTE_SECONDS)
+        _status, reasoning_supported = self._probe_capabilities(deadline)
+        content: list[dict[str, object]] = [
+            {
+                "type": "text",
+                "text": instruction + "\nSealed packet:\n" + packet_document,
+            }
+        ]
+        content.extend(
+            {"type": "image_url", "image_url": {"url": url}} for url in data_urls
+        )
+        chat_body: dict[str, object] = {
+            "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": content}],
+            "model": self._model,
+            "provider": {"require_parameters": True, "data_collection": "deny"},
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema_name,
+                    "strict": True,
+                    "schema": json.loads(output_schema),
+                },
+            },
+        }
+        if reasoning_supported:
+            chat_body["reasoning"] = {"effort": "minimal", "exclude": True}
+        response = self._http.charged_request(
+            _CHAT_PATH, _MAX_CHAT_RESPONSE, deadline, chat_body, _TASTE_SECONDS
+        )
+        usage_reported = type(response.get("usage")) is dict
+        # The provider answered: content that is not from the selected model
+        # is an unusable reply, never a provider failure.
+        try:
+            choices = response["choices"]
+            if (
+                response.get("model") != self._model
+                or type(choices) is not list
+                or len(choices) != 1
+            ):
+                raise ValueError
+            text = choices[0]["message"]["content"]
+            if type(text) is not str or len(text.encode("utf-8")) > 65_536:
+                raise ValueError
+        except (ValueError, TypeError, KeyError, IndexError):
+            return None, usage_reported
+        return text, usage_reported
+
     def _current_model(self, deadline: float) -> dict[str, object]:
         catalogue = _Catalogue(self._model)
-        self._exchange("GET", _MODELS_PATH, None, deadline, catalogue.feed)
+        self._http.exchange("GET", _MODELS_PATH, None, deadline, catalogue.feed)
         match = catalogue.finish()
         if match is None:
             raise OpenRouterReviewerError("model_unavailable")
         return match
-
-    def _json_request(
-        self,
-        method: str,
-        path: str,
-        maximum: int,
-        deadline: float,
-        *,
-        json_body: dict[str, object] | None = None,
-    ) -> dict[str, object]:
-        body = bytearray()
-        self._exchange(method, path, maximum, deadline, body.extend, json_body)
-        try:
-            value = json.loads(bytes(body).decode("utf-8", "strict"))
-            if type(value) is not dict:
-                raise ValueError
-            return value
-        except (UnicodeError, ValueError, json.JSONDecodeError) as error:
-            raise OpenRouterReviewerError("malformed_response") from error
-
-    def _exchange(
-        self,
-        method: str,
-        path: str,
-        maximum: int | None,
-        deadline: float,
-        consume: Callable[[bytes], object],
-        json_body: dict[str, object] | None = None,
-    ) -> None:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise OpenRouterReviewerError("timed_out")
-        try:
-            with self._client.stream(
-                method,
-                path,
-                json=json_body,
-                # Each phase keeps its own bound, never past the shared deadline.
-                timeout=httpx.Timeout(min(self._timeout_seconds, remaining)),
-            ) as response:
-                if response.is_redirect:
-                    raise OpenRouterReviewerError("transport")
-                if response.status_code in {401, 403}:
-                    raise OpenRouterReviewerError("invalid_key")
-                if response.status_code == 429:
-                    raise OpenRouterReviewerError("rate_limited")
-                if response.status_code in {402}:
-                    raise OpenRouterReviewerError("quota_exhausted")
-                if response.status_code != 200:
-                    try:
-                        error_body = b"".join(
-                            _chunks(response, _MAX_ERROR_RESPONSE, deadline)
-                        )
-                    except OpenRouterReviewerError as error:
-                        if error.code != "response_too_large":
-                            raise
-                        error_body = b""
-                    raise OpenRouterReviewerError(
-                        _refusal(response.status_code, error_body)
-                        or (
-                            "model_unavailable"
-                            if response.status_code == 404
-                            else "transport"
-                        )
-                    )
-                for chunk in _chunks(response, maximum, deadline):
-                    consume(chunk)
-        except OpenRouterReviewerError:
-            raise
-        except httpx.HTTPError as error:
-            raise OpenRouterReviewerError(
-                "timed_out" if time.monotonic() >= deadline else "unreachable"
-            ) from error
-
-
-def _chunks(
-    response: httpx.Response, maximum: int | None, deadline: float
-) -> Iterator[bytes]:
-    declared = response.headers.get("content-length")
-    if declared is not None and (not declared.isascii() or not declared.isdecimal()):
-        raise OpenRouterReviewerError("malformed_response")
-    if declared is not None and maximum is not None and int(declared) > maximum:
-        raise OpenRouterReviewerError("response_too_large")
-    total = 0
-    for chunk in response.iter_bytes():
-        if time.monotonic() >= deadline:
-            raise OpenRouterReviewerError("timed_out")
-        total += len(chunk)
-        if maximum is not None and total > maximum:
-            raise OpenRouterReviewerError("response_too_large")
-        yield chunk
-    # The end of the stream can itself arrive late, after the last bytes.
-    if time.monotonic() >= deadline:
-        raise OpenRouterReviewerError("timed_out")
 
 
 def _refusal(status_code: int, body: bytes) -> OpenRouterFailure | None:

@@ -16,7 +16,23 @@ from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
     UnsupportedMediaError,
 )
-from mechanical_librarian.domain.metadata_report import ProviderStatus
+from mechanical_librarian.domain.metadata_report import ProviderStatus, ReportSizeError
+
+_STOPPING_STATUSES = frozenset(
+    {
+        ProviderStatus.AUTHENTICATION,
+        ProviderStatus.AUTHORIZATION,
+        ProviderStatus.RATE_LIMITED,
+        ProviderStatus.INCOMPLETE,
+        ProviderStatus.UNAVAILABLE,
+        ProviderStatus.MALFORMED,
+        ProviderStatus.OVERSIZED,
+    }
+)
+
+
+def _stops_the_run(statuses: tuple[ProviderStatus, ...]) -> bool:
+    return any(status in _STOPPING_STATUSES for status in statuses)
 
 
 class ForegroundBatchRun:
@@ -84,9 +100,32 @@ class ForegroundBatchRun:
             except CredentialError:
                 self._emit({"item": selection.item, "outcome": "stopped"})
                 return self._finish(completed, skipped, failed, True)
-            except (UnsupportedMediaError, ItemInspectionError):
+            except (UnsupportedMediaError, ItemInspectionError) as error:
                 failed += 1
                 self._emit({"item": selection.item, "outcome": "item_failed"})
+                # An audiobook too large to report is named as an inspection
+                # outcome with the size refusal as its cause; a provider that
+                # refused access while it was prepared still stops the run.
+                cause = error.__cause__
+                if isinstance(cause, ReportSizeError) and _stops_the_run(
+                    cause.statuses
+                ):
+                    self._emit({"item": selection.item, "outcome": "stopped"})
+                    return self._finish(completed, skipped, failed, True)
+                continue
+            except ReportSizeError as error:
+                # An ebook whose report is over its byte bound after every drop
+                # is too large to report: like an audiobook's (#1798) it ends
+                # this item alone, and nothing was published. Audiobook
+                # preparation already names this as an inspection outcome; the
+                # ebook path raises it unchanged, and only the batch reads it.
+                # A provider that refused access while being asked about it
+                # still stops the run, as it would for a reported item.
+                failed += 1
+                self._emit({"item": selection.item, "outcome": "item_failed"})
+                if _stops_the_run(error.statuses):
+                    self._emit({"item": selection.item, "outcome": "stopped"})
+                    return self._finish(completed, skipped, failed, True)
                 continue
             except MetadataReportError:
                 self._emit({"item": selection.item, "outcome": "stopped"})
@@ -105,19 +144,7 @@ class ForegroundBatchRun:
             self._emit(
                 {"item": selection.item, "outcome": "completed", "report": report_id}
             )
-            if any(
-                status
-                in {
-                    ProviderStatus.AUTHENTICATION,
-                    ProviderStatus.AUTHORIZATION,
-                    ProviderStatus.RATE_LIMITED,
-                    ProviderStatus.INCOMPLETE,
-                    ProviderStatus.UNAVAILABLE,
-                    ProviderStatus.MALFORMED,
-                    ProviderStatus.OVERSIZED,
-                }
-                for status in statuses
-            ):
+            if _stops_the_run(statuses):
                 self._emit({"item": selection.item, "outcome": "stopped"})
                 return self._finish(completed, skipped, failed, True)
         return self._finish(completed, skipped, failed, False)

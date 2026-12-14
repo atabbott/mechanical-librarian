@@ -468,13 +468,14 @@ _PROVIDER_EVENT_FIELDS: dict[str, FieldCheck] = {
         "provider_deadline_stop",
         "provider_recovery_job",
         "provider_adapter_fault",
+        "provider_response_store",
     ),
     "level": one_of("info", "warning"),
     "adapter": one_of(*(value for value in PROVIDER_AUTHORITIES if value)),
     "provider": matching(re.compile(r"[a-z][a-z0-9_-]{0,63}")),
     "item_ref": matching(re.compile(r"item-[0-9a-f]{16}")),
-    "phase": one_of("discovery", "asin_feed", "recovery"),
-    "lane_kind": one_of("isbn", "work", "asin", "mixed"),
+    "phase": one_of("discovery", "link", "asin_feed", "recovery"),
+    "lane_kind": one_of("isbn", "work", "asin", "link", "record", "mixed"),
     "query_family": one_of("identifier", "asserted", "path_leaf", "title_tag", "mixed"),
     "outcome_class": one_of(
         "held", *(value.value for value in FailureCategory), *RECOVERY_OUTCOMES
@@ -485,6 +486,7 @@ _PROVIDER_EVENT_FIELDS: dict[str, FieldCheck] = {
     ),
     "stop": one_of("before_dispatch", "in_flight"),
     "fault_class": one_of(*ADAPTER_FAULT_CLASSES),
+    "store_fault": one_of("unavailable", "read_failed", "write_failed", "row_corrupt"),
     "count": bounded_integer(1, MAX_DIAGNOSTIC_COUNT),
     "retry_after_ms": bounded_integer(0, MAX_RECOVERY_DELAY * 1000),
     "elapsed_ms": bounded_integer(0, _MAX_EVENT_MS),
@@ -502,6 +504,66 @@ _PROVIDER_EVENT_FIELDS: dict[str, FieldCheck] = {
 }
 
 
+# Owner search and owner link events (#1477 S17) have their own allow-list:
+# the source, the lane and closed outcomes, and bounded counts. Never the query
+# text, a title, a record identity, an item id, a URL or a path.
+_OWNER_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("owner_search", "owner_link", "identifier_import"),
+    "adapter": one_of(
+        "hardcover", "open_library", "google_books", "inventaire", "audible_catalog"
+    ),
+    "lane": one_of("title_authors", "isbn", "asin"),
+    "outcome": one_of(
+        "cards",
+        "work_not_found",
+        "find_not_offered",
+        "provider_not_offered",
+        "title_invalid",
+        "author_invalid",
+        "isbn_invalid",
+        "asin_invalid",
+        "search_in_flight",
+        "search_limit",
+        "provider_deferred",
+        "provider_busy",
+        "search_failed",
+        "recorded",
+        "replayed",
+        "idempotency_conflict",
+        "search_not_found",
+        "card_not_choosable",
+        "scope_not_offered",
+        "work_changed",
+        "link_changed",
+        "failed",
+        # Identifiers file imports (#1478).
+        "previewed",
+        "file_encoding",
+        "file_control_character",
+        "file_header",
+        "file_too_many_rows",
+        "file_no_rows",
+        "library_not_found",
+        "library_unreadable",
+        "preview_not_found",
+        "preview_stale",
+        "preview_imported",
+        "nothing_to_link",
+        "import_not_found",
+        "import_withdrawn",
+        "nothing_to_withdraw",
+        "unavailable",
+    ),
+    "cards": bounded_integer(0, 10),
+    "dropped": bounded_integer(0, 11),
+    "more": bounded_integer(0, 1),
+    "scope": one_of("work", "edition", "recording"),
+    "action": one_of("link", "replace", "withdraw", "preview", "import"),
+    "rows": bounded_integer(0, 5000),
+    "linked": bounded_integer(0, 5000),
+}
+
+
 def emit_provider_events(
     build: Callable[..., Iterable[Mapping[str, object]]], /, **arguments: object
 ) -> None:
@@ -513,13 +575,202 @@ def emit_provider_events(
     dropped whole. Each line is one `write`, which keeps concurrent writers'
     lines whole on a pipe.
     """
+    _emit_events(_PROVIDER_EVENT_FIELDS, build, arguments)
+
+
+def emit_owner_events(
+    build: Callable[..., Iterable[Mapping[str, object]]], /, **arguments: object
+) -> None:
+    """`emit_provider_events`' guard, under the owner events' allow-list."""
+    _emit_events(_OWNER_EVENT_FIELDS, build, arguments)
+
+
+def owner_search_event(
+    *,
+    adapter: str,
+    lane: str,
+    outcome: str,
+    cards: int = 0,
+    dropped: int = 0,
+    more: bool = False,
+) -> tuple[dict[str, object]]:
+    """One owner search's outcome (S17): a closed refusal or `cards`."""
+    return (
+        {
+            "event": "owner_search",
+            "adapter": adapter,
+            "lane": lane,
+            "outcome": outcome,
+            "cards": cards,
+            "dropped": dropped,
+            "more": int(more),
+        },
+    )
+
+
+def owner_link_event(
+    *, adapter: str | None, scope: str | None, action: str, outcome: str
+) -> tuple[dict[str, object]]:
+    """One choose or withdraw's outcome (S17); a withdraw names no source."""
+    return (
+        {
+            "event": "owner_link",
+            "adapter": adapter,
+            "scope": scope,
+            "action": action,
+            "outcome": outcome,
+        },
+    )
+
+
+def identifier_import_event(
+    *, action: str, outcome: str, rows: int, linked: int
+) -> tuple[dict[str, object]]:
+    """One identifiers file preview, import or withdrawal (#1478): its closed
+    outcome and how many rows and links. Never a path, row, title or item."""
+    return (
+        {
+            "event": "identifier_import",
+            "action": action,
+            "outcome": outcome,
+            "rows": rows,
+            "linked": linked,
+        },
+    )
+
+
+# `regenerate-derived`'s index update (#2149) has its own allow-list: whether
+# it updated the database in place, or met a full volume or temporary area and
+# went on as a regeneration, and how many derived tables it updated. Never a
+# table or index name, a path or a value.
+_DERIVED_INDEX_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("derived_index_update"),
+    "outcome": one_of("updated", "full"),
+    "tables": bounded_integer(1, 1000),
+}
+
+
+def emit_derived_index_update(tables: int | None) -> None:
+    """One line for one index update: `updated` with its table count, or
+    `full` when it rolled back for space (`tables` None)."""
+    event: dict[str, object] = (
+        {"event": "derived_index_update", "outcome": "full"}
+        if tables is None
+        else {"event": "derived_index_update", "outcome": "updated", "tables": tables}
+    )
+    _emit_events(_DERIVED_INDEX_EVENT_FIELDS, lambda: (event,), {})
+
+
+# A regeneration, by the command or a container start (#2155), has its own
+# allow-list: that it started, and that it was saved, so `docker logs` says
+# why nothing answers yet. Never a count, path, epoch or value.
+_DERIVED_REGENERATION_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("derived_regeneration"),
+    "outcome": one_of("started", "regenerated"),
+}
+
+
+def emit_derived_regeneration(outcome: str) -> None:
+    """One line when a regeneration starts and one when it is saved."""
+    event = {"event": "derived_regeneration", "outcome": outcome}
+    _emit_events(_DERIVED_REGENERATION_EVENT_FIELDS, lambda: (event,), {})
+
+
+# A container start that shows the waiting page instead of serving (#2163)
+# has its own allow-list: the one reason, as `docker logs` would otherwise
+# show nothing about why. Never a path, size, count or value.
+_UPGRADE_WAITING_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("upgrade_waiting"),
+    "reason": one_of(
+        "no_space",
+        "integrity",
+        "backup_unsafe",
+        "in_use",
+        "newer_build",
+        "may_have_received",
+        "stopped",
+    ),
+}
+
+
+def emit_upgrade_waiting(reason: str) -> None:
+    """One line for a start that waits, naming why."""
+    event = {"event": "upgrade_waiting", "reason": reason}
+    _emit_events(_UPGRADE_WAITING_EVENT_FIELDS, lambda: (event,), {})
+
+
+# Delete restore point in Settings (#2164) has its own allow-list: what the
+# one handled request did, as no database record keeps it. Never a count,
+# path, epoch or size.
+_RESTORE_POINT_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("restore_point_delete"),
+    "outcome": one_of("deleted", "absent", "changed", "unsafe", "failed"),
+}
+
+
+def emit_restore_point_delete(outcome: str) -> None:
+    """One line for one delete the server handled."""
+    event = {"event": "restore_point_delete", "outcome": outcome}
+    _emit_events(_RESTORE_POINT_EVENT_FIELDS, lambda: (event,), {})
+
+
+# The reviewer-answer store (#2150, ADR-0112) has its own allow-list: which
+# task, when known, and what kept it from serving or keeping an answer. Never
+# a key, digest, answer text, path or exception.
+_REVIEWER_ANSWER_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("reviewer_answer_store"),
+    "level": one_of("warning"),
+    "reviewer_task": one_of(
+        "description_rewrite", "cover_observation", "cover_taste_judge"
+    ),
+    "store_fault": one_of(
+        "unavailable", "read_failed", "write_failed", "row_corrupt", "answer_refused"
+    ),
+}
+
+
+def emit_reviewer_answer_fault(task: str | None, fault: str) -> None:
+    """One line for one reviewer-answer store fault; `task` None when the
+    store as a whole could not be opened."""
+    event: dict[str, object] = {
+        "event": "reviewer_answer_store",
+        "level": "warning",
+        "store_fault": fault,
+        **({} if task is None else {"reviewer_task": task}),
+    }
+    _emit_events(_REVIEWER_ANSWER_EVENT_FIELDS, lambda: (event,), {})
+
+
+# The cover-download store (#2151, ADR-0113) has its own allow-list: only what
+# kept it from serving or keeping a cover. Never an address, digest, host,
+# size, path or exception, and no source: an owner preview has none.
+_COVER_DOWNLOAD_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("cover_download_store"),
+    "level": one_of("warning"),
+    "store_fault": one_of(
+        "unavailable", "read_failed", "write_failed", "row_corrupt", "copy_refused"
+    ),
+}
+
+
+def emit_cover_download_fault(fault: str) -> None:
+    """One line for one cover-download store fault."""
+    event = {"event": "cover_download_store", "level": "warning", "store_fault": fault}
+    _emit_events(_COVER_DOWNLOAD_EVENT_FIELDS, lambda: (event,), {})
+
+
+def _emit_events(
+    fields: Mapping[str, FieldCheck],
+    build: Callable[..., Iterable[Mapping[str, object]]],
+    arguments: Mapping[str, object],
+) -> None:
     try:
         for event in build(**arguments):
             line = (
                 json.dumps(
                     {
                         name: event[name] if check(event[name]) else None
-                        for name, check in _PROVIDER_EVENT_FIELDS.items()
+                        for name, check in fields.items()
                         if name in event
                     },
                     sort_keys=True,

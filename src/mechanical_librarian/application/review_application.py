@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import time
 from _thread import RLock
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from threading import Condition
-from typing import TYPE_CHECKING, Literal, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Final, Literal, Protocol, TypeVar, cast
 
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
@@ -18,9 +19,28 @@ from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
 )
 from mechanical_librarian.application.cover_policy import CoverPolicy
+from mechanical_librarian.application.cover_taste_build import (
+    CoverTasteBuildService,
+    CoverTasteRetryError,
+)
+from mechanical_librarian.application.duplicate_works import DuplicateWorks
+from mechanical_librarian.application.failure_diagnostics import (
+    emit_owner_events,
+    emit_restore_point_delete,
+    owner_link_event,
+)
 from mechanical_librarian.application.field_effects import (
     GuardedApplicationError,
     GuardedFieldApplication,
+)
+from mechanical_librarian.application.identifier_import import (
+    IMPORT_SCHEMA,
+    WITHDRAWAL_SCHEMA,
+    IdentifierImportRecord,
+    IdentifierImportRefused,
+    IdentifierImportService,
+    IdentifierImportStore,
+    emit_identifier_import,
 )
 from mechanical_librarian.application.live_updates import LiveUpdateChannel
 from mechanical_librarian.application.metadata_policy import (
@@ -44,10 +64,26 @@ from mechanical_librarian.application.operations import (
     SupportExporter,
     TimingRepository,
 )
+from mechanical_librarian.application.owner_search import (
+    OwnerSearchRefused,
+    OwnerSearchRequest,
+    OwnerSearchService,
+)
 from mechanical_librarian.application.owner_settings import OwnerSettingsOperations
+from mechanical_librarian.application.regenerate_derived import (
+    Refusal,
+    RegenerationRefusal,
+    RestorePointChanged,
+)
+from mechanical_librarian.application.regeneration_notice import (
+    RegenerationNoticeDismissalInvalid,
+    RegenerationNoticeStore,
+)
 from mechanical_librarian.application.review_covers import (
     CoverBrowseStore,
+    cover_calibration,
     cover_page,
+    earlier_choice_preview,
     replaced_cover_preview,
 )
 from mechanical_librarian.application.review_pipeline import (
@@ -63,6 +99,7 @@ from mechanical_librarian.application.review_web import (
     HumanDecisionStore,
     InspectCurrentReviewCase,
     LibraryLabels,
+    OwnerPasswordChange,
     OwnerSessionService,
     ProviderRecoverySchedule,
     RecordHumanDecision,
@@ -71,16 +108,25 @@ from mechanical_librarian.application.review_web import (
     ReviewWebError,
     SessionTokens,
     ValidatedDocumentCache,
+    owner_link_view,
 )
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
+from mechanical_librarian.application.write_plan import PlanFormat, ProducedStream
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
 )
 from mechanical_librarian.domain.automatic_decision import AutomaticSafetyState
+from mechanical_librarian.domain.cover_taste import (
+    TasteEditAction,
+    TasteEditError,
+    TasteSection,
+)
 from mechanical_librarian.domain.description_advice import DescriptionAdviceBinding
 from mechanical_librarian.domain.field_effect import SUPPORTED_DESTINATIONS
+from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.owner_link import OwnerLink, OwnerLinkTarget
 from mechanical_librarian.domain.owner_settings import (
     OwnerSettingsDocument,
     OwnerSettingsError,
@@ -93,13 +139,28 @@ from mechanical_librarian.domain.preparation_presentation import (
     PreparationTrigger,
 )
 from mechanical_librarian.domain.proposal_set import work_route_cover_offered
+from mechanical_librarian.domain.provider_recovery import MAX_TIMESTAMP
+from mechanical_librarian.domain.upgrade_notice import SetAsideItem, UpgradeNotice
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 if TYPE_CHECKING:
     from mechanical_librarian.application.cover_consideration import (
         _ObservationRequest,
     )
 
+
+ReviewPreparationSchemaVersion = Literal["review-preparation-v3"]
+REVIEW_PREPARATION_SCHEMA: Final[ReviewPreparationSchemaVersion] = (
+    "review-preparation-v3"
+)
+
 _Result = TypeVar("_Result")
+# The ledger's regeneration id is a positive SQLite integer, named in the
+# dismissal's path in decimal; any other segment names no regeneration.
+_REGENERATION_ID = re.compile(r"[1-9][0-9]{0,17}")
+# A library's preparation is running in these states: the `active` the
+# preparation read reports to Library and background activity.
+_PREPARATION_RUNNING = frozenset({"queued", "discovering", "processing"})
 
 
 class SerializedGate(Protocol):
@@ -125,8 +186,11 @@ class ReviewPolicyStore(PolicyImpactRepository, AutomaticSafetyRepository, Proto
     """
 
 
-class BrowserStateOwner(Protocol):
-    """Composition-only lifecycle and status capabilities of the SQLite owner."""
+class BrowserStateOwner(IdentifierImportStore, Protocol):
+    """Composition-only lifecycle and status capabilities of the SQLite owner.
+
+    It is also the identifiers file import store (#1478).
+    """
 
     def close(self) -> None: ...
 
@@ -141,6 +205,57 @@ class BrowserStateOwner(Protocol):
     def dismiss_preparation_presentation(
         self, run_id: str, dismissed_at: int
     ) -> None: ...
+
+    # The upgrade notice (#2039): the latest regeneration of the derived rows
+    # and its one dismissal, both in the ledger (#2040).
+    def regeneration_notice_store(self) -> RegenerationNoticeStore: ...
+
+    # The restore point `regenerate-derived` keeps (#2164): its opaque
+    # revision, None when none is kept, and its delete under that revision.
+    def restore_point_revision(self) -> str | None: ...
+
+    def delete_restore_point(self, expected_revision: str) -> bool: ...
+
+    def record_library_visit(
+        self, listing: ListingPositions | None, now: int
+    ) -> bool: ...
+
+    # The owner-link store (#1477, S16): a replay read and the two writes,
+    # each its own BEGIN IMMEDIATE transaction, and the link view's read.
+    def owner_link_replay(self, request_id: str) -> dict[str, object] | None: ...
+
+    def choose_owner_link(
+        self,
+        connection: str,
+        library: str,
+        item: str,
+        *,
+        medium: str,
+        expected_current: str | None,
+        target: OwnerLinkTarget,
+        actor: str,
+        occurred_at: int,
+        request_id: str,
+        request_sha256: str,
+    ) -> dict[str, object]: ...
+
+    def withdraw_owner_link(
+        self,
+        connection: str,
+        library: str,
+        item: str,
+        *,
+        medium: str,
+        expected_current: str,
+        actor: str,
+        occurred_at: int,
+        request_id: str,
+        request_sha256: str,
+    ) -> dict[str, object]: ...
+
+    def owner_link_view_inputs(
+        self, connection: str, library: str, item: str
+    ) -> tuple[OwnerLink, OwnerLinkTarget, dict[str, object] | None, bool] | None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +275,10 @@ class CaseDetailView:
     audiobook_review_scope: str | None
     # How the matched recording was found when its title differs (#1723).
     recording_admission_basis: dict[str, object] | None = None
+    # The case waits for its Book matching check (#1355, S10).
+    checking: bool = False
+    # That check gave up; saving again, or a restart, retries it (#1355).
+    check_given_up: bool = False
 
     @classmethod
     def from_data(cls, value: dict[str, object]) -> "CaseDetailView":
@@ -186,6 +305,8 @@ class CaseDetailView:
             None
             if value["recording_admission_basis"] is None
             else dict(cast("dict[str, object]", value["recording_admission_basis"])),
+            value.get("checking") is True,
+            value.get("check_given_up") is True,
         )
 
     def to_data(self) -> dict[str, object]:
@@ -201,6 +322,8 @@ class CaseDetailView:
             "recording_identity_basis": self.recording_identity_basis,
             "audiobook_review_scope": self.audiobook_review_scope,
             "recording_admission_basis": self.recording_admission_basis,
+            "checking": self.checking,
+            "check_given_up": self.check_given_up,
         }
 
 
@@ -209,6 +332,7 @@ class LibraryView:
     counts: dict[str, int]
     items: tuple[dict[str, object], ...]
     lens: str
+    listing: dict[str, int]
     next_cursor: str | None
     page: int
     previous_cursor: str | None
@@ -219,12 +343,15 @@ class LibraryView:
     def from_data(cls, value: dict[str, object]) -> "LibraryView":
         counts = value["counts"]
         items = value["items"]
+        listing = value["listing"]
         assert isinstance(counts, dict)
         assert isinstance(items, list)
+        assert isinstance(listing, dict)
         return cls(
             {str(key): int(count) for key, count in counts.items()},
             tuple(dict(item) for item in items),
             str(value["lens"]),
+            {str(key): int(position) for key, position in listing.items()},
             value["next_cursor"] if isinstance(value["next_cursor"], str) else None,
             int(cast("int", value["page"])),
             value["previous_cursor"]
@@ -239,6 +366,7 @@ class LibraryView:
             "counts": dict(self.counts),
             "items": [dict(item) for item in self.items],
             "lens": self.lens,
+            "listing": dict(self.listing),
             "next_cursor": self.next_cursor,
             "page": self.page,
             "previous_cursor": self.previous_cursor,
@@ -288,7 +416,7 @@ class PreparationView:
     first_boot_complete: bool = False
     first_boot_works: int | None = None
     presentation: dict[str, object] | None = None
-    schema_version: str = "review-preparation-v2"
+    schema_version: str = REVIEW_PREPARATION_SCHEMA
     recovery_required: bool = False
     provider_throttling: dict[str, object] | None = None
 
@@ -316,6 +444,9 @@ _KEY_REASONS = frozenset({"authentication", "authorization"})
 # Reported state, in the precedence one library and source takes: a check in
 # flight first, then a scheduled retry, then a wait on the owner, then nothing.
 _THROTTLE_STATES = ("checking", "waiting", "dormant", "exhausted")
+# A source whose lookups have waited this long without recovering is raised as
+# a notice to the owner even though automatic retries still run.
+_PROLONGED_WAIT = 86_400
 
 
 def provider_throttling_view(
@@ -323,15 +454,30 @@ def provider_throttling_view(
     providers: Mapping[str, bool],
     generation: int,
     retry: Literal["available", "managed_by_file", "unavailable"],
+    answered: Iterable[tuple[str, str]] = (),
 ) -> dict[str, object]:
     """Total deferred provider lookups per library and source, value-free.
 
     ``providers`` maps each configured provider instance to whether it holds an
     API key; it is read only to choose a remedy, and no instance name leaves.
+    ``notice_at`` is when the entry's longest current wait reaches a day; the
+    browser compares it with its own clock, so no clock is read here.
+    ``untried`` is true while a member due an automatic retry, or in one, has
+    no outcome in this generation: its connection has not been tried since
+    Retry now, so another member's reason is not yet the entry's outcome
+    (#1494). A dormant or exhausted member is not waited for.
+    ``answered`` names each library and source a provider answered in this
+    generation, so Retry now's outcome claims answers only where there were
+    some: a source also stops waiting when its lookups went stale (#1494).
     """
     groups: dict[tuple[str, str], list[Mapping[str, object]]] = {}
     for row in rows:
-        if cast("int", row["deferred"]) > 0 or row["reason"] in _THROTTLE_REASONS:
+        # A throttled source shows while nothing waits, since its next lookups
+        # wait too; once its retries are used up with nothing waiting, nothing
+        # retries and Retry now has nothing to retry, so it is not shown.
+        if cast("int", row["deferred"]) > 0 or (
+            row["reason"] in _THROTTLE_REASONS and row["state"] != "exhausted"
+        ):
             key = (cast("str", row["scope"]), cast("str", row["adapter"]))
             groups.setdefault(key, []).append(row)
     entries: list[dict[str, object]] = []
@@ -347,6 +493,11 @@ def provider_throttling_view(
             cast("int", item["next_eligible_at"])
             for item in members
             if item["state"] == "waiting"
+        ]
+        started = [
+            cast("int", item["waiting_since"])
+            for item in members
+            if item["waiting_since"] is not None
         ]
         remedy = (
             "add_api_key"
@@ -370,9 +521,24 @@ def provider_throttling_view(
                 "deferred": sum(cast("int", item["deferred"]) for item in members),
                 "next_retry_at": min(due) if due else None,
                 "remedy": remedy,
+                "notice_at": min(min(started) + _PROLONGED_WAIT, MAX_TIMESTAMP)
+                if started
+                else None,
+                "untried": any(
+                    item["reason"] is None
+                    and item["state"] in {"waiting", "checking", "fanout"}
+                    for item in members
+                ),
             }
         )
-    return {"generation": generation, "retry": retry, "entries": entries}
+    return {
+        "generation": generation,
+        "retry": retry,
+        "entries": entries,
+        "answered": [
+            {"library": library, "adapter": adapter} for library, adapter in answered
+        ],
+    }
 
 
 class PolicyOperations:
@@ -531,13 +697,16 @@ class ReviewApplication:
         activity_projection: ContinuousGuardedApplication | None = None,
         permission_projection: ContinuousGuardedApplication | None = None,
         close_activity_projection: Callable[[], None] | None = None,
+        admit_activity_projection: Callable[[], None] | None = None,
         browse_observation: BrowseObservationOwner | None = None,
         admission: OperationAdmission | None = None,
         operation_lock: RLock | None = None,
         cover_considerations: CoverConsiderationService | None = None,
+        export_projection: ContinuousGuardedApplication | None = None,
         cover_store: CoverBrowseStore | None = None,
         settings: OwnerSettingsOperations | None = None,
         reviewer_access: ReviewerAccessOperations | None = None,
+        cover_taste: CoverTasteBuildService | None = None,
         settings_activation: (
             Callable[
                 [
@@ -553,6 +722,10 @@ class ReviewApplication:
         first_boot: bool = False,
         acknowledge_first_boot: Callable[[], None] | None = None,
         provider_throttling: Callable[[], dict[str, object]] | None = None,
+        align_book_matching: Callable[[int], object] | None = None,
+        owner_search: OwnerSearchService | None = None,
+        identifier_import: IdentifierImportService | None = None,
+        duplicates: DuplicateWorks | None = None,
     ) -> None:
         self._updates = updates
         self._state_owner = state_owner
@@ -579,7 +752,9 @@ class ReviewApplication:
         self._field_application = field_application
         self._activity_projection = activity_projection
         self._permission_projection = permission_projection
+        self._export_projection = export_projection
         self._close_activity_projection = close_activity_projection
+        self._admit_activity_projection = admit_activity_projection
         self._operations = operations
         self._cover_considerations = cover_considerations
         self._cover_store = cover_store
@@ -588,10 +763,359 @@ class ReviewApplication:
         if reviewer_access is not None:
             reviewer_access.attach_serialization(self.serialized)
             reviewer_access.attach_changes(self._reviewer_changed)
+        self._cover_taste = cover_taste
         self._settings_activation = settings_activation
         self._first_boot = first_boot
         self._acknowledge_first_boot = acknowledge_first_boot
         self._provider_throttling = provider_throttling
+        self._align_book_matching = align_book_matching
+        self._owner_search = owner_search
+        self._identifier_import = identifier_import
+        self._duplicates = duplicates
+
+    @property
+    def owner_search(self) -> OwnerSearchService | None:
+        """This generation's owner search service (#1477), if composed."""
+        return self._owner_search
+
+    def _require_owner_search(self) -> OwnerSearchService:
+        if self._owner_search is None:
+            raise ReviewApplicationError("unavailable")
+        return self._owner_search
+
+    def owner_link_view(
+        self, connection: str, library: str, item: str
+    ) -> dict[str, object]:
+        """The selected work's Find this book offer and link (#1477, S29)."""
+        subject = self._require_owner_search().subject(connection, library, item)
+        inputs = self.serialized(
+            lambda: self._state_owner.owner_link_view_inputs(connection, library, item)
+        )
+        paused = False
+        next_retry_at: int | None = None
+        if inputs is not None:
+            if self._preparation is not None:
+                paused = self._preparation.paused()
+            provider = inputs[1].provider
+            for entry in cast(
+                "list[dict[str, object]]",
+                (self._provider_throttling() if self._provider_throttling else {}).get(
+                    "entries", []
+                ),
+            ):
+                due = entry.get("next_retry_at")
+                if (entry.get("library"), entry.get("adapter")) == (
+                    library,
+                    provider,
+                ) and type(due) is int:
+                    next_retry_at = due
+        return owner_link_view(
+            subject.to_offer(), inputs, paused=paused, next_retry_at=next_retry_at
+        )
+
+    def search_owner_link(
+        self, session_token: str, request: OwnerSearchRequest
+    ) -> dict[str, object]:
+        """One owner search (S11). It runs outside the operation gate: its one
+        request may wait up to ten seconds on the shared pacer and twenty on
+        the source, and nothing it holds is a database write."""
+        result = self._require_owner_search().search(session_token, request)
+        return {**result.to_data(), "schema_version": "owner-search-v1"}
+
+    def owner_link_preview(
+        self, session_token: str, search_id: str, position: int
+    ) -> bytes:
+        return self._require_owner_search().preview(session_token, search_id, position)
+
+    def choose_owner_link(
+        self,
+        session_token: str,
+        actor: str,
+        search_id: str,
+        position: int,
+        scope: str,
+        request_id: str,
+        request_sha256: str,
+    ) -> dict[str, object]:
+        """Record the chosen card as the work's link (S16 steps 3-8).
+
+        The replay is read first, so a lost answer is given again after the
+        search expired; the record is the retained card, never the browser's.
+        """
+        search = self._require_owner_search()
+        resolved: list[OwnerLinkTarget] = []
+
+        def write() -> dict[str, object]:
+            replay = self._owner_link_replayed(request_id, request_sha256)
+            if replay is not None:
+                return replay
+            choice = search.resolve_choice(session_token, search_id, position, scope)
+            resolved.append(choice.target)
+            return self._state_owner.choose_owner_link(
+                choice.connection,
+                choice.library,
+                choice.item,
+                medium=choice.medium,
+                expected_current=choice.expected_current,
+                target=choice.target,
+                actor=actor,
+                occurred_at=self._clock(),
+                request_id=request_id,
+                request_sha256=request_sha256,
+            )
+
+        return self._owner_link_written(
+            write,
+            "link",
+            lambda: (
+                (resolved[0].provider, resolved[0].scope.value)
+                if resolved
+                else (None, None)
+            ),
+        )
+
+    def withdraw_owner_link(
+        self,
+        actor: str,
+        connection: str,
+        library: str,
+        item: str,
+        link_row_id: str,
+        request_id: str,
+        request_sha256: str,
+    ) -> dict[str, object]:
+        """Withdraw the work's current link, named by its row (S16)."""
+        search = self._require_owner_search()
+
+        def write() -> dict[str, object]:
+            replay = self._owner_link_replayed(request_id, request_sha256)
+            if replay is not None:
+                return replay
+            subject = search.resolve_withdraw(connection, library, item, link_row_id)
+            return self._state_owner.withdraw_owner_link(
+                connection,
+                library,
+                item,
+                medium=subject.medium,
+                expected_current=link_row_id,
+                actor=actor,
+                occurred_at=self._clock(),
+                request_id=request_id,
+                request_sha256=request_sha256,
+            )
+
+        return self._owner_link_written(write, "withdraw", lambda: (None, None))
+
+    def _owner_link_replayed(
+        self, request_id: str, request_sha256: str
+    ) -> dict[str, object] | None:
+        """S16 step 3: the stored answer, or `idempotency_conflict`."""
+        replay = self._state_owner.owner_link_replay(request_id)
+        if replay is not None and replay["request_sha256"] != request_sha256:
+            raise OwnerSearchRefused("idempotency_conflict")
+        return replay
+
+    def _owner_link_written(
+        self,
+        write: Callable[[], dict[str, object]],
+        attempted: str,
+        target: Callable[[], tuple[str | None, str | None]],
+    ) -> dict[str, object]:
+        """Run one link write under the gate, then ask for the scan.
+
+        After the commit the library's scan is asked for with `book_linked`,
+        a replay included (Q-F): the request is coalesced, and a refusal is
+        swallowed because the work's fresh mark makes the next scan prepare
+        it (S20). Only the existing live topics are announced.
+        """
+        try:
+            answer = self.serialized(write)
+        except OwnerSearchRefused as refusal:
+            adapter, scope = target()
+            _emit_owner_link(adapter, scope, attempted, refusal.code)
+            raise
+        except Exception:
+            adapter, scope = target()
+            _emit_owner_link(adapter, scope, attempted, "failed")
+            raise
+        adapter, scope = target()
+        _emit_owner_link(
+            adapter,
+            scope,
+            cast(str, answer["action"]),
+            "replayed" if answer["replayed"] else "recorded",
+        )
+        connection, library = (
+            cast(str, answer["connection"]),
+            cast(str, answer["library"]),
+        )
+        try:
+            self._preparation_request(
+                "request", connection, library, trigger=PreparationTrigger.BOOK_LINKED
+            )
+            scan_requested = True
+        except Exception:
+            scan_requested = False
+        review_case_id = cast("str | None", answer["review_case_id"])
+        self._updates.publish("library", review_case_id)
+        self._updates.publish("activity")
+        if review_case_id is not None:
+            self._updates.publish("case", review_case_id)
+        return {
+            "action": answer["action"],
+            "link_row_id": answer["link_row_id"],
+            "scan_requested": scan_requested,
+            "schema_version": "owner-link-change-v1",
+        }
+
+    def _require_identifier_import(self) -> IdentifierImportService:
+        if self._identifier_import is None:
+            raise ReviewApplicationError("unavailable")
+        return self._identifier_import
+
+    def preview_identifiers(
+        self, session_token: str, connection: str, library: str, data: bytes
+    ) -> dict[str, object]:
+        """Decide an identifiers file against the library and hold it (#1478).
+
+        Only the catalogue read takes the gate; the file is classified outside
+        it, and nothing is written.
+        """
+        service = self._require_identifier_import()
+        service.require_library(connection, library)
+        try:
+            read = self.serialized(
+                lambda: service.store.identifier_candidates(connection, library)
+            )
+        except IdentifierImportRefused as refusal:
+            emit_identifier_import("preview", refusal.code)
+            raise
+        return service.preview(session_token, connection, library, data, read)
+
+    def identifier_preview_status(
+        self, session_token: str, preview_id: str
+    ) -> dict[str, object]:
+        """After an uncertain confirm: imported, still open, or closed (S11)."""
+        service = self._require_identifier_import()
+        return self.serialized(
+            lambda: service.preview_status(session_token, preview_id)
+        )
+
+    def identifier_import_status(self, import_id: str) -> dict[str, object]:
+        """An import's live state for Withdraw this import, never cached."""
+        service = self._require_identifier_import()
+        return self.serialized(lambda: service.import_status(import_id))
+
+    def import_identifiers(
+        self,
+        session_token: str,
+        actor: str,
+        preview_id: str,
+        request_id: str,
+        request_sha256: str,
+    ) -> dict[str, object]:
+        """Record the session's preview as one import (S9, S11).
+
+        The replay is read first, so a lost answer is given again after the
+        preview closed; the links are the held preview's, never the browser's.
+        """
+        service = self._require_identifier_import()
+        rows: list[int] = []
+
+        def write() -> tuple[IdentifierImportRecord, int, bool]:
+            replay = service.replayed(request_id, request_sha256)
+            if replay is not None:
+                return replay, replay.linked, True
+            preview = service.open_preview(session_token, preview_id)
+            rows.append(preview.result.rows)
+            recorded, replayed = service.store.import_identifiers(
+                preview.connection,
+                preview.library,
+                preview_digest=preview.digest,
+                catalogue_digest=preview.catalogue_digest,
+                rows=preview.result.rows,
+                counts=preview.result.counts,
+                links=preview.result.will_link,
+                actor=actor,
+                occurred_at=self._clock(),
+                request_id=request_id,
+                request_sha256=request_sha256,
+            )
+            service.forget(session_token)
+            return recorded, recorded.linked, replayed
+
+        recorded, linked, _ = self._identifier_import_written(
+            write, "import", lambda: rows[0] if rows else 0
+        )
+        return {
+            "import_id": recorded.import_id,
+            "linked": linked,
+            "scan_requested": self._identifier_scan(recorded),
+            "schema_version": IMPORT_SCHEMA,
+        }
+
+    def withdraw_identifier_import(
+        self, actor: str, import_id: str, request_id: str, request_sha256: str
+    ) -> dict[str, object]:
+        """Withdraw each of the import's links still current (S11)."""
+        service = self._require_identifier_import()
+        recorded, withdrawn, _ = self._identifier_import_written(
+            lambda: service.store.withdraw_identifier_import(
+                import_id,
+                actor=actor,
+                occurred_at=self._clock(),
+                request_id=request_id,
+                request_sha256=request_sha256,
+            ),
+            "withdraw",
+            lambda: 0,
+        )
+        return {
+            "import_id": recorded.import_id,
+            "withdrawn": withdrawn,
+            "scan_requested": self._identifier_scan(recorded),
+            "schema_version": WITHDRAWAL_SCHEMA,
+        }
+
+    def _identifier_import_written(
+        self,
+        write: Callable[[], tuple[IdentifierImportRecord, int, bool]],
+        action: str,
+        rows: Callable[[], int],
+    ) -> tuple[IdentifierImportRecord, int, bool]:
+        """Run one import write under the gate and emit its one event."""
+        try:
+            answer = self.serialized(write)
+        except IdentifierImportRefused as refusal:
+            emit_identifier_import(action, refusal.code, rows=rows())
+            raise
+        except Exception:
+            emit_identifier_import(action, "failed", rows=rows())
+            raise
+        emit_identifier_import(
+            action,
+            "replayed" if answer[2] else "recorded",
+            rows=rows(),
+            linked=answer[1],
+        )
+        return answer
+
+    def _identifier_scan(self, recorded: IdentifierImportRecord) -> bool:
+        """Ask for the library's scan after an import write, a replay
+        included, and announce it; a refused request is only reported."""
+        try:
+            self._preparation_request(
+                "request",
+                recorded.connection_name,
+                recorded.library_name,
+                trigger=PreparationTrigger.BOOK_LINKED,
+            )
+            scan_requested = True
+        except Exception:
+            scan_requested = False
+        self._updates.publish("library")
+        self._updates.publish("activity")
+        return scan_requested
 
     def _reviewer_changed(self) -> None:
         # Other sessions still invalidate when a rescan request is refused.
@@ -608,10 +1132,6 @@ class ReviewApplication:
     def updates(self) -> LiveUpdateChannel:
         """The one invalidation channel every owner surface subscribes to."""
         return self._updates
-
-    @property
-    def preparation_available(self) -> bool:
-        return self._preparation is not None
 
     @property
     def operations_available(self) -> bool:
@@ -633,6 +1153,9 @@ class ReviewApplication:
                 nullcontext()
                 if self._permission_projection is None
                 else self._permission_projection.classify_request(work_class),
+                nullcontext()
+                if self._export_projection is None
+                else self._export_projection.classify_request(work_class),
             ):
                 yield
 
@@ -653,11 +1176,77 @@ class ReviewApplication:
     def reviewer_access(self) -> ReviewerAccessOperations | None:
         return self._reviewer_access
 
+    def taste_profile(self) -> dict[str, object]:
+        """Covers → Taste profile: configured, builds and versions (#1372)."""
+        if self._cover_taste is None:
+            raise ReviewApplicationError("unavailable")
+        try:
+            return self._cover_taste.read()
+        except (MetadataReportError, AdmissionClosedError):
+            raise ReviewApplicationError("unavailable") from None
+
+    def taste_preview(self, protection: str) -> dict[str, object]:
+        """Covers → Taste profile's preview of switching by taste (#1372 PR 5)."""
+        if self._cover_taste is None:
+            raise ReviewApplicationError("unavailable")
+        try:
+            return self._cover_taste.preview(protection)
+        except (MetadataReportError, AdmissionClosedError):
+            raise ReviewApplicationError("unavailable") from None
+
+    def retry_taste_build(self, build_id: str) -> None:
+        if self._cover_taste is None:
+            raise ReviewApplicationError("unavailable")
+        try:
+            self._cover_taste.retry(build_id)
+        except CoverTasteRetryError:
+            raise ReviewApplicationError("stale") from None
+        self._updates.publish("library")
+
+    def retry_taste_judge(self, version: int) -> None:
+        """Try again for the works whose check failed under `version`."""
+        if self._cover_taste is None:
+            raise ReviewApplicationError("unavailable")
+        try:
+            self._cover_taste.retry_judge(version)
+        except CoverTasteRetryError:
+            raise ReviewApplicationError("stale") from None
+        except (MetadataReportError, AdmissionClosedError):
+            raise ReviewApplicationError("unavailable") from None
+        self._updates.publish("library")
+
+    def edit_taste_rule(
+        self,
+        version: int,
+        action: TasteEditAction,
+        number: int | None,
+        section: TasteSection | None,
+        text: str | None,
+    ) -> None:
+        """One owner edit of the taste profile (#1372 PR 2); a refusal is its
+        closed code and writes nothing."""
+        if self._cover_taste is None:
+            raise ReviewApplicationError("unavailable")
+        try:
+            self._cover_taste.edit(version, action, number, section, text)
+        except TasteEditError as error:
+            raise ReviewApplicationError(error.code) from None
+        self._updates.publish("library")
+
     def owner_settings(self) -> object:
         if self._settings is None:
             raise ReviewApplicationError("settings_unavailable")
         try:
             return self.serialized(self._settings.read)
+        except OwnerSettingsError as error:
+            raise ReviewApplicationError("settings_unavailable") from error
+
+    def owner_settings_document(self) -> OwnerSettingsDocument:
+        """The settings document alone, for a read that shows no Settings view."""
+        if self._settings is None:
+            raise ReviewApplicationError("settings_unavailable")
+        try:
+            return self.serialized(self._settings.read_document)
         except OwnerSettingsError as error:
             raise ReviewApplicationError("settings_unavailable") from error
 
@@ -679,7 +1268,10 @@ class ReviewApplication:
                             avoid_promotional_text=preferences.avoid_promotional_text,
                             avoid_tie_in_branding=preferences.avoid_tie_in_branding,
                             prefer_minimal_composition=preferences.prefer_minimal_composition,
-                        )
+                            current_protection=preferences.current_protection,
+                            prefer_edition=preferences.prefer_edition,
+                        ),
+                        WorkIdentityLevel(validated.matching.work_identity),
                     )
                     if self._cover_considerations is not None
                     else None
@@ -762,11 +1354,22 @@ class ReviewApplication:
             self._preparation.start_dormant()
 
     def admit(self) -> None:
-        """Open the already-started generation after no-fail publication."""
+        """Open the already-started generation after no-fail publication.
+
+        The configured Book matching level may have changed while no
+        generation ran, so every case follows it before any owner write or
+        scheduler claim is admitted (#1355, amendment 5). The Activity
+        projector steps last, so its first read never holds the database
+        across that alignment (#2122).
+        """
+        if self._align_book_matching is not None:
+            self._align_book_matching(self._clock())
         if isinstance(self._field_application, ContinuousGuardedApplication):
             self._field_application.admit()
         if self._preparation is not None:
             self._preparation.admit()
+        if self._admit_activity_projection is not None:
+            self._admit_activity_projection()
 
     def stop_admission(self) -> None:
         """Suspend only scheduler claims while captured HTTP may finish."""
@@ -861,11 +1464,6 @@ class ReviewApplication:
                 failures.append(error)
         if not browse_drained:
             failures.append(ReviewApplicationError("unavailable"))
-        if browse_drained and self._reviewer_access is not None:
-            try:
-                self._reviewer_access.close()
-            except Exception as error:
-                failures.append(error)
         if failures:
             first, *later = failures
             for failure in later:
@@ -877,7 +1475,7 @@ class ReviewApplication:
     def ready(self) -> bool:
         return self._operations is None or self._operations.ready()
 
-    # The four session operations below deliberately bypass ``serialized``:
+    # The six session operations below deliberately bypass ``serialized``:
     # the session store owns its dedicated database and lock (#912), so owner
     # sign-in and session checks never queue behind an operation that holds
     # the application gate while it waits on a scan's write transaction.
@@ -893,6 +1491,33 @@ class ReviewApplication:
 
     def logout(self, session_token: str, csrf_token: str) -> None:
         self._sessions.logout(session_token, csrf_token)
+        # The session's search state and identifiers file preview go with it
+        # (#1477 S13, #1478 S7).
+        if self._owner_search is not None:
+            self._owner_search.forget(session_token)
+        if self._identifier_import is not None:
+            self._identifier_import.forget(session_token)
+
+    def logout_others(self, session_token: str, csrf_token: str) -> int:
+        return self._sessions.logout_others(session_token, csrf_token)
+
+    def change_owner_password(
+        self,
+        session_token: str,
+        csrf_token: str,
+        current_password: str,
+        new_password: str,
+        confirmation: str,
+        client: str,
+    ) -> SessionTokens:
+        return self._sessions.change_password(
+            session_token,
+            csrf_token,
+            current_password,
+            new_password,
+            confirmation,
+            client,
+        )
 
     def operations_status(self) -> dict[str, object]:
         if self._operations is None:
@@ -940,7 +1565,7 @@ class ReviewApplication:
             if self._settings is None
             else {
                 (item.connection, item.name): item.display_name or item.name
-                for item in self._settings.read().document.libraries
+                for item in self._settings.read_document().libraries
             }
         )
 
@@ -1082,10 +1707,57 @@ class ReviewApplication:
                         limit=limit,
                         cursor=cursor,
                         library_labels=snapshot,
+                        now=self._clock(),
+                        find_offer=None
+                        if self._owner_search is None
+                        else self._owner_search.find_offer(),
                     ),
                     labels,
                 )
             )
+
+        return self._browse_serialized(read, check_active)
+
+    def record_library_visit(self, listing: ListingPositions | None) -> None:
+        """Record one use of Library by the owner (#1351, ADR-0103).
+
+        `listing` is how far a New lens the browser showed had got, or None
+        for any other use. Other tabs are told to read Library again only
+        when what counts as new changed: the first mark changes nothing.
+        """
+        try:
+            moved = self.serialized(
+                lambda: self._state_owner.record_library_visit(listing, self._clock())
+            )
+        except MetadataReportError:
+            raise ReviewApplicationError("persistence") from None
+        if moved:
+            self._updates.publish("library")
+
+    def duplicates(
+        self,
+        match: WorkIdentityLevel,
+        *,
+        check_active: Callable[[], None] | None = None,
+    ) -> dict[str, object]:
+        """Works held more than once, read-only (#1342)."""
+        duplicates = self._duplicates
+        if duplicates is None:
+            raise ReviewApplicationError("unavailable")
+        return self._browse_serialized(
+            lambda: duplicates.read(match, self._library_labels()),
+            check_active,
+        )
+
+    def library_progress(
+        self, *, check_active: Callable[[], None] | None = None
+    ) -> dict[str, object]:
+        def read() -> dict[str, object]:
+            snapshot: LibraryLabels = tuple(
+                (connection, library, label)
+                for (connection, library), label in self._library_labels().items()
+            )
+            return self._browse.progress(snapshot, self._clock())
 
         return self._browse_serialized(read, check_active)
 
@@ -1147,6 +1819,15 @@ class ReviewApplication:
             lambda: cover_page(store, view, cursor, cover), check_active
         )
 
+    def cover_calibration(
+        self, *, check_active: Callable[[], None] | None = None
+    ) -> dict[str, object]:
+        """Read the works calibration offers now (#1372 PR 3)."""
+        store = self._cover_store
+        if store is None:
+            raise ReviewWebError("unavailable")
+        return self._browse_serialized(lambda: cover_calibration(store), check_active)
+
     def replaced_cover(self, plan: str, preview: str) -> bytes:
         """Read the preview of an original a listed switch replaced."""
         store = self._cover_store
@@ -1156,6 +1837,22 @@ class ReviewApplication:
 
         def read() -> bytes:
             digest = replaced_cover_preview(store, plan, preview)
+            try:
+                return cover_considerations.retained_preview(digest)
+            except CoverConsiderationError as error:
+                raise ReviewWebError("unavailable") from error
+
+        return self.serialized(read)
+
+    def earlier_cover_choice(self, review_case: str) -> bytes:
+        """Read the preview of the earlier cover choice a case asks again."""
+        store = self._cover_store
+        cover_considerations = self._cover_considerations
+        if store is None or cover_considerations is None:
+            raise ReviewWebError("unavailable")
+
+        def read() -> bytes:
+            digest = earlier_choice_preview(store, review_case)
             try:
                 return cover_considerations.retained_preview(digest)
             except CoverConsiderationError as error:
@@ -1193,6 +1890,7 @@ class ReviewApplication:
         idempotency_key: str,
         consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
+        offered_alternatives_digest: str | None = None,
     ) -> dict[str, object]:
         if destination == "cover" and (
             self._cover_considerations is None or consideration_id is None
@@ -1213,6 +1911,7 @@ class ReviewApplication:
                 idempotency_key=idempotency_key,
                 consideration_id=consideration_id,
                 cover_confirmation=cover_confirmation,
+                offered_alternatives_digest=offered_alternatives_digest,
             )
             return {
                 **result,
@@ -1223,8 +1922,10 @@ class ReviewApplication:
             result = self.serialized(record)
         except CoverConsiderationError as error:
             raise ReviewApplicationError(error.code) from error
+        # The worker reads this case's pending decisions now that the record
+        # has committed, not every pending decision (#2115).
         if isinstance(self._field_application, ContinuousGuardedApplication):
-            self._field_application.wake()
+            self._field_application.case_changed(review_case_id)
         # A recorded decision changes this work's package and can queue a
         # guarded write. Both are announced so a second tab, and the Library row
         # behind this one, see it without waiting for a poll.
@@ -1296,7 +1997,7 @@ class ReviewApplication:
 
         result = self.serialized(record)
         if isinstance(self._field_application, ContinuousGuardedApplication):
-            self._field_application.wake()
+            self._field_application.case_changed(review_case_id)
         return {
             **result,
             "invalidation_sequences": self._announce_decision(review_case_id),
@@ -1322,13 +2023,17 @@ class ReviewApplication:
     def prepare_cover_consideration(
         self, review_case_id: str, *, retry: bool = False
     ) -> dict[str, object]:
-        return prepare_cover_consideration(
+        result = prepare_cover_consideration(
             self._cases,
             self._cover_considerations,
             review_case_id,
             serialized=self.serialized,
             retry=retry,
         )
+        # A consideration can admit an automatic cover decision (#2115).
+        if isinstance(self._field_application, ContinuousGuardedApplication):
+            self._field_application.case_changed(review_case_id)
+        return result
 
     @property
     def policy(self) -> PolicyOperations:
@@ -1337,17 +2042,6 @@ class ReviewApplication:
     @property
     def automatic_safety(self) -> AutomaticSafetyOperations:
         return self._automatic_safety
-
-    def policy_call(self, call: Callable[[], _Result]) -> _Result:
-        return self.serialized(call)
-
-    def automatic_state(self) -> dict[str, object]:
-        state = self._automatic_safety.state()
-        return {
-            "paused": state.paused,
-            "global_suspension": state.global_suspension,
-            "category_suspensions": dict(state.category_suspensions),
-        }
 
     def activity(
         self,
@@ -1375,6 +2069,43 @@ class ReviewApplication:
     def activity_permission_readiness(self) -> dict[str, object]:
         with self._accepted_read():
             return self._permission_reader().activity_permission_readiness()
+
+    def activity_write_plan_file(self, format: PlanFormat) -> ProducedStream:
+        """Start the write plan file on its own reader (#1336).
+
+        A file can take minutes, so neither the permission reader nor the
+        Activity history reader waits for it. It counts as an accepted read
+        until its producer has ended its read, so shutdown waits for its
+        reader; the producer ends by itself once the application is closing
+        or nobody has read for a minute, whatever the response does.
+        """
+        with self._browse_lifetime:
+            if self._browse_closed:
+                raise ReviewApplicationError("unavailable")
+            self._active_browses += 1
+
+        def release() -> None:
+            with self._browse_lifetime:
+                self._active_browses -= 1
+                self._browse_lifetime.notify_all()
+
+        try:
+            labels = {
+                library: label for (_, library), label in self._library_labels().items()
+            }
+            # Never the permission reader, which can be the writer: a file
+            # keeps its reader for minutes.
+            reader = self._export_projection
+            if reader is None:
+                raise ReviewApplicationError("unavailable")
+            stream = reader.activity_write_plan_file(
+                format, lambda: self._browse_closed, labels
+            )
+        except BaseException:
+            release()
+            raise
+        stream.when_closed(release)
+        return stream
 
     def activity_consent(self) -> dict[str, object]:
         # The permission reader borrows no Activity facts, so neither the
@@ -1413,8 +2144,8 @@ class ReviewApplication:
             raise KeyError("not_found")
         application = self._continuous_application()
         # Resume releases only a hold the case shows holding a decision, as its
-        # control does: with nothing to hold, an owner decision would remove
-        # the released row and let an older copy of the hold return (ADR-0085).
+        # control does: with nothing to hold, a withdrawal would remove the
+        # released row and let an older copy of the hold return (ADR-0085).
         if not self.serialized(lambda: self._shows_hold(review_case_id, destination)):
             raise GuardedApplicationError("manual_hold")
         application.return_to_automatic(review_case_id, destination)
@@ -1514,6 +2245,9 @@ class ReviewApplication:
                 "rescan_requested": False
                 if progress is None
                 else progress.rescan_requested,
+                "discovery_failure": None
+                if progress is None
+                else progress.discovery_failure,
                 "stages": []
                 if progress is None
                 else [
@@ -1524,13 +2258,16 @@ class ReviewApplication:
                 self._preparation.libraries, progress_values, strict=True
             )
         )
-        connections = tuple(
+        connections: tuple[dict[str, object], ...] = tuple(
             {
                 "connection": condition.connection,
                 "code": condition.code,
                 "state": condition.state,
                 "affected": condition.affected,
                 "updated_at": condition.updated_at,
+                "next_check_at": None
+                if paused
+                else self._preparation.next_connection_check_at(condition),
             }
             for condition in conditions
         )
@@ -1575,12 +2312,16 @@ class ReviewApplication:
             libraries,
             paused,
             not recovery_required
-            and any(
-                item["state"] in {"queued", "discovering", "processing"}
+            and any(item["state"] in _PREPARATION_RUNNING for item in libraries),
+            # A library whose only failures are books Audiobookshelf has no
+            # file for ends `completed` so its automatic scans go on (#2013),
+            # but those books still need the owner.
+            recovery_required
+            or any(
+                item["state"] == "completed_with_failures"
+                or (item["state"] == "completed" and cast("int", item["blocked"]) > 0)
                 for item in libraries
             ),
-            recovery_required
-            or any(item["state"] == "completed_with_failures" for item in libraries),
             connections,
             first_boot,
             first_boot_complete,
@@ -1606,6 +2347,107 @@ class ReviewApplication:
             raise ReviewApplicationError(code) from error
         self._updates.publish("preparation")
         return self.preparation()
+
+    def upgrade_notice(self) -> UpgradeNotice | None:
+        store = self._state_owner.regeneration_notice_store()
+        # The libraries preparation reads now: file mode keeps them outside
+        # the database, and an answer whose library left can never be checked.
+        configured = frozenset(
+            ()
+            if self._preparation is None
+            else (
+                (connection, library)
+                for connection, library, *_ in self._preparation.libraries
+            )
+        )
+        notice = self.serialized(lambda: store.read_regeneration_notice(configured))
+        if notice is None or notice.dismissed:
+            return None
+        # Counts can stay short of every answer for good (a book left the
+        # library, a first case stays deferred), so the notice says it is
+        # preparing only while preparation runs, as Library reads it.
+        return UpgradeNotice(
+            str(notice.regeneration_id),
+            self._preparation_running(),
+            notice.kept,
+            notice.asked_again,
+            notice.not_yet_checked,
+            tuple(
+                SetAsideItem(
+                    work.kind,
+                    work.connection,
+                    work.library,
+                    work.item_id,
+                    work.destination,
+                    work.title,
+                    work.review_case_id,
+                )
+                for work in notice.set_aside
+            ),
+            notice.set_aside_total,
+            notice.policy_check_settled,
+            notice.reviewer_requests,
+        )
+
+    def _preparation_running(self) -> bool:
+        """The preparation read's `active`, without the rest of that read."""
+        if self._preparation is None or self._preparation.recovery_required:
+            return False
+        progress_values, _paused = self._preparation.status()
+        return any(
+            progress is not None and progress.state in _PREPARATION_RUNNING
+            for progress in progress_values
+        )
+
+    def dismiss_upgrade_notice(self, regeneration_id: str) -> None:
+        # Dismissing it again changes nothing and is accepted; an unknown
+        # regeneration, or one not yet finished, is stale.
+        if not _REGENERATION_ID.fullmatch(regeneration_id):
+            raise ReviewApplicationError("stale")
+        store = self._state_owner.regeneration_notice_store()
+        try:
+            self.serialized(
+                lambda: store.dismiss_regeneration_notice(
+                    int(regeneration_id), self._clock()
+                )
+            )
+        except RegenerationNoticeDismissalInvalid as error:
+            # Any other store failure is a plain MetadataReportError: the
+            # store is unavailable.
+            raise ReviewApplicationError("stale") from error
+
+    def restore_point(self) -> str | None:
+        """The kept restore point's revision, or None when none is kept."""
+        try:
+            return self.serialized(self._state_owner.restore_point_revision)
+        except ReviewApplicationError:
+            raise
+        except Exception as error:
+            raise ReviewApplicationError("unavailable") from error
+
+    def delete_restore_point(self, expected: str) -> None:
+        """Delete the restore point read as `expected`; none kept is done
+        already. It changes nothing in the database or Audiobookshelf."""
+        outcome = "failed"
+        try:
+            deleted = self.serialized(
+                lambda: self._state_owner.delete_restore_point(expected)
+            )
+            outcome = "deleted" if deleted else "absent"
+        except RestorePointChanged as error:
+            outcome = "changed"
+            raise ReviewApplicationError("restore_point_changed") from error
+        except RegenerationRefusal as error:
+            if error.refusal is not Refusal.BACKUP_UNSAFE:
+                raise ReviewApplicationError("unavailable") from error
+            outcome = "unsafe"
+            raise ReviewApplicationError("restore_point_unsafe") from error
+        except ReviewApplicationError:
+            raise
+        except Exception as error:
+            raise ReviewApplicationError("unavailable") from error
+        finally:
+            emit_restore_point_delete(outcome)
 
     def acknowledge_first_boot_preparation(self) -> PreparationView:
         if self._acknowledge_first_boot is None:
@@ -1636,7 +2478,11 @@ class ReviewApplication:
         return self.preparation()
 
     def _preparation_request(
-        self, action: Literal["request", "retry"], connection: str, library: str
+        self,
+        action: Literal["request", "retry"],
+        connection: str,
+        library: str,
+        trigger: PreparationTrigger = PreparationTrigger.MANUAL_SCAN,
     ) -> dict[str, object]:
         if self._preparation is None:
             raise ReviewApplicationError("unavailable")
@@ -1644,7 +2490,7 @@ class ReviewApplication:
         progress = (
             selected(connection, library)
             if action == "retry"
-            else selected(connection, library, trigger=PreparationTrigger.MANUAL_SCAN)
+            else selected(connection, library, trigger=trigger)
         )
         library_id = next(
             item[2]
@@ -1664,6 +2510,7 @@ class ReviewApplication:
             "recorded": progress.recorded,
             "not_matched": progress.not_matched,
             "rescan_requested": progress.rescan_requested,
+            "discovery_failure": progress.discovery_failure,
             "stages": [
                 {"stage": stage, "count": count} for stage, count in progress.stages
             ],
@@ -1833,6 +2680,7 @@ def compose_review_application(
     graceful_shutdown_seconds: int,
     session_digest: Callable[[str], str],
     client_digest: Callable[[str], str],
+    owner_password_change: OwnerPasswordChange | None = None,
     close_state_owner: bool = False,
     preparation: ReviewPreparationSupervisor | None = None,
     policy_libraries: tuple[tuple[str, dict[str, object] | None], ...] = (),
@@ -1841,7 +2689,9 @@ def compose_review_application(
     | None = None,
     activity_projection: ContinuousGuardedApplication | None = None,
     permission_projection: ContinuousGuardedApplication | None = None,
+    export_projection: ContinuousGuardedApplication | None = None,
     close_activity_projection: Callable[[], None] | None = None,
+    admit_activity_projection: Callable[[], None] | None = None,
     browse_observation: BrowseObservationOwner | None = None,
     admission: OperationAdmission | None = None,
     operation_lock: RLock | None = None,
@@ -1851,6 +2701,7 @@ def compose_review_application(
     cover_considerations: CoverConsiderationService | None = None,
     settings: OwnerSettingsOperations | None = None,
     reviewer_access: ReviewerAccessOperations | None = None,
+    cover_taste: CoverTasteBuildService | None = None,
     settings_activation: (
         Callable[
             [
@@ -1868,6 +2719,9 @@ def compose_review_application(
     validated_documents: ValidatedDocumentCache | None = None,
     provider_throttling: Callable[[], dict[str, object]] | None = None,
     provider_recovery: ProviderRecoverySchedule | None = None,
+    align_book_matching: Callable[[int], object] | None = None,
+    owner_search: OwnerSearchService | None = None,
+    mount_paths: Mapping[str, str] | None = None,
 ) -> ReviewApplication:
     """Compose every operation before the HTTP adapter is created."""
     gate = operation_lock or RLock()
@@ -1888,10 +2742,12 @@ def compose_review_application(
 
         def announce_preparation(topic: str, review_case_id: str | None) -> None:
             updates.publish(topic, review_case_id)
+            # A published work names its case, which the worker reads; a
+            # change named for no case waits for its unsolicited walk (#2115).
             if topic == "library" and isinstance(
                 field_application, ContinuousGuardedApplication
             ):
-                field_application.wake()
+                field_application.case_changed(review_case_id)
 
         preparation.attach_updates(announce_preparation)
     operations = (
@@ -1916,6 +2772,7 @@ def compose_review_application(
             clock,
             session_lifetime_seconds,
             client_digest=client_digest,
+            password_change=owner_password_change,
         ),
         cases=InspectCurrentReviewCase(case_store, cover_considerations),
         decisions=RecordHumanDecision(decision_store, clock, timing),
@@ -1942,7 +2799,9 @@ def compose_review_application(
         updates=updates,
         activity_projection=activity_projection,
         permission_projection=permission_projection,
+        export_projection=export_projection,
         close_activity_projection=close_activity_projection,
+        admit_activity_projection=admit_activity_projection,
         browse_observation=browse_observation,
         admission=admission,
         operation_lock=gate,
@@ -1950,12 +2809,33 @@ def compose_review_application(
         cover_store=library_store,
         settings=settings,
         reviewer_access=reviewer_access,
+        cover_taste=cover_taste,
         settings_activation=settings_activation,
         first_boot=first_boot,
         acknowledge_first_boot=acknowledge_first_boot,
         provider_throttling=provider_throttling,
+        align_book_matching=align_book_matching,
+        owner_search=owner_search,
+        # Each mount's service path, so a copy's path reads as the service
+        # names it (#1342).
+        duplicates=DuplicateWorks(library_store, mount_paths or {}),
+        identifier_import=None
+        if owner_search is None
+        else IdentifierImportService(
+            store=state_owner,
+            library_configured=owner_search.library_configured,
+            clock=clock,
+        ),
     )
     return application
+
+
+def _emit_owner_link(
+    adapter: str | None, scope: str | None, action: str, outcome: str
+) -> None:
+    emit_owner_events(
+        owner_link_event, adapter=adapter, scope=scope, action=action, outcome=outcome
+    )
 
 
 __all__ = [

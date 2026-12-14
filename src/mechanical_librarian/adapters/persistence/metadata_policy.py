@@ -53,6 +53,10 @@ from mechanical_librarian.adapters.persistence.proposal_sets import (
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _CURRENT_REVIEW_FROM_SQL,
+    _LIBRARY_LATEST_SCAN_SQL,
+    _REDISCOVER_FAILED_LATEST_SCAN_SQL,
+    _REOPEN_LATEST_SCAN_SQL,
+    _REOPENED_AT_SQL,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _validate_review_browse_row,
@@ -62,9 +66,13 @@ from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     local_operation,
 )
+from mechanical_librarian.application.cover_policy import (
+    SCHEMA_VERSION as COVER_POLICY_REPORT_SCHEMA,
+)
 from mechanical_librarian.application.metadata_policy import (
     PolicyContentionError,
     PolicyPreviewCapture,
+    PolicyPreviewCover,
     PolicyPreviewLibraryCapture,
     PolicyTransition,
 )
@@ -72,6 +80,7 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.cover_qualification_policy import (
     cover_aware_qualified_policy_options,
 )
+from mechanical_librarian.domain.cover_rules import CoverOutcome
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyError,
     MetadataPolicyProfile,
@@ -102,6 +111,28 @@ _UNRETURNED_CASES_SQL = (
 )
 
 
+# A work read again for a transition (ADR-0034) waits for a fresh listing of
+# its library, so the next scan finds its written title and authors already
+# listed and extracts it once. Its library's latest scan, which the restart
+# put it on (#2023), is queued for discovery with the standard reset when
+# idle. A processing scan counts as idle when nothing in it is in flight and
+# every queued work belongs to this transition: an earlier work of the same
+# cohort reopened it. A discovering or busy scan is left as it is.
+_REQUEUE_SCAN_FOR_DISCOVERY_SQL = (
+    "UPDATE review_preparation_scans SET state='queued',discovery_failure=NULL,"
+    "requested_at=?,updated_at=" + _REOPENED_AT_SQL + ","
+    "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
+    "qualification_epoch=NULL,refresh_count=0,rescan_requested=0 "
+    "WHERE scan_id=" + _LIBRARY_LATEST_SCAN_SQL + " "
+    "AND (state IN ('completed','completed_with_failures') OR (state='processing' "
+    "AND NOT EXISTS(SELECT 1 FROM review_preparation_work w "
+    "WHERE w.scan_id=review_preparation_scans.scan_id AND w.work_id<>? "
+    "AND (w.state IN ('delayed','running') OR (w.state='queued' AND NOT EXISTS("
+    "SELECT 1 FROM metadata_policy_transition_items i WHERE i.transition_id=? "
+    "AND i.work_id=w.work_id AND i.state='pending'))))))"
+)
+
+
 class SQLiteMetadataPolicyRepository(ConnectionScoped):
     """Draft, resolve, activate and settle the exact metadata policy."""
 
@@ -110,7 +141,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
         connection: sqlite3.Connection,
         binding: _LinuxDatabaseBinding | None = None,
         *,
-        restart_metadata_policy_work: Callable[[str, str, str, int], None],
+        restart_metadata_policy_work: Callable[[str, str, str, int], str],
         activate_metadata_policy: Callable[..., PolicyTransition | None],
         carry_field_effect_consents: Callable[
             [tuple[tuple[str, str], ...], str, int], None
@@ -189,18 +220,14 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 # whatever the policy's destinations, so it always counts.
                 terms = [
                     "SELECT 1 FROM current_description_decisions current "
-                    "JOIN description_decisions decision ON decision.decision_id=current.decision_id "
-                    "WHERE CASE WHEN json_valid(decision.document) "
-                    "THEN json_extract(decision.document,'$.origin') END='automatic_policy'"
+                    "JOIN automatic_description_decisions decision ON decision.decision_id=current.decision_id"
                 ]
                 if any(
                     value == "automatic" for _, value in active_profile.destinations
                 ):
                     terms[:0] = [
                         "SELECT 1 FROM automatic_decisions",
-                        "SELECT 1 FROM current_cover_selection_authorities current "
-                        "JOIN cover_selection_authorities selection ON selection.selection_id=current.selection_id "
-                        "WHERE selection.kind='automatic'",
+                        "SELECT 1 FROM automatic_cover_pointers",
                     ]
                 affected = self._connection.execute(
                     " UNION ALL ".join(terms) + " LIMIT 1"
@@ -474,7 +501,13 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 ):
                     raise MetadataReportError("policy preview is unavailable")
                 captured.append(
-                    PolicyPreviewLibraryCapture(library, resolution, total, pairs)
+                    PolicyPreviewLibraryCapture(
+                        library,
+                        resolution,
+                        total,
+                        pairs,
+                        tuple(self._preview_cover(report) for report, _ in pairs),
+                    )
                 )
                 remaining -= len(pairs)
             result = PolicyPreviewCapture(profile, row[0], tuple(captured))
@@ -483,6 +516,73 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
         except Exception:
             transaction.rollback()
             raise
+
+    def _preview_cover(self, report: MetadataReport) -> PolicyPreviewCover | None:
+        """Read what the work's current cover comparison decided, and no image.
+
+        The comparison is the one current for the work's current case. One
+        that is stale, was made for another report or carries no stage at the
+        current schema keeps its fetching flag and loses its outcome.
+        """
+        # A stored document the SQL cannot read is this work's alone: CASE
+        # checks its JSON, in order, before any of it is read, and the last
+        # column is NULL for it. A database that cannot be read still fails
+        # the preview.
+        row = self._connection.execute(
+            "SELECT CASE WHEN json_valid(c.document) THEN "
+            "json_extract(c.document,'$.provider_fetching') END,"
+            "CASE WHEN json_valid(c.document) THEN "
+            "json_extract(c.document,'$.policy_report_document') END,"
+            "c.report_id=l.report_id AND NOT EXISTS (SELECT 1 FROM "
+            "cover_consideration_events e WHERE e.consideration_id=c.consideration_id "
+            "AND e.kind='stale'),"
+            # A comparison stored while sources are fetching has no policy
+            # report (JSON null); SQLite 3.40 gives json_valid(NULL)=0, so
+            # only a present report is checked.
+            "CASE WHEN NOT json_valid(c.document) THEN NULL "
+            "WHEN json_extract(c.document,'$.policy_report_document') IS NOT NULL "
+            "AND NOT json_valid(json_extract(c.document,'$.policy_report_document')) "
+            "THEN NULL WHEN EXISTS (SELECT 1 FROM json_each(c.document,'$.candidates') "
+            "candidate WHERE candidate.type<>'object') THEN NULL "
+            "ELSE EXISTS (SELECT 1 FROM json_each(c.document,'$.candidates') candidate "
+            "WHERE json_extract(candidate.value,'$.reference')=json_extract("
+            "json_extract(c.document,'$.policy_report_document'),"
+            "'$.recommended_candidate_reference') "
+            "AND json_extract(candidate.value,'$.incumbent')=0 "
+            "AND json_extract(candidate.value,'$.selectable')=1 "
+            "AND json_array_length(candidate.value,'$.deterministic_citations')>0 "
+            "AND json_type(candidate.value,'$.deterministic_rank_key')='array') END "
+            "FROM current_review_case_lineages l "
+            "JOIN current_cover_considerations current "
+            "ON current.review_case_id=l.review_case_id "
+            "JOIN cover_considerations c ON c.consideration_id=current.consideration_id "
+            "WHERE l.report_id=?",
+            (report.report_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        if row[3] is None:
+            return PolicyPreviewCover(False, None, None, False)
+        try:
+            policy = json.loads(row[1])
+            stage = policy["stage"]
+            current = (
+                row[2] == 1
+                and policy["schema_version"] == COVER_POLICY_REPORT_SCHEMA
+                and stage["outcome"] in {outcome.value for outcome in CoverOutcome}
+                and (stage["reason"] is None or type(stage["reason"]) is str)
+            )
+        except (KeyError, TypeError, ValueError):
+            current = False
+        return PolicyPreviewCover(
+            row[0] != 0,
+            stage["outcome"] if current else None,
+            stage["reason"] if current else None,
+            current
+            and row[3] == 1
+            and policy.get("status") == "recommended"
+            and policy.get("actual_target_state") == "known_empty",
+        )
 
     @local_operation
     def metadata_policy_preview_baseline(
@@ -770,6 +870,9 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                     "metadata policy automatic intent is unqualified outside preview",
                 )
             generation = state[1] + 1
+            # The id's hash input, not the wire version: the response document
+            # moved to v2 (items_present), but changing this label would change
+            # every stored transition id.
             material = (
                 f"metadata-policy-transition-v1\0{state[0]}\0{policy_id}\0{generation}"
             )
@@ -948,6 +1051,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
         failure = "pipeline_unavailable" if work is None else None
         work_id = None if work is None else work[0]
         if work is not None:
+            restarted = None
             if work[2] == "provider" and work[4] != report_id:
                 item_state = "failed"
                 failure = "stale"
@@ -959,12 +1063,33 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                     work[2] == "extraction" and work[4] is None
                 ):
                     raise MetadataReportError("metadata policy cohort evidence changed")
-                self._restart_metadata_policy_work(
+                restarted = self._restart_metadata_policy_work(
                     work[0], work[2], report_id, activated_at
                 )
+            if restarted == "extraction" != work[2]:
+                self._connection.execute(
+                    _REQUEUE_SCAN_FOR_DISCOVERY_SQL,
+                    (activated_at, activated_at, work[0], work[0], transition_id),
+                )
+            # A queued or discovering scan has yet to finish discovering its
+            # library: it keeps that discovery, which leaves it processing,
+            # rather than skipping or interrupting it. One whose discovery
+            # failed is queued for another. Only a reopen moves the time past
+            # the close: every work of the cohort runs this, and an open scan
+            # keeps the activation's time.
             self._connection.execute(
-                "UPDATE review_preparation_scans SET state='processing',updated_at=? WHERE scan_id=?",
-                (activated_at, work[1]),
+                _REDISCOVER_FAILED_LATEST_SCAN_SQL,
+                (activated_at, activated_at, work[0]),
+            )
+            self._connection.execute(
+                "UPDATE review_preparation_scans SET state='processing',"
+                "updated_at=CASE WHEN state IN ('completed','completed_with_failures') "
+                "THEN "
+                + _REOPENED_AT_SQL
+                + " ELSE ? END WHERE scan_id="
+                + _LIBRARY_LATEST_SCAN_SQL
+                + " AND state NOT IN ('queued','discovering')",
+                (activated_at, activated_at, work[0]),
             )
         self._connection.execute(
             "INSERT INTO metadata_policy_transition_items(transition_id,connection_name,library_name,item_id,report_id,work_id,state,failure_code,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -994,18 +1119,21 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             else ("completed_with_failures" if counts[2] else "completed")
         )
         self._connection.execute(
-            "UPDATE metadata_policy_transitions SET state=?,updated_at=? WHERE transition_id=?",
-            (state, updated_at, transition_id),
+            "UPDATE metadata_policy_transitions SET state=?,completed=?,failed=?,"
+            "updated_at=? WHERE transition_id=?",
+            (state, counts[1], counts[2], updated_at, transition_id),
         )
 
     @local_operation
     def metadata_policy_transition(self) -> PolicyTransition | None:
         try:
             row = self._connection.execute(
-                "SELECT t.transition_id,t.from_policy_id,t.to_policy_id,t.generation,t.state,t.total,t.acknowledged,"
-                "COALESCE(SUM(i.state='complete'),0),COALESCE(SUM(i.state='failed'),0) "
-                "FROM metadata_policy_transitions t LEFT JOIN metadata_policy_transition_items i ON i.transition_id=t.transition_id "
-                "GROUP BY t.transition_id ORDER BY t.generation DESC LIMIT 1"
+                "SELECT t.transition_id,t.from_policy_id,t.to_policy_id,t.generation,"
+                "t.state,t.total,t.acknowledged,t.completed,t.failed,"
+                "EXISTS(SELECT 1 FROM metadata_policy_transition_items i "
+                "WHERE i.transition_id=t.transition_id) "
+                "FROM metadata_policy_transitions t "
+                "ORDER BY t.generation DESC LIMIT 1"
             ).fetchone()
             if row is None:
                 return None
@@ -1020,6 +1148,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 row[8],
                 bool(row[6]),
                 "baseline" if row[3] == 1 else "activation",
+                bool(row[9]),
             )
         except sqlite3.Error as error:
             raise MetadataReportError(
@@ -1043,6 +1172,19 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             if row is None or current != (row[0],):
                 raise PolicyContentionError(
                     "stale", "metadata policy transition is stale"
+                )
+            # A regeneration drops the item rows and keeps the settled header
+            # (ADR-0108); recounting none would write counts open refuses.
+            if (
+                self._connection.execute(
+                    "SELECT 1 FROM metadata_policy_transition_items "
+                    "WHERE transition_id=? LIMIT 1",
+                    (transition_id,),
+                ).fetchone()
+                is None
+            ):
+                raise PolicyContentionError(
+                    "stale", "metadata policy transition has no items"
                 )
             failed = self._connection.execute(
                 "SELECT connection_name,library_name,item_id,report_id,work_id FROM metadata_policy_transition_items WHERE transition_id=? AND state='failed'",
@@ -1074,25 +1216,30 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                         (work_id, retried_at, transition_id, connection, library, item),
                     )
                     continue
+                restarted = None
                 if work_state in {"failed", "stale"} or work_stage not in {
                     "extraction",
                     "provider",
                 }:
-                    self._restart_metadata_policy_work(
+                    restarted = self._restart_metadata_policy_work(
                         work_id, work_stage, report_id, retried_at
                     )
                 self._connection.execute(
                     "UPDATE metadata_policy_transition_items SET work_id=?,state='pending',failure_code=NULL,updated_at=? WHERE transition_id=? AND connection_name=? AND library_name=? AND item_id=?",
                     (work_id, retried_at, transition_id, connection, library, item),
                 )
+                if restarted == "extraction" != work_stage:
+                    self._connection.execute(
+                        _REQUEUE_SCAN_FOR_DISCOVERY_SQL,
+                        (retried_at, retried_at, work_id, work_id, transition_id),
+                    )
                 # Pending work is claimed only from a processing scan, and an
                 # idle claim may already have closed this one (#1369).
                 self._connection.execute(
-                    "UPDATE review_preparation_scans SET state='processing',updated_at=? "
-                    "WHERE scan_id=(SELECT scan_id FROM review_preparation_work WHERE work_id=?) "
-                    "AND state IN ('completed','completed_with_failures')",
-                    (retried_at, work_id),
+                    _REDISCOVER_FAILED_LATEST_SCAN_SQL,
+                    (retried_at, retried_at, work_id),
                 )
+                self._connection.execute(_REOPEN_LATEST_SCAN_SQL, (retried_at, work_id))
             self._refresh_metadata_policy_transition(transition_id, retried_at)
             result = self.metadata_policy_transition()
             if result is None or result.transition_id != transition_id:

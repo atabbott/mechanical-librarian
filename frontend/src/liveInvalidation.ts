@@ -3,6 +3,7 @@ import {
   mountBackgroundWork,
   hasBackgroundDebt,
   drainBackgroundWork,
+  isBackground,
 } from './queryWork'
 import { useEffect, useSyncExternalStore } from 'react'
 
@@ -45,7 +46,8 @@ export const libraryRefreshMilliseconds = 1_500
  * An untouched foreground tab still shows truthful preparation progress, but
  * it must not rebuild Library and attention on every committed work. Twenty
  * preparation snapshots fit inside the fixed 42-minute responsiveness probe;
- * any owner input pays the deferred debt immediately with one full resync.
+ * any owner input pays the deferred debt immediately with one read of what it
+ * deferred.
  */
 export const ownerIdleMilliseconds = 10_000
 export const idlePreparationRefreshMilliseconds = (42 * 60 * 1_000) / 20
@@ -60,9 +62,12 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
       return [['review-preparation']]
     case 'library':
       // The bounded page the owner is looking at, and the attention rail beside
-      // it, or the Covers pages in its place. Never a whole-Library rebuild:
-      // these refetch the same cursors and limits the surface already asked for.
-      return [['library'], ['attention'], ['covers']]
+      // it, or the Covers or Duplicates pages in its place. Never a whole-Library
+      // rebuild: these refetch the same cursors and limits the surface already
+      // asked for. The upgrade notice too: its reviewer count moves with the
+      // background work these frames announce, after it stopped polling
+      // (#2155).
+      return [['library'], ['attention'], ['covers'], ['duplicates'], ['upgrade-notice']]
     case 'case':
       return [caseKey(update.subject)]
     case 'activity':
@@ -73,6 +78,11 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
         ['library'],
         ['attention'],
         ['covers'],
+        ['duplicates'],
+        ['upgrade-notice'],
+        // Whether a restore point is kept: another browser may have deleted
+        // it, and its delete announces nothing (#2155).
+        ['restore-point'],
         ['activity'],
         ['review-case'],
       ]
@@ -80,6 +90,13 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
 }
 
 const libraryKeys = invalidationKeys({ sequence: 0, subject: null, topic: 'library' })
+const resyncKeys = invalidationKeys({ sequence: 0, subject: null, topic: 'resync' })
+// Owner input after idle reads again only what was deferred while idle: case
+// and Activity frames are never deferred, so their reads are already current.
+const idleDeferredKeys = [
+  ...invalidationKeys({ sequence: 0, subject: null, topic: 'preparation' }),
+  ...libraryKeys,
+]
 
 export interface LiveInvalidationOptions {
   readonly schedule?: (run: () => void, delay: number) => number
@@ -163,8 +180,8 @@ export const startLiveInvalidation = (
     confirmationBeganLive = false
   })
 
-  const queueResync = (includePreparation = true) => {
-    for (const key of invalidationKeys({ sequence: 0, subject: null, topic: 'resync' })) {
+  const queueResync = (keys = resyncKeys, includePreparation = true) => {
+    for (const key of keys) {
       if (!includePreparation && key[0] === 'review-preparation') continue
       pending.set(JSON.stringify(key), key)
     }
@@ -229,6 +246,18 @@ export const startLiveInvalidation = (
         setPreparationDebt(true)
         continue
       }
+      // A work no surface holds is dropped rather than marked stale, so opening
+      // it reads it again instead of showing a choice this frame said changed.
+      // A held or pinned read keeps a disabled observer and is never dropped,
+      // and a foreground read someone awaits is invalidated, never cancelled.
+      if (queryKey[0] === 'review-case')
+        for (const query of queryClient.getQueryCache().findAll({ queryKey }))
+          if (
+            query.queryKey.length === 2 &&
+            query.getObserversCount() === 0 &&
+            (query.state.fetchStatus === 'idle' || isBackground(query.state.fetchMeta))
+          )
+            queryClient.getQueryCache().remove(query)
       const ownRead = queryKey[0] === 'library' || queryKey[0] === 'attention'
       void invalidateBackgroundQueries(queryClient, { queryKey }, ownRead ? libraryRead : {})
       // Each collection obligation is now a fresh read, concrete completion
@@ -242,7 +271,7 @@ export const startLiveInvalidation = (
     idleHandle = null
     if (!visible() || !deferredWhileIdle) return
     if (now() - lastActivityAt < ownerIdleMilliseconds) {
-      queueResync()
+      queueResync(idleDeferredKeys)
       deferredWhileIdle = false
       return
     }
@@ -329,7 +358,7 @@ export const startLiveInvalidation = (
     deferredWhileIdle = false
     if (idleHandle !== null) cancel(idleHandle)
     idleHandle = null
-    queueResync(!preparationAlreadyRefreshed)
+    queueResync(idleDeferredKeys, !preparationAlreadyRefreshed)
   })
   const stopObservingVisibility = observeVisibility(() => {
     const isVisible = visible()

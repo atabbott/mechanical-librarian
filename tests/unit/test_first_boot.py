@@ -1,10 +1,30 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.cover_downloads import (
+    SQLiteCoverDownloadStore,
+)
+from mechanical_librarian.adapters.persistence.provider_responses import (
+    SQLiteProviderResponseStore,
+)
+from mechanical_librarian.adapters.persistence.reviewer_answers import (
+    SQLiteReviewerAnswerStore,
+)
+from mechanical_librarian.application.metadata_report import (
+    CoverRedirects,
+    DerivedIndexUpdateRequired,
+    DerivedRegenerationRequired,
+    LedgerFromNewerBuild,
+    LedgerRebuildRequired,
+    MetadataReportError,
+    PersistedStateRefusal,
+)
+from mechanical_librarian.bootstrap.composition import _open_review_session_store
 from mechanical_librarian.infrastructure.first_boot import (
     FirstBootError,
     FirstBootMode,
@@ -157,6 +177,277 @@ def test_other_private_runtime_state_still_fails_closed(tmp_path: Path) -> None:
     (private / "provider-recovery.sqlite").touch()
     with pytest.raises(FirstBootError):
         _select(tmp_path, resume=True)
+
+
+def _kept_answers(
+    root: Path, *, journal: bool = False, name: str = "provider-responses.sqlite"
+) -> Path:
+    """Leave a store a clean rebuild may keep (ADR-0101, ADR-0112, ADR-0113)."""
+    private = root / "private"
+    private.mkdir(mode=0o700, exist_ok=True)
+    kept = private / name
+    kept.write_bytes(b"synthetic")
+    kept.chmod(0o600)
+    if journal:
+        beside = private / (name + "-journal")
+        beside.write_bytes(b"synthetic")
+        beside.chmod(0o600)
+    return kept
+
+
+@pytest.mark.parametrize(
+    "reviewer", [False, True], ids=["no_reviewer", "empty_reviewer"]
+)
+@pytest.mark.parametrize("journal", [False, True], ids=["alone", "with_journal"])
+def test_kept_provider_answers_do_not_block_first_run_setup(
+    tmp_path: Path, reviewer: bool, journal: bool
+) -> None:
+    kept = _kept_answers(tmp_path, journal=journal)
+    if reviewer:
+        (tmp_path / "reviewer").mkdir(mode=0o700)
+        (tmp_path / "reviewer" / "auth").mkdir(mode=0o700)
+    assert _select(tmp_path) is FirstBootMode.INITIALIZE_SETUP
+    # First boot never opens or changes the kept file.
+    assert kept.read_bytes() == b"synthetic"
+
+
+def test_kept_provider_answers_do_not_block_setup_resume(tmp_path: Path) -> None:
+    kept = _kept_answers(tmp_path, journal=True)
+    (tmp_path / "application.sqlite3").touch()
+    (kept.parent / "review-sessions.sqlite").touch()
+    token = kept.parent / "setup-claim-token"
+    token.write_text("token\n", encoding="ascii")
+    token.chmod(0o600)
+    assert _select(tmp_path, resume=True) is FirstBootMode.RESUME_SETUP
+    assert (
+        select_first_boot_mode(
+            tmp_path,
+            complete_store=lambda: False,
+            resumable_setup=lambda: False,
+            uninitialized_setup=lambda: True,
+        )
+        is FirstBootMode.INITIALIZE_SETUP
+    )
+
+
+def test_a_real_kept_store_is_still_readable_after_setup_starts(
+    tmp_path: Path,
+) -> None:
+    """The file an earlier build wrote passes first boot, sits beside the
+    session database setup creates, and still serves its answer."""
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    digest = "a" * 64
+    store = SQLiteProviderResponseStore.open(private / "provider-responses.sqlite")
+    store.commit("open_library", ((digest, 1, b"kept"),))
+    store.close()
+
+    assert _select(tmp_path) is FirstBootMode.INITIALIZE_SETUP
+    database = tmp_path / "application.sqlite3"
+    _open_review_session_store(database).close()
+    database.touch()
+    assert _select(tmp_path, resume=True) is FirstBootMode.RESUME_SETUP
+
+    store = SQLiteProviderResponseStore.open(private / "provider-responses.sqlite")
+    assert store.get("open_library", digest) == (b"kept", 1)
+    store.close()
+
+
+_REVIEWER_ANSWERS = "reviewer-answers.sqlite"
+_COVER_DOWNLOADS = "cover-downloads.sqlite"
+_KEPT = {
+    "provider": "provider-responses.sqlite",
+    "reviewer": _REVIEWER_ANSWERS,
+    "cover": _COVER_DOWNLOADS,
+}
+
+
+@pytest.mark.parametrize(
+    "stores",
+    (
+        ("reviewer",),
+        ("cover",),
+        ("provider", "reviewer"),
+        ("provider", "reviewer", "cover"),
+    ),
+    ids=("reviewer_alone", "cover_alone", "provider_and_reviewer", "all_three"),
+)
+@pytest.mark.parametrize("journal", [False, True], ids=["alone", "with_journal"])
+@pytest.mark.parametrize("resume", [False, True], ids=["first_run", "setup_resume"])
+def test_kept_stores_do_not_block_setup(
+    tmp_path: Path, stores: tuple[str, ...], journal: bool, resume: bool
+) -> None:
+    kept = [
+        _kept_answers(tmp_path, journal=journal, name=_KEPT[store]) for store in stores
+    ]
+    if resume:
+        (tmp_path / "application.sqlite3").touch()
+        (tmp_path / "private" / "review-sessions.sqlite").touch()
+        assert _select(tmp_path, resume=True) is FirstBootMode.RESUME_SETUP
+    else:
+        assert _select(tmp_path) is FirstBootMode.INITIALIZE_SETUP
+    assert all(path.read_bytes() == b"synthetic" for path in kept)
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    ("0644", "symlink", "journal_alone", "journal_beside_the_other_store"),
+)
+@pytest.mark.parametrize(
+    "name", (_REVIEWER_ANSWERS, _COVER_DOWNLOADS), ids=("reviewer", "cover")
+)
+@pytest.mark.parametrize("resume", [False, True], ids=["first_run", "setup_resume"])
+def test_kept_stores_other_than_owner_files_fail_closed(
+    tmp_path: Path, unsafe: str, name: str, resume: bool
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir()
+    private = root / "private"
+    kept = private / name
+    if unsafe == "0644":
+        _kept_answers(root, name=name).chmod(0o644)
+    elif unsafe == "symlink":
+        private.mkdir(mode=0o700)
+        target = tmp_path / "elsewhere"
+        target.write_bytes(b"synthetic")
+        target.chmod(0o600)
+        kept.symlink_to(target)
+    else:
+        if unsafe == "journal_beside_the_other_store":
+            _kept_answers(root)
+        else:
+            private.mkdir(mode=0o700)
+        journal = private / (name + "-journal")
+        journal.write_bytes(b"synthetic")
+        journal.chmod(0o600)
+    if resume:
+        (root / "application.sqlite3").touch()
+    with pytest.raises(FirstBootError):
+        _select(root, resume=resume)
+
+
+def test_a_real_kept_reviewer_store_is_still_readable_after_setup_starts(
+    tmp_path: Path,
+) -> None:
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    store = SQLiteReviewerAnswerStore.open(private / _REVIEWER_ANSWERS)
+    store.put("description_rewrite", "a" * 64, "kept")
+    store.close()
+
+    assert _select(tmp_path) is FirstBootMode.INITIALIZE_SETUP
+    database = tmp_path / "application.sqlite3"
+    _open_review_session_store(database).close()
+    database.touch()
+    assert _select(tmp_path, resume=True) is FirstBootMode.RESUME_SETUP
+
+    store = SQLiteReviewerAnswerStore.open(private / _REVIEWER_ANSWERS)
+    assert store.get("description_rewrite", "a" * 64) == "kept"
+    store.close()
+
+
+def test_a_real_kept_cover_store_is_still_readable_after_setup_starts(
+    tmp_path: Path,
+) -> None:
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    store = SQLiteCoverDownloadStore.open(private / _COVER_DOWNLOADS)
+    url = "https://assets.example.invalid/1.jpg"
+    store.keep(url, CoverRedirects.NONE, b"kept", "image/jpeg", None, 1)
+    store.close()
+
+    assert _select(tmp_path) is FirstBootMode.INITIALIZE_SETUP
+    database = tmp_path / "application.sqlite3"
+    _open_review_session_store(database).close()
+    database.touch()
+    assert _select(tmp_path, resume=True) is FirstBootMode.RESUME_SETUP
+
+    store = SQLiteCoverDownloadStore.open(private / _COVER_DOWNLOADS)
+    kept = store.get(url, CoverRedirects.NONE)
+    assert kept is not None and kept.content == b"kept"
+    store.close()
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    (
+        "0644",
+        "0400",
+        "symlink",
+        "directory",
+        "fifo",
+        "journal_alone",
+        "journal_0644",
+        "beside_recovery_store",
+        "beside_write_ahead_log",
+    ),
+)
+@pytest.mark.parametrize("resume", [False, True], ids=["first_run", "setup_resume"])
+def test_kept_provider_answers_other_than_owner_files_fail_closed(
+    tmp_path: Path, unsafe: str, resume: bool
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir()
+    private = root / "private"
+    kept = private / "provider-responses.sqlite"
+    journal = private / "provider-responses.sqlite-journal"
+    if unsafe in {"symlink", "directory", "fifo", "journal_alone"}:
+        private.mkdir(mode=0o700)
+    else:
+        _kept_answers(root, journal=unsafe == "journal_0644")
+    if unsafe == "symlink":
+        target = tmp_path / "elsewhere"
+        target.write_bytes(b"synthetic")
+        target.chmod(0o600)
+        kept.symlink_to(target)
+    elif unsafe == "directory":
+        kept.mkdir(mode=0o700)
+    elif unsafe == "fifo":
+        os.mkfifo(kept, 0o600)
+    elif unsafe == "journal_alone":
+        journal.write_bytes(b"synthetic")
+        journal.chmod(0o600)
+    elif unsafe == "journal_0644":
+        journal.chmod(0o644)
+    elif unsafe == "beside_recovery_store":
+        (private / "provider-recovery.sqlite").touch(mode=0o600)
+    elif unsafe == "beside_write_ahead_log":
+        (private / "provider-responses.sqlite-wal").touch(mode=0o600)
+    else:
+        kept.chmod(int(unsafe, 8))
+    if resume:
+        (root / "application.sqlite3").touch()
+    with pytest.raises(FirstBootError):
+        _select(root, resume=resume)
+
+
+@pytest.mark.parametrize(
+    "unsafe", ("mode_0755", "symlink", "empty", "reviewer_holds_a_credential")
+)
+def test_first_run_refuses_kept_answers_in_an_unsafe_volume(
+    tmp_path: Path, unsafe: str
+) -> None:
+    """The directory is judged before setup creates anything inside it."""
+    root = tmp_path / "data"
+    root.mkdir()
+    if unsafe == "symlink":
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        _kept_answers(elsewhere)
+        (root / "private").symlink_to(elsewhere / "private")
+    elif unsafe == "empty":
+        (root / "private").mkdir(mode=0o700)
+    else:
+        _kept_answers(root)
+    if unsafe == "mode_0755":
+        (root / "private").chmod(0o755)
+    elif unsafe == "reviewer_holds_a_credential":
+        auth = root / "reviewer" / "auth"
+        auth.parent.mkdir(mode=0o700)
+        auth.mkdir(mode=0o700)
+        (auth / "auth.json").write_bytes(b'{"synthetic":true}')
+    with pytest.raises(FirstBootError):
+        _select(root)
 
 
 @pytest.mark.parametrize(
@@ -366,3 +657,125 @@ def test_reviewer_inventory_scans_are_bounded_and_closed(
     for scan in scans:
         with pytest.raises(OSError):
             os.fstat(scan.descriptor)
+
+
+def test_a_v4_setup_record_left_mid_setup_fails_closed(tmp_path: Path) -> None:
+    """An unfinished setup-state-v4 volume is refused, never converted."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+    from tests.unit.test_setup_state_store import _retain_v4
+
+    database = tmp_path / "application.sqlite3"
+    _retain_v4(database)
+    before = database.read_bytes()
+
+    # The same bodies as the closures `bootstrap/container.py` `main` passes.
+    def complete_store() -> bool:
+        repository = open_repository(
+            database, create=False, recover_stale_bindings=True
+        )
+        try:
+            repository.owner_settings_store().activate_runtime()
+            return True
+        except Exception:
+            return False
+        finally:
+            repository.close()
+
+    def resumable_setup() -> bool:
+        repository = open_repository(database, create=False)
+        try:
+            repository.setup_state_store().read()
+            return True
+        except Exception:
+            return False
+        finally:
+            repository.close()
+
+    with pytest.raises(FirstBootError):
+        select_first_boot_mode(
+            tmp_path,
+            complete_store=complete_store,
+            resumable_setup=resumable_setup,
+        )
+    assert database.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        DerivedRegenerationRequired,
+        DerivedIndexUpdateRequired,
+        LedgerRebuildRequired,
+        LedgerFromNewerBuild,
+    ],
+    ids=["derived", "plain_index", "ledger", "newer_ledger"],
+)
+@pytest.mark.parametrize("probe", ["complete", "resume"], ids=["complete", "resume"])
+def test_a_persisted_state_refusal_passes_through_unchanged(
+    tmp_path: Path, refusal: type[PersistedStateRefusal], probe: str
+) -> None:
+    """The owner reads startup's guidance in file and store mode (ADR-0108)."""
+    (tmp_path / "application.sqlite3").touch()
+    raised = refusal()
+
+    def refuse() -> bool:
+        raise raised
+
+    with pytest.raises(refusal) as caught:
+        select_first_boot_mode(
+            tmp_path,
+            complete_store=refuse if probe == "complete" else lambda: False,
+            resumable_setup=refuse if probe == "resume" else lambda: False,
+        )
+    assert caught.value is raised
+
+
+def test_any_other_probe_failure_still_fails_closed(tmp_path: Path) -> None:
+    (tmp_path / "application.sqlite3").touch()
+
+    def fail() -> bool:
+        raise MetadataReportError("database is unavailable or incompatible")
+
+    with pytest.raises(FirstBootError):
+        select_first_boot_mode(tmp_path, complete_store=fail, resumable_setup=fail)
+
+
+def test_the_private_regeneration_backup_does_not_block_setup_resume(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "application.sqlite3").touch()
+    backup = tmp_path / "regeneration-backup"
+    backup.mkdir(mode=0o700)
+    (backup / "epoch-1.sqlite3").touch(mode=0o600)
+    assert _select(tmp_path, resume=True) is FirstBootMode.RESUME_SETUP
+
+
+def _wide_directory(path: Path) -> None:
+    path.mkdir(mode=0o700)
+    path.chmod(0o755)
+
+
+def _regular_file(path: Path) -> None:
+    path.touch(mode=0o600)
+
+
+def _directory_link(path: Path) -> None:
+    target = path.with_name("elsewhere")
+    target.mkdir(mode=0o700)
+    path.symlink_to(target.name)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [_wide_directory, _regular_file, _directory_link],
+    ids=["wide_directory", "regular_file", "link"],
+)
+def test_an_unsafe_regeneration_backup_entry_fails_closed(
+    tmp_path: Path, make: Callable[[Path], None]
+) -> None:
+    (tmp_path / "application.sqlite3").touch()
+    make(tmp_path / "regeneration-backup")
+    with pytest.raises(FirstBootError):
+        _select(tmp_path, resume=True)

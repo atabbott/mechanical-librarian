@@ -36,7 +36,13 @@ from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
 from mechanical_librarian.application.field_effects import GuardedFieldApplication
-from mechanical_librarian.domain.human_decision import HumanDecision
+from mechanical_librarian.domain.cover_automatic_decision import (
+    SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
+)
+from mechanical_librarian.domain.human_decision import (
+    HUMAN_DECISION_EVENT_SCHEMA,
+    HumanDecision,
+)
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     human_review_destinations,
@@ -134,7 +140,7 @@ def _decision(
 
 def _event_id(decision: HumanDecision) -> str:
     digest = hashlib.sha256(
-        ("human-decision-event-v1:" + decision.decision_id).encode()
+        (HUMAN_DECISION_EVENT_SCHEMA + ":" + decision.decision_id).encode()
     ).hexdigest()
     return "human_decision_event_" + digest
 
@@ -146,7 +152,7 @@ def _tied_attempt(ledger: _Ledger, event_id: str, case: ReviewCase, at: int) -> 
     nor a candidate-less attempt's validation requires that form.
     """
     ledger.root._connection.execute(
-        "INSERT INTO description_advice_attempts VALUES(?,?,?,'codex','oracle',"
+        "INSERT INTO description_advice_attempts VALUES(?,?,?,'openai','oracle',"
         "'failed','unavailable',?,?)",
         (
             event_id,
@@ -464,10 +470,10 @@ def _cover_ledger(
         ("f", tied, at),
     ):
         connection.execute(
-            "INSERT INTO cover_selection_authorities(selection_id,connection_name,"
-            "library_name,item_id,kind,decision_id,consideration_id,"
+            "INSERT INTO automatic_cover_selections(selection_id,connection_name,"
+            "library_name,item_id,decision_id,consideration_id,"
             "supersedes_selection_id,occurred_at,document) "
-            "VALUES(?,'primary','ebooks','item-1','automatic',?,?,NULL,?,?)",
+            "VALUES(?,'primary','ebooks','item-1',?,?,NULL,?,?)",
             (
                 "cover_selection_" + selection * 64,
                 decision,
@@ -476,7 +482,7 @@ def _cover_ledger(
                 json.dumps(
                     {
                         "decision_document": json.dumps(
-                            {"schema_version": "cover-automatic-decision-v3"}
+                            {"schema_version": COVER_AUTOMATIC_DECISION_SCHEMA}
                         )
                     }
                 ),
@@ -502,13 +508,18 @@ def _cover_ledger(
     return decision_id
 
 
-def test_description_and_cover_candidates_project_exactly(tmp_path: Path) -> None:
+def test_description_and_cover_candidates_project_exactly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Both automatic decision arms, cover safeguards and description rows.
 
     A wrong kind or identity column in any of these arms' restrictions drops
     or admits rows here, before any validation. Where both decision ledgers
     hold one id at one time, the cover selection ranks first on every path.
     """
+    from tests.support.description_advice import qualify_description_advice
+
+    qualify_description_advice(monkeypatch)
     repository, store, binding, candidate, deterministic = _prepared(tmp_path)
     store.admit(candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11)
     selected = _cover_ledger(
@@ -758,8 +769,9 @@ def test_candidate_projection_drives_every_arm_from_its_identity(
         index.format("event", "human_decision_events_1", "event_id"),
         index.format("decision", "automatic_decisions_1", "decision_id"),
         index.format("attempt", "description_advice_attempts_1", "attempt_id"),
-        index.format("decision", "description_decisions_1", "decision_id"),
-        index.format("selection", "cover_selection_authorities_2", "decision_id"),
+        index.format("decision", "owner_authored_descriptions_1", "decision_id"),
+        index.format("decision", "automatic_description_decisions_1", "decision_id"),
+        index.format("selection", "automatic_cover_selections_2", "decision_id"),
         index.format("no_change", "field_effect_no_changes_2", "event_id"),
         index.format("event", "cover_consideration_events_1", "event_id"),
         index.format("transition", "metadata_policy_transitions_1", "transition_id"),
@@ -768,13 +780,14 @@ def test_candidate_projection_drives_every_arm_from_its_identity(
         "sqlite_autoindex_shadow_decision_outcomes_1 (outcome_set_id=?)",
         "SEARCH outcome USING INDEX "
         "sqlite_autoindex_shadow_decision_outcomes_1 (outcome_set_id>?)",
+        # The description candidates of each requested attempt (#2116).
+        "SEARCH candidate USING INDEX description_advice_candidates_attempt "
+        "(attempt_id=?) LEFT-JOIN",
     } <= set(plan)
     scans = {re.sub(r"\(subquery-\d+\)", "(subquery)", step) for step in plan}
     assert {step for step in scans if step.startswith("SCAN ")} <= {
         "SCAN json_each VIRTUAL TABLE INDEX 1:",
         "SCAN requested",
-        # The unindexed description candidate join, per requested attempt.
-        "SCAN candidate LEFT-JOIN",
         "SCAN field VIRTUAL TABLE INDEX 3:",
         "SCAN raw_activity_events",
         "SCAN (subquery)",
@@ -881,7 +894,7 @@ def test_fact_bytes_stay_the_sum_of_the_facts_through_every_refresh(
         # falls back to the canonical page; removing it lets a new
         # generation re-admit the retained facts.
         ledger.root._connection.execute(
-            "INSERT INTO description_advice_attempts VALUES(?,?,?,'codex','oracle',"
+            "INSERT INTO description_advice_attempts VALUES(?,?,?,'openai','oracle',"
             "'failed','unavailable',?,?)",
             (
                 b"description_attempt_" + b"a" * 32,

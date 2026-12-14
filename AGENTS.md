@@ -130,7 +130,9 @@ Run the static architecture-boundary test whenever imports or packages move.
   dependencies allow may add structure; it must not leave two copies behind.
 - Split a function over about 200 lines, or a frontend route file over about
   1,500, when a unit already changes it. Never split as a standalone change:
-  splitting adds lines and churn with no behaviour change.
+  splitting adds lines and churn with no behaviour change. The exception is a
+  test file: it may be split as a change of its own when the pull request
+  states the measured run-time gain.
 - Bootstrap holds wiring and entry points. When
   `tests/architecture/test_bootstrap_ratchet.py` fails, edit its constants in
   the same pull request: lowering is always allowed; raising a span, `CEILING`
@@ -169,7 +171,18 @@ Every change must include the smallest appropriate combination of:
   exact-predecessor adoption plan in the same issue and pull request. Ordinary
   startup accepts only absent or exact-current state; an adoption may be an
   explicit offline operation over reconstructible derived objects only, never
-  a generic migration, import, repair, downgrade, or canonical-data conversion;
+  a generic migration, import, repair, downgrade, or canonical-data conversion.
+  The one exception to both, for the application database (ADR-0108), is
+  `regenerate-derived`, which the container entry point runs before the
+  server starts and the owner can run offline: for derived regeneration and
+  code-defined exact-predecessor ledger migrations. A change that moves the
+  derived digest takes a new `DERIVED_VERSION` and declares **Derived
+  regeneration required**; a change to plain indexes on derived tables alone
+  moves only the index pin, which `regenerate-derived` updates in place when
+  the container starts, and declares **Index update**; a ledger change takes a new
+  `LEDGER_FORMAT_VERSION` and declares **Ledger migration**, with one
+  migration step from the previous version and that version's frozen
+  fixture, or **Clean rebuild required** when its meaning cannot be kept;
 - an ADR when a durable architectural decision changes;
 - changelog entry for user-visible behavior, stating the outcome in at most six
   lines with its issue reference and leaving the arithmetic, proof narrative,

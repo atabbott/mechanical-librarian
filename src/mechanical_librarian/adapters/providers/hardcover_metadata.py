@@ -16,6 +16,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from mechanical_librarian.adapters.providers.response_reuse import (
+    ProviderResponseReuse,
+)
 from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
@@ -26,31 +29,35 @@ from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
     ProviderClocks,
     ProviderResponseFacts,
+    SchemaRejections,
+    observed_result,
+    owner_search_page,
     provider_bounds,
     provider_client_lifetime,
+    run_owner_search,
 )
 from mechanical_librarian.adapters.providers.visible_text import stated_description
 from mechanical_librarian.application.failure_diagnostics import (
     provider_attempt_diagnostics,
 )
 from mechanical_librarian.application.metadata_report import (
+    OWNER_LINK_MERGED_DIAGNOSTIC,
     CoverRedirects,
     MetadataDiscoveryPlan,
     MetadataLookup,
     ProviderCoverDescriptor,
-    ProviderFailureSnapshot,
     ProviderLaneResult,
     ProviderResult,
     identifier_suppresses_discovery,
     merge_provider_cover_descriptors,
+    owner_link_lane_diagnostics,
     provider_discovery_lane_order,
     provider_isbn_applicability,
     provider_observation,
     qualify_provider_observation,
+    record_lookup_permitted,
+    record_read_key,
     refit_companion_books,
-)
-from mechanical_librarian.application.provider_evidence import (
-    ProviderOperationalEvidence,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
     RUNTIME_BAND_TIGHT_SECONDS,
@@ -115,6 +122,14 @@ from mechanical_librarian.domain.metadata_report import (
     provider_candidate_work_identity_admission,
     validate_observed_title,
 )
+from mechanical_librarian.domain.owner_link import (
+    OWNER_SEARCH_PAGE,
+    OwnerSearchAnswer,
+    OwnerSearchCover,
+    OwnerSearchQuery,
+    OwnerSearchRecord,
+    owner_search_failure,
+)
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkDispatchRung,
@@ -142,6 +157,21 @@ _ISBN_QUERY = (
     f"tags:tags(where:{{taggings:{{book:{{editions:{{_or:[{{isbn_13:{{_in:$isbns}}}},{{isbn_10:{{_in:$isbns}}}}]}}}}}}}},order_by:{{id:asc}},limit:{_MAX_TAG_ROWS + 1})"
     "{id tag tag_category{id category}}}"
 )
+# The members an ISBN answer's edition row is read with.
+_EDITION_ROW_KEYS = (
+    "id",
+    "book_id",
+    "isbn_10",
+    "isbn_13",
+    "asin",
+    "title",
+    "subtitle",
+    "release_date",
+    "image",
+    "publisher",
+    "language",
+    "contributions",
+)
 # The books-first search both media's WORK lanes send (#1380, ADR-0056): one
 # constant document whose only inputs are the rung's spelling lists. It reads
 # the members the edition search read for books, plus `canonical_id` and
@@ -149,13 +179,34 @@ _ISBN_QUERY = (
 _BOOKS_LIMIT = 11
 _MAX_BOOK_TAG_ROWS = _BOOKS_LIMIT * (MAX_TAGS + 1)
 _MAX_REQUEST_BODY_BYTES = 16_384
+_BOOK_FIELDS = "{id title canonical_id compilation description release_date image{url} contributions(order_by:{id:asc},limit:17){id contribution author{id name}} book_series(order_by:{id:asc},limit:17){id position series{id name}} taggings(order_by:{id:asc},limit:33){id tag_id}} "
 _BOOKS_QUERY = (
     "query BooksByTitleAuthor($titles:[String!]!,$authors:[String!]!){"
     f"books(where:{{title:{{_in:$titles}},contributions:{{author:{{name:{{_in:$authors}}}}}}}},order_by:{{id:asc}},limit:{_BOOKS_LIMIT})"
-    "{id title canonical_id compilation description release_date image{url} contributions(order_by:{id:asc},limit:17){id contribution author{id name}} book_series(order_by:{id:asc},limit:17){id position series{id name}} taggings(order_by:{id:asc},limit:33){id tag_id}} "
-    f"tags:tags(where:{{taggings:{{book:{{title:{{_in:$titles}},contributions:{{author:{{name:{{_in:$authors}}}}}}}}}}}},order_by:{{id:asc}},limit:{_MAX_BOOK_TAG_ROWS + 1})"
+    + _BOOK_FIELDS
+    + f"tags:tags(where:{{taggings:{{book:{{title:{{_in:$titles}},contributions:{{author:{{name:{{_in:$authors}}}}}}}}}}}},order_by:{{id:asc}},limit:{_MAX_BOOK_TAG_ROWS + 1})"
     "{id tag tag_category{id category}}}"
 )
+# An owner's work link reads its one book by id (#1477, ADR-0104): the same
+# constant projection as the books-first search, whose only input is the id.
+_BOOK_BY_ID_QUERY = (
+    "query BookById($id:Int!){"
+    "books(where:{id:{_eq:$id}},order_by:{id:asc},limit:2)"
+    + _BOOK_FIELDS
+    + f"tags:tags(where:{{taggings:{{book:{{id:{{_eq:$id}}}}}}}},order_by:{{id:asc}},limit:{_MAX_BOOK_TAG_ROWS + 1})"
+    "{id tag tag_category{id category}}}"
+)
+
+
+def _projection(kind: ProviderQueryKind) -> str:
+    """The constant query document one lane kind sends."""
+    if kind is ProviderQueryKind.ISBN:
+        return _ISBN_QUERY
+    if kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}:
+        return _BOOK_BY_ID_QUERY
+    return _BOOKS_QUERY
+
+
 _QUERY = _ISBN_QUERY
 # One accepted book's edition list is read in at most two pages of 100, for at
 # most two books an observation: its audio-format editions (#962, ADR-0089) and
@@ -227,7 +278,7 @@ class HardcoverPacer(ProviderRequestPacer):
         return self._assets.wait(deadline)
 
 
-class HardcoverMetadataProvider:
+class HardcoverMetadataProvider(SchemaRejections):
     def __init__(
         self,
         name: str,
@@ -236,6 +287,7 @@ class HardcoverMetadataProvider:
         timeout_seconds: float = 5.0,
         *,
         pacer: HardcoverPacer | None = None,
+        responses: ProviderResponseReuse | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
@@ -261,6 +313,7 @@ class HardcoverMetadataProvider:
             _DiscoveryRequestLedger("hardcover", HARDCOVER_SCHEMA_COMMIT),
             pacer=pacer,
             clocks=ProviderClocks(clock, wall_clock, sleep, jitter),
+            responses=responses,
             name_response_failures=True,
             refuse_empty_success=True,
         )
@@ -288,28 +341,10 @@ class HardcoverMetadataProvider:
         *,
         deadline: float | None = None,
     ) -> ProviderResult:
-        failure: BaseException | None = None
-        try:
-            observation = self._observe(plan, deadline=deadline)
-        except BaseException as error:
-            failure = error
-        try:
-            snapshot = ProviderFailureSnapshot(
-                self._cover_descriptors,
-                ProviderOperationalEvidence(
-                    self._session.accessed_at,
-                    self._session.attempt_records,
-                    self._session.incomplete_causes,
-                ),
-            )
-        except BaseException:
-            if failure is not None:
-                raise failure from None
-            raise
-        if failure is not None:
-            snapshot.raise_from(failure)
-        return ProviderResult(
-            observation, snapshot.cover_descriptors, snapshot.evidence
+        return observed_result(
+            lambda: self._observe(plan, deadline=deadline),
+            self._session,
+            lambda: self._cover_descriptors,
         )
 
     def _observe(
@@ -333,9 +368,7 @@ class HardcoverMetadataProvider:
         self._called = True
         if type(plan) is MetadataLookup:
             ledger = _DiscoveryRequestLedger("hardcover", HARDCOVER_SCHEMA_COMMIT)
-            projection = (
-                _ISBN_QUERY if plan.kind is ProviderQueryKind.ISBN else _BOOKS_QUERY
-            )
+            projection = _projection(plan.kind)
             ledger.register(
                 kind=plan.kind.value,
                 matched_family=plan.matched_family,
@@ -351,7 +384,7 @@ class HardcoverMetadataProvider:
                     title=plan.title,
                     authors=plan.authors,
                     projection=projection,
-                    execute=lambda: self._observe_lookup(plan, deadline=deadline),
+                    execute=lambda: self._observe_kind(plan, deadline=deadline),
                 )
                 return replace(value, request_accounting=ledger.accounting())
         if type(plan) is not MetadataDiscoveryPlan:
@@ -367,7 +400,13 @@ class HardcoverMetadataProvider:
             lanes=tuple(
                 lane
                 for lane in plan.lanes
-                if lane.kind in {ProviderQueryKind.ISBN, ProviderQueryKind.WORK}
+                if lane.kind
+                in {
+                    ProviderQueryKind.ISBN,
+                    ProviderQueryKind.WORK,
+                    ProviderQueryKind.LINK,
+                    ProviderQueryKind.RECORD,
+                }
             ),
         )
         if not served.lanes:
@@ -381,22 +420,23 @@ class HardcoverMetadataProvider:
                 matched_family=lane.matched_family,
                 title=lane.title,
                 authors=lane.authors,
-                projection=(
-                    _ISBN_QUERY if lane.kind is ProviderQueryKind.ISBN else _BOOKS_QUERY
-                ),
+                projection=_projection(lane.kind),
             )
         self._session.ledger = ledger
         descriptors: tuple[ProviderCoverDescriptor, ...] = ()
         fan_out = _EditionCoverFanOut()
         with provider_client_lifetime(self._client):
             for lane in provider_discovery_lane_order(served):
-                if identifier_suppresses_discovery(served, results, lane):
+                if identifier_suppresses_discovery(served, results, lane) or (
+                    lane.kind is ProviderQueryKind.RECORD
+                    and not record_lookup_permitted(served, results)
+                ):
                     ledger.suppress(
                         kind=lane.kind.value,
                         matched_family=lane.matched_family,
                         title=lane.title,
                         authors=lane.authors,
-                        projection=_BOOKS_QUERY,
+                        projection=_projection(lane.kind),
                     )
                     continue
                 self._cover_descriptors = ()
@@ -411,7 +451,13 @@ class HardcoverMetadataProvider:
                     work_title=plan.work_title,
                     work_authors=plan.work_authors,
                     companion=plan.companion,
+                    owner_link=plan.owner_link,
                     companion_linked_asins=plan.companion_linked_asins,
+                    carried_record=(
+                        plan.carried_record
+                        if lane.kind is ProviderQueryKind.RECORD
+                        else None
+                    ),
                 )
                 attempts_before = len(self._session.attempt_records)
                 incomplete_causes_before = len(self._session.incomplete_causes)
@@ -420,12 +466,8 @@ class HardcoverMetadataProvider:
                     matched_family=lookup.matched_family,
                     title=lookup.title,
                     authors=lookup.authors,
-                    projection=(
-                        _ISBN_QUERY
-                        if lookup.kind is ProviderQueryKind.ISBN
-                        else _BOOKS_QUERY
-                    ),
-                    execute=lambda: self._observe_lookup(lookup, deadline=deadline),  # noqa: B023 - `ledger.resolve` calls `execute` before it returns, so the lambda only ever sees this lane's lookup
+                    projection=_projection(lookup.kind),
+                    execute=lambda: self._observe_kind(lookup, deadline=deadline),  # noqa: B023 - `ledger.resolve` calls `execute` before it returns, so the lambda only ever sees this lane's lookup
                 )
                 observation = qualify_provider_observation(physical, lookup)
                 audio_editions, audio_covers = self._audio_editions(
@@ -438,12 +480,15 @@ class HardcoverMetadataProvider:
                 self._edition_covers(
                     observation, lookup, served, fan_out, audio_covers, deadline
                 )
-                diagnostics = provider_attempt_diagnostics(
-                    self._session.attempt_records[attempts_before:],
-                    status=observation.status.value,
-                    incomplete_causes=self._session.incomplete_causes[
-                        incomplete_causes_before:
-                    ],
+                diagnostics = owner_link_lane_diagnostics(
+                    observation,
+                    provider_attempt_diagnostics(
+                        self._session.attempt_records[attempts_before:],
+                        status=observation.status.value,
+                        incomplete_causes=self._session.incomplete_causes[
+                            incomplete_causes_before:
+                        ],
+                    ),
                 )
                 results.append(
                     ProviderLaneResult(
@@ -456,6 +501,9 @@ class HardcoverMetadataProvider:
                         observation.dispatch_lineage,
                         observation.transformation_lineage,
                         audio_editions=audio_editions,
+                        identity_refused_candidates=(
+                            observation.identity_refused_candidates
+                        ),
                     )
                 )
                 merged = merge_provider_cover_descriptors(
@@ -483,6 +531,15 @@ class HardcoverMetadataProvider:
             diagnostics=self._schema_diagnostics(),
             request_accounting=ledger.accounting(),
         )
+
+    def _observe_kind(
+        self, lookup: MetadataLookup, *, deadline: float | None
+    ) -> ProviderObservation:
+        """A key lookup, an owner link's (#1477) or a carried record's
+        (#1353), or any other lane's lookup."""
+        if lookup.kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}:
+            return self._observe_link(lookup, deadline=deadline)
+        return self._observe_lookup(lookup, deadline=deadline)
 
     def _observe_lookup(
         self,
@@ -684,6 +741,98 @@ class HardcoverMetadataProvider:
         )
         return observation
 
+    def _observe_link(
+        self, lookup: MetadataLookup, *, deadline: float | None
+    ) -> ProviderObservation:
+        """Read the one book an owner's work link, or a carried record, names
+        (#1477, ADR-0104; #1353, ADR-0111).
+
+        No book is `missing`. A book whose `canonical_id` names another book
+        was merged into it: the pointer is never followed, and the lane says
+        so with an identity diagnostic. Otherwise the book is read exactly as
+        the books-first search reads one, and kept only when it is the linked
+        book itself.
+        """
+        key, expected = record_read_key(lookup)
+        book = int(key)
+
+        def result(
+            status: ProviderStatus,
+            candidates: tuple[ProviderCandidate, ...] = (),
+            diagnostics: tuple[FailureDiagnostic, ...] = (),
+        ) -> ProviderObservation:
+            return ProviderObservation(
+                self._name,
+                status,
+                (),
+                candidates,
+                lookup.kind,
+                accessed_at=self._session.accessed_at,
+                diagnostics=(*self._schema_diagnostics(), *diagnostics),
+            )
+
+        body: dict[str, object] = {
+            "operationName": "BookById",
+            "query": _BOOK_BY_ID_QUERY,
+            "variables": {"id": book},
+        }
+        try:
+            payload = self._request(body, deadline=deadline)
+        except ProviderFailure as error:
+            return result(error.status)
+        try:
+            if _has_graphql_errors(payload):
+                self._session.mark_response_attempt("provider_declared_error")
+                return result(ProviderStatus.UNAVAILABLE)
+            canonical = _linked_book_canonical(payload, book)
+            if canonical is None:
+                return result(ProviderStatus.NO_MATCH)
+            if canonical != book:
+                return result(
+                    ProviderStatus.NO_MATCH,
+                    diagnostics=(OWNER_LINK_MERGED_DIAGNOSTIC,),
+                )
+            candidates = tuple(
+                candidate
+                for candidate in _parse_candidates(
+                    payload,
+                    self._name,
+                    lookup.local_claims,
+                    self._optional_rejections,
+                    work_only=True,
+                    books_query=True,
+                    first_publication=lookup.audio is not None,
+                )
+                if expected in {candidate.identity, candidate.work_identity}
+            )
+            self._reject_schema_members(
+                _optional_projection_rejections(payload, books_query=True)
+            )
+        except _CandidateLimit:
+            self._session.mark_response_attempt("candidate_limit_exceeded")
+            return result(ProviderStatus.CANDIDATE_LIMIT_EXCEEDED)
+        except (
+            ValueError,
+            TypeError,
+            UnicodeError,
+            RecursionError,
+            json.JSONDecodeError,
+        ):
+            self._session.mark_response_attempt("response_malformed")
+            return result(ProviderStatus.MALFORMED)
+        self._cover_descriptors = _kept_cover_descriptors(
+            payload,
+            self._name,
+            ProviderQueryKind.WORK,
+            candidates,
+            books_query=True,
+            wait=self._asset_wait,
+        )
+        return result(
+            ProviderStatus.CANDIDATES if candidates else ProviderStatus.NO_MATCH,
+            candidates,
+        )
+
     def _observe_work_ladder(
         self, lookup: MetadataLookup, *, deadline: float | None
     ) -> ProviderObservation:
@@ -758,7 +907,13 @@ class HardcoverMetadataProvider:
             and candidate.identity.startswith("hardcover-work-")
         )
         if (
-            lookup.kind not in {ProviderQueryKind.WORK, ProviderQueryKind.ISBN}
+            lookup.kind
+            not in {
+                ProviderQueryKind.WORK,
+                ProviderQueryKind.ISBN,
+                ProviderQueryKind.LINK,
+                ProviderQueryKind.RECORD,
+            }
             or lookup.audio is None
             or observation.status is not ProviderStatus.CANDIDATES
             or local_runtime is None
@@ -829,7 +984,13 @@ class HardcoverMetadataProvider:
         library_languages = plan.library_languages
         if (
             lookup.audio is not None
-            or lookup.kind not in {ProviderQueryKind.ISBN, ProviderQueryKind.WORK}
+            or lookup.kind
+            not in {
+                ProviderQueryKind.ISBN,
+                ProviderQueryKind.WORK,
+                ProviderQueryKind.LINK,
+                ProviderQueryKind.RECORD,
+            }
             or observation.status is not ProviderStatus.CANDIDATES
             or not library_languages
             or fan_out.stopped
@@ -893,6 +1054,7 @@ class HardcoverMetadataProvider:
         Each page is one ledger detail request.
         """
         rows: list[dict[str, Any]] = []
+        attempts = self._session.attempt_count
         for page in range(_EDITION_PAGES):
             offset = page * _EDITION_PAGE
 
@@ -936,14 +1098,56 @@ class HardcoverMetadataProvider:
         else:
             return _EditionStop.FULL
         if len({row["id"] for row in rows}) != len(rows):
+            # The list moved between the two requests. Each page read clean,
+            # so neither is marked, but neither is kept for reuse either.
+            self._session.refuse_answers_after(attempts)
             return _EditionStop.FAILED
         return tuple(rows)
 
-    def _reject_schema_members(self, count: int) -> None:
-        if count > 0:
-            self._schema_rejections = min(
-                MAX_DIAGNOSTIC_COUNT, self._schema_rejections + count
-            )
+    def owner_search(
+        self, query: OwnerSearchQuery, *, deadline: float
+    ) -> OwnerSearchAnswer:
+        """One owner search with an unchanged document, one attempt (#1477 S8).
+
+        A title search sends the books-first document with the first rung's
+        title spellings and the owner's own author names; an ISBN search
+        sends the edition document, whose books keep their constant limit of
+        six (five cards and a sentinel). A book merged into another, whose
+        `canonical_id` names a different book, is dropped.
+        """
+        session = self._session.owner_search(
+            _DiscoveryRequestLedger("hardcover", HARDCOVER_SCHEMA_COMMIT)
+        )
+
+        def search() -> OwnerSearchAnswer:
+            body: dict[str, object]
+            if query.lane == "title_authors":
+                ladder = work_query_ladder(query.title or "", query.authors)
+                if not ladder:
+                    return OwnerSearchAnswer()
+                titles, _ = hardcover_query_spellings(ladder[0])
+                body = {
+                    "operationName": "BooksByTitleAuthor",
+                    "query": _BOOKS_QUERY,
+                    "variables": {
+                        "titles": list(titles),
+                        "authors": list(query.authors),
+                    },
+                }
+            else:
+                body = {
+                    "operationName": "MetadataEvidenceByIsbn",
+                    "query": _ISBN_QUERY,
+                    "variables": {"isbns": [query.isbn]},
+                }
+            if len(canonical_json(body).encode()) > _MAX_REQUEST_BODY_BYTES:
+                return owner_search_failure("query_limit_exceeded", "")
+            payload = self._request(body, deadline=deadline, session=session)
+            if _has_graphql_errors(payload):
+                raise ProviderFailure(ProviderStatus.UNAVAILABLE)
+            return _owner_search_answer(self._name, payload, query.isbn)
+
+        return run_owner_search(session, search)
 
     def _schema_diagnostics(self) -> tuple[FailureDiagnostic, ...]:
         count = min(
@@ -969,8 +1173,9 @@ class HardcoverMetadataProvider:
         *,
         deadline: float | None,
         query_retry: bool = False,
+        session: BoundedProviderSession | None = None,
     ) -> bytes:
-        return self._session.request(
+        return (session or self._session).request(
             HARDCOVER_URL,
             method="POST",
             content=canonical_json(body).encode(),
@@ -1506,6 +1711,154 @@ def _kept_cover_descriptors(
         json.JSONDecodeError,
     ):
         return ()
+
+
+def _owner_search_answer(
+    provider: str, payload: bytes, isbn: str | None
+) -> OwnerSearchAnswer:
+    """An owner search's books as cards, each named by its book id (S9).
+
+    Each book is read alone, as a books-first search reads one, so a
+    malformed book is dropped and counted rather than failing the answer.
+    An ISBN search's cards state that ISBN as their edition, and a book
+    whose edition of that ISBN the answer lists is projected as that
+    edition: its title, publisher, language and cover, joined to the book
+    whose id the work-scope link records.
+    """
+    source = json.loads(
+        payload.decode("utf-8", "strict"),
+        object_pairs_hook=_unique_object,
+        parse_constant=_reject_number,
+        parse_float=Decimal,
+    )
+    books_query = isbn is None
+    data = _closed(
+        _closed(source, {"data"})["data"],
+        {"books", "tags"} if books_query else {"editions", "books", "tags"},
+    )
+    rejected = _OptionalRejections()
+    tags = _index_tags(
+        data["tags"], _MAX_BOOK_TAG_ROWS if books_query else _MAX_TAG_ROWS, rejected
+    )
+    keys = _book_keys(books_query)
+    editions = {} if isbn is None else _owner_isbn_editions(data["editions"], isbn)
+
+    def project(raw: object) -> OwnerSearchRecord | None:
+        indexed = _index_books([raw], tags, keys, rejected, books_query=books_query)
+        ((book_id, book),) = indexed.items()
+        canonical = book.get("canonical_id")
+        if canonical is not None and canonical != book_id:
+            return None
+        edition = editions.get(book_id)
+        if edition is None:
+            (candidate,) = _book_candidates(provider, indexed, (), rejected, False)
+            url, _ = _cover_url(book["image"])
+        else:
+            candidate = _owner_edition_candidate(provider, edition, book, rejected)
+            url, _ = _cover_url(edition["image"])
+            if url is None:
+                url, _ = _cover_url(book["image"])
+        return OwnerSearchRecord(
+            candidate,
+            str(book_id),
+            isbn,
+            compilation=book.get("compilation") is True,
+            cover=None if url is None else OwnerSearchCover(url),
+        )
+
+    return owner_search_page(
+        data["books"],
+        project,
+        page=OWNER_SEARCH_PAGE if books_query else MAX_CANDIDATES,
+    )
+
+
+def _owner_isbn_editions(rows: object, isbn: str) -> dict[int, dict[str, Any]]:
+    """Each book's first listed edition of the searched ISBN, by book id.
+
+    The edition rows are the answer's own anchors: a row without an edition
+    and book id makes the answer unreadable, as it does the metadata lane.
+    """
+    if type(rows) is not list or len(rows) > MAX_CANDIDATES + 1:
+        raise ValueError("provider rows invalid")
+    family = isbn_family(isbn)
+    found: dict[int, dict[str, Any]] = {}
+    for value in rows:
+        if type(value) is dict and "image" not in value:
+            value = {**value, "image": None}
+        row = _anchored_projection(value, {"id", "book_id"}, set(_EDITION_ROW_KEYS))
+        row = {key: row.get(key) for key in _EDITION_ROW_KEYS}
+        edition_id, book_id = _identifier(row["id"]), _identifier(row["book_id"])
+        row["id"] = edition_id
+        if family is None or book_id in found:
+            continue
+        if family in {
+            isbn_family(row[key])
+            for key in ("isbn_13", "isbn_10")
+            if type(row[key]) is str
+        }:
+            found[book_id] = row
+    return found
+
+
+def _owner_edition_candidate(
+    provider: str,
+    row: dict[str, Any],
+    book: dict[str, Any],
+    rejected: _OptionalRejections,
+) -> ProviderCandidate:
+    """One ISBN card's candidate: the edition's claims, then its book's."""
+    book_id = _identifier(book["id"])
+    identity = f"hardcover-edition-{row['id']:010d}"
+    claims = _edition_claims(provider, identity, row, (), rejected)
+    bindings: list[ProviderIdentityBinding] = []
+    claims.extend(
+        _work_claims(provider, identity, book, (), len(claims), rejected, bindings)
+    )
+    return finalize_candidate_comparisons(
+        ProviderCandidate(
+            identity,
+            f"hardcover-work-{book_id:010d}",
+            tuple(claims),
+            _work_evidence(book),
+            tuple(
+                sorted(
+                    bindings,
+                    key=lambda value: (
+                        value.scope.value,
+                        value.role or "",
+                        value.source_ordinal,
+                        value.identity,
+                        value.claim_reference,
+                    ),
+                )
+            ),
+        ),
+        (),
+        provider,
+    )
+
+
+def _linked_book_canonical(payload: bytes, book: int) -> int | None:
+    """The book a by-id answer names: itself, the book it was merged into,
+    or `None` when there is no such book (#1477)."""
+    source = json.loads(
+        payload.decode("utf-8", "strict"),
+        object_pairs_hook=_unique_object,
+        parse_constant=_reject_number,
+        parse_float=Decimal,
+    )
+    data = _closed(_closed(source, {"data"})["data"], {"books", "tags"})
+    books = data["books"]
+    if type(books) is not list or len(books) > 1:
+        raise ValueError("linked book answer is malformed")
+    if not books:
+        return None
+    row = books[0]
+    if type(row) is not dict or _identifier(row.get("id")) != book:
+        raise ValueError("linked book answer names another book")
+    canonical = row.get("canonical_id")
+    return book if canonical is None else _identifier(canonical)
 
 
 def _compilation_book_ids(payload: bytes) -> frozenset[int]:

@@ -16,9 +16,11 @@ report ID returns that named report.
 
 **Exact current schema**
 The only database shape the application accepts. Earlier schemas are refused
-before any change. Same-schema report replay works; there is no migration,
-import or compatibility parser. See the
-[clean-state rule](compatibility.md#the-clean-state-rule).
+before any change. Same-schema report replay works. Only `regenerate-derived`,
+which the container's start runs first, migrates the ledger, regenerates
+derived state and updates plain derived indexes in place; there is no import
+or compatibility parser.
+See the [clean-state rule](compatibility.md#the-clean-state-rule).
 
 **Local claim**
 A source-attributed field fact about the item: EPUB package metadata or
@@ -55,6 +57,15 @@ write target or media metadata.
 The base rung and ordered query-only transformations used for one work
 request, and whether its single candidate-limit narrowing retry ran. It
 records no query text and grants no evidence or write authority.
+
+**Work identity level**
+How strictly title and creator agreement establishes that a provider record
+is the item's work, set by Book matching (`review.work_identity`, or
+`matching.work_identity` in store mode): `identifier` (Confirmed matches
+only, the default), `title_and_creator_exact` (Same title and every author) or
+`title_and_creator` (Same title and any author). A record admitted only by a
+wider level is offered to the owner and never decides automatically until
+#1418 ([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
 
 **Work transformation lineage**
 The nullable replay field naming the production that admitted a provider

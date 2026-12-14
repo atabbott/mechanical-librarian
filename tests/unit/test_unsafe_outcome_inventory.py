@@ -68,11 +68,10 @@ COMMON: Row = {
 
 # `reviewer_failure_response`: every `ReviewerAccessApplicationError` code that
 # is not 409 or 503 is a 422 refusal. Each is raised before `_replace_document`
-# (provisioning, host, credential, probe and request checks in
-# `application/reviewer_access.py`), or by a command that commits nothing.
+# (credential, probe and request checks in `application/reviewer_access.py`),
+# or by a command that commits nothing.
 _REVIEWER_422 = frozenset(get_args(ReviewerAccessFailure)) - {
     "access_changed",
-    "credential_clear_failed",
     "unreachable",
     "timed_out",
 }
@@ -103,11 +102,19 @@ _CASE_CALL: Row = {
     (404, "*"): "pre-commit",
 }
 
-# `_decision_call`. Every refusal is raised by the decision transaction before
-# it commits (`adapters/persistence/decisions.py`); `decision_written` refuses
-# a withdrawal of a decision already written to the target (`:740`). A read
-# after the commit is absorbed by `_decision_confirmation`; the `run`
-# catch-all is `unavailable`.
+# `_decision_call`. Every refusal is raised before the decision is written:
+# by the decision transaction, which then rolls back
+# (`adapters/persistence/decisions.py`), or, for `offer_changed` on a case that
+# waits for its Book matching check, by `require_reconciled_case` after the
+# rollback. That one commits a transaction first, but only to queue the case's
+# check (`request_matching_check`): a background side effect, not owner state,
+# and no decision is recorded (#1355, amendment 4). `offer_changed` with
+# `digest_mismatch` is raised inside the decision transaction.
+# `decision_written` refuses a withdrawal of a decision already written to the
+# target. The pin refusals and a pinned field's refused withdrawal (#1346) are
+# raised inside the decision transaction before any insert. A read after the
+# commit is absorbed by `_decision_confirmation`; the `run` catch-all is
+# `unavailable`.
 _DECISION: Row = {
     **{
         (409, code): "pre-commit"
@@ -118,6 +125,12 @@ _DECISION: Row = {
             "nothing_to_withdraw",
             "automatic_hold",
             "decision_written",
+            "offer_changed",
+            "pin_change_waiting",
+            "already_pinned",
+            "not_pinned",
+            "pinned",
+            "restore_unavailable",
         )
     },
     **{
@@ -129,6 +142,7 @@ _DECISION: Row = {
             "cover_consideration_required",
             "unsupported",
             "owner_value_invalid",
+            "owner_value_required",
             "owner_value_unchanged",
         )
     },
@@ -206,11 +220,91 @@ _AUTOMATIC_SAFETY: Row = {
     (503, "unavailable"): "post-commit",
 }
 
+# Find this book (#1477, `interfaces/web/find_this_book.py`). A search records
+# nothing (S11); its refusals come from `OwnerSearchService.search`, and its
+# 503s are the busy pacer, an unlisted code or a missing service.
+_OWNER_SEARCH: Row = {
+    (404, "work_not_found"): "no-commit",
+    (409, "find_not_offered"): "no-commit",
+    (409, "search_in_flight"): "no-commit",
+    (422, "provider_not_offered"): "no-commit",
+    (422, "title_invalid"): "no-commit",
+    (422, "author_invalid"): "no-commit",
+    (422, "isbn_invalid"): "no-commit",
+    (422, "asin_invalid"): "no-commit",
+    (429, "search_limit"): "no-commit",
+    (429, "provider_deferred"): "no-commit",
+    (502, "search_failed"): "no-commit",
+    (503, "provider_busy"): "no-commit",
+    (503, "unavailable"): "no-commit",
+    (503, "*"): "no-commit",
+}
+# Choose and withdraw (S16): the replay check and every refusal are raised
+# inside `serialized` before `_write_owner_link` commits, or by its own
+# BEGIN IMMEDIATE transaction, which rolls back (`owner_links.py`). After the
+# commit only the event, the swallowed scan request, the live topics and the
+# answer's own validation run; a fault there is the catch-all 503.
+_OWNER_LINK_WRITE: Row = {
+    (404, "work_not_found"): "pre-commit",
+    (409, "link_changed"): "pre-commit",
+    (409, "idempotency_conflict"): "pre-commit",
+    (503, "*"): "pre-commit",
+    (503, "unavailable"): "post-commit",
+}
+# Identifiers file import (#1478, `interfaces/web/identifier_import.py`). The
+# preview writes nothing: its media type is checked in the handler, its
+# catalogue read is a deferred read, and its file is decided in memory. An
+# import and a withdrawal raise every refusal inside `serialized`, before
+# `record_identifier_import` or `withdraw_identifier_import` commit, or in
+# their BEGIN IMMEDIATE transaction, which rolls back. After the commit only
+# the event, the swallowed scan request, the live topics and the answer's own
+# validation run; a fault there is the catch-all 503.
+_IDENTIFIER_PREVIEW: Row = {
+    (404, "library_not_found"): "no-commit",
+    (415, "unsupported_media_type"): "no-commit",
+    (422, "file_encoding"): "no-commit",
+    (422, "file_control_character"): "no-commit",
+    (422, "file_header"): "no-commit",
+    (422, "file_too_many_rows"): "no-commit",
+    (422, "file_no_rows"): "no-commit",
+    (503, "library_unreadable"): "no-commit",
+    (503, "unavailable"): "no-commit",
+}
+_IDENTIFIER_IMPORT_WRITE: Row = {
+    (409, "idempotency_conflict"): "pre-commit",
+    (503, "*"): "pre-commit",
+    (503, "unavailable"): "post-commit",
+}
+
 INVENTORY: dict[tuple[str, str], Row] = {
     # --- session and operations -------------------------------------------
     ("POST", "/api/v1/session/logout"): {
         # `OwnerSessionService.logout` refuses inside its revoke transaction;
         # `unauthorized` is a session another request already revoked.
+        (403, "csrf"): "pre-commit",
+        (401, "unauthorized"): "pre-commit",
+        (503, "persistence"): "post-commit",
+    },
+    ("POST", "/api/v1/session/password"): {
+        # `OwnerSessionService.change_password`: the missing change port, the
+        # snapshot re-authentication and the rule check all precede the
+        # throttle; `_replace_password` refuses before `adopt` commits, and a
+        # lost or failed compare-and-set revokes its own new session. The
+        # swap and the purge after the commit cannot raise into the caller.
+        (409, "settings_managed_by_file"): "pre-commit",
+        (401, "unauthorized"): "pre-commit",
+        (403, "csrf"): "pre-commit",
+        (422, "invalid_password"): "pre-commit",
+        (429, "throttled"): "pre-commit",
+        (403, "current_password_invalid"): "pre-commit",
+        (500, "runtime"): "pre-commit",
+        (503, "persistence"): "pre-commit",
+    },
+    ("POST", "/api/v1/session/logout-others"): {
+        # `OwnerSessionService.logout_others` refuses inside the one
+        # `end_other_review_sessions` transaction, before anything is deleted;
+        # `unauthorized` is this session ended meanwhile. A fault can follow a
+        # raised COMMIT, as for logout.
         (403, "csrf"): "pre-commit",
         (401, "unauthorized"): "pre-commit",
         (503, "persistence"): "post-commit",
@@ -238,27 +332,18 @@ INVENTORY: dict[tuple[str, str], Row] = {
     # built outside the post-commit catch (`_refresh_openrouter` `else:`).
     ("POST", "/api/v1/reviewer-access/openrouter/refresh"): _REVIEWER_COMMIT,
     ("PUT", "/api/v1/reviewer-access/selection"): _REVIEWER_COMMIT,
-    ("DELETE", "/api/v1/reviewer-access/codex"): {
-        **_REVIEWER_COMMIT,
-        # `clear_codex` clears the credential before the document write.
-        (503, "credential_clear_failed"): "pre-commit",
-    },
-    ("POST", "/api/v1/reviewer-access/codex/device"): {
-        **_REVIEWER_COMMIT,
-        # Without a Codex selection to clear, the device flow starts and the
-        # view re-checks the revision: no document write, and the client
-        # reconciles a start on any error (`reviewerAccess.ts`).
-        (409, "reviewer_access_stale"): "no-commit",
-    },
-    ("POST", "/api/v1/reviewer-access/codex/recheck"): _REVIEWER_NO_COMMIT,
-    ("POST", "/api/v1/reviewer-access/codex/device/cancel"): _REVIEWER_NO_COMMIT,
-    # Price and disclosure probes never write (`test_description_model`,
-    # `describe_contained_description`).
+    # A lab's key check runs before its one write; the view after the commit
+    # is built from that write's answer (`configure_lab`, `clear_lab`).
+    ("PUT", "/api/v1/reviewer-access/anthropic"): _REVIEWER_COMMIT,
+    ("DELETE", "/api/v1/reviewer-access/anthropic"): _REVIEWER_COMMIT,
+    ("PUT", "/api/v1/reviewer-access/openai"): _REVIEWER_COMMIT,
+    ("DELETE", "/api/v1/reviewer-access/openai"): _REVIEWER_COMMIT,
+    # Price probes never write (`test_description_model`).
     ("POST", "/api/v1/reviewer-access/description-model/test"): _REVIEWER_NO_COMMIT,
-    (
-        "POST",
-        "/api/v1/reviewer-access/description-model/contained",
-    ): _REVIEWER_NO_COMMIT,
+    # `ReviewerAccessOperations.test_taste_model` probes and stores nothing,
+    # for the taste build and the taste judge alike.
+    ("POST", "/api/v1/reviewer-access/taste-model/test"): _REVIEWER_NO_COMMIT,
+    ("POST", "/api/v1/reviewer-access/judge-model/test"): _REVIEWER_NO_COMMIT,
     # --- metadata policy -----------------------------------------------------
     ("POST", "/api/v1/metadata-policy/drafts"): {
         **_POLICY_PROBLEM,
@@ -369,6 +454,80 @@ INVENTORY: dict[tuple[str, str], Row] = {
         "POST",
         "/api/v1/review-cases/{review_case_id}/description-advice/retry",
     ): _CASE_CALL,
+    # --- covers ------------------------------------------------------------------
+    # `retry_taste_build`: no service or a build that is not the latest failed
+    # one refuses before `request_retry` inserts; the profile read that follows
+    # the committed retry can answer `unavailable` (#1372).
+    ("POST", "/api/v1/covers/taste/retry"): {
+        (409, "stale"): "pre-commit",
+        (503, "unavailable"): "post-commit",
+    },
+    # `retry_taste_judge`: no service, or a version that is not the one in
+    # use, refuses before any retry is inserted; a repeat with nothing failed
+    # succeeds; the profile read that follows the committed retries can
+    # answer `unavailable` (#1372 PR 4b).
+    ("POST", "/api/v1/covers/taste/suggestions/retry"): {
+        (409, "stale"): "pre-commit",
+        (503, "unavailable"): "post-commit",
+    },
+    # `edit_taste_rule`: every refusal is raised inside the edit transaction,
+    # which rolls back; the profile read after the committed version can
+    # answer `unavailable` (#1372 PR 2).
+    ("POST", "/api/v1/covers/taste/rules"): {
+        (409, "stale"): "pre-commit",
+        (422, "rule_empty"): "pre-commit",
+        (422, "rule_too_long"): "pre-commit",
+        (422, "rule_text"): "pre-commit",
+        (422, "rule_limit"): "pre-commit",
+        (422, "profile_full"): "pre-commit",
+        (503, "unavailable"): "post-commit",
+    },
+    # --- library -------------------------------------------------------------
+    # `record_library_visit`: one transaction, then at most one live update
+    # after it committed; any failure of either is the same 503 (#1351).
+    ("POST", "/api/v1/library/visit"): {(503, "persistence"): "post-commit"},
+    ("POST", "/api/v1/library/find/searches"): _OWNER_SEARCH,
+    ("POST", "/api/v1/library/find/searches/{search_id}/choice"): {
+        **_OWNER_LINK_WRITE,
+        (404, "search_not_found"): "pre-commit",
+        (409, "work_changed"): "pre-commit",
+        (422, "card_not_choosable"): "pre-commit",
+        (422, "scope_not_offered"): "pre-commit",
+    },
+    ("POST", "/api/v1/library/link/withdraw"): _OWNER_LINK_WRITE,
+    ("POST", "/api/v1/libraries/{connection}/{library}/identifier-previews"): (
+        _IDENTIFIER_PREVIEW
+    ),
+    ("POST", "/api/v1/identifier-previews/{preview_id}/import"): {
+        **_IDENTIFIER_IMPORT_WRITE,
+        (404, "preview_not_found"): "pre-commit",
+        (409, "preview_stale"): "pre-commit",
+        (409, "preview_imported"): "pre-commit",
+        (409, "nothing_to_link"): "pre-commit",
+    },
+    ("POST", "/api/v1/identifier-imports/{import_id}/withdraw"): {
+        **_IDENTIFIER_IMPORT_WRITE,
+        (404, "import_not_found"): "pre-commit",
+        (409, "import_withdrawn"): "pre-commit",
+        (409, "nothing_to_withdraw"): "pre-commit",
+    },
+    # --- upgrade notice (#2039) --------------------------------------------------
+    # `dismiss_upgrade_notice`: 409 `stale` is the application's id check or
+    # the store's refusal before its write (`review_application.py`
+    # `dismiss_upgrade_notice`); a store fault answers 503.
+    ("POST", "/api/v1/upgrade-notice/{regeneration_id}/dismiss"): {
+        (409, "stale"): "pre-commit",
+        (503, "persistence"): "post-commit",
+    },
+    # --- restore point (#2164) ----------------------------------------------------
+    # `delete_restore_point`: a changed or unsafe restore point is refused
+    # before the first unlink (`regeneration_backup.delete_restore_point`); a
+    # failure once removal began answers 503, and older copies may be gone.
+    ("DELETE", "/api/v1/restore-point"): {
+        (409, "restore_point_changed"): "pre-commit",
+        (409, "restore_point_unsafe"): "pre-commit",
+        (503, "unavailable"): "post-commit",
+    },
     # --- review preparation -----------------------------------------------------
     ("POST", "/api/v1/review-preparation/dismiss"): _PREPARATION,
     ("POST", "/api/v1/review-preparation/first-boot/acknowledge"): {

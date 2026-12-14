@@ -1,6 +1,7 @@
 # ADR-0041: Contract the contained-reviewer kernel
 
-Status: Accepted; cover-only runtime exclusion superseded by ADR-0050
+Status: Accepted; cover-only runtime exclusion superseded by ADR-0050; the
+retained contained-reviewer scenario superseded by ADR-0109
 
 ## Context
 

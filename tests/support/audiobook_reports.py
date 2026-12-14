@@ -46,6 +46,7 @@ from mechanical_librarian.domain.metadata_report import (
     edition_marketplace_evidence,
     finalize_candidate_comparisons,
     identifier_only_candidate,
+    target_performance_claims,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.work_identity import work_query_ladder
@@ -401,8 +402,10 @@ def retained_recorded_only_decision(
                 for key in (
                     "actor",
                     "application",
+                    "cause",
                     "destination",
                     "idempotency_digest",
+                    "offered_alternatives_digest",
                     "outcome",
                     "proposal_id",
                     "review_case_id",
@@ -780,6 +783,7 @@ def synthetic_audiobook_bibliographic_report(
         ),
     )
     claims = (
+        *target_performance_claims(target.fields),
         target_title_claim(title),
         audio_claim(ClaimKind.ASIN, "B000000001", 1),
         audio_claim(ClaimKind.ASIN, "B000000002", 2),
@@ -981,8 +985,12 @@ def publish_audiobook_preview(
     *,
     selected_options: dict[str, str] | None = None,
     selected_destinations: dict[str, str] | None = None,
+    preview: bool = False,
 ) -> tuple[str, ResolvedMetadataPolicy]:
-    """Publish one recording under a policy routing `automatic` to Automatic."""
+    """Publish one recording under a policy routing `automatic` to Automatic.
+
+    With `preview` the owner stays in Preview, so Automatic decides nothing
+    until it is turned on."""
     import json
     from typing import cast
 
@@ -1015,7 +1023,8 @@ def publish_audiobook_preview(
         2,
         expected_active_generation=1,
     )
-    repository.activate_qualified_automatic(3)
+    if not preview:
+        repository.activate_qualified_automatic(3)
     proposal = evaluate_report(
         report, resolved.resolved_id, human_review_destinations(resolved)
     )

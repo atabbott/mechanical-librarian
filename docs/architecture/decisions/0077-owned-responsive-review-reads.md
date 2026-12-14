@@ -179,3 +179,24 @@ claim owns that gate, the stage still publishes atomically and leaves its
 successor queued for an ordinary worker claim. This avoids waiting for a claimant
 that is itself waiting for the writer. The gate still serializes initial claims
 and draining; lease, recovery, worker-count and publication authority are unchanged.
+
+## Amendment: the open case is read first, and the next one ahead (#2117)
+
+Status: proposed (#2117)
+
+The Library route starts the selected case's detail read before its collection
+reads; appearance and preparation still start independently. A case read names
+its own work (#1365), so the selected work and its choice render from it while
+Library and Attention are pending. This replaces the sentence above that detail
+documents do not supply otherwise absent public identity. The page still opens
+only once the handoff consent read and the library names settle.
+
+While a case is open, the browser warms, as background work, the detail of the
+case the next-work control would open: one entry, never while the tab is hidden.
+A `case` frame or a resync removes a detail entry that no observer holds instead
+of marking it stale; held and pinned entries are untouched.
+
+An authenticated shell names the live-update position it was served at, and the
+page's first subscribe presents it, so a first connect is answered exactly
+rather than with a resync. Owner input after idle re-reads only the topics
+deferred while idle.

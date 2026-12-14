@@ -1,0 +1,486 @@
+"""The offline `regenerate-derived` command's decisions (ADR-0108).
+
+The store side lives in `adapters/persistence/regeneration.py` and the words
+in `interfaces/cli/regenerate.py`. This module holds the order of the steps
+and the decision rule: admission, nothing to do, the free-space reserve, the
+index update, the gate, the report, the retained backup and the one
+transaction. When only plain indexes on derived tables differ, the run takes
+the retained backup and updates them in place, with no gate and no report, as
+it retires nothing; a full volume or temporary area rolls that back and the
+run goes on as a regeneration, with the backup it already took (#2149). A
+write that may have reached Audiobookshelf stops the run even with
+`--retire-pending`.
+Without the flag, an open Resume request or policy check stops the run after
+the report is printed, so the flag only ever confirms a report the owner has
+read (ADR-0108 step 4); no list stops it, as each is kept or asked again
+(decisions 7 and 10, #2154). Every run closes writes never sent. Admission's scratch copy of the ledger is the run's first write, so the
+store checks the same reserve before it, and a write that meets a full volume
+later is the same refusal. It returns what happened; the caller prints it and turns it into the
+exit status.
+
+The container entry point runs the same steps with the flag when it starts
+(`upgrade_on_start`, #2155): before the server opens the database, it updates
+plain indexes, regenerates or migrates exactly as `regenerate-derived
+--retire-pending` does and serves, or names the one reason it cannot go ahead
+so the entry point shows the waiting page. It waits for the lock only, makes
+one attempt per start, and prints no report: the notice lists what the run
+set aside.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Literal, Protocol
+
+from mechanical_librarian.application.configuration import (
+    ApplicationConfiguration,
+    ConfigurationError,
+)
+from mechanical_librarian.application.failure_diagnostics import (
+    emit_derived_index_update,
+    emit_derived_regeneration,
+    emit_upgrade_waiting,
+)
+from mechanical_librarian.application.metadata_report import (
+    LedgerFromNewerBuild,
+    MetadataReportError,
+    PersistedStateRefusal,
+)
+
+Libraries = frozenset[tuple[str, str]]
+
+
+class Refusal(StrEnum):
+    """Why the command changed nothing, before or inside its run."""
+
+    IN_USE = "in_use"
+    NO_DATABASE = "no_database"
+    INTEGRITY = "integrity"
+    BACKUP_UNSAFE = "backup_unsafe"
+    BACKUP_MISMATCH = "backup_mismatch"
+    ROLLED_BACK = "rolled_back"
+    # An altered ledger object: refused before anything else (S1 precedence).
+    LEDGER_ALTERED = "ledger_altered"
+
+
+class RegenerationRefusal(MetadataReportError):
+    """A refusal the command names; nothing was changed."""
+
+    def __init__(self, refusal: Refusal) -> None:
+        super().__init__(refusal.value)
+        self.refusal = refusal
+
+
+class RestorePointChanged(MetadataReportError):
+    """The restore point is not the one the page read; nothing was deleted."""
+
+    def __init__(self) -> None:
+        super().__init__("restore point changed")
+
+
+class InsufficientSpace(MetadataReportError):
+    """The volume cannot hold what the run writes: found before a write, or
+    a write that met a full volume. Nothing was changed."""
+
+    def __init__(self, free: int, needed: int, backup_held: bool) -> None:
+        super().__init__("insufficient space")
+        self.free = free
+        self.needed = needed
+        self.backup_held = backup_held
+
+
+class Reason(StrEnum):
+    """What a blocking item is waiting for."""
+
+    MAY_HAVE_RECEIVED = "may_have_received"
+    RESUME = "resume"
+    POLICY = "policy"
+
+
+class Cause(StrEnum):
+    """What the command can see offline that keeps an item waiting."""
+
+    WRITES_PAUSED = "writes_paused"
+    FIELD_SUSPENDED = "field_suspended"
+    CONNECTION_SUSPENDED = "connection_suspended"
+    PREPARATION_PAUSED = "preparation_paused"
+    LIBRARY_NOT_CONFIGURED = "library_not_configured"
+
+
+@dataclass(frozen=True, slots=True)
+class BlockingItem:
+    """One item the gate names. A policy check names no work or field."""
+
+    reason: Reason
+    causes: tuple[Cause, ...]
+    connection: str | None = None
+    library: str | None = None
+    item_id: str | None = None
+    destination: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkField:
+    item_id: str
+    destination: str
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryReport:
+    """Report lists 1 to 5 for one library, by item key and destination.
+
+    List 3 is split: `authored` descriptions are kept if the same question
+    is asked again, and `authored_earlier` ones, chosen before ledger format
+    3, are asked again (#2153). So is list 4, the record's cover choices not
+    yet written: `covers` are kept if the same picture is offered again, and
+    `covers_asked`, a Put back or a larger copy, are asked again (#2154).
+    """
+
+    connection: str
+    library: str
+    unwritten: tuple[WorkField, ...] = ()
+    written: int = 0
+    authored: tuple[WorkField, ...] = ()
+    authored_earlier: tuple[WorkField, ...] = ()
+    covers: tuple[WorkField, ...] = ()
+    covers_asked: tuple[WorkField, ...] = ()
+    stopped: tuple[WorkField, ...] = ()
+
+    @property
+    def empty(self) -> bool:
+        return not (
+            self.unwritten
+            or self.written
+            or self.authored
+            or self.authored_earlier
+            or self.covers
+            or self.covers_asked
+            or self.stopped
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Inspection:
+    """What admission found, from ledger rows only.
+
+    `blocking` refuses even with the flag; `retirable` refuses without it and
+    is what the flag would close: open Resume requests and a processing
+    policy transition.
+    """
+
+    blocking: tuple[BlockingItem, ...]
+    retirable: tuple[BlockingItem, ...]
+    reports: tuple[LibraryReport, ...]
+    backup_held: bool
+
+
+class RegenerationSession(Protocol):
+    """The admitted database, held exclusively until `close`."""
+
+    def up_to_date(self) -> bool:
+        """No migration is pending and derived state is this build's."""
+        ...
+
+    def free_space(self) -> tuple[int, int]:
+        """Bytes free on the volume, counting a held restore point the run
+        replaces, and bytes the run needs."""
+        ...
+
+    def store_libraries(self) -> Libraries | None:
+        """The libraries the stored settings name, or None when unknown."""
+        ...
+
+    def inspect(self, configured: Libraries | None) -> Inspection: ...
+
+    def indexes_only(self) -> bool:
+        """Only plain indexes on derived tables differ from this build's."""
+        ...
+
+    def back_up(self, *, keep_earlier: bool = False) -> None:
+        """Take the verified restore point; with `keep_earlier`, copies of
+        earlier epochs stay until the run's transaction commits."""
+        ...
+
+    def update_indexes(self) -> int | None:
+        """Update the plain indexes in place after the backup; the number of
+        tables updated, or None when a full volume rolled it back."""
+        ...
+
+    def regenerate(self, *, retire_pending: bool, inspection: Inspection) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class RegenerationStore(Protocol):
+    def admit(self) -> RegenerationSession: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Outcome:
+    """What the run did. `kind` decides the words and the exit status.
+
+    `startup` carries a startup refusal's own guidance as `message`; a
+    `failed` run carries no text, as nothing internal is shown. `gate` names
+    what must finish first; `report` stops for the owner to read the report,
+    with `items` the waiting things the flag would close.
+    """
+
+    kind: Literal[
+        "refused",
+        "startup",
+        "failed",
+        "nothing_to_do",
+        "no_space",
+        "gate",
+        "report",
+        "indexes_updated",
+        "regenerated",
+    ]
+    refusal: Refusal | None = None
+    message: str | None = None
+    free: int = 0
+    needed: int = 0
+    backup_held: bool = False
+    items: tuple[BlockingItem, ...] = ()
+    reports: tuple[LibraryReport, ...] = field(default=())
+
+
+def configured_libraries(
+    configuration: Callable[[], ApplicationConfiguration],
+    session: RegenerationSession,
+) -> Libraries | None:
+    """The configured libraries: the file's in file mode, the stored
+    settings' in store mode, or None when neither can be read."""
+    try:
+        loaded = configuration()
+    except FileNotFoundError:
+        return session.store_libraries()
+    except ConfigurationError:
+        return None
+    return frozenset((library.connection, library.name) for library in loaded.libraries)
+
+
+def regenerate_derived(
+    store: RegenerationStore,
+    *,
+    retire_pending: bool,
+    configuration: Callable[[], ApplicationConfiguration],
+) -> Outcome:
+    """Run the command once. Nothing is written unless it returns
+    `indexes_updated` or `regenerated`."""
+    try:
+        session = store.admit()
+    except (MetadataReportError, OSError) as error:
+        return _stopped(error)
+    try:
+        return _run(session, retire_pending, configuration)
+    except (MetadataReportError, OSError) as error:
+        return _stopped(error)
+    finally:
+        session.close()
+
+
+def _stopped(error: MetadataReportError | OSError) -> Outcome:
+    """The outcome of a run that stopped with nothing changed: a refusal the
+    command names, a full volume, a startup refusal, or else a failure."""
+    if isinstance(error, RegenerationRefusal):
+        return Outcome("refused", refusal=error.refusal)
+    if isinstance(error, InsufficientSpace):
+        return Outcome(
+            "no_space",
+            free=error.free,
+            needed=error.needed,
+            backup_held=error.backup_held,
+        )
+    if isinstance(error, PersistedStateRefusal):
+        return Outcome("startup", message=str(error))
+    return Outcome("failed")
+
+
+def _run(
+    session: RegenerationSession,
+    retire_pending: bool,
+    configuration: Callable[[], ApplicationConfiguration],
+) -> Outcome:
+    if session.up_to_date():
+        return Outcome("nothing_to_do")
+    inspection = session.inspect(configured_libraries(configuration, session))
+    free, needed = session.free_space()
+    if free < needed:
+        return Outcome(
+            "no_space", free=free, needed=needed, backup_held=inspection.backup_held
+        )
+    indexes_only = session.indexes_only()
+    if indexes_only and _update_in_place(session):
+        return Outcome("indexes_updated", backup_held=inspection.backup_held)
+    if inspection.blocking:
+        return Outcome("gate", items=inspection.blocking)
+    if inspection.retirable and not retire_pending:
+        return Outcome(
+            "report",
+            items=inspection.retirable,
+            reports=inspection.reports,
+            backup_held=inspection.backup_held,
+        )
+    # A run can take minutes with nothing listening, so it says when it
+    # starts and when it is done (#2155).
+    emit_derived_regeneration("started")
+    if not indexes_only:
+        session.back_up()
+    session.regenerate(retire_pending=retire_pending, inspection=inspection)
+    emit_derived_regeneration("regenerated")
+    return Outcome(
+        "regenerated",
+        reports=inspection.reports,
+        backup_held=inspection.backup_held,
+    )
+
+
+def _update_in_place(session: RegenerationSession) -> bool:
+    """Take the restore point and update the plain indexes in place; False
+    when a full volume or temporary area rolled the update back.
+
+    The last regeneration's restore point stays until something is saved, as
+    the command's fallback may still stop at the gate or the report (#2149).
+    """
+    session.back_up(keep_earlier=True)
+    tables = session.update_indexes()
+    emit_derived_index_update(tables)
+    return tables is not None
+
+
+class Waiting(StrEnum):
+    """Why a container start shows the waiting page instead of serving."""
+
+    NO_SPACE = "no_space"
+    INTEGRITY = "integrity"
+    BACKUP_UNSAFE = "backup_unsafe"
+    IN_USE = "in_use"
+    NEWER_BUILD = "newer_build"
+    MAY_HAVE_RECEIVED = "may_have_received"
+    STOPPED = "stopped"
+
+
+# Admission refusals by what the start does with them. A missing database is
+# created and an altered ledger object refused by today's path; any refusal
+# not listed is a failure.
+_ADMISSION: dict[Refusal, Waiting | None] = {
+    Refusal.IN_USE: Waiting.IN_USE,
+    Refusal.INTEGRITY: Waiting.INTEGRITY,
+    Refusal.BACKUP_UNSAFE: Waiting.BACKUP_UNSAFE,
+    Refusal.NO_DATABASE: None,
+    Refusal.LEDGER_ALTERED: None,
+}
+
+
+# A run's outcome by what the start does with it: what it saved, or nothing
+# to do, serves; a full volume or a write that may have reached Audiobookshelf
+# waits. The report never stops a run with the flag, so it is a failure.
+_OUTCOMES: dict[str, Waiting | None] = {
+    "nothing_to_do": None,
+    "indexes_updated": None,
+    "regenerated": None,
+    "no_space": Waiting.NO_SPACE,
+    "gate": Waiting.MAY_HAVE_RECEIVED,
+}
+
+
+def upgrade_on_start(
+    store: RegenerationStore,
+    *,
+    configuration: Callable[[], ApplicationConfiguration],
+    grace_seconds: float,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Waiting | None:
+    """Bring the database up to this build before the server opens it.
+
+    None means go on to today's path: the database is absent or current, it
+    was updated, regenerated or migrated, or it is refused there as before.
+    Otherwise the reason the start waits, logged as one `upgrade_waiting`
+    event. Only taking the lock is retried, once a second until
+    `grace_seconds` pass; once held, the start admits once and runs the
+    command's own steps with `--retire-pending` at most once.
+    """
+    deadline = clock() + grace_seconds
+    while True:
+        try:
+            session = store.admit()
+        except (MetadataReportError, OSError) as error:
+            in_use = (
+                type(error) is RegenerationRefusal and error.refusal is Refusal.IN_USE
+            )
+            if in_use and clock() < deadline:
+                sleep(1)
+                continue
+            return _waiting(_refused_at_admission(error))
+        break
+    saved = False
+    try:
+        outcome = _run(session, True, configuration)
+        saved = outcome.kind in {"indexes_updated", "regenerated"}
+        reason = _OUTCOMES.get(outcome.kind, Waiting.STOPPED)
+    except (MetadataReportError, OSError) as error:
+        reason = _failed(error)
+    finally:
+        try:
+            session.close()
+        except (MetadataReportError, OSError):
+            # Releasing the database failed. A saved update left it current,
+            # and the close released the lock: the server's open recovers a
+            # leftover binding as after a crash. Otherwise nothing was
+            # changed, and the start stops rather than serve.
+            if not saved:
+                reason = Waiting.STOPPED
+    return _waiting(reason)
+
+
+def _refused_at_admission(error: MetadataReportError | OSError) -> Waiting | None:
+    """Matched by exact type: a startup refusal other than a newer build's
+    ledger refuses as today, so its message stays the one shown."""
+    if type(error) is RegenerationRefusal:
+        return _ADMISSION.get(error.refusal, Waiting.STOPPED)
+    if type(error) is LedgerFromNewerBuild:
+        return Waiting.NEWER_BUILD
+    if isinstance(error, PersistedStateRefusal):
+        return None
+    return _failed(error)
+
+
+def _failed(error: MetadataReportError | OSError) -> Waiting:
+    """A failure the start names; any other is `stopped`, never today's
+    exit, so a failed upgrade does not restart in a loop."""
+    if type(error) is InsufficientSpace:
+        return Waiting.NO_SPACE
+    if type(error) is RegenerationRefusal and error.refusal is Refusal.BACKUP_UNSAFE:
+        return Waiting.BACKUP_UNSAFE
+    return Waiting.STOPPED
+
+
+def _waiting(reason: Waiting | None) -> Waiting | None:
+    if reason is not None:
+        emit_upgrade_waiting(reason.value)
+    return reason
+
+
+__all__ = [
+    "BlockingItem",
+    "Cause",
+    "InsufficientSpace",
+    "Inspection",
+    "LibraryReport",
+    "Outcome",
+    "Reason",
+    "Refusal",
+    "RegenerationRefusal",
+    "RegenerationSession",
+    "RegenerationStore",
+    "Waiting",
+    "WorkField",
+    "configured_libraries",
+    "regenerate_derived",
+    "upgrade_on_start",
+]

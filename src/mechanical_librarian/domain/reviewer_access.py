@@ -1,10 +1,10 @@
-"""Closed owner-managed access selection for the installed cover reviewer."""
+"""Closed owner-managed reviewer access: one engine per task (ADR-0109)."""
 
 from __future__ import annotations
 
 import re
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Literal
+from typing import Annotated, Final, Literal
 
 from pydantic import (
     BaseModel,
@@ -16,8 +16,19 @@ from pydantic import (
     model_validator,
 )
 
-ReviewerTask = Literal["cover_observation", "description_rewrite"]
-ReviewerEngine = Literal["codex", "openrouter"]
+ReviewerAccessSchemaVersion = Literal["reviewer-access-v7"]
+REVIEWER_ACCESS_SCHEMA: Final[ReviewerAccessSchemaVersion] = "reviewer-access-v7"
+
+ReviewerTask = Literal[
+    "cover_observation", "description_rewrite", "cover_taste_build", "cover_taste_judge"
+]
+ReviewerEngine = Literal["anthropic", "openai", "openrouter"]
+LabEngine = Literal["anthropic", "openai"]
+# A lab plus a named tier; the pinned family table resolves each to its
+# current model ID (ADR-0109 s2).
+AnthropicFamily = Literal["claude_haiku", "claude_sonnet", "claude_opus"]
+OpenAIFamily = Literal["gpt_luna", "gpt_terra", "gpt_sol"]
+ModelFamily = Literal[AnthropicFamily, OpenAIFamily]
 _OPENROUTER_MODEL_ID = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/"
     r"[A-Za-z0-9][A-Za-z0-9._-]{0,190}"
@@ -42,12 +53,19 @@ class OpenRouterTaskSelection(_Closed):
     model: OpenRouterModelId
 
 
-class CodexTaskSelection(_Closed):
-    engine: Literal["codex"]
+class AnthropicTaskSelection(_Closed):
+    engine: Literal["anthropic"]
+    family: AnthropicFamily
 
 
+class OpenAITaskSelection(_Closed):
+    engine: Literal["openai"]
+    family: OpenAIFamily
+
+
+LabTaskSelection = AnthropicTaskSelection | OpenAITaskSelection
 ReviewerTaskSelection = Annotated[
-    CodexTaskSelection | OpenRouterTaskSelection,
+    AnthropicTaskSelection | OpenAITaskSelection | OpenRouterTaskSelection,
     Field(discriminator="engine"),
 ]
 
@@ -98,12 +116,16 @@ class CoverModelMetadata(_Closed):
 class ReviewerAccessDocument(_Closed):
     """The task-scoped exact-current application authority for reviewer access."""
 
-    schema_version: Literal["reviewer-access-v3"]
+    schema_version: ReviewerAccessSchemaVersion
     revision: Annotated[StrictInt, Field(ge=1)]
     cover_observation: ReviewerTaskSelection | None = None
     description_rewrite: ReviewerTaskSelection | None = None
     description_metadata: DescriptionModelMetadata | None = None
     cover_metadata: CoverModelMetadata | None = None
+    cover_taste_build: ReviewerTaskSelection | None = None
+    taste_metadata: CoverModelMetadata | None = None
+    cover_taste_judge: ReviewerTaskSelection | None = None
+    judge_metadata: CoverModelMetadata | None = None
 
     @model_validator(mode="after")
     def bound_cover_prices(self) -> ReviewerAccessDocument:
@@ -112,11 +134,27 @@ class ReviewerAccessDocument(_Closed):
             or self.cover_metadata.model != self.cover_observation.model
         ):
             raise ValueError("cover prices do not match selection")
+        if self.taste_metadata is not None and (
+            not isinstance(self.cover_taste_build, OpenRouterTaskSelection)
+            or self.taste_metadata.model != self.cover_taste_build.model
+        ):
+            raise ValueError("taste prices do not match selection")
+        if self.judge_metadata is not None and (
+            not isinstance(self.cover_taste_judge, OpenRouterTaskSelection)
+            or self.judge_metadata.model != self.cover_taste_judge.model
+        ):
+            raise ValueError("judge prices do not match selection")
         return self
 
 
 __all__ = [
-    "CodexTaskSelection",
+    "AnthropicFamily",
+    "AnthropicTaskSelection",
+    "LabEngine",
+    "LabTaskSelection",
+    "ModelFamily",
+    "OpenAIFamily",
+    "OpenAITaskSelection",
     "OpenRouterTaskSelection",
     "OpenRouterModelId",
     "ReviewerAccessDocument",

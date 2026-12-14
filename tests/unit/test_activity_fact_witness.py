@@ -36,6 +36,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
+from mechanical_librarian.adapters.persistence.schema import _register_casefold
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
@@ -233,7 +234,10 @@ def ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Ledger]
 
 
 def _raw(path: Path) -> sqlite3.Connection:
-    return sqlite3.connect(path, isolation_level=None)
+    connection = sqlite3.connect(path, isolation_level=None)
+    # A writer of an Attention input reads the record's pins (ADR-0108).
+    _register_casefold(connection)
+    return connection
 
 
 def _drop_trigger(path: Path, name: str) -> str:
@@ -876,7 +880,7 @@ def _transplant(target: Path, source: Path) -> None:
         raw.execute("BEGIN")
         for table, without_rowid in raw.execute(
             "SELECT name,wr FROM pragma_table_list "
-            "WHERE schema='main' AND type='table' AND name NOT LIKE 'sqlite_%'"
+            "WHERE schema='main' AND type='table' AND name NOT GLOB 'sqlite_*'"
         ).fetchall():
             names = [row[1] for row in raw.execute(f"PRAGMA table_info({table})")]
             columns = ",".join(names if without_rowid else ["rowid", *names])
@@ -1306,7 +1310,9 @@ def test_every_incrementally_witnessed_table_carries_both_refusal_triggers(
                 "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", (table,)
             ).fetchone()[0]
             # A declared ON CONFLICT REPLACE would make a plain INSERT delete.
-            assert "REPLACE" not in ddl.upper()
+            # String literals are values, not clauses: `owner_links` names its
+            # 'replace' action in a CHECK.
+            assert "REPLACE" not in re.sub(r"'[^']*'", "''", ddl).upper()
             assert "WITHOUT ROWID" not in ddl.upper()
     finally:
         repository.close()
@@ -1375,3 +1381,80 @@ def test_only_unconditional_refusal_of_both_routes_classifies_a_table(
         assert _append_only(connection, shapes) == ({"t"} if admitted else set())
     finally:
         connection.close()
+
+
+def test_a_keep_row_depends_on_the_write_frozen_with_it() -> None:
+    """A keep's row reads its own writes and the write its decision names as
+    the one it goes back on (#1523); a write's own move reaches only its own
+    row and the rows of the keeps that name it. Every decision names the
+    write it follows, but only a keep's row reads it (#1973)."""
+    key = activity_facts._key
+    connection = sqlite3.connect(":memory:")
+    connection.execute(
+        "CREATE TABLE human_decisions(decision_id TEXT, outcome TEXT, document TEXT)"
+    )
+    for decision, outcome, follows in (
+        ("keep-1", "keep_current", "accept-1"),
+        ("plain-1", "keep_current", None),
+        ("accept-2", "accept", "accept-1"),
+    ):
+        connection.execute(
+            "INSERT INTO human_decisions VALUES(?,?,?)",
+            (decision, outcome, json.dumps({"follows": follows})),
+        )
+    for decision, expected in (
+        ("keep-1", {"keep-1", "accept-1"}),
+        ("plain-1", {"plain-1"}),
+        ("accept-2", {"accept-2"}),
+    ):
+        dependencies, _, candidates = activity_facts._bindings(
+            "human_decision_events",
+            {
+                "event_id": f"event-{decision}",
+                "decision_id": decision,
+                "review_case_id": "case-1",
+                "destination": "genres",
+            },
+            connection,
+        )
+        assert {
+            dependency
+            for dependency in dependencies
+            if dependency[0] == "decision_effects"
+        } == {key("decision_effects", value) for value in expected}
+        assert candidates == {("human_decision", f"event-{decision}")}
+    _, aliases, candidates = activity_facts._bindings(
+        "field_effects", {"plan_id": "plan-1", "decision_id": "accept-1"}, connection
+    )
+    assert aliases == {key("decision_effects", "accept-1")}
+    assert candidates == {("field_effect", "plan-1")}
+
+
+def test_an_imports_rows_project_its_own_entry_and_never_their_links() -> None:
+    """#1478: an import's event is its Activity row and depends on its import;
+    the link rows it wrote, and those Withdraw this import wrote, are not
+    rows of their own, while a link Find this book wrote still is."""
+    key = activity_facts._key
+    connection = sqlite3.connect(":memory:")
+    dependencies, _, candidates = activity_facts._bindings(
+        "identifier_import_events",
+        {"event_id": "identifier_import_event_1", "import_id": "import-1"},
+        connection,
+    )
+    assert dependencies == {key("identifier_imports", "import-1")}
+    assert candidates == {("identifier_import", "identifier_import_event_1")}
+    link = {
+        "link_row_id": "owner_link_1",
+        "connection_name": "abs",
+        "library_name": "books",
+        "item_id": "item-1",
+    }
+    imported = activity_facts._bindings(
+        "owner_links", {**link, "import_id": "import-1"}, connection
+    )
+    assert imported == (frozenset(), frozenset(), frozenset())
+    _, _, searched = activity_facts._bindings(
+        "owner_links", {**link, "import_id": None}, connection
+    )
+    assert searched == {("owner_link", "owner_link_1")}
+    assert {"identifier_imports", "identifier_import_events"} <= set(_TABLES)

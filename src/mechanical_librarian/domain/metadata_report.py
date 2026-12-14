@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Callable, Mapping, Self, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Self, TypedDict, cast
 
 from mechanical_librarian.domain.audio_inspection import (
     MAX_AUDIO_TRACKS,
@@ -25,6 +25,7 @@ from mechanical_librarian.domain.audio_inspection import (
     AudioInspectionLimits,
     AudioObservation,
     AudioObservationKind,
+    AudioPerformanceType,
     AudioSidecarBinding,
     AudioSidecarByteOrderMark,
     AudioSidecarByteOrderMarkFact,
@@ -68,6 +69,8 @@ from mechanical_librarian.domain.epub_inspection import (
 )
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
+    formatted_description_text,
+    validate_formatted_description,
     validate_incumbent_description,
     validate_projection_text,
     validate_role_projection,
@@ -89,17 +92,22 @@ from mechanical_librarian.domain.work_identity import (
     BAND_TITLE_PRODUCTIONS,
     CORROBORATED_TITLE_APPLICATION,
     CORROBORATED_TITLE_PRODUCTION,
+    PRODUCER_CREDIT_SUFFIXES,
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkIdentityAdmission,
     WorkTitleTransformationFamily,
     WorkTitleTransformationLineage,
+    _creator_display_pair_possible,
     admit_provider_work_identity,
     closed_creator_display_possibility,
+    comparison_author,
     direct_work_title_election_matches,
     fold_lone_apostrophes,
+    initials_folded_name,
     narrowing_work_query,
     replay_provider_work_identity_admission,
+    split_credit_suffix,
     work_dispatch_lineage_from_data,
     work_query_ladder,
     work_title_has_variant_marker,
@@ -109,12 +117,34 @@ from mechanical_librarian.domain.work_identity import (
     _closed_equal as _closed_title_equal,
 )
 
-REPORT_SCHEMA = "metadata-report-v79"
+if TYPE_CHECKING:
+    from mechanical_librarian.domain.owner_link import OwnerLinkLookup
+
+# v86: the report records the records it carried from the current report of
+# the same file and each source's `record` lane, which looks one up when a
+# scheduled search lets it go (#1353, ADR-0111).
+REPORT_SCHEMA = "metadata-report-v86"
 COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v6"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
 MAX_REPORT_BYTES = 2_097_152
 MAX_CANDIDATES = 5
+# The genres a record names a dramatisation by, folded as compared, and the
+# edition statements that name one (#1880).
+DRAMA_GENRES = frozenset({"radio drama", "audio drama", "hörspiel"})
+_DRAMATISED_EDITION_STATEMENTS = DRAMA_GENRES | {
+    "dramatized",
+    "dramatised",
+    "dramatization",
+    "dramatisation",
+}
+# Refused edition identities one WORK lane can add to its observation's
+# retained set (#1355): every rung of the longest ladder, four, each
+# answering at most `MAX_CANDIDATES` products.
+MAX_IDENTITY_REFUSED_PER_LANE = 4 * MAX_CANDIDATES
+# What retained refused WORK answers may add to a report's canonical document
+# (#1355); report construction drops them before anything else.
+MAX_IDENTITY_REFUSED_BYTES = 524_288
 # Hardcover audio editions one observation retains (#962). Only editions that
 # credit a narrator and state a runtime inside the tight band of the recording
 # are kept, and a work has a handful at most.
@@ -205,6 +235,28 @@ _PROVIDER_ACCESS_TIME = re.compile(
 
 class ReportValueError(ValueError):
     """A report or report input is outside the closed 0.4 contract."""
+
+
+class ReportSizeError(ReportValueError):
+    """A report being built is over `MAX_REPORT_BYTES` after every drop.
+
+    Typed apart so a caller can name an item too large to report (#1798)
+    without catching any other report refusal.  ``size`` is the report's
+    measured byte length, so a one-file audiobook can be prepared again with
+    claims that cover what is over (#2130). It carries the providers'
+    statuses, because a provider that refused access is still the run's
+    concern when the item it was asked about cannot be reported.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        size: int,
+        statuses: tuple[ProviderStatus, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.size = size
+        self.statuses = statuses
 
 
 def provider_access_time(timestamp: float) -> str:
@@ -359,6 +411,10 @@ _SOURCE_CLAIM_BASES: Mapping[FieldSource, frozenset[str]] = MappingProxyType(
 CLAIM_BASES = frozenset(
     basis for bases in _SOURCE_CLAIM_BASES.values() for basis in bases
 )
+# An owner link's identifier (#1477, ADR-0104) is a claim too, but only as a
+# lane input: like a companion EPUB's claims it never enters a report's local
+# claims, so it has no owner-facing source and is never a field value.
+OWNER_LINK_CLAIM_BASIS = "owner_link"
 # The bases whose ASIN was stated *about* a recording rather than read off it:
 # the one the target asserts, and the one an earlier preparation of the same
 # track set admitted and this one carries forward (#1316). Neither is one of the
@@ -464,6 +520,10 @@ class TargetField:
     # library stores it in (#1424). Only a description value can be restorable,
     # and only a description carries the flag.
     restorable: bool = False
+    # The description's formatted copy, Mechanical Librarian's own
+    # serialisation of the stored markup from a closed set of tags (#1995,
+    # ADR-0107). Only a description value carries one.
+    formatted: str | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -471,7 +531,7 @@ class TargetField:
             or type(self.state) is not TargetFieldState
             or type(self.restorable) is not bool
             or (
-                self.restorable
+                (self.restorable or self.formatted is not None)
                 and (
                     self.destination is not TargetDestination.DESCRIPTION
                     or self.state is not TargetFieldState.VALUE
@@ -479,6 +539,8 @@ class TargetField:
             )
         ):
             raise ReportValueError("target field is invalid")
+        if self.formatted is not None:
+            _formatted_text(self.formatted, "target formatted description", self.value)
         if self.state is not TargetFieldState.VALUE:
             if self.value is not None:
                 raise ReportValueError("nonvalue target field has a value")
@@ -550,6 +612,7 @@ class TargetField:
         }
         if self.destination is TargetDestination.DESCRIPTION:
             data["restorable"] = self.restorable
+            data["formatted"] = self.formatted
         return data
 
 
@@ -738,11 +801,111 @@ class ProviderQueryKind(StrEnum):
     ISBN = "isbn"
     WORK = "work"
     ASIN = "asin"
+    # An owner link's record read by its key (#1477, ADR-0104): a Hardcover
+    # book id, an Open Library key or an Inventaire URI.
+    LINK = "link"
+    # A carried record read by its key once a scheduled search let it go
+    # (#1353, ADR-0111): never an owner link's lane.
+    RECORD = "record"
 
 
 PROVIDER_LANE_KINDS = frozenset(
-    {ProviderQueryKind.ISBN, ProviderQueryKind.WORK, ProviderQueryKind.ASIN}
+    {
+        ProviderQueryKind.ISBN,
+        ProviderQueryKind.WORK,
+        ProviderQueryKind.ASIN,
+        ProviderQueryKind.LINK,
+        ProviderQueryKind.RECORD,
+    }
 )
+# The sources whose matched record a scheduled search looks up by its key
+# before letting it go (#1353, ADR-0111), each with the grammar of the
+# candidate identity it carries: a Hardcover book, an Open Library edition,
+# an Inventaire work.
+RECORD_LOOKUP_SOURCES = frozenset({"hardcover", "open_library", "inventaire"})
+_CARRIED_RECORD_IDENTITY = {
+    "hardcover": re.compile(r"hardcover-work-[0-9]{10}"),
+    "open_library": re.compile(r"open-library-edition-OL[1-9][0-9]{0,11}M"),
+    "inventaire": re.compile(
+        r"inventaire-work-(?:wd-Q[1-9][0-9]{0,11}|inv-[0-9a-f]{32})"
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class CarriedRecord:
+    """The one record a source matched in the current report of this file.
+
+    Carried into the next scheduled search's report as a fact of its own, so
+    that search's `record` lane, a provider-retry successor and replay all
+    read it from the report (#1353, ADR-0111).
+    """
+
+    provider: str
+    authority: str
+    identity: str
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.provider) is not str
+            or re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", self.provider) is None
+            or self.authority not in RECORD_LOOKUP_SOURCES
+            or type(self.identity) is not str
+            or _CARRIED_RECORD_IDENTITY[self.authority].fullmatch(self.identity) is None
+        ):
+            raise ReportValueError("carried record is invalid")
+
+    @property
+    def key(self) -> str:
+        """What the source reads the record by: a book id, an edition key or
+        an entity URI."""
+        if self.authority == "hardcover":
+            return str(int(self.identity.removeprefix("hardcover-work-")))
+        if self.authority == "open_library":
+            return "/books/" + self.identity.removeprefix("open-library-edition-")
+        return self.identity.removeprefix("inventaire-work-").replace("-", ":", 1)
+
+    @property
+    def lane_identity(self) -> str:
+        return discovery_lane_identity(
+            {
+                "kind": ProviderQueryKind.RECORD.value,
+                "provider": self.provider,
+                "record": self.identity,
+            }
+        )
+
+    def to_data(self) -> dict[str, str]:
+        return {
+            "authority": self.authority,
+            "identity": self.identity,
+            "provider": self.provider,
+        }
+
+
+def carried_record_identity(authority: str, candidate: ProviderCandidate) -> str | None:
+    """The record a lookup source carries for this candidate (#1353, ADR-0111).
+
+    The candidate itself when it is in the grammar the source carries, else
+    the work it belongs to: a Hardcover edition stands for its book. None when
+    neither is a record the source can read by key.
+    """
+    grammar = _CARRIED_RECORD_IDENTITY[authority]
+    return next(
+        (
+            value
+            for value in (candidate.identity, candidate.work_identity)
+            if grammar.fullmatch(value) is not None
+        ),
+        None,
+    )
+
+
+def carried_record_from_data(value: object) -> CarriedRecord:
+    item = _object(value, {"authority", "identity", "provider"})
+    return CarriedRecord(item["provider"], item["authority"], item["identity"])
+
+
 PROVIDER_AUTHORITIES = frozenset(
     {
         None,
@@ -1560,18 +1723,27 @@ class LocalClaim:
             or type(self.scope) is not ClaimScope
         ):
             raise ReportValueError("local claim kind is invalid")
-        # The target asserts exactly two things this product reads as claims:
-        # the title it displays, and the ASIN an owner or an earlier tool bound
-        # to the item. Both are assertions rather than readings of the media,
-        # so nothing here settles identity on them; the ASIN is admitted so the
+        # The target asserts exactly three things this product reads as
+        # claims: the title it displays, the ASIN an owner or an earlier tool
+        # bound to the item, and a dramatisation its authors or genres name
+        # (#1880). All are assertions rather than readings of the media, so
+        # nothing here settles identity on them; the ASIN is admitted so the
         # audiobook path can obtain enrichment evidence the runtime band then
-        # judges (ADR-0061).
-        if self.basis == "target_metadata" and self.kind not in {
-            ClaimKind.TITLE,
-            ClaimKind.ASIN,
-        }:
+        # judges (ADR-0061), and the dramatisation only refuses.
+        if self.basis == "target_metadata" and (
+            self.kind
+            not in {ClaimKind.TITLE, ClaimKind.ASIN, ClaimKind.PERFORMANCE_TYPE}
+            or self.kind is ClaimKind.PERFORMANCE_TYPE
+            and self.canonical != AudioPerformanceType.DRAMATIZED.value
+        ):
             raise ReportValueError("target metadata claim kind is invalid")
-        # A carried admission names one edition and nothing else (#1316).
+        # A carried admission and an owner link each name one edition and
+        # nothing else (#1316, #1477).
+        if self.basis == OWNER_LINK_CLAIM_BASIS and (
+            self.kind not in {ClaimKind.ISBN, ClaimKind.ASIN}
+            or self.scope is not ClaimScope.EDITION
+        ):
+            raise ReportValueError("owner link claim kind is invalid")
         if self.basis == "prior_admission" and (
             self.kind is not ClaimKind.ASIN or self.scope is not ClaimScope.EDITION
         ):
@@ -1615,6 +1787,9 @@ class LocalClaim:
         maximum = (
             512
             if self.kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE, ClaimKind.DESCRIPTION}
+            # A record's author is bounded as a target value, not a tag.
+            or self.kind is ClaimKind.PERFORMANCE_TYPE
+            and self.basis == "target_metadata"
             else 280
         )
         _projection_text(self.observed, "observed claim", maximum)
@@ -1631,7 +1806,7 @@ class LocalClaim:
             "not_applicable",
         }:
             raise ReportValueError("claim applicability is invalid")
-        if self.basis not in CLAIM_BASES:
+        if self.basis not in CLAIM_BASES and self.basis != OWNER_LINK_CLAIM_BASIS:
             raise ReportValueError("claim basis is invalid")
         if self.checksum not in {
             "valid_isbn_10",
@@ -1828,12 +2003,24 @@ class ProviderClaim:
     date_precision: DatePrecision | None = None
     date_lexical: str | None = None
     date_confidence: DateLinkConfidence | None = None
+    # A rendered description's formatted copy (#1995, ADR-0107). The claim's
+    # identity and every comparison read its visible text only.
+    formatted: str | None = None
 
     def __post_init__(self) -> None:
         if _REFERENCE.fullmatch(
             self.reference
         ) is None or not self.reference.startswith("provider_"):
             raise ReportValueError("provider claim reference is invalid")
+        if self.formatted is not None:
+            if (
+                self.kind is not ClaimKind.DESCRIPTION
+                or self.state is not FieldState.VALID
+            ):
+                raise ReportValueError("provider claim formatting is invalid")
+            _formatted_text(
+                self.formatted, "provider formatted description", self.value
+            )
         if type(self.kind) is not ClaimKind:
             raise ReportValueError("provider claim is invalid")
         if (
@@ -2023,6 +2210,11 @@ class ProviderClaim:
             "date_lexical": self.date_lexical,
             "date_confidence": (
                 None if self.date_confidence is None else self.date_confidence.value
+            ),
+            **(
+                {"formatted": self.formatted}
+                if self.kind is ClaimKind.DESCRIPTION
+                else {}
             ),
         }
 
@@ -2565,6 +2757,39 @@ class ProviderCandidate:
         }
 
 
+def canonical_provider_evidence(
+    evidence: list[ProviderEvidence],
+) -> tuple[ProviderEvidence, ...]:
+    """Order one candidate's evidence exactly as the report document requires.
+
+    Source ordinals are allocated before canonical ordering so a repeated
+    provider value stays independently attributable to this candidate.
+    """
+    ordered = tuple(
+        sorted(
+            (
+                replace(value, source_ordinal=index)
+                for index, value in enumerate(evidence)
+            ),
+            key=lambda value: (
+                value.scope.value,
+                value.kind.value,
+                value.value,
+                value.role or "",
+                "" if value.date_event is None else value.date_event.value,
+                "" if value.date_precision is None else value.date_precision.value,
+                value.date_normalized or "",
+                value.taxonomy_type or "",
+                "" if value.date_confidence is None else value.date_confidence.value,
+                value.source_ordinal,
+            ),
+        )
+    )
+    if len(ordered) > MAX_PROVIDER_EVIDENCE:
+        raise ValueError("provider rich evidence exceeds its bound")
+    return ordered
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderLaneCandidate:
     reference: str
@@ -2763,10 +2988,28 @@ class ProviderLaneObservation:
     exhausted_dispatch: tuple[WorkDispatchLineage, ...] = ()
     recording_lookup_hints: tuple[RecordingLookupHint, ...] = ()
     dispatch: ProviderLaneDispatch | None = None
+    # The refused edition identities this WORK lane added to its observation's
+    # `identity_refused_candidates` (#1355), retained or truncated, sorted;
+    # identities an earlier lane added are not repeated.
+    identity_refused_new: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         self._validate_lane()
         self._validate_dispatch()
+        refused = self.identity_refused_new
+        if type(refused) is not tuple or (
+            refused
+            and (
+                self.kind is not ProviderQueryKind.WORK
+                or self.status is not ProviderStatus.NO_MATCH
+                or len(refused) > MAX_IDENTITY_REFUSED_PER_LANE
+                or any(type(value) is not str for value in refused)
+                or refused != tuple(sorted(set(refused)))
+            )
+        ):
+            raise ReportValueError("provider lane refused identities are invalid")
+        for value in refused:
+            _text(value, "provider lane refused identity", 128)
 
     def _validate_dispatch(self) -> None:
         """Hold one dispatch record to the outcome its lane allows (#1258)."""
@@ -2809,6 +3052,11 @@ class ProviderLaneObservation:
                 or not self.input_references
             ):
                 raise ReportValueError("provider ISBN lane is invalid")
+        elif self.kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}:
+            # A link lane is asked with the owner's link alone (#1477), and a
+            # record lane with the report's carried record alone (#1353).
+            if self.matched_family is not None or self.input_references:
+                raise ReportValueError("provider link lane inputs are invalid")
         elif self.matched_family is not None or not self.input_references:
             # A WORK or ASIN lane carries no ISBN family, and every lane names
             # the local claims it was dispatched from.
@@ -2969,6 +3217,7 @@ class ProviderLaneObservation:
                 value.to_data() for value in self.recording_lookup_hints
             ],
             "dispatch": None if self.dispatch is None else self.dispatch.to_data(),
+            "identity_refused_new": list(self.identity_refused_new),
         }
 
 
@@ -3084,6 +3333,14 @@ class ProviderObservation:
     # never an independent source, since an Audible exclusive's facts can only
     # have come from Audible. It only witnesses which recording the file is.
     audio_editions: tuple[ProviderCandidate, ...] = ()
+    # A WORK answer that set admission refused, kept whole for ADR-0096's
+    # level path (#1355): the union over the rungs and lanes that refused,
+    # at most `MAX_CANDIDATES`, and how many more the bound or the report's
+    # byte budget dropped. Never read by set admission, productions, live
+    # consumers or `candidates`; only the level seam reads it, through its
+    # set rule, and a truncated set admits nothing there.
+    identity_refused_candidates: tuple[ProviderCandidate, ...] = ()
+    identity_refused_truncated: int = 0
 
     def __post_init__(self) -> None:
         _name(self.provider, "provider")
@@ -3147,98 +3404,10 @@ class ProviderObservation:
             raise ReportValueError(
                 "provider candidates are not in canonical identity order"
             )
-        if (
-            type(self.recording_lookup_candidates) is not tuple
-            or len(self.recording_lookup_candidates) > MAX_CANDIDATES
-            or any(
-                type(value) is not ProviderCandidate
-                for value in self.recording_lookup_candidates
-            )
-        ):
-            raise ReportValueError("recording lookup candidates are invalid")
-        lookup_identities = tuple(
-            value.identity for value in self.recording_lookup_candidates
-        )
-        if lookup_identities != tuple(sorted(set(lookup_identities))):
-            raise ReportValueError("recording lookup candidates are not canonical")
-        if self.recording_lookup_candidates:
-            work_lanes = tuple(
-                lane for lane in self.lanes if lane.kind is ProviderQueryKind.WORK
-            )
-            if (
-                self.authority not in AUDIOBOOK_PROVIDER_AUTHORITIES
-                or self.edition_enrichment_overflow is not None
-                or self.dispatch_lineage is not None
-                or self.transformation_lineage is not None
-                or (
-                    not self.lanes
-                    and (
-                        self.query_kind is not ProviderQueryKind.WORK
-                        or self.status is not ProviderStatus.NO_MATCH
-                        or self.candidates
-                    )
-                )
-                # Hints come from the asserted lane, which the report pins;
-                # an audiobook's alternative lane may stand beside it.
-                or (
-                    self.lanes
-                    and (
-                        not 1 <= len(work_lanes) <= 2
-                        or not any(
-                            lane.status is ProviderStatus.NO_MATCH
-                            and not lane.candidates
-                            and lane.dispatch_lineage is None
-                            and lane.transformation_lineage is None
-                            for lane in work_lanes
-                        )
-                    )
-                )
-            ):
-                raise ReportValueError("recording lookup provenance is invalid")
-        self._validate_refused_products()
-        self._validate_audio_editions()
+        self._validate_retained_side_candidates()
         if (self.status is ProviderStatus.CANDIDATES) != bool(self.candidates):
             raise ReportValueError("provider status and candidates disagree")
-        if self.edition_enrichment_overflow is not None and (
-            type(self.edition_enrichment_overflow) is not EditionEnrichmentOverflow
-            or self.status is not ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
-            or self.candidates
-            or self.convergence
-            or (
-                self.lanes
-                and len(
-                    tuple(
-                        lane
-                        for lane in self.lanes
-                        if lane.kind is ProviderQueryKind.WORK
-                        and lane.status is ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
-                        and not lane.candidates
-                    )
-                )
-                != 1
-            )
-            or any(lane.candidates for lane in self.lanes)
-        ):
-            raise ReportValueError("edition overflow witness is invalid")
-        if self.edition_enrichment_overflow is not None and any(
-            author.links
-            or author
-            != ProviderClaim.create(
-                provider=self.provider,
-                candidate=self.edition_enrichment_overflow.work_identity,
-                kind=ClaimKind.CREATOR,
-                value=author.value,
-                state=author.state,
-                scope=ClaimScope.WORK,
-                applicability=author.applicability,
-                role="author",
-                raw_order=author.raw_order,
-            )
-            for author in self.edition_enrichment_overflow.authors
-        ):
-            raise ReportValueError(
-                "edition overflow witness references are inconsistent"
-            )
+        self._validate_edition_overflow()
         if self.status in _INACTIVE_PROVIDER_STATUSES and self.input_references:
             raise ReportValueError("inactive provider cannot claim inputs")
         if any(
@@ -3266,6 +3435,7 @@ class ProviderObservation:
                 *self.recording_lookup_candidates,
                 *self.refused_products,
                 *self.audio_editions,
+                *self.identity_refused_candidates,
             )
             for claim in candidate.claims
         ):
@@ -3348,6 +3518,158 @@ class ProviderObservation:
                 raise ReportValueError("provider convergence is inconsistent")
         elif expected_convergence:
             object.__setattr__(self, "convergence", expected_convergence)
+
+    def _validate_edition_overflow(self) -> None:
+        """Hold an overflow witness to the one WORK lane that overflowed."""
+        if self.edition_enrichment_overflow is not None and (
+            type(self.edition_enrichment_overflow) is not EditionEnrichmentOverflow
+            or self.status is not ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
+            or self.candidates
+            or self.convergence
+            or (
+                self.lanes
+                and len(
+                    tuple(
+                        lane
+                        for lane in self.lanes
+                        if lane.kind is ProviderQueryKind.WORK
+                        and lane.status is ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
+                        and not lane.candidates
+                    )
+                )
+                != 1
+            )
+            or any(lane.candidates for lane in self.lanes)
+        ):
+            raise ReportValueError("edition overflow witness is invalid")
+        if self.edition_enrichment_overflow is not None and any(
+            author.links
+            or author
+            != ProviderClaim.create(
+                provider=self.provider,
+                candidate=self.edition_enrichment_overflow.work_identity,
+                kind=ClaimKind.CREATOR,
+                value=author.value,
+                state=author.state,
+                scope=ClaimScope.WORK,
+                applicability=author.applicability,
+                role="author",
+                raw_order=author.raw_order,
+            )
+            for author in self.edition_enrichment_overflow.authors
+        ):
+            raise ReportValueError(
+                "edition overflow witness references are inconsistent"
+            )
+
+    def _validate_retained_side_candidates(self) -> None:
+        """Validate the records kept beside `candidates`, never read as them.
+
+        Recording-lookup candidates, refused ASIN products, Hardcover audio
+        editions and refused WORK answers (#1355) each name their own
+        provenance; none is ever a candidate of the observation.
+        """
+        if (
+            type(self.recording_lookup_candidates) is not tuple
+            or len(self.recording_lookup_candidates) > MAX_CANDIDATES
+            or any(
+                type(value) is not ProviderCandidate
+                for value in self.recording_lookup_candidates
+            )
+        ):
+            raise ReportValueError("recording lookup candidates are invalid")
+        lookup_identities = tuple(
+            value.identity for value in self.recording_lookup_candidates
+        )
+        if lookup_identities != tuple(sorted(set(lookup_identities))):
+            raise ReportValueError("recording lookup candidates are not canonical")
+        if self.recording_lookup_candidates:
+            work_lanes = tuple(
+                lane for lane in self.lanes if lane.kind is ProviderQueryKind.WORK
+            )
+            if (
+                self.authority not in AUDIOBOOK_PROVIDER_AUTHORITIES
+                or self.edition_enrichment_overflow is not None
+                or self.dispatch_lineage is not None
+                or self.transformation_lineage is not None
+                or (
+                    not self.lanes
+                    and (
+                        self.query_kind is not ProviderQueryKind.WORK
+                        or self.status is not ProviderStatus.NO_MATCH
+                        or self.candidates
+                    )
+                )
+                # Hints come from the asserted lane, which the report pins;
+                # an audiobook's alternative lane may stand beside it.
+                or (
+                    self.lanes
+                    and (
+                        not 1 <= len(work_lanes) <= 2
+                        or not any(
+                            lane.status is ProviderStatus.NO_MATCH
+                            and not lane.candidates
+                            and lane.dispatch_lineage is None
+                            and lane.transformation_lineage is None
+                            for lane in work_lanes
+                        )
+                    )
+                )
+            ):
+                raise ReportValueError("recording lookup provenance is invalid")
+        self._validate_refused_products()
+        self._validate_audio_editions()
+        self._validate_identity_refused()
+
+    def _validate_identity_refused(self) -> None:
+        """Hold refused WORK answers to the lanes that refused them (#1355).
+
+        The set is kept only while no lane admitted anything, at most
+        `MAX_CANDIDATES` records in canonical identity order. Each lane names
+        the identities it added; their union is exactly the retained records
+        plus the truncated count, so a forged or dropped record never reads
+        back. A lane-less observation is one lane's qualified answer, which
+        is never truncated.
+        """
+        retained = self.identity_refused_candidates
+        truncated = self.identity_refused_truncated
+        if type(self.lanes) is not tuple or any(
+            type(value) is not ProviderLaneObservation for value in self.lanes
+        ):
+            raise ReportValueError("provider lanes are invalid")
+        if (
+            type(retained) is not tuple
+            or len(retained) > MAX_CANDIDATES
+            or any(type(value) is not ProviderCandidate for value in retained)
+            or type(truncated) is not int
+            or truncated < 0
+        ):
+            raise ReportValueError("refused work answers are invalid")
+        identities = tuple(value.identity for value in retained)
+        if identities != tuple(sorted(set(identities))):
+            raise ReportValueError("refused work answers are not canonical")
+        added = tuple(
+            identity for lane in self.lanes for identity in lane.identity_refused_new
+        )
+        if not retained and not truncated and not added:
+            return
+        if (
+            self.candidates
+            or any(lane.status is ProviderStatus.CANDIDATES for lane in self.lanes)
+            or self.query_kind
+            not in {ProviderQueryKind.WORK, ProviderQueryKind.DISCOVERY}
+        ):
+            raise ReportValueError("refused work answer provenance is invalid")
+        if not self.lanes:
+            if truncated or self.status is not ProviderStatus.NO_MATCH:
+                raise ReportValueError("refused work answer provenance is invalid")
+            return
+        if (
+            len(set(added)) != len(added)
+            or len(added) != len(retained) + truncated
+            or not set(identities).issubset(added)
+        ):
+            raise ReportValueError("refused work answers do not match their lanes")
 
     def _validate_refused_products(self) -> None:
         """Bind each refused product to the ASIN-only stub it was cut to (#1307)."""
@@ -3453,6 +3775,10 @@ class ProviderObservation:
                 value.to_data() for value in self.recording_lookup_candidates
             ],
             "refused_products": [value.to_data() for value in self.refused_products],
+            "identity_refused_candidates": [
+                value.to_data() for value in self.identity_refused_candidates
+            ],
+            "identity_refused_truncated": self.identity_refused_truncated,
             "input_references": list(self.input_references),
             "provider": self.provider,
             "query_kind": self.query_kind.value,
@@ -3606,6 +3932,24 @@ def recording_variant_conflict(
         and local_variant.group(1).casefold() not in known_formats
     ):
         return "recording_variant_conflict"
+    # A dramatisation and a reading are different recordings (#1880): a
+    # local claim of either refuses a product stating the other.
+    performances = {
+        claim.canonical
+        for claim in local_claims
+        if claim.kind is ClaimKind.PERFORMANCE_TYPE and claim.state is FieldState.VALID
+    }
+    statements = {unicodedata.normalize("NFC", value) for value in formats}
+    if (
+        "dramatized" in performances
+        and statements & {"unabridged", "abridged"}
+        or (
+            performances & {"unabridged", "abridged"}
+            or re.search(r"\((abridged|unabridged)\)$", local_title, re.I)
+        )
+        and statements & _DRAMATISED_EDITION_STATEMENTS
+    ):
+        return "recording_dramatization_conflict"
     return None
 
 
@@ -3782,7 +4126,8 @@ def target_work_identity_context(
         return None
     normalized_title = normalize_title(title.value)
     normalized_authors = tuple(
-        normalize_title(value) for value in cast("tuple[str, ...]", authors.value)
+        normalize_title(comparison_author(value))
+        for value in cast("tuple[str, ...]", authors.value)
     )
     if (
         not normalized_title
@@ -3792,6 +4137,52 @@ def target_work_identity_context(
     ):
         return None
     return normalized_title, normalized_authors
+
+
+def target_performance_claims(
+    fields: tuple[TargetField, ...],
+) -> tuple[LocalClaim, ...]:
+    """The dramatisation an audiobook's record states, as its own claims.
+
+    An author ending in a producer suffix, or a genre that folds exactly to
+    a drama genre, is one `dramatized` claim per distinct value, authors
+    first. The value stays as the record stores it.
+    """
+    values = {field.destination: field for field in fields}
+    observed: list[str] = []
+    for destination in (TargetDestination.AUTHORS, TargetDestination.GENRES):
+        field = values.get(destination)
+        if (
+            field is None
+            or field.state is not TargetFieldState.VALUE
+            or type(field.value) is not tuple
+        ):
+            continue
+        for value in field.value:
+            if type(value) is not str or value in observed:
+                continue
+            if (
+                split_credit_suffix(value, PRODUCER_CREDIT_SUFFIXES)
+                if destination is TargetDestination.AUTHORS
+                else " ".join(unicodedata.normalize("NFC", value).split()).casefold()
+                in DRAMA_GENRES
+            ):
+                observed.append(value)
+    return tuple(
+        LocalClaim.create(
+            kind=ClaimKind.PERFORMANCE_TYPE,
+            observed=value,
+            canonical=AudioPerformanceType.DRAMATIZED.value,
+            excerpt=value,
+            applicability="not_applicable",
+            basis="target_metadata",
+            checksum="not_applicable",
+            applicability_basis="not_applicable",
+            scope=ClaimScope.EDITION,
+            occurrence=0,
+        )
+        for value in observed
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -3809,6 +4200,10 @@ class WorkLanePayload:
     input_references: tuple[str, ...]
     title_basis: str | None = None
     author_basis: str | None = None
+    # The asserted lane asked with an owner link's anchor (#1477): the linked
+    # record's title and creators in place of the target's. It is the
+    # asserted lane in every other respect.
+    anchor: bool = False
 
     @property
     def identity(self) -> str:
@@ -3818,6 +4213,8 @@ class WorkLanePayload:
             "kind": ProviderQueryKind.WORK.value,
             "title": self.title,
         }
+        if self.anchor:
+            payload["anchor"] = OWNER_LINK_CLAIM_BASIS
         if self.title_basis is not None:
             payload["title_basis"] = self.title_basis
         if self.author_basis is not None:
@@ -3868,8 +4265,15 @@ def work_discovery_lane_payloads(
     local_claims: tuple[LocalClaim, ...],
     discovery_titles: tuple[AudioDiscoveryTitle, ...] | None = None,
     companion: CompanionEbook | None = None,
+    *,
+    anchored: bool = False,
+    anchor: tuple[str, tuple[str, ...]] | None = None,
 ) -> tuple[WorkLanePayload, ...]:
     """Return the WORK lanes one plan dispatches and one report replays.
+
+    An item whose owner link anchors (#1477, ADR-0104) asks one WORK lane,
+    with the linked record's title and creators in place of every asserted,
+    alternative and fallback lane, and none while that record is unread.
 
     The asserted lane is the target's own title and complete author set, read
     from the target-title claim. `discovery_titles` is `None` for an ebook,
@@ -3879,6 +4283,17 @@ def work_discovery_lane_payloads(
     (series collapse) the alternative replaces the asserted lane rather than
     joining it.
     """
+    if anchored:
+        anchor_references = tuple(
+            sorted(
+                claim.reference
+                for claim in local_claims
+                if claim.kind is ClaimKind.TITLE and claim.basis == "target_metadata"
+            )
+        )
+        if anchor is None or not anchor_references:
+            return ()
+        return (WorkLanePayload(anchor[0], anchor[1], anchor_references, anchor=True),)
     values = {field.destination: field for field in fields}
     title = values[TargetDestination.TITLE]
     authors = values[TargetDestination.AUTHORS]
@@ -3890,7 +4305,10 @@ def work_discovery_lane_payloads(
         and bool(authors.value)
         and all(type(value) is str for value in authors.value)
         and len(
-            {normalize_title(cast("str", value)).casefold() for value in authors.value}
+            {
+                normalize_title(comparison_author(cast("str", value))).casefold()
+                for value in authors.value
+            }
         )
         == len(authors.value)
     )
@@ -3909,7 +4327,8 @@ def work_discovery_lane_payloads(
     # ``str`` and the authors are a non-empty tuple of ``str``.
     normalized_title = normalize_title(cast("str", title.value))
     normalized_authors = tuple(
-        normalize_title(value) for value in cast("tuple[str, ...]", authors.value)
+        normalize_title(comparison_author(value))
+        for value in cast("tuple[str, ...]", authors.value)
     )
     references = tuple(
         sorted(
@@ -4382,8 +4801,24 @@ def provider_candidate_work_identity_contradiction(
     candidate: ProviderCandidate,
     target_title: str,
     target_authors: tuple[str, ...],
+    *,
+    fold_initials: bool = False,
+    partial_authors: bool = False,
 ) -> WorkIdentityContradiction:
-    """Classify only explicit contradiction from one complete work identity."""
+    """Classify only explicit contradiction from one complete work identity.
+
+    `fold_initials` is ADR-0096's level path only (#1355, #1780): a pair whose
+    title queries intersect and whose creator sets agree once dotted initials
+    are folded is then `UNAVAILABLE`, never `NOT_CONTRADICTED`.
+    `partial_authors` is the `title_and_creator` level path only (#1355): when
+    one author list contains the other (`creator_list_relation` gives
+    `nested`), the record is compared against its own author list, so its
+    title and work identity checks still run, and the verdict is `EXPLICIT`
+    or `UNAVAILABLE`, never `NOT_CONTRADICTED`. Every live caller keeps both
+    defaults, so its verdicts are unchanged.
+    """
+    if type(fold_initials) is not bool or type(partial_authors) is not bool:
+        raise ReportValueError("work identity contradiction input is invalid")
     claims = _provider_candidate_work_identity_claims(candidate)
     if (
         claims is None
@@ -4402,19 +4837,31 @@ def provider_candidate_work_identity_contradiction(
         {normalize_title(value).casefold() for value in authors}
     ) != len(authors):
         return WorkIdentityContradiction.UNAVAILABLE
+    # A nested author list is compared against itself: only the title, the
+    # provider work identity and the variant checks can still contradict.
+    nested = (
+        partial_authors
+        and creator_list_relation(target_authors, authors, fold_initials=fold_initials)
+        == "nested"
+    )
+    compared_authors = authors if nested else target_authors
     admission = admit_provider_work_identity(
         local_title=target_title,
-        local_authors=target_authors,
+        local_authors=compared_authors,
         provider_title=title,
         provider_authors=authors,
         provider_work_identity=work_identity,
         allow_reordered_authors=True,
     )
     if admission.admitted:
-        return WorkIdentityContradiction.NOT_CONTRADICTED
+        return (
+            WorkIdentityContradiction.UNAVAILABLE
+            if nested
+            else WorkIdentityContradiction.NOT_CONTRADICTED
+        )
     target_queries = {
         query.title.casefold()
-        for query in work_query_ladder(target_title, target_authors)
+        for query in work_query_ladder(target_title, compared_authors)
     }
     candidate_queries = {
         query.title.casefold() for query in work_query_ladder(title, authors)
@@ -4423,11 +4870,106 @@ def provider_candidate_work_identity_contradiction(
         WorkIdentityContradiction.UNAVAILABLE
         if target_queries & candidate_queries
         and (
-            creator_sequence_methods(authors, target_authors)
-            or closed_creator_display_possibility(target_authors, authors)
+            creator_sequence_methods(authors, compared_authors)
+            or closed_creator_display_possibility(compared_authors, authors)
+            or (
+                fold_initials
+                and _creators_agree_by_initials_fold(authors, compared_authors)
+            )
         )
         else WorkIdentityContradiction.EXPLICIT
     )
+
+
+def _creators_agree_by_initials_fold(
+    left: tuple[str, ...], right: tuple[str, ...]
+) -> bool:
+    """Whether two creator lists name one set once dotted initials fold (#1780)."""
+
+    def folded(values: tuple[str, ...]) -> frozenset[str]:
+        keys = [creator_comparison_key(value) for value in values]
+        return frozenset(initials_folded_name(key) or key for key in keys)
+
+    left_keys, right_keys = folded(left), folded(right)
+    # A fold that merges two listed creators proves nothing (the collapse
+    # guard of `work_identity_levels`).
+    return (
+        len(left_keys) == len(left)
+        and len(right_keys) == len(right)
+        and left_keys == right_keys
+    )
+
+
+def creator_list_relation(
+    target: tuple[str, ...], record: tuple[str, ...], *, fold_initials: bool
+) -> Literal["same", "nested", "overlap", "disjoint"]:
+    """How a record's author list relates to a target's, creator by creator (#1355).
+
+    Each side is deduplicated by `creator_comparison_key`, first occurrence
+    kept. Two creators agree when their keys are equal, when the closed
+    creator comparison (without comma inversion) or a middle name or initial
+    stated on one side only makes them one, or, with `fold_initials`, when
+    their names agree once dotted initials fold; a fold that merges two
+    creators on either side is not tried for the pair of lists (the collapse
+    guard of `work_identity_levels`). A maximum one-to-one matching of
+    agreeing creators decides: `same` when the lists are equally long and
+    every creator is matched, `nested` when they differ in length and every
+    creator of the shorter one is matched, `overlap` when at least one pair
+    matches otherwise, and `disjoint` when none does.
+    """
+    if type(fold_initials) is not bool or any(
+        type(side) is not tuple
+        or not side
+        or any(type(value) is not str or not value for value in side)
+        for side in (target, record)
+    ):
+        raise ReportValueError("creator list relation input is invalid")
+
+    def unique(side: tuple[str, ...]) -> tuple[str, ...]:
+        kept: dict[str, str] = {}
+        for value in side:
+            kept.setdefault(creator_comparison_key(value), value)
+        return tuple(kept.values())
+
+    left, right = unique(target), unique(record)
+    folded = tuple(
+        tuple(
+            initials_folded_name(key) or key
+            for key in (creator_comparison_key(value) for value in side)
+        )
+        for side in (left, right)
+    )
+    fold = fold_initials and all(len(set(keys)) == len(keys) for keys in folded)
+
+    def agree(left_index: int, right_index: int) -> bool:
+        target_value, record_value = left[left_index], right[right_index]
+        return (
+            creator_comparison_key(target_value) == creator_comparison_key(record_value)
+            or _comparison_method(ClaimKind.CREATOR, record_value, target_value)
+            is not ComparisonMethod.NONE
+            or _creator_display_pair_possible(target_value, record_value)
+            or (fold and folded[0][left_index] == folded[1][right_index])
+        )
+
+    matched: dict[int, int] = {}
+
+    def assign(left_index: int, seen: set[int]) -> bool:
+        for right_index in range(len(right)):
+            if right_index in seen or not agree(left_index, right_index):
+                continue
+            seen.add(right_index)
+            previous = matched.get(right_index)
+            if previous is None or assign(previous, seen):
+                matched[right_index] = left_index
+                return True
+        return False
+
+    pairs = sum(assign(index, set()) for index in range(len(left)))
+    if pairs == len(left) == len(right):
+        return "same"
+    if len(left) != len(right) and pairs == min(len(left), len(right)):
+        return "nested"
+    return "overlap" if pairs else "disjoint"
 
 
 def provider_candidate_series_identity_matches(
@@ -5023,6 +5565,110 @@ def _provider_candidate_set_work_identity_admission(
     )
 
 
+def _identity_refused_set_admitted(
+    provider: ProviderObservation, target: TargetFacts, audiobook: bool
+) -> bool:
+    """Whether exact work-identity set admission admits a retained refused set.
+
+    Read against the target's stored title and authors, each compared
+    without a producer suffix (#1880), with the closed comparison and no
+    dispatch lineage, the way an untruncated set is checked
+    at readback (#1355): a set it admits was never a refusal, so a report
+    never keeps it as one.
+    """
+    authors = next(
+        (
+            value.value
+            for value in target.fields
+            if value.destination is TargetDestination.AUTHORS
+            and value.state is TargetFieldState.VALUE
+        ),
+        None,
+    )
+    return provider_candidate_set_exact_work_identity_admission(
+        provider.identity_refused_candidates,
+        target.current_title or "",
+        (
+            tuple(
+                comparison_author(value) for value in cast("tuple[str, ...]", authors)
+            )
+            if type(authors) is tuple and all(type(value) is str for value in authors)
+            else ()
+        ),
+        audiobook=audiobook,
+    ).admitted
+
+
+def _identity_refused_bytes(providers: tuple[ProviderObservation, ...]) -> int:
+    """What the retained refused WORK answers add to the canonical document."""
+    return sum(
+        len(
+            canonical_json(
+                [value.to_data() for value in provider.identity_refused_candidates]
+            ).encode("utf-8")
+        )
+        - 2
+        for provider in providers
+    )
+
+
+def _drop_identity_refused(
+    provider: ProviderObservation, count: int
+) -> ProviderObservation:
+    """Drop the last `count` retained refused answers, counting each truncated."""
+    kept = provider.identity_refused_candidates
+    return replace(
+        provider,
+        identity_refused_candidates=kept[: len(kept) - count],
+        identity_refused_truncated=provider.identity_refused_truncated + count,
+    )
+
+
+def _drop_last_identity_refused(
+    providers: tuple[ProviderObservation, ...],
+) -> tuple[ProviderObservation, ...] | None:
+    """Drop one retained refused answer, last provider and candidate first."""
+    for index in reversed(range(len(providers))):
+        if providers[index].identity_refused_candidates:
+            return (
+                *providers[:index],
+                _drop_identity_refused(providers[index], 1),
+                *providers[index + 1 :],
+            )
+    return None
+
+
+def _bounded_identity_refused(
+    providers: tuple[ProviderObservation, ...], target: TargetFacts, audiobook: bool
+) -> tuple[ProviderObservation, ...]:
+    """Keep only the refused answers a report may retain (#1355).
+
+    A lane-less observation, one lane's qualified answer handed over whole,
+    keeps none: no lane accounts for them. An untruncated set that set
+    admission would admit is truncated whole, so readback's check that no
+    retained set admits holds for every producer. Then the records are
+    dropped, last provider and candidate first, until they add at most
+    `MAX_IDENTITY_REFUSED_BYTES`; report construction drops more the same way
+    before the report would exceed `MAX_REPORT_BYTES`.
+    """
+    providers = tuple(
+        replace(provider, identity_refused_candidates=())
+        if not provider.lanes
+        else _drop_identity_refused(provider, len(provider.identity_refused_candidates))
+        if provider.identity_refused_candidates
+        and not provider.identity_refused_truncated
+        and _identity_refused_set_admitted(provider, target, audiobook)
+        else provider
+        for provider in providers
+    )
+    while _identity_refused_bytes(providers) > MAX_IDENTITY_REFUSED_BYTES:
+        fewer = _drop_last_identity_refused(providers)
+        if fewer is None:
+            break
+        providers = fewer
+    return providers
+
+
 def _target_backed_work_lookup(
     target: TargetFacts,
     provider: ProviderObservation,
@@ -5043,7 +5689,7 @@ def _target_backed_work_lookup(
         # rather than TargetSeries values.
         and len(
             {
-                normalize_title(value).casefold()
+                normalize_title(comparison_author(value)).casefold()
                 for value in cast("tuple[str, ...]", authors.value)
             }
         )
@@ -5123,6 +5769,276 @@ def _validate_sidecar_claims(
                 raise ReportValueError("audio sidecar claim echoes the target")
 
 
+MAX_ANCHOR_CREATORS = 4
+
+
+def owner_link_anchor_values(
+    candidate: ProviderCandidate,
+) -> tuple[str, tuple[str, ...]] | None:
+    """The linked record's work title and creators, as the anchor asks them.
+
+    Read from the same complete work claim set exact admission reads, then
+    normalized and bounded as a WORK lane's title and authors are. A record
+    that states no complete set anchors nothing (#1477).
+    """
+    claims = _provider_candidate_work_identity_claims(candidate)
+    if claims is None:
+        return None
+    title = normalize_title(claims[0])
+    creators: list[str] = []
+    for value in claims[1]:
+        name = normalize_title(value)
+        if name and name.casefold() not in {other.casefold() for other in creators}:
+            creators.append(name)
+    if not title or not creators:
+        return None
+    return title, tuple(creators[:MAX_ANCHOR_CREATORS])
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerLinkFacts:
+    """What one preparation read through the item's owner link (#1477).
+
+    The four lookup values are the link's digest, which the report binds, so
+    a changed link makes a new report. `outcome` is what the read found,
+    `reason` names a failed edition or recording re-check, and `anchor` is
+    the linked record's title and creators the other sources were asked with.
+    """
+
+    medium: str
+    scope: str
+    provider: str | None
+    identity: str
+    outcome: str
+    reason: str | None = None
+    anchor: tuple[str, tuple[str, ...]] | None = None
+
+    def __post_init__(self) -> None:
+        # Imported here: the link module reads this one's identifier grammar.
+        from mechanical_librarian.domain.owner_link import (
+            OwnerLinkContradiction,
+            OwnerLinkError,
+            OwnerLinkOutcome,
+        )
+
+        try:
+            self.lookup  # noqa: B018 - the lookup validates the four values
+        except (OwnerLinkError, ValueError) as error:
+            raise ReportValueError("owner link facts are invalid") from error
+        reasons = {value.value for value in OwnerLinkContradiction}
+        if (
+            self.outcome not in {value.value for value in OwnerLinkOutcome}
+            or (self.reason is not None) != (self.outcome == "contradicted")
+            or (self.reason is not None and self.reason not in reasons)
+            or (self.anchor is not None and self.outcome != "admitted")
+        ):
+            raise ReportValueError("owner link facts are invalid")
+        if self.anchor is not None:
+            title, creators = (
+                self.anchor
+                if type(self.anchor) is tuple and len(self.anchor) == 2
+                else (None, None)
+            )
+            if (
+                type(title) is not str
+                or not title
+                or normalize_title(title) != title
+                or type(creators) is not tuple
+                or not 1 <= len(creators) <= MAX_ANCHOR_CREATORS
+                or any(
+                    type(value) is not str
+                    or not value
+                    or normalize_title(value) != value
+                    for value in creators
+                )
+                or len({value.casefold() for value in creators}) != len(creators)
+            ):
+                raise ReportValueError("owner link anchor is invalid")
+            _text(title, "owner link anchor title", MAX_SCALAR_CHARACTERS)
+            for value in creators:
+                _text(value, "owner link anchor creator", MAX_SCALAR_CHARACTERS)
+
+    @property
+    def lookup(self) -> OwnerLinkLookup:
+        from mechanical_librarian.domain.owner_link import (
+            OwnerLinkLookup,
+            OwnerLinkScope,
+        )
+
+        return OwnerLinkLookup(
+            self.medium, OwnerLinkScope(self.scope), self.provider, self.identity
+        )
+
+    @property
+    def digest(self) -> str:
+        return self.lookup.digest
+
+    @property
+    def stands(self) -> bool:
+        """Whether the link steers this report: read for this medium, of a
+        scope that anchors. While it stands, only its anchor is compared with,
+        and a record that matches only the local values is not admitted, even
+        when no anchor was read (#1477, ADR-0104)."""
+        if self.outcome == "medium_changed":
+            return False
+        # Imported here: the link module reads this one's identifier grammar.
+        from mechanical_librarian.domain.owner_link import (
+            OwnerLinkScope,
+            owner_link_anchors,
+        )
+
+        return owner_link_anchors(OwnerLinkScope(self.scope))
+
+    def to_data(self) -> dict[str, object]:
+        return {
+            "anchor": None
+            if self.anchor is None
+            else {"creators": list(self.anchor[1]), "title": self.anchor[0]},
+            "digest": self.digest,
+            "identity": self.identity,
+            "medium": self.medium,
+            "outcome": self.outcome,
+            "provider": self.provider,
+            "reason": self.reason,
+            "scope": self.scope,
+        }
+
+
+def owner_link_facts_from_data(value: object) -> OwnerLinkFacts | None:
+    """Read a report's `owner_link` member, as the report parser does."""
+    if value is None:
+        return None
+    item = _object(
+        value,
+        {
+            "anchor",
+            "digest",
+            "identity",
+            "medium",
+            "outcome",
+            "provider",
+            "reason",
+            "scope",
+        },
+    )
+    anchor = None
+    if item["anchor"] is not None:
+        values = _object(item["anchor"], {"creators", "title"})
+        anchor = (values["title"], tuple(_strings(values["creators"])))
+    facts = OwnerLinkFacts(
+        item["medium"],
+        item["scope"],
+        item["provider"],
+        item["identity"],
+        item["outcome"],
+        item["reason"],
+        anchor,
+    )
+    if facts.digest != item["digest"]:
+        raise ReportValueError("owner link digest is inconsistent")
+    return facts
+
+
+def owner_link_lanes(
+    report: MetadataReport,
+) -> tuple[tuple[ProviderObservation, ProviderLaneObservation], ...]:
+    """Every lane the report's owner link was read through (#1477).
+
+    A key lookup's lane is a `link` lane; an identifier link's lanes are the
+    ISBN or ASIN lanes asked with its lane-input claim.
+    """
+    claim = None if report.owner_link is None else report.owner_link.lookup.claim
+    reference = None if claim is None else claim.reference
+    return tuple(
+        (provider, lane)
+        for provider in report.providers
+        for lane in provider.lanes
+        if lane.kind is ProviderQueryKind.LINK
+        or (reference is not None and reference in lane.input_references)
+    )
+
+
+def owner_link_admission(
+    report: MetadataReport, provider: str, candidate: str
+) -> str | None:
+    """How a report kept one record through the owner link's lanes, if it did.
+
+    `owner_link` for a record a link lane admitted, `owner_link_anchor` for
+    one only lanes the anchor reached admitted: the anchored WORK lane, and an
+    ASIN lane every input of which is that lane's (an ASIN it promoted or
+    returned, or a Hardcover audio-edition lead, #1477). `None` for any record
+    another lane also kept. Derived and never stored, like
+    `candidate_admission_basis`. `proposal_set.owner_link_reached` adds the
+    records whose own lane admission or work representation holds only
+    against the anchor.
+    """
+    facts = report.owner_link
+    if facts is None or not facts.stands:
+        return None
+    observation = next(
+        (value for value in report.providers if value.provider == provider), None
+    )
+    if observation is None:
+        return None
+    link_lanes = {
+        lane.identity
+        for value, lane in owner_link_lanes(report)
+        if value is observation
+    }
+    anchored_payloads = (
+        work_discovery_lane_payloads(
+            report.target.fields,
+            report.local_claims,
+            anchored=True,
+            anchor=facts.anchor,
+        )
+        if facts.anchor is not None
+        else ()
+    )
+    anchored = {payload.identity for payload in anchored_payloads}
+    anchor_inputs = {
+        reference
+        for payload in anchored_payloads
+        for reference in payload.input_references
+    }
+    holders = [
+        lane
+        for lane in observation.lanes
+        if any(member.edition_identity == candidate for member in lane.candidates)
+    ]
+    if not holders:
+        return None
+    if all(lane.identity in link_lanes for lane in holders):
+        return "owner_link"
+    if all(
+        lane.identity in link_lanes
+        or lane.identity in anchored
+        or (
+            lane.kind is ProviderQueryKind.ASIN
+            and bool(lane.input_references)
+            and set(lane.input_references) <= anchor_inputs
+        )
+        for lane in holders
+    ):
+        return "owner_link_anchor"
+    return None
+
+
+def report_work_identity_context(
+    report: MetadataReport,
+) -> tuple[str, tuple[str, ...]] | None:
+    """The title and creators a report's records are compared with (#1477).
+
+    The owner link's anchor while the link stands, which is `None` when no
+    anchor was read: the local values never admit a record while the owner's
+    link stands (ADR-0104). Otherwise the target's own exact title and
+    complete creator set.
+    """
+    if report.owner_link is not None and report.owner_link.stands:
+        return report.owner_link.anchor
+    return target_work_identity_context(report.target)
+
+
 @dataclass(frozen=True, slots=True)
 class MetadataReport:
     report_id: str
@@ -5145,6 +6061,12 @@ class MetadataReport:
     # Shadow evidence of a cover recovered from a malformed EPUB declaration
     # (#1357). It is never a cover source and only an EPUB report states one.
     cover_recovery: EpubCoverRecovery | None = None
+    # What preparation read through the item's owner link (#1477), or `None`
+    # when the item had no current link.
+    owner_link: OwnerLinkFacts | None = None
+    # The records a scheduled search carried from the current report of the
+    # same file, one per source at most, sorted by provider (#1353).
+    carried_records: tuple[CarriedRecord, ...] = ()
 
     def _validate_companion_lanes(self, is_audio: bool) -> None:
         """Replay what an audiobook's companion EPUB contributed (#1468).
@@ -5174,7 +6096,11 @@ class MetadataReport:
         title_values = {field.destination: field.value for field in self.target.fields}
         authors_value = title_values.get(TargetDestination.AUTHORS)
         authors = (
-            tuple(value for value in authors_value if type(value) is str)
+            tuple(
+                comparison_author(value)
+                for value in authors_value
+                if type(value) is str
+            )
             if type(authors_value) is tuple
             else ()
         )
@@ -5226,6 +6152,63 @@ class MetadataReport:
                 raise ReportValueError("provider companion lane is missing")
 
     def __post_init__(self) -> None:
+        is_audio = self._validate_sections()
+        target_title, target_authors = self._target_work_values()
+        planned, ebook_planned = self._planned_work_lanes(target_authors)
+        asserted = next(
+            (
+                identity
+                for identity, value in planned.items()
+                if value.title_basis is None
+            ),
+            None,
+        )
+        for provider in self.providers:
+            self._validate_work_lane_plan(
+                provider, planned, asserted, target_title, target_authors, is_audio
+            )
+            self._validate_work_lane_admissions(
+                provider, planned, ebook_planned, target_title, target_authors
+            )
+            self._validate_ladder_records(provider, planned, ebook_planned, is_audio)
+        self._validate_lane_dispatch(planned)
+        self._validate_derived_results()
+        self._validate_lane_references(is_audio)
+        self._validate_owner_link({**planned, **ebook_planned})
+        self._validate_record_lookups()
+        self._validate_admission_bases(planned)
+        self._validate_identity_refused()
+        # An observation that names a candidate is a comparison, and a
+        # comparison is only readable against the thing it was made with. A
+        # citation naming an identity this report does not retain would be
+        # presented as a matched edition an owner could go and look at, so it
+        # is refused here rather than read later. Demotion to work scope keeps
+        # the candidate, so preparation's own records still resolve; only an
+        # identity that is in no lane at all fails.
+        if self.audio is not None:
+            retained = {
+                candidate.identity
+                for provider in self.providers
+                for candidate in provider.candidates
+            }
+            if any(
+                observation.candidate is not None
+                and observation.candidate not in retained
+                for observation in self.audio.observations
+            ):
+                raise ReportValueError("audio observation cites an unknown candidate")
+        if self.report_id != report_content_address(self._identity_data()):
+            raise ReportValueError("report identity is inconsistent")
+        size = len(self.to_json().encode("utf-8"))
+        if size > MAX_REPORT_BYTES:
+            raise ReportSizeError(
+                "report exceeds its byte limit",
+                size,
+                tuple(provider.status for provider in self.providers),
+            )
+
+    def _validate_sections(self) -> bool:
+        """Check each section's own shape; return whether the file is audio."""
         if (
             _REPORT_ID.fullmatch(self.report_id) is None
             or type(self.target) is not TargetFacts
@@ -5270,6 +6253,15 @@ class MetadataReport:
         references = tuple(value.reference for value in self.local_claims)
         if len(set(references)) != len(references):
             raise ReportValueError("local claim references are duplicated")
+        # Only an audiobook reads the record's dramatisation, and it states
+        # exactly what the record names (#1880).
+        if tuple(
+            value
+            for value in self.local_claims
+            if value.basis == "target_metadata"
+            and value.kind is ClaimKind.PERFORMANCE_TYPE
+        ) != (target_performance_claims(self.target.fields) if is_audio else ()):
+            raise ReportValueError("target performance claims are inconsistent")
         if self.audio is not None:
             # Per-file provenance is only provenance if it resolves.  A track
             # naming a claim this report does not carry, or a content digest
@@ -5318,6 +6310,16 @@ class MetadataReport:
         names = tuple(value.provider for value in self.providers)
         if names != tuple(sorted(set(names))):
             raise ReportValueError("provider observations are not in canonical order")
+        return is_audio
+
+    def _target_work_values(self) -> tuple[str, tuple[str, ...]]:
+        """The title and authors this report's WORK lanes admitted against.
+
+        The owner link's anchor where the report read one (#1477), otherwise
+        the target's own title and value authors.
+        """
+        if self.owner_link is not None and self.owner_link.anchor is not None:
+            return self.owner_link.anchor
         target_title = self.target.current_title
         target_authors_value = next(
             (
@@ -5329,11 +6331,31 @@ class MetadataReport:
             None,
         )
         target_authors = (
-            cast("tuple[str, ...]", target_authors_value)
+            tuple(
+                comparison_author(value)
+                for value in cast("tuple[str, ...]", target_authors_value)
+            )
             if type(target_authors_value) is tuple
             and all(type(value) is str for value in target_authors_value)
             else ()
         )
+        return target_title or "", target_authors
+
+    def _planned_work_lanes(
+        self, target_authors: tuple[str, ...]
+    ) -> tuple[dict[str, WorkLanePayload], dict[str, WorkLanePayload]]:
+        """The audiobook and ebook WORK lanes this report replays against."""
+        if self._owner_link_anchors():
+            anchored = {
+                payload.identity: payload
+                for payload in work_discovery_lane_payloads(
+                    self.target.fields,
+                    self.local_claims,
+                    anchored=True,
+                    anchor=cast("OwnerLinkFacts", self.owner_link).anchor,
+                )
+            }
+            return (anchored, {}) if self.audio is not None else ({}, anchored)
         # An audiobook report replays the WORK lanes its plan could carry, so
         # a lane identity names exactly the title it was dispatched with.
         planned = (
@@ -5368,326 +6390,399 @@ class MetadataReport:
             )
             else {}
         )
-        asserted = next(
-            (
-                identity
-                for identity, value in planned.items()
-                if value.title_basis is None
-            ),
-            None,
+        return planned, ebook_planned
+
+    def _owner_link_anchors(self) -> bool:
+        """Whether the report's WORK lanes were asked with its link's anchor."""
+        return self.owner_link is not None and self.owner_link.stands
+
+    def _validate_owner_link(self, work_plan: dict[str, WorkLanePayload]) -> None:
+        """Replay what the report read through its owner link (#1477).
+
+        Link lanes go only to the link's own sources, with its own lookup;
+        the outcome is what those lanes found; an anchor is the work of a
+        record they admitted; and while a link anchors, every WORK lane was
+        asked with that anchor, or none was asked at all.
+        """
+        facts = self.owner_link
+        link_lanes = owner_link_lanes(self)
+        if facts is None:
+            if link_lanes:
+                raise ReportValueError("provider link lane has no owner link")
+            return
+        if type(facts) is not OwnerLinkFacts:
+            raise ReportValueError("owner link facts are invalid")
+        # Imported here: the link module reads this one's identifier grammar.
+        from mechanical_librarian.domain.owner_link import (
+            DIRECT_LOOKUP_PROVIDERS,
+            OwnerLinkScope,
+            link_record_identity,
         )
-        for provider in self.providers:
-            work_identities = {
-                lane.identity
-                for lane in provider.lanes
-                if lane.kind is ProviderQueryKind.WORK
-            }
-            if self.audio is not None and work_identities:
-                if not work_identities.issubset(planned):
-                    raise ReportValueError("provider work lane is unknown")
-                # An alternative lane is absent when it was suppressed; the
-                # asserted lane, where the plan has one, never is.
-                if any(
-                    identity not in work_identities
-                    and planned[identity].title_basis is None
-                    for identity in planned
-                ):
-                    raise ReportValueError("provider work lanes do not match the plan")
-            if provider.recording_lookup_candidates:
-                lookup_lanes = tuple(
-                    lane
-                    for lane in provider.lanes
-                    if lane.kind is ProviderQueryKind.WORK
-                    and (asserted is None or lane.identity == asserted)
-                )
-                if len(lookup_lanes) != 1 or not lookup_lanes[0].input_references:
-                    raise ReportValueError("recording lookup lane is missing")
-                lane = lookup_lanes[0]
-                work_inputs = {
-                    claim.reference
-                    for claim in self.local_claims
-                    if claim.kind is ClaimKind.TITLE
-                    and claim.basis == "target_metadata"
-                    and claim.canonical == target_title
-                }
-                if (
-                    not set(lane.input_references).issubset(work_inputs)
-                    or lane.identity != asserted
-                    or lane.status is not ProviderStatus.NO_MATCH
-                ):
-                    raise ReportValueError("recording lookup lane is inconsistent")
-            if provider.recording_lookup_candidates and (
-                not is_audio
-                or any(
-                    not provider_candidate_exact_work_identity_admission(
-                        candidate,
-                        target_title or "",
-                        target_authors,
-                        audiobook=self.audio is not None,
-                    ).admitted
-                    for candidate in provider.recording_lookup_candidates
+
+        lookup = facts.lookup
+        medium = "audiobook" if self.audio is not None else "ebook"
+        if (facts.medium != medium) != (facts.outcome == "medium_changed") or (
+            facts.outcome == "medium_changed" and link_lanes
+        ):
+            raise ReportValueError("owner link medium is inconsistent")
+        claim = lookup.claim
+        direct = (
+            lookup.scope is OwnerLinkScope.WORK
+            and lookup.provider in DIRECT_LOOKUP_PROVIDERS
+        )
+        expected = link_record_identity(lookup)
+        kept: list[ProviderCandidate] = []
+        for provider, lane in link_lanes:
+            if provider.authority not in lookup.authorities or (
+                lane.kind is ProviderQueryKind.LINK
+                if claim is not None
+                else lane.kind is not ProviderQueryKind.LINK
+            ):
+                raise ReportValueError("provider link lane is invalid")
+            if claim is not None and (
+                lane.kind.value != claim.kind.value
+                or lane.input_references != (claim.reference,)
+                or (
+                    lane.kind is ProviderQueryKind.ISBN
+                    and lane.matched_family != claim.canonical
                 )
             ):
-                raise ReportValueError("recording lookup work identity is inconsistent")
+                raise ReportValueError("provider link lane is invalid")
             candidates = {value.identity: value for value in provider.candidates}
-            for lane in provider.lanes:
-                payload = planned.get(lane.identity)
-                if (
-                    payload is None
-                    or payload.title_basis is None
-                    or lane.status is not ProviderStatus.CANDIDATES
-                ):
-                    continue
-                lane_candidates = tuple(
-                    candidates[value.edition_identity] for value in lane.candidates
+            for member in lane.candidates:
+                candidate = candidates[member.edition_identity]
+                if expected is not None and expected not in {
+                    candidate.identity,
+                    candidate.work_identity,
+                }:
+                    raise ReportValueError("provider link lane names another record")
+                kept.append(candidate)
+        statuses = {lane.status for _, lane in link_lanes}
+        unasked = {ProviderStatus.DISABLED, ProviderStatus.NOT_NEEDED}
+        answered = {ProviderStatus.CANDIDATES, ProviderStatus.NO_MATCH, *unasked}
+        merged = any(
+            value.category is FailureCategory.IDENTITY
+            and lane.status is ProviderStatus.NO_MATCH
+            for _, lane in link_lanes
+            for value in lane.diagnostics
+        )
+        outcome = facts.outcome
+        if (
+            (outcome == "admitted") != bool(kept)
+            or (outcome == "merged" and (not merged or not direct))
+            or (
+                outcome == "missing"
+                and (
+                    ProviderStatus.NO_MATCH not in statuses
+                    or not statuses <= {ProviderStatus.NO_MATCH, *unasked}
                 )
-                # The alternative lane retains one band-corroborated recording,
-                # which is what keeps its marketplace evidence.
-                if len(lane_candidates) != 1 or not any(
-                    value.kind is ProviderEvidenceKind.ASIN_MARKETPLACE
-                    and value.scope is ClaimScope.EDITION
-                    for value in lane_candidates[0].evidence
-                ):
-                    raise ReportValueError("provider alternative candidate is invalid")
-            witness = provider.edition_enrichment_overflow
-            if witness is not None:
-                work_lanes = tuple(
-                    lane
-                    for lane in provider.lanes
-                    if lane.kind is ProviderQueryKind.WORK
-                    and lane.status is ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
-                )
-                lineage = (
-                    work_lanes[0].transformation_lineage
-                    if len(work_lanes) == 1
-                    else provider.transformation_lineage
-                )
-                dispatch = (
-                    work_lanes[0].dispatch_lineage
-                    if len(work_lanes) == 1
-                    else provider.dispatch_lineage
-                )
-                admission = replay_provider_work_identity_admission(
-                    local_title=target_title or "",
-                    local_authors=target_authors,
-                    provider_title=witness.title,
-                    provider_authors=tuple(
-                        author.value or "" for author in witness.authors
-                    ),
-                    provider_work_identity=witness.work_identity,
-                    dispatch_lineage=dispatch,
+            )
+            or (outcome == "unavailable" and statuses <= answered)
+            or (outcome == "source_disabled" and not statuses <= unasked)
+            or (outcome == "contradicted" and ProviderStatus.CANDIDATES in statuses)
+        ):
+            raise ReportValueError("owner link outcome does not replay")
+        if facts.anchor is not None and facts.anchor not in {
+            owner_link_anchor_values(value) for value in kept
+        }:
+            raise ReportValueError("owner link anchor does not replay")
+        if lookup.scope is OwnerLinkScope.WORK and any(
+            provider.authority == lookup.provider
+            and any((provider, lane) not in link_lanes for lane in provider.lanes)
+            for provider in self.providers
+        ):
+            raise ReportValueError("linked source was asked past its link")
+        if self._owner_link_anchors() and any(
+            lane.kind is ProviderQueryKind.WORK and lane.identity not in work_plan
+            for provider in self.providers
+            for lane in provider.lanes
+        ):
+            raise ReportValueError("provider work lane is not anchored")
+
+    def _validate_record_lookups(self) -> None:
+        """Replay each `record` lane against its carried record (#1353).
+
+        A standing owner link carries nothing. A source's one record lane
+        reads that source's carried record, which no other lane of its
+        observation holds, and keeps only that record, and only where it
+        passes the exact title-and-author admission a search match passes.
+        """
+        records = self.carried_records
+        if (
+            type(records) is not tuple
+            or any(type(value) is not CarriedRecord for value in records)
+            or tuple(value.provider for value in records)
+            != tuple(sorted({value.provider for value in records}))
+            or (records and self.owner_link is not None and self.owner_link.stands)
+        ):
+            raise ReportValueError("carried records are invalid")
+        carried = {value.provider: value for value in records}
+        context = report_work_identity_context(self)
+        for provider in self.providers:
+            lanes = tuple(
+                lane for lane in provider.lanes if lane.kind is ProviderQueryKind.RECORD
+            )
+            if not lanes:
+                continue
+            record = carried.get(provider.provider)
+            if (
+                len(lanes) != 1
+                or record is None
+                or record.authority != provider.authority
+                or lanes[0].identity != record.lane_identity
+            ):
+                raise ReportValueError("provider record lane is invalid")
+            candidates = {value.identity: value for value in provider.candidates}
+            if any(
+                member.edition_identity == record.identity
+                for lane in provider.lanes
+                if lane is not lanes[0]
+                for member in lane.candidates
+            ) or any(
+                member.edition_identity != record.identity
+                or context is None
+                or not provider_candidate_exact_work_identity_admission(
+                    candidates[member.edition_identity],
+                    *context,
                     audiobook=self.audio is not None,
-                )
-                if (
-                    not admission.admitted
-                    or admission.transformation != lineage
-                    or any(
-                        (payload := planned.get(lane.identity)) is not None
-                        and payload.title_basis is not None
-                        for lane in work_lanes
-                    )
-                ):
-                    raise ReportValueError(
-                        "edition overflow witness does not match target"
-                    )
+                ).admitted
+                for member in lanes[0].candidates
+            ):
+                raise ReportValueError("provider record lane does not replay")
+
+    def _validate_work_lane_plan(
+        self,
+        provider: ProviderObservation,
+        planned: dict[str, WorkLanePayload],
+        asserted: str | None,
+        target_title: str,
+        target_authors: tuple[str, ...],
+        is_audio: bool,
+    ) -> None:
+        """Replay one observation's WORK lanes against the plan."""
+        work_identities = {
+            lane.identity
+            for lane in provider.lanes
+            if lane.kind is ProviderQueryKind.WORK
+        }
+        if self.audio is not None and work_identities:
+            if not work_identities.issubset(planned):
+                raise ReportValueError("provider work lane is unknown")
+            # An alternative lane is absent when it was suppressed; the
+            # asserted lane, where the plan has one, never is.
+            if any(
+                identity not in work_identities
+                and planned[identity].title_basis is None
+                for identity in planned
+            ):
+                raise ReportValueError("provider work lanes do not match the plan")
+        if provider.recording_lookup_candidates:
+            lookup_lanes = tuple(
+                lane
+                for lane in provider.lanes
+                if lane.kind is ProviderQueryKind.WORK
+                and (asserted is None or lane.identity == asserted)
+            )
+            if len(lookup_lanes) != 1 or not lookup_lanes[0].input_references:
+                raise ReportValueError("recording lookup lane is missing")
+            lane = lookup_lanes[0]
+            work_inputs = {
+                claim.reference
+                for claim in self.local_claims
+                if claim.kind is ClaimKind.TITLE
+                and claim.basis == "target_metadata"
+                and claim.canonical == self.target.current_title
+            }
+            if (
+                not set(lane.input_references).issubset(work_inputs)
+                or lane.identity != asserted
+                or lane.status is not ProviderStatus.NO_MATCH
+            ):
+                raise ReportValueError("recording lookup lane is inconsistent")
+        if provider.recording_lookup_candidates and (
+            not is_audio
+            or any(
+                not provider_candidate_exact_work_identity_admission(
+                    candidate,
+                    target_title or "",
+                    target_authors,
+                    audiobook=self.audio is not None,
+                ).admitted
+                for candidate in provider.recording_lookup_candidates
+            )
+        ):
+            raise ReportValueError("recording lookup work identity is inconsistent")
+        candidates = {value.identity: value for value in provider.candidates}
+        for lane in provider.lanes:
+            payload = planned.get(lane.identity)
+            if (
+                payload is None
+                or payload.title_basis is None
+                or lane.status is not ProviderStatus.CANDIDATES
+            ):
+                continue
+            lane_candidates = tuple(
+                candidates[value.edition_identity] for value in lane.candidates
+            )
+            # The alternative lane retains one band-corroborated recording,
+            # which is what keeps its marketplace evidence.
+            if len(lane_candidates) != 1 or not any(
+                value.kind is ProviderEvidenceKind.ASIN_MARKETPLACE
+                and value.scope is ClaimScope.EDITION
+                for value in lane_candidates[0].evidence
+            ):
+                raise ReportValueError("provider alternative candidate is invalid")
+
+    def _validate_work_lane_admissions(
+        self,
+        provider: ProviderObservation,
+        planned: dict[str, WorkLanePayload],
+        ebook_planned: dict[str, WorkLanePayload],
+        target_title: str,
+        target_authors: tuple[str, ...],
+    ) -> None:
+        """Replay what each WORK lane of one observation admitted."""
+        candidates = {value.identity: value for value in provider.candidates}
+        witness = provider.edition_enrichment_overflow
+        if witness is not None:
             work_lanes = tuple(
                 lane
                 for lane in provider.lanes
                 if lane.kind is ProviderQueryKind.WORK
-                and lane.status is ProviderStatus.CANDIDATES
+                and lane.status is ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
             )
-            # Band claims reach only the asserted lane of an audiobook plan at
-            # an audiobook authority, so a band-corroborated lineage anywhere
-            # else does not replay (#1260).
-            band_claims = (
-                self.local_claims
-                if self.audio is not None
-                and provider.authority in AUDIOBOOK_PROVIDER_AUTHORITIES
-                else None
+            lineage = (
+                work_lanes[0].transformation_lineage
+                if len(work_lanes) == 1
+                else provider.transformation_lineage
             )
-            # The corroborated rule reads only the catalogue's asserted lane,
-            # beside its band claims (#1307).
-            corroboration = (
-                recording_corroboration(self.target.fields)
-                if band_claims is not None
-                and provider.authority == CORROBORATED_RULE_AUTHORITY
-                else None
+            dispatch = (
+                work_lanes[0].dispatch_lineage
+                if len(work_lanes) == 1
+                else provider.dispatch_lineage
+            )
+            admission = replay_provider_work_identity_admission(
+                local_title=target_title or "",
+                local_authors=target_authors,
+                provider_title=witness.title,
+                provider_authors=tuple(
+                    author.value or "" for author in witness.authors
+                ),
+                provider_work_identity=witness.work_identity,
+                dispatch_lineage=dispatch,
+                audiobook=self.audio is not None,
             )
             if (
-                not work_lanes
-                and provider.query_kind is ProviderQueryKind.WORK
-                and provider.status is ProviderStatus.CANDIDATES
+                not admission.admitted
+                or admission.transformation != lineage
+                or any(
+                    (payload := planned.get(lane.identity)) is not None
+                    and payload.title_basis is not None
+                    for lane in work_lanes
+                )
             ):
-                set_admission = provider_candidate_set_work_identity_admission(
-                    provider.candidates,
-                    target_title or "",
-                    target_authors,
-                    provider.dispatch_lineage,
-                    audiobook=self.audio is not None,
-                    band_claims=band_claims,
-                    corroboration=corroboration,
-                    leading_number=corroboration is not None,
-                    library_languages=self.library_languages,
-                    echoed_languages=echoed_target_values(
-                        self.audio, self.target.fields, AudioInspectionField.LANGUAGE
-                    ),
-                )
-                if (
-                    not set_admission.admitted
-                    or set_admission.candidates != provider.candidates
-                    or set_admission.transformation != provider.transformation_lineage
-                ):
-                    raise ReportValueError(
-                        "provider work identity lineage is inconsistent"
-                    )
-            for lane in work_lanes:
-                lane_candidates = tuple(
-                    candidates[value.edition_identity] for value in lane.candidates
-                )
-                # An alternative lane admits against the title it asked with.
-                payload = planned.get(lane.identity)
-                creators = ebook_planned.get(lane.identity)
-                set_admission = provider_candidate_set_work_identity_admission(
-                    lane_candidates,
-                    (
-                        payload.title
-                        if payload is not None and payload.title_basis is not None
-                        else target_title or ""
-                    ),
-                    # The companion fallback (#1468) and the EPUB-creator
-                    # fallback (#1380) ask with creators the target lacks.
-                    (
-                        payload.authors
-                        if payload is not None
-                        and payload.title_basis == COMPANION_WORK_BASIS
-                        else creators.authors
-                        if creators is not None and creators.author_basis is not None
-                        else target_authors
-                    ),
-                    lane.dispatch_lineage,
-                    audiobook=self.audio is not None,
-                    band_claims=(
-                        band_claims
-                        if payload is not None and payload.title_basis is None
-                        else None
-                    ),
-                    corroboration=(
-                        corroboration
-                        if payload is not None and payload.title_basis is None
-                        else None
-                    ),
-                    leading_number=corroboration is not None
-                    and payload is not None
-                    and payload.title_basis is None,
-                    library_languages=self.library_languages,
-                    echoed_languages=echoed_target_values(
-                        self.audio, self.target.fields, AudioInspectionField.LANGUAGE
-                    ),
-                )
-                if (
-                    not set_admission.admitted
-                    or set_admission.candidates != lane_candidates
-                    or set_admission.transformation != lane.transformation_lineage
-                ):
-                    raise ReportValueError(
-                        "provider work identity lineage is inconsistent"
-                    )
-            # An exhausted lane walked its own title's whole audiobook ladder,
-            # in ladder order, so its lineages replay from the plan alone. An
-            # ebook ladder ends at its first rung with products, so its record
-            # is the whole ladder when every rung was empty, and otherwise the
-            # ladder up to the one refused rung (#1499).
-            for lane in provider.lanes:
-                if not lane.exhausted_dispatch:
-                    continue
-                payload = (planned if is_audio else ebook_planned).get(lane.identity)
-                if (
-                    payload is None
-                    or (
-                        is_audio
-                        and (
-                            provider.authority not in AUDIOBOOK_PROVIDER_AUTHORITIES
-                            or lane.exhausted_dispatch
-                            != lane_work_ladder(provider.authority, payload)
-                        )
-                    )
-                    or (
-                        not is_audio
-                        and lane.exhausted_dispatch
-                        != _ebook_ladder_record(payload, lane)
-                    )
-                ):
-                    raise ReportValueError(
-                        "provider exhausted dispatch is inconsistent"
-                    )
-            # A recording-lookup hint (#1257) replays from the asserted lane's
-            # own ladder and the item's own runtime, and never names a product
-            # the observation already retains.
-            for lane in provider.lanes:
-                if not lane.recording_lookup_hints:
-                    continue
-                payload = planned.get(lane.identity)
-                # Only Audible produces hints; any other authority's is forged.
-                if (
-                    self.audio is None
-                    or provider.authority != "audible_catalog"
-                    or payload is None
-                    or payload.title_basis is not None
-                ):
-                    raise ReportValueError(
-                        "recording lookup hint provenance is invalid"
-                    )
-                ladder = lane_work_ladder(provider.authority, payload)
-                if any(
-                    hint.rung not in ladder for hint in lane.recording_lookup_hints
-                ) or (
-                    lane.status is ProviderStatus.CANDIDATES
-                    # A rule admission follows the whole ladder (#1307), so
-                    # every rung's hints stand beside it.
-                    and not _corroborated_lane(lane)
-                    and (
-                        lane.dispatch_lineage not in ladder
-                        or any(
-                            ladder.index(hint.rung)
-                            > ladder.index(lane.dispatch_lineage)
-                            for hint in lane.recording_lookup_hints
-                        )
-                    )
-                ):
-                    raise ReportValueError("recording lookup hint rung is inconsistent")
-                held = candidate_asins(
-                    (*provider.candidates, *provider.recording_lookup_candidates)
-                )
-                if any(hint.asin in held for hint in lane.recording_lookup_hints):
-                    raise ReportValueError(
-                        "recording lookup hint duplicates a retained product"
-                    )
-                # Imported here: the corroboration module imports this one, and
-                # it alone owns the tight band (ADR-0064).
-                from mechanical_librarian.domain.audiobook_corroboration import (
-                    CorroborationOutcome,
-                    local_claim_runtime_seconds,
-                    runtime_agreement,
-                )
+                raise ReportValueError("edition overflow witness does not match target")
+        work_lanes = tuple(
+            lane
+            for lane in provider.lanes
+            if lane.kind is ProviderQueryKind.WORK
+            and lane.status is ProviderStatus.CANDIDATES
+        )
+        # Band claims reach only the asserted lane of an audiobook plan at
+        # an audiobook authority, so a band-corroborated lineage anywhere
+        # else does not replay (#1260).
+        band_claims = (
+            self.local_claims
+            if self.audio is not None
+            and provider.authority in AUDIOBOOK_PROVIDER_AUTHORITIES
+            else None
+        )
+        # The corroborated rule reads only the catalogue's asserted lane,
+        # beside its band claims (#1307).
+        corroboration = (
+            recording_corroboration(self.target.fields)
+            if band_claims is not None
+            and provider.authority == CORROBORATED_RULE_AUTHORITY
+            else None
+        )
+        if (
+            not work_lanes
+            and provider.query_kind is ProviderQueryKind.WORK
+            and provider.status is ProviderStatus.CANDIDATES
+        ):
+            set_admission = provider_candidate_set_work_identity_admission(
+                provider.candidates,
+                target_title or "",
+                target_authors,
+                provider.dispatch_lineage,
+                audiobook=self.audio is not None,
+                band_claims=band_claims,
+                corroboration=corroboration,
+                leading_number=corroboration is not None,
+                library_languages=self.library_languages,
+                echoed_languages=echoed_target_values(
+                    self.audio, self.target.fields, AudioInspectionField.LANGUAGE
+                ),
+            )
+            if (
+                not set_admission.admitted
+                or set_admission.candidates != provider.candidates
+                or set_admission.transformation != provider.transformation_lineage
+            ):
+                raise ReportValueError("provider work identity lineage is inconsistent")
+        for lane in work_lanes:
+            lane_candidates = tuple(
+                candidates[value.edition_identity] for value in lane.candidates
+            )
+            # An alternative lane admits against the title it asked with.
+            payload = planned.get(lane.identity)
+            creators = ebook_planned.get(lane.identity)
+            set_admission = provider_candidate_set_work_identity_admission(
+                lane_candidates,
+                (
+                    payload.title
+                    if payload is not None and payload.title_basis is not None
+                    else target_title or ""
+                ),
+                # The companion fallback (#1468) and the EPUB-creator
+                # fallback (#1380) ask with creators the target lacks.
+                (
+                    payload.authors
+                    if payload is not None
+                    and payload.title_basis == COMPANION_WORK_BASIS
+                    else creators.authors
+                    if creators is not None and creators.author_basis is not None
+                    else target_authors
+                ),
+                lane.dispatch_lineage,
+                audiobook=self.audio is not None,
+                band_claims=(
+                    band_claims
+                    if payload is not None and payload.title_basis is None
+                    else None
+                ),
+                corroboration=(
+                    corroboration
+                    if payload is not None and payload.title_basis is None
+                    else None
+                ),
+                leading_number=corroboration is not None
+                and payload is not None
+                and payload.title_basis is None,
+                library_languages=self.library_languages,
+                echoed_languages=echoed_target_values(
+                    self.audio, self.target.fields, AudioInspectionField.LANGUAGE
+                ),
+            )
+            if (
+                not set_admission.admitted
+                or set_admission.candidates != lane_candidates
+                or set_admission.transformation != lane.transformation_lineage
+            ):
+                raise ReportValueError("provider work identity lineage is inconsistent")
 
-                local = local_claim_runtime_seconds(self.local_claims)
-                if local is None or any(
-                    runtime_agreement(
-                        local, hint.runtime_seconds, provider_minutes=True
-                    ).outcome
-                    is not CorroborationOutcome.CORROBORATED
-                    for hint in lane.recording_lookup_hints
-                ):
-                    raise ReportValueError(
-                        "recording lookup hint is outside the tight band"
-                    )
-            # One asserted lane per provider, so the bound is per observation.
-            if (
-                sum(len(lane.recording_lookup_hints) for lane in provider.lanes)
-                > MAX_RECORDING_LOOKUP_HINTS
-            ):
-                raise ReportValueError("recording lookup hints exceed their bound")
-        self._validate_lane_dispatch(planned)
+    def _validate_derived_results(self) -> None:
+        """Field results, identifier evidence and cover sources re-derive."""
         if (
             type(self.field_results) is not tuple
             or any(type(value) is not FieldResult for value in self.field_results)
@@ -5712,13 +6807,118 @@ class MetadataReport:
                 raise ReportValueError("cover evidence is incomplete")
         except CoverEvidenceError as error:
             raise ReportValueError("cover evidence is invalid") from error
-        known = set(references)
+
+    def _validate_ladder_records(
+        self,
+        provider: ProviderObservation,
+        planned: dict[str, WorkLanePayload],
+        ebook_planned: dict[str, WorkLanePayload],
+        is_audio: bool,
+    ) -> None:
+        """Replay one observation's exhausted ladders and lookup hints."""
+        # An exhausted lane walked its own title's whole audiobook ladder,
+        # in ladder order, so its lineages replay from the plan alone. An
+        # ebook ladder ends at its first rung with products, so its record
+        # is the whole ladder when every rung was empty, and otherwise the
+        # ladder up to the one refused rung (#1499).
+        for lane in provider.lanes:
+            if not lane.exhausted_dispatch:
+                continue
+            payload = (planned if is_audio else ebook_planned).get(lane.identity)
+            if (
+                payload is None
+                or (
+                    is_audio
+                    and (
+                        provider.authority not in AUDIOBOOK_PROVIDER_AUTHORITIES
+                        or lane.exhausted_dispatch
+                        != lane_work_ladder(provider.authority, payload)
+                    )
+                )
+                or (
+                    not is_audio
+                    and lane.exhausted_dispatch != _ebook_ladder_record(payload, lane)
+                )
+            ):
+                raise ReportValueError("provider exhausted dispatch is inconsistent")
+        # A recording-lookup hint (#1257) replays from the asserted lane's
+        # own ladder and the item's own runtime, and never names a product
+        # the observation already retains.
+        for lane in provider.lanes:
+            if not lane.recording_lookup_hints:
+                continue
+            payload = planned.get(lane.identity)
+            # Only Audible produces hints; any other authority's is forged.
+            if (
+                self.audio is None
+                or provider.authority != "audible_catalog"
+                or payload is None
+                or payload.title_basis is not None
+            ):
+                raise ReportValueError("recording lookup hint provenance is invalid")
+            ladder = lane_work_ladder(provider.authority, payload)
+            if any(hint.rung not in ladder for hint in lane.recording_lookup_hints) or (
+                lane.status is ProviderStatus.CANDIDATES
+                # A rule admission follows the whole ladder (#1307), so
+                # every rung's hints stand beside it.
+                and not _corroborated_lane(lane)
+                and (
+                    lane.dispatch_lineage not in ladder
+                    or any(
+                        ladder.index(hint.rung) > ladder.index(lane.dispatch_lineage)
+                        for hint in lane.recording_lookup_hints
+                    )
+                )
+            ):
+                raise ReportValueError("recording lookup hint rung is inconsistent")
+            held = candidate_asins(
+                (*provider.candidates, *provider.recording_lookup_candidates)
+            )
+            if any(hint.asin in held for hint in lane.recording_lookup_hints):
+                raise ReportValueError(
+                    "recording lookup hint duplicates a retained product"
+                )
+            # Imported here: the corroboration module imports this one, and
+            # it alone owns the tight band (ADR-0064).
+            from mechanical_librarian.domain.audiobook_corroboration import (
+                CorroborationOutcome,
+                local_claim_runtime_seconds,
+                runtime_agreement,
+            )
+
+            local = local_claim_runtime_seconds(self.local_claims)
+            if local is None or any(
+                runtime_agreement(
+                    local, hint.runtime_seconds, provider_minutes=True
+                ).outcome
+                is not CorroborationOutcome.CORROBORATED
+                for hint in lane.recording_lookup_hints
+            ):
+                raise ReportValueError(
+                    "recording lookup hint is outside the tight band"
+                )
+        # One asserted lane per provider, so the bound is per observation.
+        if (
+            sum(len(lane.recording_lookup_hints) for lane in provider.lanes)
+            > MAX_RECORDING_LOOKUP_HINTS
+        ):
+            raise ReportValueError("recording lookup hints exceed their bound")
+
+    def _validate_lane_references(self, is_audio: bool) -> None:
+        """Every lane input and comparison names a claim this report holds."""
+        known = {value.reference for value in self.local_claims}
         self._validate_companion_lanes(is_audio)
-        # A companion claim is a lane input only, never a local claim (#1468).
-        lane_known = known | (
-            set()
-            if self.companion is None
-            else {claim.reference for claim in self.companion.claims}
+        # A companion claim is a lane input only, never a local claim (#1468),
+        # and so is an identifier link's lookup claim (#1477).
+        link_claim = None if self.owner_link is None else self.owner_link.lookup.claim
+        lane_known = (
+            known
+            | (
+                set()
+                if self.companion is None
+                else {claim.reference for claim in self.companion.claims}
+            )
+            | (set() if link_claim is None else {link_claim.reference})
         )
         if any(
             not set(provider.input_references).issubset(lane_known)
@@ -5792,30 +6992,40 @@ class MetadataReport:
                 )
                 if candidate != expected:
                     raise ReportValueError("provider comparison links are inconsistent")
-        self._validate_admission_bases(planned)
-        # An observation that names a candidate is a comparison, and a
-        # comparison is only readable against the thing it was made with. A
-        # citation naming an identity this report does not retain would be
-        # presented as a matched edition an owner could go and look at, so it
-        # is refused here rather than read later. Demotion to work scope keeps
-        # the candidate, so preparation's own records still resolve; only an
-        # identity that is in no lane at all fails.
-        if self.audio is not None:
-            retained = {
-                candidate.identity
-                for provider in self.providers
-                for candidate in provider.candidates
-            }
-            if any(
-                observation.candidate is not None
-                and observation.candidate not in retained
-                for observation in self.audio.observations
+
+    def _validate_identity_refused(self) -> None:
+        """Read retained refused WORK answers back as their producer kept them.
+
+        Each is finalized against the local claims like a live candidate, the
+        records stay inside their byte budget, a lane-less observation keeps
+        none, and an untruncated set is one set admission still refuses
+        (#1355), so a forged record never reads back as a refusal.
+        """
+        if _identity_refused_bytes(self.providers) > MAX_IDENTITY_REFUSED_BYTES:
+            raise ReportValueError("refused work answers exceed their byte budget")
+        for provider in self.providers:
+            retained = provider.identity_refused_candidates
+            if not retained:
+                continue
+            if not provider.lanes or any(
+                candidate
+                != finalize_candidate_comparisons(
+                    candidate,
+                    self.local_claims,
+                    provider.provider,
+                    allow_unbound_manifestation_link=(
+                        _target_backed_work_lookup(self.target, provider)
+                    ),
+                )
+                for candidate in retained
             ):
-                raise ReportValueError("audio observation cites an unknown candidate")
-        if self.report_id != report_content_address(self._identity_data()):
-            raise ReportValueError("report identity is inconsistent")
-        if len(self.to_json().encode("utf-8")) > MAX_REPORT_BYTES:
-            raise ReportValueError("report exceeds its byte limit")
+                raise ReportValueError("refused work answers are inconsistent")
+            if not provider.identity_refused_truncated and (
+                _identity_refused_set_admitted(
+                    provider, self.target, self.audio is not None
+                )
+            ):
+                raise ReportValueError("refused work answers are admitted")
 
     def _validate_admission_bases(self, planned: dict[str, WorkLanePayload]) -> None:
         """Replay how each lane kept a recording, lane by lane (#1723).
@@ -5835,6 +7045,7 @@ class MetadataReport:
         )
 
         is_audio = self.audio is not None
+        link_claim = None if self.owner_link is None else self.owner_link.lookup.claim
         for provider in self.providers:
             candidates = {value.identity: value for value in provider.candidates}
             for lane in provider.lanes:
@@ -5889,6 +7100,14 @@ class MetadataReport:
                         providers=self.providers,
                         companion=self.companion,
                         library_languages=self.library_languages,
+                        work=report_work_identity_context(self),
+                        owner_link_asin=(
+                            link_claim.canonical
+                            if link_claim is not None
+                            and link_claim.kind is ClaimKind.ASIN
+                            and link_claim.reference in lane.input_references
+                            else None
+                        ),
                     ):
                         raise ReportValueError(
                             "provider admission basis does not replay"
@@ -6035,6 +7254,8 @@ class MetadataReport:
         companion: CompanionEbook | None = None,
         library_languages: tuple[str, ...] = (),
         cover_recovery: EpubCoverRecovery | None = None,
+        owner_link: OwnerLinkFacts | None = None,
+        carried_records: tuple[CarriedRecord, ...] = (),
     ) -> Self:
         local_status = (
             "candidate"
@@ -6088,17 +7309,31 @@ class MetadataReport:
                     )
                     for candidate in provider.candidates
                 ),
+                identity_refused_candidates=tuple(
+                    finalize_candidate_comparisons(
+                        candidate,
+                        local_claims,
+                        provider.provider,
+                        allow_unbound_manifestation_link=(
+                            _target_backed_work_lookup(target, provider)
+                        ),
+                    )
+                    for candidate in provider.identity_refused_candidates
+                ),
             )
             for provider in providers
         )
+        providers = _bounded_identity_refused(providers, target, audio is not None)
         results = (
             field_results
             if field_results is not None
             else derive_field_results(local_claims)
         )
-        # A record of what a reading without a byte-order mark adds is the
-        # first thing the report's byte bound takes (#1796): every site that
-        # creates a report, a provider-retry successor included, comes here.
+        # Retained refused WORK answers are the first thing the report's byte
+        # bound takes (#1355), last provider and candidate first, and then a
+        # record of what a reading without a byte-order mark adds (#1796):
+        # every site that creates a report, a provider-retry successor
+        # included, comes here.
         rungs = (audio,) if audio is None else audio_record_rungs(audio)
         for rung in rungs:
             identifiers = (
@@ -6106,29 +7341,36 @@ class MetadataReport:
                 if identifier_evidence is not None
                 else derive_identifier_evidence(local_claims, providers, target, rung)
             )
-            data = _report_data(
-                "",
-                target,
-                file,
-                local_claims,
-                local_status,
-                local_reasons,
-                providers,
-                results,
-                identifiers,
-                cover_sources,
-                rung,
-                companion,
-                library_languages,
-                cover_recovery,
-            )
-            data.pop("report_id")
-            address = report_content_address(data)
-            if (
-                rung is rungs[-1]
-                or len(canonical_json({**data, "report_id": address}).encode("utf-8"))
-                <= MAX_REPORT_BYTES
-            ):
+            while True:
+                data = _report_data(
+                    "",
+                    target,
+                    file,
+                    local_claims,
+                    local_status,
+                    local_reasons,
+                    providers,
+                    results,
+                    identifiers,
+                    cover_sources,
+                    rung,
+                    companion,
+                    library_languages,
+                    cover_recovery,
+                    owner_link,
+                    carried_records,
+                )
+                data.pop("report_id")
+                address = report_content_address(data)
+                within = (
+                    len(canonical_json({**data, "report_id": address}).encode("utf-8"))
+                    <= MAX_REPORT_BYTES
+                )
+                fewer = None if within else _drop_last_identity_refused(providers)
+                if fewer is None:
+                    break
+                providers = fewer
+            if rung is rungs[-1] or within:
                 break
         return cls(
             address,
@@ -6145,6 +7387,8 @@ class MetadataReport:
             companion=companion,
             library_languages=library_languages,
             cover_recovery=cover_recovery,
+            owner_link=owner_link,
+            carried_records=carried_records,
         )
 
     def _identity_data(self) -> dict[str, object]:
@@ -6168,6 +7412,8 @@ class MetadataReport:
             self.companion,
             self.library_languages,
             self.cover_recovery,
+            self.owner_link,
+            self.carried_records,
         )
 
     def to_json(self) -> str:
@@ -7031,6 +8277,31 @@ def manifestation_publication_compatible(
         for claim in candidate.claims
     ):
         return True
+    if not _manifestation_isbn_families_intersect(candidate, local):
+        return False
+    return _manifestation_publication_consistent(candidate)
+
+
+def manifestation_publication_contradicted(
+    candidate: ProviderCandidate,
+    local: tuple[LocalClaim, ...],
+) -> bool:
+    """Whether a manifestation sharing the local ISBN family contradicts it.
+
+    This is `manifestation_publication_compatible` without its ISBN-family
+    gate: a record whose ISBN merely differs from, or is absent beside, the
+    local one is not contradicted, because another edition of the same work
+    states another ISBN (#1355, S6; ADR-0096).
+    """
+    return _manifestation_isbn_families_intersect(
+        candidate, local
+    ) and not _manifestation_publication_consistent(candidate)
+
+
+def _manifestation_isbn_families_intersect(
+    candidate: ProviderCandidate,
+    local: tuple[LocalClaim, ...],
+) -> bool:
     local_families = {
         family
         for claim in local
@@ -7050,8 +8321,10 @@ def manifestation_publication_compatible(
         and claim.applicability in {"ebook", "unknown"}
         and (family := isbn_family(claim.value)) is not None
     }
-    if not local_families.intersection(provider_families):
-        return False
+    return bool(local_families.intersection(provider_families))
+
+
+def _manifestation_publication_consistent(candidate: ProviderCandidate) -> bool:
     if any(
         evidence.kind is ProviderEvidenceKind.PHYSICAL_FORMAT
         and evidence.scope is ClaimScope.EDITION
@@ -7688,9 +8961,12 @@ def _report_data(
     companion: CompanionEbook | None = None,
     library_languages: tuple[str, ...] = (),
     cover_recovery: EpubCoverRecovery | None = None,
+    owner_link: OwnerLinkFacts | None = None,
+    carried_records: tuple[CarriedRecord, ...] = (),
 ) -> dict[str, object]:
     return {
         "audio": None if audio is None else audio.to_data(),
+        "carried_records": [value.to_data() for value in carried_records],
         "companion": None if companion is None else companion.to_data(),
         "file": file.to_data(),
         "library_languages": list(library_languages),
@@ -7704,6 +8980,7 @@ def _report_data(
             "reasons": list(local_reasons),
             "status": local_status,
         },
+        "owner_link": None if owner_link is None else owner_link.to_data(),
         "providers": [value.to_data() for value in providers],
         "report_id": report_id,
         "schema_version": REPORT_SCHEMA,
@@ -7724,6 +9001,7 @@ def _report_from_data(value: object) -> MetadataReport:
         value,
         {
             "audio",
+            "carried_records",
             "companion",
             "comparison_version",
             "covers",
@@ -7732,6 +9010,7 @@ def _report_from_data(value: object) -> MetadataReport:
             "identifier_evidence",
             "library_languages",
             "local",
+            "owner_link",
             "providers",
             "report_id",
             "schema_version",
@@ -7792,6 +9071,10 @@ def _report_from_data(value: object) -> MetadataReport:
         None
         if local["cover_recovery"] is None
         else EpubCoverRecovery.from_data(local["cover_recovery"]),
+        owner_link_facts_from_data(root["owner_link"]),
+        tuple(
+            carried_record_from_data(item) for item in _list(root["carried_records"])
+        ),
     )
 
 
@@ -7994,13 +9277,15 @@ def _audio_chapter_from_data(value: object) -> AudioChapter:
 
 def _target_field_from_data(value: object, *, flagged: bool = True) -> TargetField:
     # A report of an earlier schema is read in its own shape, without the
-    # description's restore flag (scripts/qualification_state_bridge.py).
+    # description's restore flag and formatted copy
+    # (scripts/qualification_state_bridge.py).
     described = (
         flagged and type(value) is dict and value.get("destination") == "description"
     )
     item = _object(
         value,
-        {"destination", "state", "value"} | ({"restorable"} if described else set()),
+        {"destination", "state", "value"}
+        | ({"restorable", "formatted"} if described else set()),
     )
     destination = TargetDestination(item["destination"])
     state = TargetFieldState(item["state"])
@@ -8028,9 +9313,14 @@ def _target_field_from_data(value: object, *, flagged: bool = True) -> TargetFie
     elif raw is not None:
         raise ReportValueError("nonvalue target field has a value")
     restorable = item.get("restorable", False)
-    if type(restorable) is not bool:
+    formatted = item.get("formatted")
+    if (
+        type(restorable) is not bool
+        or formatted is not None
+        and type(formatted) is not str
+    ):
         raise ReportValueError("target field is invalid")
-    return TargetField(destination, state, parsed, restorable)
+    return TargetField(destination, state, parsed, restorable, formatted)
 
 
 def _field_result_from_data(value: object) -> FieldResult:
@@ -8078,6 +9368,7 @@ def _cover_source_from_data(value: object) -> CoverSource:
             "artifact",
             "final_host",
             "kind",
+            "original_digest",
             "provenance",
             "source_id",
             "state",
@@ -8148,6 +9439,7 @@ def _cover_source_from_data(value: object) -> CoverSource:
         item["timeout_scope"],
         provenance,
         None if item["final_host"] is None else CoverFinalHost(item["final_host"]),
+        item["original_digest"],
     )
 
 
@@ -8223,6 +9515,8 @@ def _provider_from_data(value: object) -> ProviderObservation:
             "diagnostics",
             "dispatch_lineage",
             "edition_enrichment_overflow",
+            "identity_refused_candidates",
+            "identity_refused_truncated",
             "input_references",
             "lanes",
             "provider",
@@ -8284,6 +9578,11 @@ def _provider_from_data(value: object) -> ProviderObservation:
             _candidate_from_data(candidate)
             for candidate in _list(item["audio_editions"])
         ),
+        identity_refused_candidates=tuple(
+            _candidate_from_data(candidate)
+            for candidate in _list(item["identity_refused_candidates"])
+        ),
+        identity_refused_truncated=item["identity_refused_truncated"],
     )
 
 
@@ -8326,6 +9625,7 @@ def _provider_lane_from_data(value: object) -> ProviderLaneObservation:
             "dispatch",
             "exhausted_dispatch",
             "identity",
+            "identity_refused_new",
             "input_references",
             "kind",
             "matched_family",
@@ -8374,6 +9674,7 @@ def _provider_lane_from_data(value: object) -> ProviderLaneObservation:
             if item["dispatch"] is None
             else _provider_lane_dispatch_from_data(item["dispatch"])
         ),
+        tuple(_strings(item["identity_refused_new"])),
     )
 
 
@@ -8443,6 +9744,7 @@ def _candidate_from_data(value: object) -> ProviderCandidate:
 
 
 def _provider_claim_from_data(value: object) -> ProviderClaim:
+    described = type(value) is dict and value.get("kind") == ClaimKind.DESCRIPTION.value
     item = _object(
         value,
         {
@@ -8459,8 +9761,12 @@ def _provider_claim_from_data(value: object) -> ProviderClaim:
             "scope",
             "state",
             "value",
-        },
+        }
+        | ({"formatted"} if described else set()),
     )
+    formatted = item.get("formatted")
+    if formatted is not None and type(formatted) is not str:
+        raise ReportValueError("provider claim formatting is invalid")
     links = tuple(_comparison_link_from_data(link) for link in _list(item["links"]))
     return ProviderClaim(
         item["reference"],
@@ -8482,6 +9788,7 @@ def _provider_claim_from_data(value: object) -> ProviderClaim:
             if item["date_confidence"] is None
             else DateLinkConfidence(item["date_confidence"])
         ),
+        formatted,
     )
 
 
@@ -8655,6 +9962,16 @@ def _projection_text(value: object, label: str, maximum: int) -> None:
         raise ReportValueError(f"{label} is invalid") from error
 
 
+def _formatted_text(value: object, label: str, text: object) -> None:
+    """Admit a formatted copy only beside the visible text it reads as."""
+    try:
+        copy = validate_formatted_description(value, label, MAX_DESCRIPTION_CHARACTERS)
+    except EvidenceValueError as error:
+        raise ReportValueError(f"{label} is invalid") from error
+    if formatted_description_text(copy) != text:
+        raise ReportValueError(f"{label} is invalid")
+
+
 def _sentinel_state(value: str) -> FieldState | None:
     if re.fullmatch(r"unsafe-source-text-sha256:[0-9a-f]{64}", value):
         return FieldState.UNSUPPORTED
@@ -8745,7 +10062,10 @@ __all__ = [
     "AudioDiscoveryTitle",
     "AudioFacts",
     "COMPANION_EBOOK_CLAIM_KINDS",
+    "CarriedRecord",
     "CompanionEbook",
+    "RECORD_LOOKUP_SOURCES",
+    "carried_record_from_data",
     "MetadataReport",
     "ProviderCandidate",
     "ProviderClaim",
@@ -8776,6 +10096,7 @@ __all__ = [
     "ASSERTED_ASIN_BASES",
     "WorkIdentityContradiction",
     "REPORT_SCHEMA",
+    "ReportSizeError",
     "ReportValueError",
     "TargetDestination",
     "TargetFacts",
@@ -8789,6 +10110,7 @@ __all__ = [
     "comparison_links",
     "complete_creator_identity_bindings",
     "creator_comparison_key",
+    "creator_list_relation",
     "finalize_candidate_comparisons",
     "manifestation_publication_compatible",
     "publication_date_relation",

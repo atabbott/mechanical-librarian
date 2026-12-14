@@ -376,6 +376,7 @@ def test_owner_guidance_is_distinct_for_each_typed_unavailable_cause(
             "human_recorded",
             "human_decided",
         ),
+        ({"held_in_preview": True}, "unsupported", "held_in_preview"),
     ),
     ids=(
         "suspended-without-cause",
@@ -385,6 +386,7 @@ def test_owner_guidance_is_distinct_for_each_typed_unavailable_cause(
         "human-override-blocked",
         "ignored-cause",
         "human-over-safety",
+        "held-in-preview",
     ),
 )
 def test_the_code_names_the_branch_that_chose_the_sentence(
@@ -403,7 +405,170 @@ def test_the_code_list_holds_every_input_cause() -> None:
     assert set(get_args(ReviewFieldCause)) <= set(
         get_args(ReviewFieldClassificationCause)
     )
-    assert len(set(get_args(ReviewFieldClassificationCause))) == 11
+    assert len(set(get_args(ReviewFieldClassificationCause))) == 15
+
+
+_HELD = (
+    "Your earlier decision still holds this field, so turning on Automatic "
+    "leaves it as it is."
+)
+
+
+def test_a_field_held_in_preview_says_the_earlier_decision_holds_it() -> None:
+    value = classify_review_field(
+        **_BASE_INPUTS,
+        current_value="Title",
+        proposed_values=("Other",),
+        held_in_preview=True,
+    )
+
+    assert (
+        value.state,
+        value.cause,
+        value.reason,
+        value.needs_attention,
+        value.editable,
+        value.recorded,
+        value.navigation_role,
+    ) == ("unsupported", "held_in_preview", _HELD, False, False, False, "inspect")
+
+
+@pytest.mark.parametrize(
+    "proposed", (("Title",), ()), ids=("preservation-only", "no-proposal")
+)
+def test_held_in_preview_needs_a_value_a_source_offered(
+    proposed: tuple[object, ...],
+) -> None:
+    value = classify_review_field(
+        **_BASE_INPUTS,
+        current_value="Title",
+        proposed_values=proposed,
+        held_in_preview=True,
+    )
+
+    assert value.cause == "nothing_to_decide"
+    assert value.reason == "Nothing to decide for this field."
+
+
+@pytest.mark.parametrize(
+    ("higher", "state", "cause"),
+    (
+        ({"attention_candidate": True}, "needs_attention", "review_needed"),
+        ({"owner_choosable": True}, "owner_choosable", "owner_choosable"),
+        ({"has_human_decision": True}, "human_recorded", "human_decided"),
+        ({"automatic_outcome": "candidate"}, "automatic_recorded", "automatic_decided"),
+        ({"automatic_outcome": "abstention"}, "manual_fallback", "automatic_abstained"),
+        (
+            {"suspended": True, "cause": "external_field_failure"},
+            "unsupported",
+            "external_field_failure",
+        ),
+        ({"cause": "unsupported"}, "unsupported", "unsupported"),
+    ),
+    ids=(
+        "attention",
+        "owner-choosable",
+        "human",
+        "automatic",
+        "abstention",
+        "suspended",
+        "unsupported",
+    ),
+)
+def test_every_other_input_decides_before_held_in_preview(
+    higher: dict[str, object], state: str, cause: str
+) -> None:
+    """Held is what is left in Preview, so it never changes Needs you or Optional."""
+    inputs = {**_BASE_INPUTS, **higher}
+    plain = classify_review_field(
+        **inputs, current_value="Title", proposed_values=("Other",)
+    )
+    held = classify_review_field(
+        **inputs,
+        current_value="Title",
+        proposed_values=("Other",),
+        held_in_preview=True,
+    )
+
+    assert (held.state, held.cause) == (state, cause)
+    assert held == plain
+
+
+def test_nothing_to_decide_never_says_no_source_offered_one_when_one_did() -> None:
+    offered, repeated = (
+        classify_review_field(
+            **_BASE_INPUTS,
+            current_value="Title",
+            proposed_values=proposed,
+            owner_entry=True,
+        )
+        for proposed in (("Other",), ("Title",))
+    )
+
+    assert offered.cause == repeated.cause == "nothing_to_decide"
+    assert offered.reason == "Nothing to decide for this field."
+    assert repeated.reason == (
+        "No source offered a different value. You can enter your own."
+    )
+
+
+@pytest.mark.parametrize(
+    ("current", "inputs", "empty"),
+    (
+        ("Title", {}, False),
+        ("", {}, True),
+        (False, {}, False),
+        ("Title", {"attention_candidate": True, "has_human_decision": False}, False),
+    ),
+    ids=("value", "empty", "false_is_a_value", "with_alternatives"),
+)
+def test_a_pin_in_force_is_recorded_and_never_attention(
+    current: object, inputs: dict[str, object], empty: bool
+) -> None:
+    value = classify_review_field(
+        **{**_BASE_INPUTS, **inputs},
+        current_value=current,
+        proposed_values=("Other",),
+        pin="in_force",
+    )
+    assert (value.state, value.cause, value.needs_attention, value.recorded) == (
+        "human_recorded",
+        "pinned",
+        False,
+        True,
+    )
+    assert value.navigation_role == "inspect"
+    assert value.reason.startswith(
+        "You pinned this field empty." if empty else "You pinned this value."
+    )
+
+
+@pytest.mark.parametrize(
+    ("suspended", "state", "cause", "attention"),
+    (
+        (False, "needs_attention", "pin_changed", True),
+        (True, "unsupported", "automatic_safety_suspended", False),
+    ),
+    ids=("changed", "suspended"),
+)
+def test_a_changed_pin_needs_attention_unless_suspended(
+    suspended: bool, state: str, cause: str, attention: bool
+) -> None:
+    value = classify_review_field(
+        **{**_BASE_INPUTS, "suspended": suspended},
+        current_value="Edited",
+        proposed_values=(),
+        pin="changed",
+    )
+    assert (value.state, value.cause, value.needs_attention) == (
+        state,
+        cause,
+        attention,
+    )
+    if not suspended:
+        assert value.reason == (
+            "Audiobookshelf shows a different value from the one you pinned."
+        )
 
 
 @pytest.mark.parametrize(
@@ -483,7 +648,16 @@ def test_attention_continues_after_two_contradictory_batches(
             del library_labels  # These fixtures isolate pagination and read failure.
             self.offsets.append(offset)
             rows = tuple(
-                (*attention_documents, f"invalid-{index}", 1, None, None, False)
+                (
+                    *attention_documents,
+                    f"invalid-{index}",
+                    1,
+                    None,
+                    None,
+                    False,
+                    False,
+                    None,
+                )
                 for index in range(offset, offset + limit)
             )
             return ReviewAttentionSnapshot(rows, 99)
@@ -520,9 +694,9 @@ def test_attention_backfills_a_valid_successor_and_ends_honestly(
     attention_documents,
 ) -> None:
     rows = (
-        (*attention_documents, "invalid", 1, None, None, False),
-        (*attention_documents, "also-invalid", 1, None, None, False),
-        (*attention_documents, "valid", 1, None, None, False),
+        (*attention_documents, "invalid", 1, None, None, False, False, None),
+        (*attention_documents, "also-invalid", 1, None, None, False, False, None),
+        (*attention_documents, "valid", 1, None, None, False, False, None),
     )
 
     class Repository:
@@ -546,8 +720,8 @@ def test_attention_last_valid_raw_row_has_no_cursor_and_stable_raw_total(
     attention_documents,
 ) -> None:
     rows = (
-        (*attention_documents, "stale", 1, None, None, False),
-        (*attention_documents, "valid", 1, None, None, False),
+        (*attention_documents, "stale", 1, None, None, False, False, None),
+        (*attention_documents, "valid", 1, None, None, False, False, None),
     )
 
     class Repository:
@@ -573,10 +747,10 @@ def test_attention_exact_boundary_all_contradictory_rows_proves_exhaustion(
     attention_documents,
 ) -> None:
     rows = (
-        (*attention_documents, "stale-1", 1, None, None, False),
-        (*attention_documents, "stale-2", 1, None, None, False),
-        (*attention_documents, "stale-3", 1, None, None, False),
-        (*attention_documents, "stale-4", 1, None, None, False),
+        (*attention_documents, "stale-1", 1, None, None, False, False, None),
+        (*attention_documents, "stale-2", 1, None, None, False, False, None),
+        (*attention_documents, "stale-3", 1, None, None, False, False, None),
+        (*attention_documents, "stale-4", 1, None, None, False, False, None),
     )
 
     class Repository:
@@ -605,8 +779,8 @@ def test_attention_terminal_contradictory_lookahead_has_no_empty_successor(
     attention_documents,
 ) -> None:
     rows = (
-        (*attention_documents, "valid", 1, None, None, False),
-        (*attention_documents, "invalid", 1, None, None, False),
+        (*attention_documents, "valid", 1, None, None, False, False, None),
+        (*attention_documents, "invalid", 1, None, None, False, False, None),
     )
 
     class Repository:
@@ -632,9 +806,9 @@ def test_attention_visible_successor_remains_at_next_cursor(
     attention_documents,
 ) -> None:
     rows = (
-        (*attention_documents, "valid-1", 1, None, None, False),
-        (*attention_documents, "invalid", 1, None, None, False),
-        (*attention_documents, "valid-2", 1, None, None, False),
+        (*attention_documents, "valid-1", 1, None, None, False, False, None),
+        (*attention_documents, "invalid", 1, None, None, False, False, None),
+        (*attention_documents, "valid-2", 1, None, None, False, False, None),
     )
 
     class Repository:
@@ -663,3 +837,77 @@ def test_attention_visible_successor_remains_at_next_cursor(
     assert second["next_cursor"] is None
     assert 3 == second["total"]
     assert [0, 2, 2] == repository.offsets
+
+
+def test_a_repeated_description_says_every_source_repeats_it() -> None:
+    """The sentence for a description its sources all repeat (#1905)."""
+    value = classify_review_field(
+        **_BASE_INPUTS,
+        current_value="Text",
+        proposed_values=("Text",),
+        owner_choosable=True,
+        repeated_description=True,
+        # The new sentence is chosen before every other optional reason.
+        immaterial_alternatives=True,
+        kept_by_fill_policy=True,
+        single_source=True,
+    )
+
+    assert value.state == "owner_choosable"
+    assert value.cause == "owner_choosable"
+    assert value.reason == (
+        "Every source repeats your current description, so no review is "
+        "needed. You can still keep it or choose the adviser's text."
+    )
+    assert value.needs_attention is False
+    assert value.editable is True
+    assert value.navigation_role == "inspect"
+    assert value.preservation_only is True
+    # Without the optional state the flag changes nothing.
+    assert (
+        classify_review_field(
+            **_BASE_INPUTS,
+            current_value="Text",
+            proposed_values=("Text",),
+            repeated_description=True,
+        ).reason
+        == "Nothing to decide for this field."
+    )
+
+
+@pytest.mark.parametrize(
+    ("override_available", "changeable", "reason"),
+    (
+        (True, True, "Automatic decided this field. You can change it here."),
+        (True, False, "Automatic decided this field."),
+        (
+            False,
+            True,
+            "Automatic\u2019s change is being applied and cannot be changed yet.",
+        ),
+        (
+            False,
+            False,
+            "Automatic\u2019s change is being applied and cannot be changed yet.",
+        ),
+    ),
+    ids=("changeable", "nothing_to_change", "applying", "applying_unchangeable"),
+)
+def test_automatic_reason_offers_a_change_only_where_one_is_offered(
+    override_available: bool, changeable: bool, reason: str
+) -> None:
+    # The same rule as the owner's own line: "You can change it here" only
+    # where a choice or the owner's own value is offered (BT F1).
+    value = classify_review_field(
+        attention_candidate=False,
+        automatic_outcome="keep_current",
+        has_human_decision=False,
+        suspended=False,
+        current_value="Title",
+        proposed_values=("Title",),
+        override_available=override_available,
+        changeable=changeable,
+    )
+    assert value.state == "automatic_recorded"
+    assert value.reason == reason
+    assert value.editable is override_available

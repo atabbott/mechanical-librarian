@@ -104,6 +104,8 @@ def _sealed(decision: HumanDecision, **changes: object) -> HumanDecision:
             "review_case_id",
             "selected_value",
             "target_fingerprint",
+            "cause",
+            "offered_alternatives_digest",
         )
     }
     digest = human_decision._sha256(human_decision._canonical(request))
@@ -312,6 +314,19 @@ _PINNED: dict[str, object] = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _cover_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the decided case's cover in attention, so the lens reads it.
+
+    Its cover would otherwise be a suggested switch, which is not attention
+    (#1363, S9); a title hold is, so every route still reads the decisions.
+    """
+    from mechanical_librarian.application import cover_policy
+    from tests.support.cover_producers import held_measured_stage
+
+    monkeypatch.setattr(cover_policy, "elect_measured_covers", held_measured_stage)
+
+
 @pytest.mark.parametrize("mutation", _PINNED)
 def test_a_row_refuses_each_decision_exactly_as_before(
     tmp_path: Path, mutation: str
@@ -349,7 +364,7 @@ def _old_validate_for_browse_case(
     decision._validate_for(
         review_case_id,
         target_fingerprint,
-        proposals,
+        (proposals,),
         applications=admitted_applications(media_kind),
     )
 
@@ -496,7 +511,7 @@ def test_each_row_projects_its_case_once_for_all_its_decisions(
     # it rather than projecting again per decision.
     assert library == {"_browse_decision_documents": decided}
     # One for the decisions' scope, one for the fields the detail shows.
-    assert detail == {"get_review_case_decisions": 1, "_read": 1}
+    assert detail == {"get_review_case_decisions": 1, "_read_cited": 1}
 
 
 def test_a_scope_for_another_case_is_set_aside_and_the_case_projected(
@@ -538,9 +553,9 @@ def test_a_scope_for_another_case_is_set_aside_and_the_case_projected(
     assert pages["absent"] == pages["shared"] == pages["foreign"]
     assert counts == {
         "shared": {},
-        "absent": {"_library_item": len(decided)},
+        "absent": {"_decided_destinations": len(decided)},
         # The row whose scope is its own reuses it.
-        "foreign": {"_library_item": len(decided) - 1},
+        "foreign": {"_decided_destinations": len(decided) - 1},
     }
 
 

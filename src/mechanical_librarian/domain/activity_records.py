@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import cast
 
+from mechanical_librarian.domain.evidence_bounds import cut_formatted_description
 from mechanical_librarian.domain.field_effect import CONNECTION_REPLAN_LIMIT
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -29,10 +30,12 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
     TargetSeries,
 )
+from mechanical_librarian.domain.owner_settings import provider_label
 from mechanical_librarian.domain.proposal_set import canonical_target_fields
 from mechanical_librarian.domain.readable_activity import (
     ABSENT,
     AUTOMATIC_AUTHORITY_UNAVAILABLE,
+    EVIDENCE_LIMIT,
     ISBN_REFUSAL_REASONS,
     ReadableChange,
     chooser_label,
@@ -40,10 +43,12 @@ from mechanical_librarian.domain.readable_activity import (
     failure_reason,
     field_phrase,
     keep_change,
+    plain_text,
     policy_option_label,
     policy_setting_label,
     set_change,
     value_text,
+    went_back_change,
 )
 
 __all__ = [
@@ -63,9 +68,12 @@ class ActivityResult(StrEnum):
 
     ACCEPTED = "Accepted"
     KEPT_CURRENT = "Kept current"
+    WENT_BACK = "Went back"
     REJECTED = "Rejected"
     OWNER_ENTERED = "Entered by you"
     WITHDRAWN = "Withdrawn"
+    PINNED = "Pinned"
+    UNPINNED = "Unpinned"
     COVER_ADVICE_COMPLETED = "Cover advice completed"
     COVER_ADVICE_UNAVAILABLE = "Cover advice unavailable"
     COVER_ADVICE_FAILED = "Cover advice failed"
@@ -80,9 +88,14 @@ class ActivityResult(StrEnum):
     VERIFIED = "Verified"
     CLOSED = "Closed"
     ITEM_CHANGED = "Closed because the item changed"
+    MATCHING_CHANGED = "Closed because Book matching changed"
     REPLACED = "Replaced"
     STOPPED = "Stopped"
     RECORDED = "Recorded"
+    LINKED = "Linked"
+    LINK_CHANGED = "Link changed"
+    LINK_WITHDRAWN = "Link withdrawn"
+    IMPORTED = "Imported"
 
 
 # The write lifecycle states that are still moving or already closed without
@@ -113,9 +126,12 @@ _CATEGORIES = {
 _RESULT_LABELS = {
     "accept": ActivityResult.ACCEPTED,
     "keep_current": ActivityResult.KEPT_CURRENT,
+    "went_back": ActivityResult.WENT_BACK,
     "reject": ActivityResult.REJECTED,
     "owner_entered": ActivityResult.OWNER_ENTERED,
     "withdraw": ActivityResult.WITHDRAWN,
+    "pin": ActivityResult.PINNED,
+    "unpin": ActivityResult.UNPINNED,
     "completed": ActivityResult.COVER_ADVICE_COMPLETED,
     "unavailable": ActivityResult.COVER_ADVICE_UNAVAILABLE,
     "failed": ActivityResult.COVER_ADVICE_FAILED,
@@ -131,6 +147,18 @@ _RESULT_LABELS = {
     "stale": ActivityResult.CLOSED,
     "superseded": ActivityResult.REPLACED,
     "abandoned": ActivityResult.STOPPED,
+    "linked": ActivityResult.LINKED,
+    "link_changed": ActivityResult.LINK_CHANGED,
+    "link_withdrawn": ActivityResult.LINK_WITHDRAWN,
+    "imported": ActivityResult.IMPORTED,
+    "recorded": ActivityResult.RECORDED,
+}
+
+# How a book link names what it linked (#1477): the fact, and the clause.
+_LINKED_AS = {
+    "work": ("This book", "as this book"),
+    "edition": ("This edition", "as this edition"),
+    "recording": ("This recording", "as this recording"),
 }
 
 
@@ -165,7 +193,9 @@ def project_readable_activity_event(
     connection = event.pop("connection", None)
     report_id = event.pop("report_id", None)
     event["work_label"] = event.get("work_label", "Recorded work")
-    event["author_label"] = "Author details are not recorded"
+    # An owner row whose report is gone reads its copy's author label
+    # (ADR-0108); a report, when there, names its own.
+    event["author_label"] = event.get("author_label", "Author details are not recorded")
     if connection is None and report_id is None:
         readable_activity_event(event, None)
         return
@@ -179,7 +209,12 @@ def project_readable_activity_event(
         or report.target.item != event.get("work_id")
     ):
         raise ActivityProjectionError("activity")
-    event["work_label"] = report.target.current_title or "Untitled"
+    event["work_label"], event["author_label"] = report_work_labels(report)
+    readable_activity_event(event, report)
+
+
+def report_work_labels(report: MetadataReport) -> tuple[str, str]:
+    """Name a work and its authors as its exact report records them."""
     authors = next(
         (
             field.value
@@ -188,12 +223,20 @@ def project_readable_activity_event(
         ),
         (),
     )
+    return report.target.current_title or "Untitled", author_label(authors)
+
+
+def author_label(authors: object) -> str:
+    """Name a work's authors from its report's authors value, or from a ledger
+    row's copy of it (ADR-0108)."""
+    if isinstance(authors, list):
+        authors = tuple(authors)
     if type(authors) is tuple and all(type(author) is str for author in authors):
         joined = ", ".join(cast("tuple[str, ...]", authors))
-        event["author_label"] = (
+        return (
             joined if len(joined) <= 512 else joined[:511].rstrip() + "…"
         ) or "Author details are not recorded"
-    readable_activity_event(event, report)
+    return "Author details are not recorded"
 
 
 def activity_result_label(state: str, failure: object = None) -> ActivityResult:
@@ -208,6 +251,8 @@ def activity_result_label(state: str, failure: object = None) -> ActivityResult:
         return ActivityResult.WAITING_TO_RETRY
     if (state, failure) == ("stale", "target_changed"):
         return ActivityResult.ITEM_CHANGED
+    if (state, failure) == ("stale", "matching_changed"):
+        return ActivityResult.MATCHING_CHANGED
     return _RESULT_LABELS.get(state, ActivityResult.RECORDED)
 
 
@@ -236,6 +281,30 @@ def _reported_value(report: MetadataReport | None, destination: str) -> object:
             ]
         return list(entries)
     return value
+
+
+def _reported_form(report: MetadataReport | None, destination: str) -> object:
+    """The formatted copy of the description the pinned report recorded."""
+    if report is None or destination != "description":
+        return None
+    return canonical_target_fields(report.target.fields)[
+        TargetDestination.DESCRIPTION
+    ].formatted
+
+
+def _value_fact(
+    label: str, destination: str, value: object, form: object = None
+) -> dict[str, str]:
+    """One value fact, with its description's own formatted copy (#2003).
+
+    The copy is shown in place of the text and cut, still well nested, to
+    the bound a fact's text has; the text stays what is compared and
+    searched.
+    """
+    fact = {"label": label, "value": value_text(destination, value)}
+    if destination == "description" and type(value) is str and type(form) is str:
+        fact["formatted"] = cut_formatted_description(form, EVIDENCE_LIMIT)
+    return fact
 
 
 def _pinned_report(
@@ -287,9 +356,10 @@ def _write_facts(
         ]
     change = set_change(destination, previous, desired)
     chosen = chooser_label(origin)
+    desired_form = record.get("desired_form")
     if state == "reconciling":
         return ReadableChange("Change not confirmed yet", "Change not confirmed yet"), [
-            {"label": "Selected value", "value": value_text(destination, desired)},
+            _value_fact("Selected value", destination, desired, desired_form),
             {"label": "Chosen by", "value": chosen},
             {"label": "Confirmed in Audiobookshelf", "value": "Not confirmed yet"},
             {
@@ -300,7 +370,7 @@ def _write_facts(
     if failure:
         # A closed preparation may follow a write whose outcome was not confirmed.
         facts = [
-            {"label": "Prepared value", "value": value_text(destination, desired)},
+            _value_fact("Prepared value", destination, desired, desired_form),
             {
                 # A waiting change and an ended one both say what happened;
                 # the summary carries the result word (#1402, #1765).
@@ -352,8 +422,8 @@ def _write_facts(
         closed = f"Prepared change {_CLOSED_VERBS.get(state, 'closed')}"
         return ReadableChange(closed, closed), facts
     facts = [
-        {"label": "Previous value", "value": value_text(destination, previous)},
-        {"label": "New value", "value": value_text(destination, desired)},
+        _value_fact("Previous value", destination, previous, record.get("pre_form")),
+        _value_fact("New value", destination, desired, desired_form),
         {"label": "Chosen by", "value": chosen},
     ]
     if state == "verified":
@@ -377,17 +447,44 @@ def _decision_facts(
     # replaced, which an earlier write on the same case can have made differ
     # from the pinned report (#1286); otherwise, the report it was made
     # against. Only accept and owner-entered rows carry ``pre_value``.
-    current = (
-        record["pre_value"]
+    pinned = _pinned_report(record, report)
+    current, current_form = (
+        (record["pre_value"], record.get("pre_form"))
         if "pre_value" in record
-        else _reported_value(_pinned_report(record, report), destination)
+        else (_reported_value(pinned, destination), _reported_form(pinned, destination))
     )
     selected = record.get("selected_value")
     chosen = {"label": "Chosen by", "value": "You"}
+    went_back = record.get("went_back")
+    if state == "keep_current" and type(went_back) is dict:
+        # A keep that went back on the case's own write changed the library:
+        # from the written value to the value before it (#1523).
+        return went_back_change(
+            destination, went_back.get("written"), went_back.get("before")
+        ), [
+            _value_fact(
+                "Written value",
+                destination,
+                went_back.get("written"),
+                went_back.get("written_form"),
+            ),
+            _value_fact(
+                "Value before your change",
+                destination,
+                went_back.get("before"),
+                went_back.get("before_form"),
+            ),
+            chosen,
+        ] + (
+            # A write-back that did not land says why, as its write's row does.
+            [{"label": "What happened", "value": failure_reason(failure)}]
+            if type(failure := went_back.get("failure")) is str and failure
+            else []
+        )
     if state == "keep_current":
         return keep_change(destination, current), [
-            {"label": "Current value", "value": value_text(destination, current)},
-            {"label": "Selected value", "value": value_text(destination, current)},
+            _value_fact("Current value", destination, current, current_form),
+            _value_fact("Selected value", destination, current, current_form),
             chosen,
         ]
     if state == "withdraw":
@@ -396,9 +493,24 @@ def _decision_facts(
         return ReadableChange(
             "Withdrawn", f"Withdrew the {destination_label(destination)} decision"
         ), [
-            {"label": "Current value", "value": value_text(destination, current)},
+            _value_fact("Current value", destination, current, current_form),
             chosen,
             {"label": "Outcome", "value": "The earlier decision no longer applies"},
+        ]
+    if state == "pin":
+        return ReadableChange(
+            "Pinned", f"Pinned the {destination_label(destination)} value"
+        ), [chosen]
+    if state == "unpin":
+        return ReadableChange(
+            "Unpinned", f"Unpinned the {destination_label(destination)} field"
+        ), [
+            _value_fact("Current value", destination, current, current_form),
+            chosen,
+            {
+                "label": "Outcome",
+                "value": "Mechanical Librarian can ask about this field again",
+            },
         ]
     if state == "reject" or type(selected) is not dict:
         return (
@@ -406,14 +518,16 @@ def _decision_facts(
                 "Left unchanged", f"Left {destination_label(destination)} unchanged"
             ),
             [
-                {"label": "Current value", "value": value_text(destination, current)},
+                _value_fact("Current value", destination, current, current_form),
                 chosen,
             ],
         )
     chosen_value = cast("dict[str, object]", selected).get("value")
     return set_change(destination, current, chosen_value), [
-        {"label": "Previous value", "value": value_text(destination, current)},
-        {"label": "New value", "value": value_text(destination, chosen_value)},
+        _value_fact("Previous value", destination, current, current_form),
+        _value_fact(
+            "New value", destination, chosen_value, record.get("selected_form")
+        ),
         chosen,
     ]
 
@@ -426,7 +540,9 @@ def _automatic_facts(
     A check is an automatic outcome that left the pinned value as it was: a
     keep, an ignore, or a candidate exactly equal to the reported value.
     """
-    current = _reported_value(_pinned_report(record, report), destination)
+    pinned = _pinned_report(record, report)
+    current = _reported_value(pinned, destination)
+    current_form = _reported_form(pinned, destination)
     outcome = record.get("outcome")
     selected_value = record.get("selected_value")
     chosen = type(selected_value) is dict
@@ -442,8 +558,15 @@ def _automatic_facts(
     option = cast(str, record.get("policy_option", "")).partition(":")[0]
     generation = record.get("policy_generation")
     facts = [
-        {"label": "Previous value", "value": value_text(destination, current)},
-        {"label": "New value", "value": value_text(destination, selected)},
+        _value_fact("Previous value", destination, current, current_form),
+        _value_fact(
+            "New value",
+            destination,
+            selected,
+            current_form
+            if outcome in {"keep_current", "ignore"}
+            else record.get("selected_form"),
+        ),
         {"label": "Chosen by", "value": "Automatic policy"},
         {
             "label": "Policy option",
@@ -454,6 +577,10 @@ def _automatic_facts(
     ]
     if type(generation) is int:
         facts.append({"label": "Policy generation", "value": str(generation)})
+    taste_version = record.get("taste_version")
+    if type(taste_version) is int:
+        # Which taste profile version chose a switched cover (#1372 PR 5).
+        facts.append({"label": "Taste profile", "value": f"Version {taste_version}"})
     if outcome == "keep_current":
         change = keep_change(destination, current)
     elif outcome == "ignore":
@@ -508,6 +635,104 @@ def _cover_facts(state: str) -> tuple[ReadableChange, list[dict[str, str]]]:
     ]
 
 
+def _owner_link_facts(
+    record: dict[str, object], state: str, work: str
+) -> tuple[ReadableChange, list[dict[str, str]]]:
+    """A book link made, changed or withdrawn, in the owner's words (S31).
+
+    A link from an identifiers file (#1478) names its ISBN or ASIN, since it
+    keeps no title and names no source.
+    """
+    if record.get("source") == "file":
+        kind = "ISBN" if record.get("scope") == "edition" else "ASIN"
+        title = f"{kind} {plain_text(str(record.get('identity', ''))) or ABSENT}"
+        source = "Identifiers file"
+        on_source = "from an identifiers file"
+    else:
+        title = plain_text(str(record.get("title", ""))) or ABSENT
+        source = provider_label(cast("str | None", record.get("provider")))
+        on_source = f"on {source}"
+    if state == "link_withdrawn":
+        return ReadableChange(
+            f"Withdrew the link to {title}",
+            f"Withdrew the link from {work} to {title}, {on_source}."
+            if record.get("source") == "file"
+            else f"Withdrew the link from {work} to {title} {on_source}.",
+        ), [
+            {"label": "Source", "value": source},
+            {
+                "label": "What happens next",
+                "value": "Withdrawing writes nothing to Audiobookshelf. "
+                "This work is prepared again without the link.",
+            },
+        ]
+    linked_as, clause = _LINKED_AS.get(
+        cast(str, record.get("scope")), ("Not recorded", "as recorded")
+    )
+    return ReadableChange(
+        f"Linked to {title} {on_source}",
+        f"Linked {work} to {title} {on_source}, {clause}.",
+    ), [
+        {"label": "Source", "value": source},
+        {"label": "Linked as", "value": linked_as},
+        {
+            "label": "What happens next",
+            "value": "Linking writes nothing to Audiobookshelf. "
+            "This work is prepared again with the link.",
+        },
+    ]
+
+
+def _counted(count: int, one: str, many: str) -> str:
+    return f"{count} {one if count == 1 else many}"
+
+
+def _identifier_import_facts(
+    record: dict[str, object],
+) -> tuple[ReadableChange, list[dict[str, str]]]:
+    """An identifiers file import or its withdrawal, by its counts (#1478).
+
+    Only immutable counts: how many links are still current is read live
+    when the row's details open.
+    """
+    rows, linked, affected = (
+        cast(int, record.get(name, 0)) for name in ("rows", "linked", "affected")
+    )
+    if record.get("kind") == "withdrawn":
+        withdrew = _counted(affected, "link", "links")
+        facts = [{"label": "Linked", "value": str(linked)}]
+        if linked > affected:
+            facts.append(
+                {"label": "Changed since the import", "value": str(linked - affected)}
+            )
+        return ReadableChange(
+            f"Withdrew {withdrew}",
+            f"Withdrew {withdrew} with their identifiers file import.",
+        ), [
+            *facts,
+            {"label": "Chosen by", "value": "You"},
+            {
+                "label": "What happens next",
+                "value": "Withdrawing writes nothing to Audiobookshelf. "
+                "Each work is prepared again without its link.",
+            },
+        ]
+    works = _counted(linked, "work", "works")
+    return ReadableChange(
+        f"Linked {works}", f"Linked {works} from an identifiers file."
+    ), [
+        {"label": "Rows in the file", "value": str(rows)},
+        {"label": "Linked", "value": str(linked)},
+        {"label": "Not linked", "value": str(rows - linked)},
+        {"label": "Chosen by", "value": "You"},
+        {
+            "label": "What happens next",
+            "value": "Linking writes nothing to Audiobookshelf. "
+            "Each work is prepared again with its link.",
+        },
+    ]
+
+
 def readable_activity_event(
     event: dict[str, object], report: MetadataReport | None
 ) -> None:
@@ -531,6 +756,21 @@ def readable_activity_event(
         change, facts = _write_facts(record, destination, origin, state, failure)
     elif source_kind == "human_decision":
         change, facts = _decision_facts(record, destination, state, report)
+        went_back = record.get("went_back")
+        if state == "keep_current" and type(went_back) is dict:
+            # Its result says it went back, as History does, once its write
+            # back has verified. Until then it reads as the change it is
+            # making, in its write's own word, as that write's row does: a
+            # keep not yet planned is recorded, one refused or failed closed
+            # (#1523). Never Kept current.
+            written = went_back.get("state")
+            if written == "verified":
+                event["state"] = "went_back"
+            elif type(written) is str:
+                event["state"] = written
+                event["failure"] = went_back.get("failure")
+            else:
+                event["state"] = "recorded"
     elif source_kind == "description_preparation":
         description = {
             "requested": "Description advice requested",
@@ -560,13 +800,12 @@ def readable_activity_event(
         )
         selected = record.get("selected_value")
         facts = [
-            {
-                "label": "Selected description",
-                "value": value_text(
-                    "description",
-                    selected.get("value") if type(selected) is dict else None,
-                ),
-            },
+            _value_fact(
+                "Selected description",
+                "description",
+                selected.get("value") if type(selected) is dict else None,
+                record.get("selected_form"),
+            ),
             {"label": "Chosen by", "value": chooser_label(origin)},
             {
                 "label": "What happens next",
@@ -584,10 +823,20 @@ def readable_activity_event(
             },
         ]
     elif source_kind == "field_effect_no_change":
-        current = _reported_value(_pinned_report(record, report), destination)
+        # An owner's accept with nothing to write keeps the value the case's
+        # latest write holds, not the value the case read.
+        pinned = _pinned_report(record, report)
+        current, current_form = (
+            (record["kept_value"], record.get("kept_form"))
+            if "kept_value" in record
+            else (
+                _reported_value(pinned, destination),
+                _reported_form(pinned, destination),
+            )
+        )
         change = keep_change(destination, current)
         facts = [
-            {"label": "Current value", "value": value_text(destination, current)},
+            _value_fact("Current value", destination, current, current_form),
             {"label": "Chosen by", "value": chooser_label(origin)},
             {
                 "label": "Confirmed in Audiobookshelf",
@@ -610,6 +859,15 @@ def readable_activity_event(
             },
         ]
         event["policy_changes"] = changes
+    elif source_kind == "owner_link":
+        change, facts = _owner_link_facts(
+            record, state, str(event.get("work_label", "Recorded work"))
+        )
+    elif source_kind == "identifier_import":
+        change, facts = _identifier_import_facts(record)
+        if record.get("kind") == "imported":
+            # Its Details read the import live and offer Withdraw this import.
+            event["identifier_import_id"] = record.get("import_id")
     elif source_kind == "degraded":
         degraded_reason = cast(str, record.get("degraded_reason", ""))
         unavailable = {

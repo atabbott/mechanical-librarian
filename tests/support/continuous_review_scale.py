@@ -2,9 +2,10 @@
 
 `qualify_installed_pipeline` builds an installed wheel, serves a synthetic
 Audiobookshelf over TLS, reconciles a fresh cohort, then verifies a
-completed-state restart. Two tiers drive it at different sizes -- the
-integration tier at a representative cohort, the slow tier at a thousand
-works -- so it lives here rather than in either tier's module: a test module
+completed-state restart, and returns its route-latency receipt. The slow
+tier drives it at two thousand works; the installed tier drives the
+decision and Activity lifecycle beside it. Both live here rather than in
+either tier's module: a test module
 never imports another test module's fixtures, because that makes one cohort
 a dependency of another (`docs/development/testing-strategy.md`).
 """
@@ -51,6 +52,7 @@ from mechanical_librarian.adapters.persistence.review_sessions import (
 from mechanical_librarian.application.batch import BatchSelection, batch_fingerprint
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.configuration import (
+    CONFIG_SCHEMA,
     ApplicationConfiguration,
     ReviewWebConfiguration,
 )
@@ -76,8 +78,10 @@ from mechanical_librarian.application.review_pipeline import (
 )
 from mechanical_librarian.bootstrap.composition import (
     _compose_cover_considerations,
+    _compose_owner_search,
     _compose_reviewer_access,
     _load_batch_credentials,
+    _provider_pacers,
     compose_continuous_guarded_application,
     compose_field_effect_activity_projection,
 )
@@ -764,6 +768,16 @@ def _start_deterministic_installed_server(
                     settings_projection.document, settings_projection.secrets
                 )
             ),
+            # The Library reads a selected work's Find this book view; without
+            # owner search that read answers 503 (#2029).
+            owner_search=_compose_owner_search(
+                configuration,
+                web_state_owner,
+                credentials,
+                _provider_pacers(configuration.providers),
+                recovery,
+                "available",
+            ),
         )
     except BaseException:
         activity_repository.close()
@@ -1084,10 +1098,12 @@ class _InstalledPreparationRun:
             title = title_fields[0]
             proposal_id = title.get("proposal_id")
             target_fingerprint = title.get("target_fingerprint")
+            offered = title.get("offer_digest")
             current = title.get("current")
             proposed_values = title.get("proposed_values")
             assert isinstance(proposal_id, str), _projection_shape(title)
             assert isinstance(target_fingerprint, str), _projection_shape(title)
+            assert isinstance(offered, str), _projection_shape(title)
             assert isinstance(current, dict), _projection_shape(title)
             assert isinstance(proposed_values, list), _projection_shape(title)
             current_value = current.get("value")
@@ -1116,6 +1132,7 @@ class _InstalledPreparationRun:
                     "proposal_id": proposal_id,
                     "selected_value": proposed,
                     "target_fingerprint": target_fingerprint,
+                    "offered_alternatives_digest": offered,
                 },
             )
         assert response.status_code == 200, response.text
@@ -1605,7 +1622,7 @@ class _InstalledQualificationEnvironment:
         config_path.write_text(
             json.dumps(
                 {
-                    "schema_version": "config-v9",
+                    "schema_version": CONFIG_SCHEMA,
                     "provider_recovery_generation": 1,
                     "connections": [
                         {
@@ -1758,9 +1775,9 @@ def qualify_installed_pipeline(
     *,
     expected_total: int,
     memory_ceiling_kib: int | None = None,
-    receipt_path: Path | None = None,
     phase_observer: _InstalledPhaseObserver | None = None,
-) -> None:
+) -> dict[str, object]:
+    """Run the installed reconciliation and return its route-latency receipt."""
     with _installed_qualification_environment(counts, expected_total) as environment:
         fixture = environment.fixture
         root = environment.root
@@ -2163,10 +2180,7 @@ def qualify_installed_pipeline(
             >= _MINIMUM_INSTALLED_RECONCILIATION_WORKS_PER_SECOND
         )
         assert peak_rss_kib < 524_288
-        if receipt_path is not None:
-            receipt_path.write_text(
-                json.dumps(receipt, indent=2) + "\n", encoding="utf-8"
-            )
+        return receipt
 
 
 @contextmanager

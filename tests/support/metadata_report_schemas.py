@@ -289,7 +289,16 @@ def retained_report_as_current(document: str) -> MetadataReport:
     truncation sets and their bounds for Hardcover's edition covers (#1778).
     v79 reports each cover artifact's width and height as oriented and adds
     the `retained` cover source, neither of which a v49 report, holding no
-    automatic switch, could carry (#1363).
+    automatic switch, could carry (#1363). v80 records the digest of
+    Audiobookshelf cover bytes the decoder refused: null here, since a v49
+    report's sources hold none (#1853). v81 added each provider's
+    `identity_refused_candidates` and `identity_refused_truncated` and each
+    lane's `identity_refused_new`: empty and zero here, since an earlier
+    producer kept nothing of a refused WORK answer (#1355). v82 added the
+    report's `owner_link`: null here, since a v49 item had no owner link
+    (#1477). v83 added each description's `formatted` copy: null here, since
+    a v49 report kept none (#1995). v86 added the report's `carried_records`:
+    empty here, since a v49 report carried no matched record (#1353).
     """
     with pytest.raises(ReportValueError):
         MetadataReport.from_json(document)
@@ -299,6 +308,8 @@ def retained_report_as_current(document: str) -> MetadataReport:
     data["comparison_version"] = COMPARISON_VERSION
     data["library_languages"] = []
     data["companion"] = None
+    data["owner_link"] = None
+    data["carried_records"] = []
     data["local"]["cover_recovery"] = None
     for cover in data["covers"]:
         cover["final_host"] = (
@@ -307,15 +318,19 @@ def retained_report_as_current(document: str) -> MetadataReport:
             and cover["state"] == CoverSourceState.RETRIEVED.value
             else None
         )
+        cover["original_digest"] = None
         if cover["artifact"] is not None:
             cover["artifact"]["measures"] = None
     for provider in data["providers"]:
         provider["refused_products"] = []
         provider["audio_editions"] = []
+        provider["identity_refused_candidates"] = []
+        provider["identity_refused_truncated"] = 0
         for lane in provider["lanes"]:
             for member in lane["candidates"]:
                 member["admission_basis"] = None
             lane["exhausted_dispatch"] = []
+            lane["identity_refused_new"] = []
             lane["recording_lookup_hints"] = []
             lane["dispatch"] = None
             if data.get("audio") is not None:
@@ -327,6 +342,24 @@ def retained_report_as_current(document: str) -> MetadataReport:
     for field in data["target"]["fields"]:
         if field["destination"] == "description":
             field["restorable"] = False
+            field["formatted"] = None
+
+    # Every provider description claim, in any candidate list a provider
+    # keeps (live, refused, recording lookup), gains the null copy.
+    def described(value: object) -> None:
+        if isinstance(value, dict):
+            claims = value.get("claims")
+            if isinstance(claims, list):
+                for claim in claims:
+                    if isinstance(claim, dict) and claim.get("kind") == "description":
+                        claim["formatted"] = None
+            for item in value.values():
+                described(item)
+        elif isinstance(value, list):
+            for item in value:
+                described(item)
+
+    described(data["providers"])
     if data.get("audio") is not None:
         data["audio"]["discovery_titles"] = []
     for result in data["field_results"]:
@@ -384,9 +417,24 @@ assert (
 )
 
 
+# Every producer before #2013 recorded no unread item as a failed work, and
+# kept no reason a library's discovery stopped.
+WITHOUT_UNREAD_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+    "'item_no_media','item_unreadable','item_oversized',", ""
+)
+assert WITHOUT_UNREAD_REVIEW_WORK_SQL.count("item_no_media") == 0
+PRIOR_REVIEW_SCANS_SQL = (
+    persistence_schema._REVIEW_SCANS_SQL[
+        : persistence_schema._REVIEW_SCANS_SQL.index(", discovery_failure ")
+    ]
+    + ")"
+)
+assert PRIOR_REVIEW_SCANS_SQL.endswith("rescan_requested IN (0,1)))")
+
+
 # Every producer before #1451 kept no re-search mark on a preparation work,
 # and every one before #1363 no refresh request.
-PRIOR_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+PRIOR_REVIEW_WORK_SQL = WITHOUT_UNREAD_REVIEW_WORK_SQL.replace(
     "research_not_before INTEGER CHECK(research_not_before IS NULL OR "
     "research_not_before>=0), ",
     "",
@@ -397,10 +445,764 @@ PRIOR_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
 assert PRIOR_REVIEW_WORK_SQL != persistence_schema._REVIEW_WORK_SQL
 
 
-# Every producer before #1285 admitted only the three original human outcomes.
-PRIOR_HUMAN_DECISIONS_SQL = persistence_schema._HUMAN_DECISIONS_SQL.replace(
-    "'reject','owner_entered','withdraw')", "'reject')"
+# Every producer before #1351 keyed a current package by its work alone, with
+# no arrival position that SQLite never gives out twice.
+PRIOR_CURRENT_REVIEW_PACKAGES_SQL = (
+    persistence_schema._CURRENT_REVIEW_PACKAGES_SQL.replace(
+        "package_position INTEGER PRIMARY KEY AUTOINCREMENT, ", ""
+    ).replace(
+        "UNIQUE(connection_name,library_name,item_id))",
+        "PRIMARY KEY(connection_name,library_name,item_id))",
+    )
 )
+assert (
+    PRIOR_CURRENT_REVIEW_PACKAGES_SQL != persistence_schema._CURRENT_REVIEW_PACKAGES_SQL
+)
+
+
+# Every producer before #2038 held its owner decisions, their events and its
+# no-change rows by foreign key to their case and report, and kept no item key
+# or display copies on them or on its write plans (ADR-0108). These undo
+# exactly that change, so each older form below derives from them.
+_CASE_REFERENCE = (
+    "review_case_id TEXT NOT NULL REFERENCES review_cases(review_case_id), "
+)
+_CASE_SHAPE = (
+    "review_case_id TEXT NOT NULL CHECK(review_case_id GLOB 'review_case_[0-9a-f]*' "
+    "AND length(review_case_id)=76), "
+)
+_ITEM_KEY = (
+    "connection_name TEXT NOT NULL, library_name TEXT NOT NULL, item_id TEXT NOT NULL"
+)
+_DISPLAY_TITLE = (
+    "display_title TEXT CHECK(display_title IS NULL OR typeof(display_title)='text')"
+)
+_DISPLAY_AUTHORS = (
+    "display_authors TEXT CHECK(display_authors IS NULL OR (typeof(display_authors)='text' "
+    "AND json_valid(display_authors) AND json_type(display_authors)='array'))"
+)
+_OWNER_DISPLAY_AUTHORS = (
+    "display_authors TEXT CHECK(display_authors IS NULL OR (origin='human' AND "
+    "typeof(display_authors)='text' AND json_valid(display_authors) AND "
+    "json_type(display_authors)='array'))"
+)
+_AUTOMATIC_KEPT_VALUE = (
+    "kept_value_document TEXT CHECK(kept_value_document IS NULL OR "
+    "(origin='automatic_policy' AND typeof(kept_value_document)='text' AND "
+    "json_valid(kept_value_document)))"
+)
+
+
+def _undone(current: str, *steps: tuple[str, str]) -> str:
+    """The current DDL with each (now, then) step undone, every one applying."""
+    for now, then in steps:
+        assert current.count(now) == 1, now
+        current = current.replace(now, then)
+    return current
+
+
+# Nor did any producer before #2097 keep a lab's key, and a description
+# attempt ran on Codex or OpenRouter (ADR-0109).
+PRE_2097_REVIEWER_ACCESS_SECRETS_SQL = _undone(
+    persistence_schema._REVIEWER_ACCESS_SECRETS_SQL,
+    (
+        "CHECK(field_id IN ('anthropic.api_key','openai.api_key',"
+        "'openrouter.api_key'))",
+        "CHECK(field_id='openrouter.api_key')",
+    ),
+)
+PRE_2097_DESCRIPTION_ADVICE_ATTEMPTS_SQL = _undone(
+    persistence_schema._DESCRIPTION_ADVICE_TABLES["description_advice_attempts"],
+    ("('anthropic','openai','openrouter')", "('codex','openrouter')"),
+)
+
+
+# Nor did any producer before #2040 keep a carried row's root or an answer's
+# question halves on its owner decisions (ADR-0108).
+_QUESTION_COLUMNS = (
+    "carried_from TEXT CHECK(carried_from IS NULL OR (carried_from GLOB "
+    "'human_decision_[0-9a-f]*' AND length(carried_from)=79 AND "
+    "carried_from<>decision_id)), offer_digest TEXT CHECK(offer_digest IS NULL OR "
+    "(length(offer_digest)=64 AND offer_digest NOT GLOB '*[^0-9a-f]*')), "
+    "seen_target_digest TEXT CHECK(seen_target_digest IS NULL OR "
+    "(length(seen_target_digest)=64 AND seen_target_digest NOT GLOB '*[^0-9a-f]*')), "
+)
+_QUESTION_CHECKS = (
+    ", CHECK((offer_digest IS NULL)=(seen_target_digest IS NULL)), "
+    "CHECK(carried_from IS NULL OR offer_digest IS NOT NULL), "
+    "CHECK(json_valid(document)=0 OR json_extract(document,'$.carried_from') "
+    "IS carried_from))"
+)
+PRE_2038_HUMAN_DECISIONS_SQL = _undone(
+    persistence_schema._HUMAN_DECISIONS_SQL,
+    (_QUESTION_COLUMNS, ""),
+    (_QUESTION_CHECKS, ")"),
+    (_CASE_SHAPE, _CASE_REFERENCE),
+    (
+        _ITEM_KEY
+        + ", "
+        + _DISPLAY_TITLE
+        + ", "
+        + _DISPLAY_AUTHORS
+        + ", target_field_document TEXT NOT NULL CHECK(typeof(target_field_document)='text' "
+        "AND json_valid(target_field_document) AND json_type(target_field_document) IN "
+        "('object','null')), selected_form TEXT CHECK(selected_form IS NULL OR "
+        "(typeof(selected_form)='text' AND destination='description' AND outcome='accept')), ",
+        "",
+    ),
+)
+PRE_2038_HUMAN_DECISION_EVENTS_SQL = _undone(
+    persistence_schema._HUMAN_DECISION_EVENTS_SQL,
+    (
+        "kind TEXT NOT NULL CHECK(kind IN "
+        "('human_decision_recorded','human_decision_carried'))",
+        "kind TEXT NOT NULL CHECK(kind='human_decision_recorded')",
+    ),
+    (_CASE_SHAPE, _CASE_REFERENCE),
+    (", " + _ITEM_KEY + ")", ")"),
+)
+PRE_2038_FIELD_EFFECT_NO_CHANGES_SQL = _undone(
+    persistence_schema._FIELD_EFFECT_NO_CHANGES_SQL,
+    (
+        _CASE_SHAPE
+        + "report_id TEXT NOT NULL CHECK(report_id GLOB 'report_[0-9a-f]*' AND length(report_id)=71), ",
+        _CASE_REFERENCE
+        + "report_id TEXT NOT NULL REFERENCES metadata_reports(report_id), ",
+    ),
+    (
+        ", "
+        + _DISPLAY_TITLE
+        + ", "
+        + _OWNER_DISPLAY_AUTHORS
+        + ", "
+        + _AUTOMATIC_KEPT_VALUE
+        + ") WITHOUT ROWID",
+        ") WITHOUT ROWID",
+    ),
+)
+PRE_2038_FIELD_EFFECTS_SQL = _undone(
+    persistence_schema._FIELD_EFFECTS_SQL,
+    (", " + _DISPLAY_TITLE + ", " + _DISPLAY_AUTHORS + ")", ")"),
+)
+PRE_2038_METADATA_POLICY_TRANSITIONS_SQL = _undone(
+    persistence_schema._METADATA_POLICY_TRANSITIONS_SQL,
+    (
+        ", completed INTEGER NOT NULL DEFAULT 0 CHECK(completed>=0), "
+        "failed INTEGER NOT NULL DEFAULT 0 CHECK(failed>=0), "
+        "CHECK(completed+failed<=total))",
+        ")",
+    ),
+)
+# What a reconstruction of any earlier producer sets first, before its own
+# older forms (#2038).
+PRE_2038_SCHEMA = {
+    "_HUMAN_DECISIONS_SQL": PRE_2038_HUMAN_DECISIONS_SQL,
+    "_HUMAN_DECISION_EVENTS_SQL": PRE_2038_HUMAN_DECISION_EVENTS_SQL,
+    "_FIELD_EFFECT_NO_CHANGES_SQL": PRE_2038_FIELD_EFFECT_NO_CHANGES_SQL,
+    "_FIELD_EFFECTS_SQL": PRE_2038_FIELD_EFFECTS_SQL,
+    "_METADATA_POLICY_TRANSITIONS_SQL": PRE_2038_METADATA_POLICY_TRANSITIONS_SQL,
+}
+
+
+def set_pre_2038_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Undo #2038's schema change for a reconstructed earlier producer."""
+    for name, sql in PRE_2038_SCHEMA.items():
+        monkeypatch.setattr(persistence_schema, name, sql)
+    # It predates #2097 too: OpenRouter's key alone, and Codex descriptions.
+    monkeypatch.setattr(
+        persistence_schema,
+        "_REVIEWER_ACCESS_SECRETS_SQL",
+        PRE_2097_REVIEWER_ACCESS_SECRETS_SQL,
+    )
+    monkeypatch.setitem(
+        persistence_schema._DESCRIPTION_ADVICE_TABLES,
+        "description_advice_attempts",
+        PRE_2097_DESCRIPTION_ADVICE_ATTEMPTS_SQL,
+    )
+    # Its rows carried no item key or copies, so its open had none to
+    # compare; it kept no owner control row apart from scheduling and no
+    # record of the owner's answers to validate.
+    for name in (
+        "_OWNER_ITEM_KEY_DISAGREES_SQL",
+        "_LEDGER_COPY_DISAGREES_SQL",
+        "_OWNER_CONTROL_NOT_ONE_ROW_SQL",
+    ):
+        monkeypatch.setattr(persistence_schema, name, "SELECT 1 WHERE 0")
+    monkeypatch.setattr(
+        persistence_schema, "validate_owner_field_answers", lambda connection: None
+    )
+    # Nor had it the ledger's record, which startup reads first (#2040).
+    monkeypatch.setattr(
+        persistence_schema, "_create_ledger_state", lambda connection: None
+    )
+    monkeypatch.setattr(
+        persistence_schema, "_validate_ledger_meta", lambda connection: None
+    )
+    monkeypatch.setattr(persistence_schema, "_ledger_state_objects", lambda: ())
+    monkeypatch.setattr(
+        persistence_schema, "_DISMISSAL_BEFORE_ITS_REGENERATION_SQL", "SELECT 1 WHERE 0"
+    )
+    # Nor any question check outcomes (#2040).
+    monkeypatch.setattr(
+        persistence_schema, "validate_carry_outcomes", lambda connection: None
+    )
+
+
+# Nor did it keep the owner's preparation controls apart from scheduling: one
+# row held both, the Book matching level last (#2038).
+PRE_2038_REVIEW_CONTROL_SQL = _undone(
+    persistence_schema._REVIEW_CONTROL_SQL,
+    (
+        "CHECK(singleton=1), claim_sequence",
+        "CHECK(singleton=1), paused INTEGER NOT NULL CHECK(paused IN (0,1)), "
+        "claim_sequence",
+    ),
+    (
+        "CHECK(claim_sequence>=0), last_library",
+        "CHECK(claim_sequence>=0), first_boot_acknowledged INTEGER NOT NULL "
+        "CHECK(first_boot_acknowledged IN (0,1)), last_library",
+    ),
+    (
+        "CHECK(updated_at>=0))",
+        "CHECK(updated_at>=0), work_identity_level TEXT NOT NULL DEFAULT "
+        "'identifier' CHECK(work_identity_level IN "
+        "('identifier','title_and_creator_exact','title_and_creator')))",
+    ),
+)
+
+
+# Nor did it keep the owner's authored descriptions apart from Automatic's:
+# one table held both, and the case's chosen one named it by foreign key.
+_AUTOMATIC_DESCRIPTION_DECISIONS_SQL = persistence_schema._DESCRIPTION_ADVICE_TABLES[
+    "automatic_description_decisions"
+]
+PRE_2038_DESCRIPTION_DECISIONS_SQL = _undone(
+    _AUTOMATIC_DESCRIPTION_DECISIONS_SQL,
+    (
+        "CREATE TABLE automatic_description_decisions (decision_id TEXT PRIMARY KEY "
+        "NOT NULL CHECK(decision_id GLOB 'automatic_decision_[0-9a-f]*' AND "
+        "length(decision_id)=83), ",
+        "CREATE TABLE description_decisions (decision_id TEXT PRIMARY KEY NOT NULL, ",
+    ),
+)
+PRE_2038_CURRENT_DESCRIPTION_DECISIONS_SQL = _undone(
+    persistence_schema._DESCRIPTION_ADVICE_TABLES["current_description_decisions"],
+    (
+        "decision_id TEXT NOT NULL)",
+        "decision_id TEXT NOT NULL REFERENCES description_decisions(decision_id))",
+    ),
+)
+
+
+def _renamed(current: str, now: str, then: str) -> str:
+    """An object of the one table, named and placed on it as before."""
+    assert current.count(now) == 2, now
+    return current.replace(now, then)
+
+
+PRE_2038_DESCRIPTION_DECISION_TRIGGERS = tuple(
+    _renamed(
+        persistence_schema._DESCRIPTION_ADVICE_TRIGGERS[
+            f"automatic_description_decisions_no_{operation}"
+        ],
+        "automatic_description_decisions",
+        "description_decisions",
+    )
+    for operation in ("update", "delete")
+)
+PRE_2038_DESCRIPTION_DECISIONS_CASE_INDEX_SQL = _renamed(
+    persistence_schema._DESCRIPTION_DECISION_INDEXES[
+        "automatic_description_decisions_case"
+    ],
+    "automatic_description_decisions",
+    "description_decisions",
+)
+
+
+def _undo_description_split(connection: sqlite3.Connection) -> None:
+    """One description decisions table again, keeping every row and every
+    trigger a predecessor kept on the case's chosen one, its Attention refresh
+    watching the case alone, and no owner description questions (#2153)."""
+    kept = [
+        sql.replace(*_DESCRIPTION_GUARD_STEP)
+        for (sql,) in connection.execute(
+            "SELECT sql FROM sqlite_schema WHERE type='trigger' "
+            "AND tbl_name='current_description_decisions' "
+            "AND name NOT LIKE 'current_description_decisions_validate_%' ORDER BY rowid"
+        )
+    ]
+    connection.executescript(
+        "CREATE TEMP TABLE pre_2038_description AS SELECT decision_id,review_case_id,"
+        "candidate_id,idempotency_digest,document FROM owner_authored_descriptions "
+        "UNION ALL SELECT decision_id,review_case_id,candidate_id,idempotency_digest,"
+        "document FROM automatic_description_decisions;"
+        "CREATE TEMP TABLE pre_2038_current_description AS "
+        "SELECT * FROM current_description_decisions;"
+        "DROP TABLE current_description_decisions;"
+        "DROP TABLE owner_authored_description_questions;"
+        "DROP TABLE owner_authored_descriptions;"
+        "DROP TABLE automatic_description_decisions;"
+        + PRE_2038_DESCRIPTION_DECISIONS_SQL
+        + ";"
+        + PRE_2038_CURRENT_DESCRIPTION_DECISIONS_SQL
+        + ";INSERT INTO description_decisions SELECT * FROM pre_2038_description;"
+        "INSERT INTO current_description_decisions "
+        "SELECT * FROM pre_2038_current_description;"
+        + "".join(sql + ";" for sql in PRE_2038_DESCRIPTION_DECISION_TRIGGERS)
+        + PRE_2038_DESCRIPTION_DECISIONS_CASE_INDEX_SQL
+        + ";"
+        + "".join(sql + ";" for sql in kept)
+        + "DROP TABLE temp.pre_2038_description;"
+        "DROP TABLE temp.pre_2038_current_description;"
+    )
+
+
+# Nor did it keep a record of the owner's answers for Attention to read: a
+# manual hold on the case carried its pin, in force or changed, and an
+# automatic or authored decision settled its field whatever the owner had
+# answered (#2038). These undo exactly the edits the record made to the
+# attention source, so every oracle below keeps describing the predecessor it
+# names.
+def _pin_hold_sql(in_force: bool) -> str:
+    return (
+        "EXISTS (SELECT 1 FROM field_effect_manual_holds pin_hold "
+        "WHERE pin_hold.review_case_id=rc.review_case_id "
+        "AND pin_hold.destination=result.destination "
+        "AND pin_hold.active=1 AND json_extract(pin_hold.document,'$.pin.in_force')="
+        + ("1" if in_force else "0")
+        + ")"
+    )
+
+
+_RECORD_HOLDS_SQL = review_sql._record_holds_sql("c", "result.destination")
+# Nor did a withdrawal beside Automatic's decision keep it from settling,
+# or ask the field.
+_NOT_WITHDRAWN_SQL = " AND NOT " + review_sql._withdrawn_automatic_sql(
+    "rc.review_case_id", "result.destination", "c"
+)
+# The record's answer settled nothing on its own case and asked nothing
+# elsewhere either, nor did a withdrawal beside Automatic's decision ask:
+# the reason's arm, then the clear's.
+_RECORD_ANSWER_STEPS = (
+    (
+        " OR "
+        + review_sql._record_asks_sql()
+        + " OR "
+        + review_sql._WITHDRAWN_ASKS_SQL
+        + ")",
+        ")",
+    ),
+    (
+        "AND NOT ("
+        + review_sql._record_case_answer_sql()
+        + " AND "
+        + review_sql._AUTOMATIC_DECIDED_SQL
+        + ") ",
+        "",
+    ),
+)
+_RECORD_ATTENTION_STEPS = (
+    # Nor did a cover the cover check asked again keep a pointer from
+    # settling it (#2154).
+    (" AND NOT " + review_sql._COVER_ASKED_AGAIN_SQL, ""),
+    *_RECORD_ANSWER_STEPS,
+    # Nor did a question check leave a field waiting, settled (#2040).
+    (review_sql._CARRY_WAITING_CLEAR_SQL, ""),
+    (
+        " AND NOT " + review_sql._resumed_decision_sql("c") + " ORDER BY",
+        " ORDER BY",
+    ),
+    (
+        " AND (EXISTS (SELECT 1 FROM owner_authored_descriptions owner_authored "
+        "WHERE owner_authored.decision_id=authored.decision_id) OR NOT "
+        + _RECORD_HOLDS_SQL
+        + _NOT_WITHDRAWN_SQL
+        + "))",
+        ")",
+    ),
+    (" AND NOT " + _RECORD_HOLDS_SQL + _NOT_WITHDRAWN_SQL + ") ", ") "),
+    (
+        review_sql._pin_record_sql(
+            "rc.review_case_id", "result.destination", True, item="c"
+        ),
+        _pin_hold_sql(True),
+    ),
+    (review_sql._PIN_CHANGED_SQL, _pin_hold_sql(False)),
+)
+# Nor did the case's chosen description refresh Attention when it changed
+# hands: which decision it named did not matter.
+_DESCRIPTION_GUARD_STEP = (
+    "OF review_case_id,decision_id ON current_description_decisions "
+    "WHEN OLD.review_case_id IS NOT NEW.review_case_id COLLATE BINARY "
+    "OR OLD.decision_id IS NOT NEW.decision_id COLLATE BINARY",
+    "OF review_case_id ON current_description_decisions "
+    "WHEN OLD.review_case_id IS NOT NEW.review_case_id COLLATE BINARY",
+)
+
+
+def pre_2038_record_attention_sql(sql: str) -> str:
+    """Attention SQL as producers before #2038 wrote it over manual holds."""
+    for now, then in (*_RECORD_ATTENTION_STEPS, _DESCRIPTION_GUARD_STEP):
+        sql = sql.replace(now, then)
+    assert "owner_field_" not in sql
+    return sql
+
+
+# Each step applies to the reason or the clear: none is left unanchored.
+assert all(
+    (
+        review_sql._REVIEW_FIELD_ATTENTION_REASON_SQL
+        + review_sql._REVIEW_FIELD_ATTENTION_CLEAR_SQL
+    ).count(now)
+    >= 1
+    for now, _ in _RECORD_ATTENTION_STEPS
+)
+assert any(
+    _DESCRIPTION_GUARD_STEP[0] in sql
+    for _, _, sql in persistence_schema._ATTENTION_FACT_OBJECTS
+)
+_PRE_2038_ATTENTION_CLEAR_SQL = pre_2038_record_attention_sql(
+    review_sql._REVIEW_FIELD_ATTENTION_CLEAR_SQL
+)
+# Nor did any attention object watch the record, or the question check's
+# outcomes, which had no table (#2040).
+_RECORD_ATTENTION_OBJECTS = (
+    "owner_field_answers_",
+    "owner_field_events_",
+    "carry_outcomes_",
+)
+
+
+# Nor did it keep the owner's cover choices apart from Automatic's: one table
+# held both kinds, and one pointer per work named the current one.
+PRE_2038_COVER_SELECTION_AUTHORITIES_SQL = (
+    "CREATE TABLE cover_selection_authorities ("
+    + persistence_schema._COVER_SELECTION_KEY_SQL
+    + "kind TEXT NOT NULL CHECK(kind IN ('automatic','owner')), "
+    "decision_id TEXT NOT NULL UNIQUE CHECK((kind='automatic' AND decision_id GLOB "
+    "'automatic_decision_[0-9a-f]*' AND length(decision_id)=83) OR (kind='owner' AND "
+    "decision_id GLOB 'human_decision_[0-9a-f]*' AND length(decision_id)=79)), "
+    "consideration_id TEXT NOT NULL REFERENCES cover_considerations(consideration_id), "
+    "supersedes_selection_id TEXT REFERENCES cover_selection_authorities(selection_id), "
+    + persistence_schema._COVER_SELECTION_DOCUMENT_SQL
+    + "CHECK(kind<>'owner' OR (CASE WHEN json_valid(document) THEN "
+    "json_extract(document,'$.schema_version')="
+    f"'{persistence_schema.COVER_SELECTION_AUTHORITY_SCHEMA}' ELSE 0 END) IS 1), "
+    "CHECK(kind<>'automatic' OR (CASE WHEN json_valid(document) "
+    "AND json_type(document,'$.decision_document')='text' "
+    "THEN CASE WHEN json_valid(json_extract(document,'$.decision_document')) "
+    "THEN json_extract(json_extract(document,'$.decision_document'),"
+    f"'$.schema_version')='{persistence_schema.COVER_AUTOMATIC_DECISION_SCHEMA}' "
+    "ELSE 0 END ELSE 0 END) IS 1), "
+    "CHECK(supersedes_selection_id IS NULL OR supersedes_selection_id<>selection_id))"
+)
+PRE_2038_CURRENT_COVER_SELECTION_AUTHORITIES_SQL = _undone(
+    persistence_schema._COVER_POINTERS_SQL["owner"],
+    (
+        "CREATE TABLE owner_cover_pointers",
+        "CREATE TABLE current_cover_selection_authorities",
+    ),
+    ("REFERENCES owner_cover_selections", "REFERENCES cover_selection_authorities"),
+)
+PRE_2038_COVER_SELECTION_TRIGGERS = tuple(
+    f"CREATE TRIGGER cover_selection_authorities_no_{operation} BEFORE "
+    f"{operation.upper()} ON cover_selection_authorities BEGIN SELECT "
+    "RAISE(ABORT, 'cover selection authorities are append-only'); END"
+    for operation in ("update", "delete")
+) + tuple(
+    _undone(
+        persistence_schema._COVER_SELECTION_TRIGGERS[
+            f"owner_cover_pointers_validate_{operation}"
+        ],
+        (
+            f"TRIGGER owner_cover_pointers_validate_{operation}",
+            f"TRIGGER current_cover_selection_authorities_validate_{operation}",
+        ),
+        ("ON owner_cover_pointers", "ON current_cover_selection_authorities"),
+        ("FROM owner_cover_selections", "FROM cover_selection_authorities"),
+    )
+    for operation in ("insert", "update")
+)
+# Attention read the one pointer: an owner's choice, or Automatic's on the
+# work's current comparison, settled its cover.
+_COVER_ATTENTION_CLEAR_SQL = _PRE_2038_ATTENTION_CLEAR_SQL[
+    _PRE_2038_ATTENTION_CLEAR_SQL.index(
+        "AND NOT EXISTS (SELECT 1 FROM owner_cover_pointers"
+    ) : _PRE_2038_ATTENTION_CLEAR_SQL.index(
+        "AND NOT EXISTS (SELECT 1 FROM field_effect_suspensions"
+    )
+]
+PRE_2038_COVER_ATTENTION_CLEAR_SQL = (
+    "AND NOT EXISTS (SELECT 1 FROM current_cover_selection_authorities current_selection "
+    "JOIN cover_selection_authorities selection "
+    "ON selection.selection_id=current_selection.selection_id "
+    "JOIN current_cover_considerations current_cover "
+    "ON current_cover.review_case_id=rc.review_case_id "
+    "WHERE result.destination='cover' "
+    "AND (selection.kind='owner' OR (selection.kind='automatic' "
+    "AND current_cover.consideration_id=selection.consideration_id)) "
+    "AND current_selection.connection_name=c.connection_name "
+    "AND current_selection.library_name=c.library_name "
+    "AND current_selection.item_id=c.item_id AND NOT " + _pin_hold_sql(False) + ") "
+)
+
+
+def pre_2038_attention_sql(sql: str) -> str:
+    """Attention SQL, with or without pins, as producers before #2038 wrote it."""
+    sql = pre_2038_record_attention_sql(sql)
+    for now, then in (
+        (_COVER_ATTENTION_CLEAR_SQL, PRE_2038_COVER_ATTENTION_CLEAR_SQL),
+        (
+            without_pins(_COVER_ATTENTION_CLEAR_SQL),
+            without_pins(PRE_2038_COVER_ATTENTION_CLEAR_SQL),
+        ),
+    ):
+        sql = sql.replace(now, then)
+    return sql
+
+
+def pre_2038_attention_objects(
+    objects: tuple[tuple[str, str, str], ...],
+) -> tuple[tuple[str, str, str], ...]:
+    """Attention objects as producers before #2038 named and wrote them:
+    one pointer table's refresh triggers, guarding every column as
+    Automatic's pointer does, and the one-pointer clear."""
+    return tuple(
+        (
+            kind,
+            name.replace(
+                "automatic_cover_pointers", "current_cover_selection_authorities"
+            ),
+            pre_2038_attention_sql(
+                sql.replace(
+                    "automatic_cover_pointers", "current_cover_selection_authorities"
+                )
+                if name.startswith("automatic_cover_pointers_")
+                else sql
+            ),
+        )
+        for kind, name, sql in objects
+        if not name.startswith(("owner_cover_pointers_", *_RECORD_ATTENTION_OBJECTS))
+    )
+
+
+def _undo_cover_split(connection: sqlite3.Connection, selections_sql: str) -> None:
+    """One cover selection table and one pointer again, keeping every row,
+    the pointer's attention triggers, which guarded every column as
+    Automatic's pointer does, and Attention's one-pointer clear."""
+    kept = [
+        sql.replace("automatic_cover_pointers", "current_cover_selection_authorities")
+        for (sql,) in connection.execute(
+            "SELECT sql FROM sqlite_schema WHERE type='trigger' "
+            "AND tbl_name='automatic_cover_pointers' "
+            "AND name LIKE 'automatic_cover_pointers_refresh_attention_%' "
+            "ORDER BY rowid"
+        )
+    ]
+    rewritten = [
+        (kind, name, sql)
+        for kind, name, sql in connection.execute(
+            "SELECT type,name,sql FROM sqlite_schema WHERE type IN ('trigger','view') "
+            "AND sql LIKE '%owner_cover_pointers current_selection%' ORDER BY rowid"
+        )
+    ]
+    columns = (
+        "selection_id,connection_name,library_name,item_id,{kind},decision_id,"
+        "consideration_id,supersedes_selection_id,occurred_at,document"
+    )
+    connection.executescript(
+        "CREATE TEMP TABLE pre_2038_cover AS "
+        + " UNION ALL ".join(
+            f"SELECT {columns.format(kind=repr(kind))} FROM {kind}_cover_selections"
+            for kind in ("owner", "automatic")
+        )
+        + ";CREATE TEMP TABLE pre_2038_current_cover AS SELECT * FROM "
+        "owner_cover_pointers UNION ALL SELECT * FROM automatic_cover_pointers;"
+        + "".join(f"DROP {kind.upper()} {name};" for kind, name, _ in rewritten)
+        + "DROP TABLE owner_cover_pointers;"
+        "DROP TABLE automatic_cover_pointers;"
+        "DROP TABLE owner_cover_selections;"
+        "DROP TABLE automatic_cover_selections;"
+        + selections_sql
+        + ";"
+        + PRE_2038_CURRENT_COVER_SELECTION_AUTHORITIES_SQL
+        + ";INSERT INTO cover_selection_authorities SELECT * FROM pre_2038_cover "
+        "ORDER BY occurred_at,selection_id;"
+        "INSERT INTO current_cover_selection_authorities "
+        "SELECT * FROM pre_2038_current_cover;"
+        + "".join(sql + ";" for sql in PRE_2038_COVER_SELECTION_TRIGGERS)
+        + "".join(sql + ";" for sql in kept)
+        + "".join(pre_2038_attention_sql(sql) + ";" for _, _, sql in rewritten)
+        + "DROP TABLE temp.pre_2038_cover;"
+        "DROP TABLE temp.pre_2038_current_cover;"
+    )
+
+
+# Nor did it keep a record of the owner's answers at all: a manual hold per
+# case and field held the field, its pin and its Resume, by foreign key to
+# its case, and Attention refreshed from it as from the record now (#2038).
+PRE_2038_MANUAL_HOLDS_SQL = (
+    "CREATE TABLE field_effect_manual_holds ("
+    "review_case_id TEXT NOT NULL REFERENCES review_cases(review_case_id), "
+    "destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64), "
+    "active INTEGER NOT NULL CHECK(active IN (0,1)), "
+    "updated_at INTEGER NOT NULL CHECK(updated_at>=0), "
+    "document TEXT NOT NULL CHECK(typeof(document)='text' AND "
+    "length(CAST(document AS BLOB)) BETWEEN 2 AND 4096), "
+    "PRIMARY KEY(review_case_id,destination))"
+)
+_HOLD_REFRESH = (
+    "INSERT INTO review_attention_refresh(connection_name,library_name,item_id,"
+    "destination) "
+)
+_HOLD_PACKAGES = (
+    "SELECT c.connection_name,c.library_name,c.item_id,{0}.destination "
+    "FROM current_review_packages c WHERE c.review_case_id={0}.review_case_id"
+)
+PRE_2038_MANUAL_HOLD_TRIGGERS = (
+    "CREATE TRIGGER field_effect_manual_holds_refresh_attention_insert AFTER "
+    "INSERT ON field_effect_manual_holds BEGIN "
+    + _HOLD_REFRESH
+    + _HOLD_PACKAGES.format("NEW")
+    + "; END",
+    "CREATE TRIGGER field_effect_manual_holds_refresh_attention_update AFTER "
+    "UPDATE OF review_case_id,destination,active,document ON "
+    "field_effect_manual_holds WHEN "
+    + " OR ".join(
+        f"OLD.{name} IS NOT NEW.{name} COLLATE BINARY"
+        for name in ("review_case_id", "destination", "active", "document")
+    )
+    + " BEGIN "
+    + _HOLD_REFRESH
+    + _HOLD_PACKAGES.format("OLD")
+    + " UNION "
+    + _HOLD_PACKAGES.format("NEW")
+    + "; END",
+    "CREATE TRIGGER field_effect_manual_holds_refresh_attention_delete AFTER "
+    "DELETE ON field_effect_manual_holds BEGIN "
+    + _HOLD_REFRESH
+    + _HOLD_PACKAGES.format("OLD")
+    + "; END",
+)
+
+
+def undo_2038_tables(
+    connection: sqlite3.Connection,
+    cover_selections_sql: str = PRE_2038_COVER_SELECTION_AUTHORITIES_SQL,
+) -> None:
+    """Undo #2038's table splits as every producer before it kept them:
+    the two preparation control rows merged back into one row, and the
+    description decisions and cover selections each back in one table,
+    keeping their values, and no record of the owner's answers, its counter,
+    its events or the question check's outcomes (#2040), but the manual holds again, empty, with the refresh
+    triggers the record's took over where the store has those. A producer's
+    own cover selection table, when it kept an older one, is
+    `cover_selections_sql`. No producer kept the upgrade notice's reviewer
+    request count (#2155) either."""
+    watched = connection.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='trigger' "
+        "AND name='owner_field_answers_refresh_attention_insert'"
+    ).fetchone()
+    connection.executescript(
+        "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
+        "DROP TABLE owner_answer_ordinal;DROP TABLE carry_outcomes;"
+        "DROP TABLE reviewer_requests;"
+        + PRE_2038_MANUAL_HOLDS_SQL
+        + ";"
+        + "".join(
+            sql + ";" for sql in (PRE_2038_MANUAL_HOLD_TRIGGERS if watched else ())
+        )
+        + "CREATE TEMP TABLE pre_2038_control AS SELECT 1 AS singleton,"
+        "owner.paused,scheduling.claim_sequence,owner.first_boot_acknowledged,"
+        "scheduling.last_library,scheduling.circuit_failures,"
+        "scheduling.circuit_open_until,scheduling.updated_at,"
+        "owner.work_identity_level FROM review_preparation_control scheduling,"
+        "review_preparation_owner_control owner;"
+        "DROP TABLE review_preparation_owner_control;"
+        "DROP TABLE review_preparation_control;"
+        + PRE_2038_REVIEW_CONTROL_SQL
+        + ";INSERT INTO review_preparation_control SELECT * FROM pre_2038_control;"
+        "DROP TABLE temp.pre_2038_control;"
+    )
+    _undo_description_split(connection)
+    _undo_cover_split(connection, cover_selections_sql)
+
+
+# Every producer before #1285 admitted only the three original human outcomes.
+# Every producer before #1523 kept no check on the selected value's kind.
+WITHOUT_SELECTED_KIND_HUMAN_DECISIONS_SQL = (
+    PRE_2038_HUMAN_DECISIONS_SQL[
+        : PRE_2038_HUMAN_DECISIONS_SQL.index(", CHECK(selected_value_document='null'")
+    ]
+    + ")"
+)
+PRIOR_HUMAN_DECISIONS_SQL = WITHOUT_SELECTED_KIND_HUMAN_DECISIONS_SQL.replace(
+    "'reject','owner_entered','withdraw','pin','unpin')", "'reject')"
+)
+assert PRIOR_HUMAN_DECISIONS_SQL != WITHOUT_SELECTED_KIND_HUMAN_DECISIONS_SQL
+# Every producer before #1973 floored an episode by field effect row and
+# admitted `follows` on a keep only.
+PRIOR_REVIEW_CASE_EPISODES_SQL = persistence_schema._REVIEW_CASE_EPISODES_SQL.replace(
+    "event_floor", "effect_floor"
+)
+assert PRIOR_REVIEW_CASE_EPISODES_SQL != persistence_schema._REVIEW_CASE_EPISODES_SQL
+PRIOR_FOLLOWS_HUMAN_DECISIONS_SQL = PRE_2038_HUMAN_DECISIONS_SQL.replace(
+    "CHECK(json_valid(document)=0 OR json_type(document,'$.follows') IN ('null','text')))",
+    "CHECK(json_valid(document)=0 OR json_type(document,'$.follows')='null' "
+    "OR (outcome='keep_current' AND json_type(document,'$.follows')='text')))",
+)
+assert PRIOR_FOLLOWS_HUMAN_DECISIONS_SQL != PRE_2038_HUMAN_DECISIONS_SQL
+# Every producer before #1953 recorded no unidentified retirement.
+WITHOUT_UNIDENTIFIED_REVIEW_TRANSITIONS_SQL = (
+    persistence_schema._REVIEW_TRANSITIONS_SQL.replace(
+        "'ineligible','unidentified',", "'ineligible',"
+    ).replace("reason IN ('ineligible','unidentified')", "reason='ineligible'")
+)
+assert WITHOUT_UNIDENTIFIED_REVIEW_TRANSITIONS_SQL.count("unidentified") == 0
+# Nor did any before #1523 record a recent_write transition.
+PRIOR_REVIEW_TRANSITIONS_SQL = WITHOUT_UNIDENTIFIED_REVIEW_TRANSITIONS_SQL.replace(
+    "'actionable','recent_write','nonactionable'", "'actionable','nonactionable'"
+).replace("reason IN ('actionable','recent_write')", "reason='actionable'")
+assert PRIOR_REVIEW_TRANSITIONS_SQL.count("recent_write") == 0
+
+
+# Every producer before #1346 kept no pin: a pin in force settled nothing, a
+# changed pin asked nothing, and a pin or unpin row was no outcome. These undo
+# exactly the edits #1346 made to the attention source, so the oracles
+# below keep describing the predecessors they name.
+_PIN_CHANGED_SQL = _pin_hold_sql(False)
+_PIN_IN_FORCE_SQL = _pin_hold_sql(True)
+_PINNED_REASON_HEAD = "(result.has_owner_decision_actions=1 AND ((result."
+_PINNED_REASON_TAIL = " OR " + _PIN_CHANGED_SQL + ")"
+_PRE_2038_REASON_SQL = pre_2038_record_attention_sql(
+    review_sql._REVIEW_FIELD_ATTENTION_REASON_SQL
+)
+assert _PRE_2038_REASON_SQL.startswith(_PINNED_REASON_HEAD)
+assert _PRE_2038_REASON_SQL.endswith(_PINNED_REASON_TAIL)
+PRE_1346_REVIEW_FIELD_ATTENTION_REASON_SQL = _PRE_2038_REASON_SQL[
+    1 : -len(_PINNED_REASON_TAIL)
+]
+
+
+def without_pins(sql: str) -> str:
+    """The attention SQL as every producer before #1346 wrote it."""
+    unpinned = (
+        pre_2038_record_attention_sql(sql)
+        .replace(_PINNED_REASON_HEAD, _PINNED_REASON_HEAD[1:])
+        .replace(_PINNED_REASON_TAIL, "")
+        .replace("AND decision.outcome NOT IN ('pin','unpin') ", "")
+        .replace(
+            "),'withdraw')='withdraw' AND NOT " + _PIN_IN_FORCE_SQL + " ",
+            "),'withdraw')='withdraw' ",
+        )
+        .replace(" AND NOT " + _PIN_CHANGED_SQL + ")", ")")
+    )
+    assert "pin_hold" not in unpinned and "'pin'" not in unpinned
+    return unpinned
+
+
+PRE_1346_ATTENTION_FACT_SOURCE_SQL = without_pins(review_sql._ATTENTION_FACT_SOURCE_SQL)
+assert PRE_1346_ATTENTION_FACT_SOURCE_SQL != review_sql._ATTENTION_FACT_SOURCE_SQL
 # Before #1285 any owner decision settled a field; now only its latest one of
 # the case's episode does (#1358), unless it withdrew the field.
 HUMAN_DECIDED_SQL = (
@@ -418,6 +1220,23 @@ PRIOR_HUMAN_DECIDED_SQL = (
 # Every producer before #1358 kept no case episodes.
 # Nor, before #1310, did their cover branch keep a verified current cover.
 _KEPT_COVER_SQL = " AND NOT " + review_sql._VERIFIED_CURRENT_COVER_SQL
+# Nor did they split a cover the measured rules hold or suggest (#1363): a
+# manually ready comparison asked unless its current cover was kept.
+MEASURED_COVER_ATTENTION_SQL = PRE_1346_REVIEW_FIELD_ATTENTION_REASON_SQL.partition(
+    "OR " + review_sql._REVIEW_MANUAL_BIBLIOGRAPHIC_SQL
+)[0]
+MANUAL_READY_COVER_ATTENTION_SQL = (
+    "result.has_owner_decision_actions=1 AND (result.unresolved_choice=1 "
+    "OR (result.destination='cover' AND EXISTS (SELECT 1 "
+    "FROM current_cover_considerations current_cover "
+    "JOIN cover_considerations consideration "
+    "ON consideration.consideration_id=current_cover.consideration_id "
+    "WHERE current_cover.review_case_id=rc.review_case_id "
+    "AND json_extract(consideration.currentness_document,'$.manual_ready')=1)"
+    + _KEPT_COVER_SQL
+    + ") "
+)
+assert MEASURED_COVER_ATTENTION_SQL != MANUAL_READY_COVER_ATTENTION_SQL
 # Nor did they admit a refreshing cover by its raw outcome.
 _RAW_REFRESH_SQL = "THEN " + review_sql._COVER_UNRESOLVED_OUTCOME_SQL + " END"
 
@@ -434,13 +1253,21 @@ PRIOR_ATTENTION_FACT_OBJECTS = tuple(
     (
         kind,
         name,
-        sql.replace(HUMAN_DECIDED_SQL, PRIOR_HUMAN_DECIDED_SQL)
+        without_pins(sql)
+        .replace(MEASURED_COVER_ATTENTION_SQL, MANUAL_READY_COVER_ATTENTION_SQL)
+        .replace(HUMAN_DECIDED_SQL, PRIOR_HUMAN_DECIDED_SQL)
         .replace(AUTOMATIC_DECIDED_SQL, PRIOR_AUTOMATIC_DECIDED_SQL)
         .replace(_KEPT_COVER_SQL, "")
         .replace(_RAW_REFRESH_SQL, "THEN result.unresolved_choice END"),
     )
     for kind, name, sql in persistence_schema._ATTENTION_FACT_OBJECTS
-    if not name.startswith(("review_case_episodes_", "metadata_policy_state_"))
+    if not name.startswith(
+        (
+            "review_case_episodes_",
+            "metadata_policy_state_",
+            *_RECORD_ATTENTION_OBJECTS,
+        )
+    )
 )
 
 assert any(
@@ -448,7 +1275,7 @@ assert any(
 )
 # Open checks the stored facts against this source, so a store holding the
 # prior automatic decisions table is checked by the prior source.
-PRIOR_ATTENTION_FACT_SOURCE_SQL = review_sql._ATTENTION_FACT_SOURCE_SQL.replace(
+PRIOR_ATTENTION_FACT_SOURCE_SQL = PRE_1346_ATTENTION_FACT_SOURCE_SQL.replace(
     AUTOMATIC_DECIDED_SQL, PRIOR_AUTOMATIC_DECIDED_SQL
 )
 assert PRIOR_ATTENTION_FACT_SOURCE_SQL != review_sql._ATTENTION_FACT_SOURCE_SQL
@@ -467,11 +1294,13 @@ assert PRIOR_AUTOMATIC_DECISIONS_SQL != persistence_schema._AUTOMATIC_DECISIONS_
 
 
 # Every producer before #1573 had four preparation triggers; confirming
-# Automatic reopened preparation under title recovery.
+# Automatic reopened preparation under title recovery, and neither Book
+# matching (#1355) nor a book link (#1477) had a trigger of its own.
 PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL = (
     persistence_schema._REVIEW_PREPARATION_PRESENTATION_SQL.replace(
-        "'title_recovery','automatic_confirmed')", "'title_recovery')"
-    ).replace("trigger_ordinal BETWEEN 0 AND 4", "trigger_ordinal BETWEEN 0 AND 3")
+        "'title_recovery','automatic_confirmed','matching_changed','book_linked')",
+        "'title_recovery')",
+    ).replace("trigger_ordinal BETWEEN 0 AND 6", "trigger_ordinal BETWEEN 0 AND 3")
 )
 assert PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL.count("'title_recovery')") == 1
 assert PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL.count("BETWEEN 0 AND 3") == 1
@@ -510,7 +1339,15 @@ PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL = (
     )
     .replace(_FAULT_EXCLUSION_SQL, "")
     .replace(_cover_only_exclusion_sql("NEW.document"), "")
+    # Nor did they derive #1334's value flags.
+    .replace(
+        "; INSERT INTO metadata_report_value_flags(report_id,destination,rule) "
+        "SELECT NEW.report_id,"
+        + persistence_schema._report_value_flag_values_sql("", "NEW.document"),
+        "",
+    )
 )
+assert "metadata_report_value_flags" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 
 
 _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
@@ -518,7 +1355,7 @@ _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
 
 def prior_report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
     """The open-time fact comparison those producers' stores answer."""
-    (derived, stored), authors = _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
+    (derived, stored), *unchanged = _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
     return (
         (
             _without_match_state(derived, "mr.document")
@@ -526,7 +1363,7 @@ def prior_report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
             .replace(_cover_only_exclusion_sql("mr.document"), ""),
             stored.replace(",provider_match_state FROM", " FROM"),
         ),
-        authors,
+        *unchanged,
     )
 
 
@@ -622,6 +1459,8 @@ def create_pre_currentness_schema(connection: sqlite3.Connection) -> None:
             for kind, name, _ in reversed(persistence_schema._ATTENTION_FACT_OBJECTS)
         )
     )
+    # So does #2116's currentness index.
+    connection.execute("DROP INDEX cover_considerations_currentness")
     connection.execute(
         "ALTER TABLE cover_considerations DROP COLUMN currentness_document"
     )

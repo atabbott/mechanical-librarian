@@ -7,9 +7,13 @@ import {
   ApiError,
   CsrfRenewedError,
   PRE_CALL_SERVER_CODES,
+  isClear,
   refusalCopy,
 } from './api/http'
 import type { CaseDetailView, DecisionCommand, DecisionOutcome } from './api/http'
+import { formattedNoWayBackSentence } from './fieldDecision'
+import { STILL_PINNED } from './fieldPin'
+import { destinationPhrase } from './labels'
 import {
   beginDecisionEcho,
   confirmDecisionCase,
@@ -19,9 +23,12 @@ import {
 } from './decisionEcho'
 import { detailQuery, useReviewContext } from './router'
 
+// A changed pin asks even where no source offers a value: the pin itself is
+// what the owner settles (ADR-0085, Amendment 2).
 export const actionable = (field: CaseDetailView['fields'][number]) =>
   field.needsAttention &&
   (field.decisionActions.length > 0 ||
+    field.pin?.state === 'changed' ||
     (field.destination === 'cover' && field.editable && field.coverConsideration?.current !== true))
 export const choiceAvailable = (field: CaseDetailView['fields'][number]) =>
   field.editable &&
@@ -33,6 +40,8 @@ export const reconciliationKey = (id: string) => ['decision-reconciliation', id]
 const ownerOutcomes: Readonly<Record<string, string>> = {
   owner_entered: 'Your value is recorded.',
   withdraw: 'Withdrawn. This field needs a decision again.',
+  pin: 'Pinned.',
+  unpin: 'Unpinned.',
 }
 const outcomeWords = (outcome: DecisionOutcome) =>
   (
@@ -42,28 +51,117 @@ const outcomeWords = (outcome: DecisionOutcome) =>
       reject: 'your choice',
       owner_entered: 'your value',
       withdraw: 'the withdrawal',
+      pin: 'the pin',
+      unpin: 'the unpin',
     }) satisfies Record<DecisionOutcome, string>
   )[outcome]
+const progressWords = (outcome: DecisionOutcome) =>
+  outcome === 'pin'
+    ? 'Pinning…'
+    : outcome === 'unpin'
+      ? 'Unpinning…'
+      : `Recording ${outcomeWords(outcome)}…`
+// One press of a value's pin sends the value command, then the pin (ADR-0085,
+// Amendment 2). The pin binds the same case, proposal and offer under a key of
+// its own.
+const pinFollowing = (command: DecisionCommand): DecisionCommand => ({
+  destination: command.destination,
+  outcome: 'pin',
+  proposalId: command.proposalId,
+  selectedValue: null,
+  targetFingerprint: command.targetFingerprint,
+  offerDigest: command.offerDigest,
+  idempotencyKey: requestKey(),
+})
+// When a choice is recorded and its pin is not, the page says so: the choice
+// stands, and the pin is never dropped silently.
+const pinNotRecorded = (field: CaseDetailView['fields'][number] | undefined) =>
+  field?.pinControl?.pin === 'available'
+    ? 'Your choice is recorded, but the pin was not. Press the pin again.'
+    : 'Your choice is recorded, but the pin was not.'
+// After a pin or an unpin fails, the refreshed case says whether it stands:
+// a repeat the store refused as already done reads as done.
+const pinStands = (
+  outcome: DecisionOutcome,
+  field: CaseDetailView['fields'][number] | undefined,
+) => {
+  if (!field) return false
+  return outcome === 'pin'
+    ? field.pin !== null && field.pin.state !== 'changed'
+    : field.pin === null
+}
+const pinFailureCopy = (
+  command: DecisionCommand,
+  field: CaseDetailView['fields'][number] | undefined,
+  followed: boolean,
+) =>
+  command.outcome === 'unpin'
+    ? STILL_PINNED
+    : followed
+      ? pinNotRecorded(field)
+      : field?.pinControl?.pin === 'available'
+        ? 'The pin was not recorded. Press the pin again.'
+        : 'The pin was not recorded.'
 // One sentence for a written decision, shared by the refusal and the note.
 export const writtenRefusal =
   'This decision has been written to your library, so it can’t be withdrawn.'
+// A choice refused because the work's book link changed since its case was
+// prepared (#1477, Q6): nothing is recorded until a preparation uses the link.
+// While one could not finish, the work's own line says why and what to do
+// instead (`unusedLinkNotice`, #1941).
+export const linkChangedNotice =
+  'Not recorded. The book link changed. Choose again when preparation has used the link.'
+export const unusedLinkNotice = (line: string) => `Not recorded. ${line}`
+export const linkChanged = (error: unknown) =>
+  error instanceof ApiError && error.code === 'link_changed'
 // The store's refusal for an owner command, in the words the owner acts on.
 export const ownerRefusalCopy = (
   error: unknown,
   field: CaseDetailView['fields'][number] | undefined,
+  command?: DecisionCommand,
 ): string | undefined => {
   if (!(error instanceof ApiError)) return undefined
+  const names = field?.destination === 'authors' || field?.destination === 'narrators'
   return {
+    // Keep current on the case that wrote a field it read empty would empty
+    // a field that can't be (#1523).
+    owner_value_required:
+      command?.outcome === 'keep_current' && field
+        ? `The ${destinationPhrase(field.destination)} can’t be emptied. Choose a new value.`
+        : field?.destination === 'authors'
+          ? 'Enter at least one author.'
+          : 'Enter a title.',
     owner_value_invalid:
       field?.destination === 'genres'
         ? 'These genres can’t be recorded. Choose up to 32 from the list.'
-        : 'This value can’t be recorded. Use plain text of up to 512 characters, with no links or file paths.',
-    owner_value_unchanged: 'That is already the current value.',
+        : names
+          ? 'These names can’t be recorded. Enter up to 32 different names, one per line, with no links or file paths.'
+          : 'This value can’t be recorded. Use plain text of up to 512 characters, with no links or file paths.',
+    owner_value_unchanged: isClear(command?.selectedValue)
+      ? 'This field is already empty.'
+      : names
+        ? 'Those are already the current names.'
+        : field?.destination === 'genres'
+          ? 'Those are already the current genres.'
+          : 'That is already the current value.',
     nothing_to_withdraw: 'No decision is recorded for this field.',
     automatic_hold:
-      'This decision is holding automatic handling. Use Resume automatic handling to release it.',
+      'You asked to resume automatic handling for this field, so this choice can’t be withdrawn.',
     decision_written: writtenRefusal,
+    pinned: 'This field is pinned. Unpin it to withdraw the decision.',
+    link_changed: linkChangedNotice,
+    // A keep of a description whose formatting can't be written back (#1424).
+    restore_unavailable: formattedNoWayBackSentence,
   }[error.code]
+}
+// A choice refused because Book matching changed (#1355): the field's offer
+// changed since the page showed it, so it asks again in place; or the work
+// waits for its check, which its case line says, so the field adds nothing.
+export const offerChangedNotice =
+  'Not recorded: Book matching changed what this field offers. Choose again.'
+export const offerChangedCopy = (error: unknown): string | undefined => {
+  if (!(error instanceof ApiError) || error.code !== 'offer_changed') return undefined
+  return error.reason === 'digest_mismatch' ? offerChangedNotice : ''
 }
 const decisionStatusKey = (id: string) => ['decision-status', id] as const
 export type DecisionFailure = 'permanent' | 'retryable' | 'stale' | 'uncertain'
@@ -117,29 +215,37 @@ const sameCommand = (left: DecisionCommand, right: DecisionCommand) =>
 export const useReviewDecisionController = ({
   reviewCaseId,
   fields,
+  checking = false,
   active,
   onAdvance,
   onComplete,
   onRecorded,
   onStale,
+  linkNotice = linkChangedNotice,
 }: {
   reviewCaseId: string
   fields: CaseDetailView['fields']
+  // The case waits for its Book matching check; no choice is sent meanwhile.
+  checking?: boolean
   active: (destination: string) => boolean
   onAdvance: (field: string) => Promise<void> | void
   onComplete?: (fields: CaseDetailView['fields']) => Promise<void> | void
   onRecorded?: (caseId: string, destination: string) => Promise<void> | void
   onStale: (command: DecisionCommand) => Promise<void> | void
+  // What a choice refused because the book link changed says, for this work.
+  linkNotice?: string
 }) => {
   const { http, queryClient } = useReviewContext()
   const [status, setStatus] = useState<{
     caseId: string
     destination: string | null
     text: string | null
+    alert: boolean
   }>({
     caseId: reviewCaseId,
     destination: null,
     text: null,
+    alert: false,
   })
   // Every choice the owner has made on this case that the server has not yet
   // confirmed or refused. It is what makes a choice readable in place the
@@ -209,23 +315,48 @@ export const useReviewDecisionController = ({
   const refreshAggregatesInBackground = () => {
     void refreshAggregates().catch(() => undefined)
   }
+  // The field whose choice was recorded on a case that could not be reloaded,
+  // so the pin that was to follow it was never sent. It is named once, on
+  // that case, when the case is next read, and not after a later command.
+  const unsent = useRef<{ caseId: string; destination: string } | null>(null)
+  const nameUnsent = (refreshed: CaseDetailView | undefined) => {
+    const pin = unsent.current
+    if (!refreshed || pin?.caseId !== reviewCaseId) return
+    unsent.current = null
+    const field = refreshed.fields.find((item) => item.destination === pin.destination)
+    if (field?.pin == null) announce(reviewCaseId, pin.destination, pinNotRecorded(field), true)
+  }
   const settle = async () => {
     converge()
-    return await refreshCase()
+    const refreshed = await refreshCase()
+    nameUnsent(refreshed)
+    return refreshed
   }
+  // A field in the No change panel has no tab of its own to return to.
+  const returnTo = (destination: string) =>
+    fields.find((field) => field.destination === destination)?.inventoryRole === 'contextual'
+      ? undefined
+      : onAdvance(destination)
   const lock = (destination: string, message: string) =>
     queryClient.setQueryData(reconciliationKey(reviewCaseId), {
       destination,
       message,
       detailUpdatedAt: queryClient.getQueryState(detailKey)?.dataUpdatedAt ?? 0,
     })
-  const announce = (caseId: string, destination: string, text: string) => {
+  const announce = (caseId: string, destination: string, text: string, alert = false) => {
     queryClient.setQueryData(decisionStatusKey(caseId), { destination, text })
     setStatus((current) =>
-      current.caseId === caseId ? { ...current, destination, text } : current,
+      current.caseId === caseId ? { ...current, destination, text, alert } : current,
     )
   }
-  const forget = (command: DecisionCommand) =>
+  // The pin that follows a value command, by the value command's key. It
+  // stays with that command through a retry and goes when the command does.
+  const following = useRef(new Map<string, DecisionCommand>())
+  const followed = useRef(new Set<string>())
+  const taken = useRef<DecisionCommand | null>(null)
+  const forget = (command: DecisionCommand) => {
+    following.current.delete(command.idempotencyKey)
+    followed.current.delete(command.idempotencyKey)
     setAcknowledged((current) =>
       current.caseId === reviewCaseId
         ? {
@@ -234,6 +365,7 @@ export const useReviewDecisionController = ({
           }
         : current,
     )
+  }
   const mark = (command: DecisionCommand, phase: 'recording' | 'confirmed' | 'failed') =>
     setAcknowledged((current) =>
       current.caseId === reviewCaseId
@@ -268,9 +400,12 @@ export const useReviewDecisionController = ({
       endDecisionEcho(queryClient, reviewCaseId, acknowledgement.invalidation_sequences)
       converge()
       await onRecorded?.(reviewCaseId, command.destination)
+      const pin = following.current.get(command.idempotencyKey)
       if (!refreshed) {
         halt()
         forget(command)
+        // The pin that was to follow is named once the case can be read again.
+        unsent.current = pin ? { caseId: reviewCaseId, destination: command.destination } : null
         lock(
           command.destination,
           'Your choice was recorded, but this work could not be reloaded. Choose Reload current case before choosing again.',
@@ -278,27 +413,53 @@ export const useReviewDecisionController = ({
         announce(reviewCaseId, command.destination, '')
         // The optimistic advance is withdrawn: the owner is returned to the
         // field whose outcome is in doubt rather than left on the next one.
-        await onAdvance(command.destination)
+        await returnTo(command.destination)
         return
       }
       release(command.destination)
       if (!refreshed.current) {
         forget(command)
         announce(reviewCaseId, command.destination, '')
-        if (isMounted()) await onStale(command)
+        // The pin that was to follow is what the owner is told was not recorded.
+        if (isMounted()) await onStale(pin ?? command)
         return
       }
       if (!isMounted()) {
         queryClient.setQueryData(decisionStatusKey(reviewCaseId), {
           destination: command.destination,
-          text: 'Your choice is recorded.',
+          text: pin ? pinNotRecorded(undefined) : 'Your choice is recorded.',
         })
         refreshAggregatesInBackground()
         return
       }
       mark(command, 'confirmed')
-      const settledInPlace = ownerOutcomes[command.outcome]
-      announce(reviewCaseId, command.destination, settledInPlace ?? 'Your choice is recorded.')
+      if (pin) {
+        following.current.delete(command.idempotencyKey)
+        const field = refreshed.fields.find((item) => item.destination === command.destination)
+        // The pin is sent only on the case the owner is still on, and only
+        // where the refreshed field still offers one.
+        const sent =
+          refreshed.id === reviewCaseId && field?.pinControl?.pin === 'available' && submit(pin)
+        if (sent) followed.current.add(pin.idempotencyKey)
+        else announce(refreshed.id, command.destination, pinNotRecorded(field), true)
+        refreshAggregatesInBackground()
+        return
+      }
+      // A withdrawn field that nothing asks about again, one Automatic
+      // handles, is not said to need a decision.
+      const settledInPlace =
+        command.outcome === 'withdraw' &&
+        refreshed.fields.find((item) => item.destination === command.destination)
+          ?.needsAttention === false
+          ? 'Withdrawn.'
+          : ownerOutcomes[command.outcome]
+      // A clear's recorded line says it once, beside its pin (#1523).
+      announce(
+        reviewCaseId,
+        command.destination,
+        isClear(command.selectedValue) ? '' : (settledInPlace ?? 'Your choice is recorded.'),
+      )
+      followed.current.delete(command.idempotencyKey)
       if (settledInPlace) {
         refreshAggregatesInBackground()
         return
@@ -325,6 +486,10 @@ export const useReviewDecisionController = ({
       endDecisionEcho(queryClient, reviewCaseId, [])
       release(command.destination)
       converge()
+      const pin = following.current.get(command.idempotencyKey)
+      // Read before anything forgets the command: a pin that followed a
+      // recorded choice says so when it fails.
+      const wasFollowing = followed.current.has(command.idempotencyKey)
       const refreshed = await refreshCase()
       const refreshedField = refreshed?.fields.find(
         (field) => field.destination === command.destination,
@@ -336,11 +501,14 @@ export const useReviewDecisionController = ({
         // inherit its pressed/recording presentation or destination guard.
         forget(command)
         announce(reviewCaseId, command.destination, '')
-        await onStale(command)
+        await onStale(pin ?? command)
         return
       }
       if (!refreshed) {
-        await onAdvance(command.destination)
+        // The reloaded case is what says whether it was recorded; left
+        // recording, the command would keep every pin busy after Reload.
+        forget(command)
+        await returnTo(command.destination)
         lock(
           command.destination,
           classifyDecisionFailure(error) === 'uncertain'
@@ -350,15 +518,47 @@ export const useReviewDecisionController = ({
         announce(reviewCaseId, command.destination, '')
         return
       }
+      const offerChanged = offerChangedCopy(error)
+      if (offerChanged !== undefined) {
+        // The case above is already the refreshed one: the field shows what it
+        // offers now, or the case shows it is being checked. Nothing to retry.
+        forget(command)
+        announce(reviewCaseId, command.destination, offerChanged, offerChanged !== '')
+        if (!active(command.destination)) await returnTo(command.destination)
+        return
+      }
+      if (linkChanged(error)) {
+        // Not retried: the case is prepared again with the new link.
+        forget(command)
+        announce(reviewCaseId, command.destination, linkNotice, true)
+        if (!active(command.destination)) await returnTo(command.destination)
+        return
+      }
+      if (command.outcome === 'pin' || command.outcome === 'unpin') {
+        // Never retried: the refreshed case says whether the pin stands.
+        forget(command)
+        if (pinStands(command.outcome, refreshedField))
+          announce(reviewCaseId, command.destination, ownerOutcomes[command.outcome] ?? '')
+        else
+          announce(
+            reviewCaseId,
+            command.destination,
+            pinFailureCopy(command, refreshedField, wasFollowing),
+            true,
+          )
+        if (!active(command.destination)) await returnTo(command.destination)
+        return
+      }
       if (error instanceof ApiError && error.code === 'already_decided') {
         forget(command)
-        await onAdvance(command.destination)
+        await returnTo(command.destination)
         setStatus((current) =>
           current.caseId === reviewCaseId
             ? {
                 ...current,
                 destination: command.destination,
                 text: 'This field was already decided. The page shows that decision.',
+                alert: true,
               }
             : current,
         )
@@ -375,14 +575,15 @@ export const useReviewDecisionController = ({
             ? 'Your choice could not be confirmed. Choose Try the same decision again to send it once more.'
             : refusalCopy(
                 error,
-                ownerRefusalCopy(error, refreshedField) ??
+                ownerRefusalCopy(error, refreshedField, command) ??
                   'Your choice was not recorded. Choose again.',
               ),
+        true,
       )
       // The current field is already authoritative after reconciliation. Do
       // not make truthful failure feedback wait on a no-op same-field route
       // transition; only return from another field when the owner moved away.
-      if (!active(command.destination)) await onAdvance(command.destination)
+      if (!active(command.destination)) await returnTo(command.destination)
     },
   })
   useEffect(
@@ -399,16 +600,25 @@ export const useReviewDecisionController = ({
     if (
       reconciliation.data &&
       (detailState?.dataUpdatedAt ?? 0) > reconciliation.data.detailUpdatedAt
-    )
+    ) {
       queryClient.setQueryData(reconciliationKey(reviewCaseId), null)
-  }, [detailState?.dataUpdatedAt, queryClient, reconciliation.data, reviewCaseId])
+      // A read that lifts the lock without Reload names the pin as well.
+      nameUnsent(queryClient.getQueryData(detailKey))
+    }
+  })
+  // A read newer than the lock lifts it at once, before the effect above
+  // clears it, so no render says the work could not be reloaded after it was.
+  const held =
+    reconciliation.data && (detailState?.dataUpdatedAt ?? 0) <= reconciliation.data.detailUpdatedAt
+      ? reconciliation.data
+      : null
   const entries = acknowledged.caseId === reviewCaseId ? acknowledged.entries : []
   const failed = [...entries].reverse().find((entry) => entry.phase === 'failed') ?? null
   const outstanding = entries.filter((entry) => entry.phase === 'recording')
   const chosen = (destination: string) =>
     [...entries].reverse().find((entry) => entry.command.destination === destination) ?? null
   const retry = () => {
-    if (!failed || reconciliation.data !== null) return
+    if (!failed || held !== null) return
     announce(
       reviewCaseId,
       failed.command.destination,
@@ -422,12 +632,13 @@ export const useReviewDecisionController = ({
     void decision.mutateAsync(failed.command).catch(() => undefined)
   }
   const submit = (command: DecisionCommand) => {
-    if (reconciliation.data !== null) return
+    if (held !== null || checking) return false
     const settled = settledFor(reviewCaseId)
     // Two presses of the same choice, or a second choice for a field whose
     // first is still in flight, are the same decision. Neither becomes a
     // second command.
-    if (settled.has(command.destination)) return
+    if (settled.has(command.destination)) return false
+    unsent.current = null
     // From here a Library frame naming this case might be this decision's own
     // echo, and the response that would say so is still in transit. Marked
     // before the request leaves, so no ordering between the two can be raced.
@@ -446,32 +657,59 @@ export const useReviewDecisionController = ({
         { command, phase: 'recording' as const },
       ],
     }))
-    announce(reviewCaseId, command.destination, `Recording ${outcomeWords(command.outcome)}…`)
+    announce(reviewCaseId, command.destination, progressWords(command.outcome))
+    taken.current = command
     void decision.mutateAsync(command).catch(() => undefined)
+    return true
   }
+  // The pin to send once the value command with this key is recorded. Nothing
+  // is registered for a command the controller did not take.
+  const pinAfter = (idempotencyKey: string) => {
+    const value = taken.current
+    if (value?.idempotencyKey !== idempotencyKey) return
+    following.current.set(idempotencyKey, pinFollowing(value))
+    announce(reviewCaseId, value.destination, progressWords('pin'))
+  }
+  const statusFor = (destination: string) => {
+    const local =
+      status.caseId === reviewCaseId && status.destination === destination ? status.text : null
+    const durable = durableStatus.data?.destination === destination ? durableStatus.data.text : null
+    return local ?? durable ?? ''
+  }
+  const alertFor = (destination: string) =>
+    status.caseId === reviewCaseId && status.destination === destination && status.alert
+  const messageFor = (destination: string) =>
+    held?.destination === destination ? held.message : undefined
   return {
-    statusFor: (destination: string) => {
-      const local =
-        status.caseId === reviewCaseId && status.destination === destination ? status.text : null
-      const durable =
-        durableStatus.data?.destination === destination ? durableStatus.data.text : null
-      return local ?? durable ?? ''
+    statusFor,
+    // A choice field's status line, where the field shows one, and whether it
+    // says a choice was refused because Book matching changed the offer: that
+    // line is said right under the choice cards (#1355).
+    choiceStatusFor: (destination: string | undefined, shown: boolean) => {
+      const text =
+        destination !== undefined && shown
+          ? statusFor(destination) || (messageFor(destination) ?? '')
+          : ''
+      return { text, offerChanged: text === offerChangedNotice }
     },
     pending: failed?.command ?? outstanding[0]?.command ?? entries[0]?.command ?? null,
     phase: chosen,
     // Choices remain readable while the exact field records in place. Submit
     // itself rejects any repeated or alternate command for that field.
     recording: outstanding.length > 0,
-    canRetry: failed !== null && reconciliation.data === null,
+    canRetry: failed !== null && held === null,
     retry,
-    reloadRequired: reconciliation.data !== null,
-    messageFor: (destination: string) =>
-      reconciliation.data?.destination === destination ? reconciliation.data.message : undefined,
+    reloadRequired: held !== null,
+    // Every decision control of the case is disabled while it is checked.
+    checking,
+    messageFor,
     decision,
     settle,
     // A notice for this case, or for the case the owner is being moved to.
     announce: (destination: string, text: string, caseId = reviewCaseId) =>
       announce(caseId, destination, text),
     submit,
+    pinAfter,
+    alertFor,
   }
 }

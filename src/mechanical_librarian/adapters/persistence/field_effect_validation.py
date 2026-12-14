@@ -9,19 +9,16 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import sqlite3
-from typing import cast
+from typing import Final, cast
 
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     expand_cover_consideration,
 )
+from mechanical_librarian.adapters.providers.visible_text import read_description
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
-)
-from mechanical_librarian.domain.audiobook_cover_replacement import (
-    material_audiobook_cover_reference,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     audiobook_identity,
@@ -37,11 +34,22 @@ from mechanical_librarian.domain.cover_automatic_decision import (
     CoverAutomaticDecision,
     parse_automatic_authority,
 )
+from mechanical_librarian.domain.cover_evidence import (
+    CoverSourceKind,
+    CoverSourceState,
+)
+from mechanical_librarian.domain.cover_qualification_policy import (
+    REPLACEMENT_TARGET_STATES,
+    TASTE_REPLACEMENT_IDENTITY,
+    TASTE_REPLACEMENT_TARGET_STATES,
+)
+from mechanical_librarian.domain.cover_taste import TASTE_JUDGE_FAULTS
 from mechanical_librarian.domain.description_advice import (
     AuthoredDescriptionDecision,
     DescriptionAdviceCandidate,
 )
 from mechanical_librarian.domain.field_effect import (
+    FIELD_EFFECT_EVENT_SCHEMA,
     FIELD_EFFECT_FAILURES,
     TERMINAL_STATES,
     EffectAuthority,
@@ -49,6 +57,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     FieldEffectNoChange,
     FieldEffectOperation,
+    FieldEffectPlan,
     authority_to_data,
     field_value_version,
     project_decision_value,
@@ -57,6 +66,7 @@ from mechanical_librarian.domain.field_effect import (
     canonical_json as canonical_effect_json,
 )
 from mechanical_librarian.domain.field_value_comparison import values_match
+from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     TargetDestination,
@@ -100,6 +110,8 @@ from mechanical_librarian.domain.validation import (
     text,
 )
 
+FIELD_EFFECT_CONSENT_STATE_SCHEMA: Final = "field-effect-consent-state-v2"
+
 __all__ = [
     "_automatic_decision_value",
     "_consent_state",
@@ -116,7 +128,7 @@ _policy_activation = closed_document(
 )
 _consent_state = closed_document(
     "consent",
-    schema_version=literal("field-effect-consent-state-v2"),
+    schema_version=literal(FIELD_EFFECT_CONSENT_STATE_SCHEMA),
     basis=lambda value: _owner_grant(value) or _policy_activation(value),
     current=boolean,
     updated_at=non_negative_integer,
@@ -673,6 +685,91 @@ def _automatic_decision_value(
     return value
 
 
+def cover_pre_value(report: MetadataReport) -> str | None:
+    """The pre-value every cover write over ``report``'s current cover binds.
+
+    It names the exact bytes Audiobookshelf served, as the write's own target
+    read names them (``cover_`` and their SHA-256), decoded or refused by the
+    decoder. The report's target value names only the cover's path, so it is
+    never the binding (#1362). A known-empty cover and a declared cover that
+    Audiobookshelf answered 404 for are both empty: nothing is replaced, so
+    nothing is kept. Any other read holds no bytes to bind, and no write is
+    planned over it.
+    """
+    target = canonical_target_fields(report.target.fields)[TargetDestination.COVER]
+    if target.state in {
+        TargetFieldState.MISSING,
+        TargetFieldState.NULL,
+        TargetFieldState.EMPTY,
+    }:
+        return None
+    current = [
+        source for source in report.cover_sources if source.kind is CoverSourceKind.ABS
+    ]
+    if target.state is TargetFieldState.VALUE and len(current) == 1:
+        if current[0].bytes_digest is not None:
+            return "cover_" + current[0].bytes_digest
+        if current[0].state is CoverSourceState.ABSENT:
+            return None
+    raise FieldEffectError("authority_binding")
+
+
+def _taste_decision_binding(
+    connection: sqlite3.Connection,
+    decision: CoverAutomaticDecision,
+    consideration: dict[str, object],
+    policy_report: dict[str, object],
+    stage: object,
+) -> None:
+    """Bind a taste switch to its stored verdict and the stage it saw (K6).
+
+    The verdict row, never the decision's copy of it, must choose this
+    candidate on this comparison under the decision's version; the stage
+    must still keep a fault-free cover under "When another is preferred" or
+    replace the fault the decision records; and the current cover's state
+    must be one the taste identity may change. Whether that version is still
+    the newest and Switching still Automatic is currentness, checked at
+    write time.
+    """
+    verdict = connection.execute(
+        "SELECT consideration_id,version,document FROM cover_taste_verdicts "
+        "WHERE verdict_id=?",
+        (decision.verdict_id,),
+    ).fetchone()
+    try:
+        chosen = None if verdict is None else json.loads(verdict[2])
+        protection = json.loads(cast(str, consideration["policy_document"])).get(
+            "current_protection"
+        )
+    except (KeyError, TypeError, json.JSONDecodeError) as error:
+        raise FieldEffectError("authority_binding") from error
+    if (
+        verdict is None
+        or type(chosen) is not dict
+        or verdict[0] != decision.consideration_id
+        or verdict[1] != decision.taste_version
+        or chosen.get("decision") != "choose"
+        or chosen.get("candidate_reference") != decision.candidate_reference
+        or type(stage) is not dict
+        or not (
+            (
+                stage.get("outcome") == "keep"
+                and stage.get("reason") is None
+                and decision.reason is None
+                and protection == "unprotected"
+            )
+            or (
+                stage.get("outcome") == "replace"
+                and stage.get("reason") == decision.reason
+                and decision.reason in TASTE_JUDGE_FAULTS
+            )
+        )
+        or policy_report.get("actual_target_state")
+        not in TASTE_REPLACEMENT_TARGET_STATES
+    ):
+        raise FieldEffectError("authority_binding")
+
+
 def _cover_automatic_decision_value(
     connection: sqlite3.Connection,
     decision: CoverAutomaticDecision,
@@ -703,31 +800,32 @@ def _cover_automatic_decision_value(
         or resolved["destinations"]["cover_order"] != "automatic"
     ):
         raise FieldEffectError("authority_binding")
-    material_replacement = (
-        report.audio is not None
-        and decision.policy_option.split(":", 1)[0] == "replace_if_strictly_better"
-    )
-    if report.audio is not None:
-        target = canonical_target_fields(report.target.fields)[TargetDestination.COVER]
-        option = decision.policy_option.split(":", 1)[0]
-        expected = identity_for_effect(
-            "cover", "cover_order", option, target.value, decision.artifact_id
-        )
-        if (
-            decision.qualification_identity != expected
-            or expected is None
-            or (
-                option == "fixed_source_order"
-                and target.state
-                not in {
-                    TargetFieldState.MISSING,
-                    TargetFieldState.NULL,
-                    TargetFieldState.EMPTY,
-                }
-            )
-        ):
+    # A replacement changes a populated cover, under the identity of its
+    # actual target state: measured for a confirmed current cover (ADR-0093),
+    # unconfirmed for any other (ADR-0094). Any other automatic cover
+    # authority is a fill of a known-empty one.
+    measured = decision.qualification_identity in REPLACEMENT_TARGET_STATES
+    taste = decision.qualification_identity == TASTE_REPLACEMENT_IDENTITY
+    target = canonical_target_fields(report.target.fields)[TargetDestination.COVER]
+    empty = target.state in {
+        TargetFieldState.MISSING,
+        TargetFieldState.NULL,
+        TargetFieldState.EMPTY,
+    }
+    if measured or taste:
+        if empty:
             raise FieldEffectError("authority_binding")
-    elif decision.qualification_identity is not None:
+    elif report.audio is not None:
+        expected = identity_for_effect(
+            "cover",
+            "cover_order",
+            "fixed_source_order",
+            target.value,
+            decision.artifact_id,
+        )
+        if decision.qualification_identity != expected or expected is None or not empty:
+            raise FieldEffectError("authority_binding")
+    elif decision.qualification_identity is not None or not empty:
         raise FieldEffectError("authority_binding")
     try:
         consideration = json.loads(consideration_document)
@@ -749,25 +847,23 @@ def _cover_automatic_decision_value(
     except (KeyError, StopIteration, TypeError, json.JSONDecodeError) as error:
         raise FieldEffectError("authority_binding") from error
     policy_report = json.loads(consideration["policy_report_document"])
-    if report.audio is None and decision.policy_option == "replace_if_strictly_better":
-        target = canonical_target_fields(report.target.fields)[TargetDestination.COVER]
-        if (
-            target.state
-            not in {
-                TargetFieldState.MISSING,
-                TargetFieldState.NULL,
-                TargetFieldState.EMPTY,
-            }
-            or policy_report.get("actual_target_state") != "known_empty"
-        ):
-            raise FieldEffectError("authority_binding")
-    if material_replacement and (
-        policy_report.get("actual_target_state") != "confirmed"
-        or policy_report.get("owner_ready") is not True
-        or material_audiobook_cover_reference(
-            consideration.get("candidates"), target.value
+    stage = policy_report.get("stage")
+    if taste:
+        _taste_decision_binding(
+            connection, decision, consideration, policy_report, stage
         )
+    elif (
+        type(stage) is not dict
+        or stage.get("outcome") != ("replace" if measured else "fill")
+        or stage.get("reason") != decision.reason
+        or policy_report.get("recommended_candidate_reference")
         != decision.candidate_reference
+        or policy_report.get("actual_target_state")
+        != (
+            REPLACEMENT_TARGET_STATES[cast("str", decision.qualification_identity)]
+            if measured
+            else "known_empty"
+        )
     ):
         raise FieldEffectError("authority_binding")
     if (
@@ -783,11 +879,12 @@ def _cover_automatic_decision_value(
         or consideration.get("replay_digest") != decision.replay_digest
         or consideration.get("policy_reference") != decision.policy_reference
         or consideration.get("provider_fetching") is not False
-        or (not material_replacement and policy_report.get("status") != "recommended")
+        # A taste switch may follow a fault-free keep, which recommends
+        # nothing; its own binding checks the stage.
+        or (not taste and policy_report.get("status") != "recommended")
         or candidate.get("artifact_id") != decision.artifact_id
         or candidate.get("selectable") is not True
         or candidate.get("incumbent") is not False
-        or (not material_replacement and candidate.get("deterministic_rank") != 1)
         or tuple(candidate.get("deterministic_rank_key", ())) != decision.rank_key
         or tuple(sorted(set(candidate.get("deterministic_citations", ()))))
         != decision.citation_ids
@@ -797,215 +894,422 @@ def _cover_automatic_decision_value(
     return {"kind": "cover", "value": decision.artifact_id}
 
 
-def _validate_field_effect_state(connection: sqlite3.Connection) -> None:
-    """Fail closed on any non-canonical field-effect envelope or row mismatch."""
-    try:
-        for row in connection.execute(
-            "SELECT decision_id,review_case_id,report_id,connection_name,library_name,work_id,destination,target_fingerprint,target_version,origin,occurred_at,event_id FROM field_effect_no_changes"
-        ).fetchall():
-            record = FieldEffectNoChange.create(
-                decision_id=row[0],
-                review_case_id=row[1],
-                report_id=row[2],
-                connection=row[3],
-                library=row[4],
-                work_id=row[5],
-                destination=row[6],
-                target_fingerprint=row[7],
-                target_version=row[8],
-                occurred_at=row[10],
-                origin=row[9],
-            )
-            if row[9] != record.origin or row[11] != record.event_id:
-                raise FieldEffectError("persistence")
-            authored_row = connection.execute(
-                "SELECT d.document,c.document,r.document FROM description_decisions d JOIN description_advice_candidates c ON c.candidate_id=d.candidate_id JOIN metadata_reports r ON r.report_id=? WHERE d.decision_id=?",
-                (record.report_id, record.decision_id),
-            ).fetchone()
-            if authored_row is not None:
-                authored = AuthoredDescriptionDecision.from_json(authored_row[0])
-                candidate = DescriptionAdviceCandidate.from_json(authored_row[1])
-                authored_report = MetadataReport.from_json(authored_row[2])
-                authored_target = next(
-                    field
-                    for field in authored_report.target.fields
-                    if field.destination is TargetDestination.DESCRIPTION
-                )
-                before = (
-                    authored_target.value
-                    if authored_target.state.value == "value"
-                    else None
-                )
-                if (
-                    authored.review_case_id != record.review_case_id
-                    or authored.report_id != record.report_id
-                    or authored.target_fingerprint != record.target_fingerprint
-                    or authored.origin != record.origin
-                    or authored_report.target.connection != record.connection
-                    or authored_report.target.library != record.library
-                    or authored_report.target.item != record.work_id
-                    or record.destination != "description"
-                    or not values_match(
-                        TargetDestination.DESCRIPTION,
-                        before,
-                        candidate.output.description,
-                    )
-                    or record.target_version
-                    != field_value_version("description", before)
-                ):
-                    raise FieldEffectError("persistence")
-                continue
-            decision_row = connection.execute(
-                "SELECT document FROM automatic_decisions WHERE decision_id=? "
-                "UNION ALL SELECT json_extract(document,'$.decision_document') "
-                "FROM cover_selection_authorities WHERE kind='automatic' AND decision_id=?",
-                (record.decision_id, record.decision_id),
-            ).fetchone()
-            case_row = connection.execute(
-                "SELECT document FROM review_cases WHERE review_case_id=?",
-                (record.review_case_id,),
-            ).fetchone()
+def _validate_owner_no_change(
+    connection: sqlite3.Connection,
+    record: FieldEffectNoChange,
+    row: tuple[str, str | None] | sqlite3.Row,
+) -> None:
+    """An owner's accept recorded with nothing to write (ADR-0105) names the
+    verified write it follows, and that write, the accept and the row hold
+    one value. The accept's case is derived: while it is there, the row
+    names its report and work (ADR-0108)."""
+    human = HumanDecision.from_json(row[0])
+    if (
+        record.origin != "human"
+        or human.outcome != "accept"
+        or human.destination == "cover"
+        or human.review_case_id != record.review_case_id
+        or human.destination != record.destination
+        or human.target_fingerprint != record.target_fingerprint
+        or human.occurred_at != record.occurred_at
+        or human.follows is None
+    ):
+        raise FieldEffectError("persistence")
+    if row[1] is not None:
+        case = ReviewCase.from_json(row[1])
+        if (
+            case.report_id != record.report_id
+            or case.target.get("connection") != record.connection
+            or case.target.get("library") != record.library
+            or case.target.get("item") != record.work_id
+        ):
+            raise FieldEffectError("persistence")
+    followed = connection.execute(
+        "SELECT document FROM field_effects WHERE decision_id=? "
+        "AND state='verified' ORDER BY rowid LIMIT 1",
+        (human.follows,),
+    ).fetchone()
+    if followed is None:
+        raise FieldEffectError("persistence")
+    write = FieldEffectOperation.from_json(followed[0]).plan
+    # A subtitle a title plan wrote as its companion is read from the
+    # companion, as `_written_plan` reads it.
+    plan = (
+        write.subtitle_plan()
+        if record.destination == "subtitle" and write.subtitle_companion
+        else write
+    )
+    if (
+        plan is None
+        or plan.authority.review_case_id != record.review_case_id
+        or plan.destination != record.destination
+        or field_value_version(record.destination, plan.desired_value)
+        != record.target_version
+        or record.target_version
+        != field_value_version(
+            record.destination,
+            project_decision_value(record.destination, human.selected_value),
+        )
+    ):
+        raise FieldEffectError("persistence")
+
+
+def _validate_automatic_no_change(
+    connection: sqlite3.Connection, record: FieldEffectNoChange, decision_document: str
+) -> None:
+    """Automatic's no-change row agrees with the decision it names and with
+    the case, report, proposals and outcome set that decision was made from.
+
+    All of them are derived: a row whose decision is there is checked in full.
+    """
+    case_row = connection.execute(
+        "SELECT document FROM review_cases WHERE review_case_id=?",
+        (record.review_case_id,),
+    ).fetchone()
+    report_row = connection.execute(
+        "SELECT document FROM metadata_reports WHERE report_id=?",
+        (record.report_id,),
+    ).fetchone()
+    if case_row is None or report_row is None:
+        raise FieldEffectError("persistence")
+    decision = parse_automatic_authority(decision_document)
+    case = ReviewCase.from_json(case_row[0])
+    report = MetadataReport.from_json(report_row[0])
+    proposal_row = connection.execute(
+        "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
+        (decision.proposal_set_id,),
+    ).fetchone()
+    # The outcome set of the decision's own generation: leaving
+    # Automatic with the policy unchanged projects the same case again
+    # under a new generation (#1568).
+    outcome_row = connection.execute(
+        "SELECT document FROM shadow_decision_outcomes WHERE review_case_id=? "
+        "AND report_id=? AND proposal_set_id=? AND resolved_policy_id=? "
+        "AND json_extract(document,'$.policy_generation')=?",
+        (
+            decision.review_case_id,
+            decision.report_id,
+            decision.proposal_set_id,
+            decision.resolved_policy_id,
+            decision.policy_generation if type(decision) is AutomaticDecision else None,
+        ),
+    ).fetchone()
+    if proposal_row is None or (
+        type(decision) is AutomaticDecision and outcome_row is None
+    ):
+        raise FieldEffectError("persistence")
+    proposal_set = ProposalSet.from_json(proposal_row[0])
+    source_outcome = (
+        None
+        if type(decision) is CoverAutomaticDecision
+        else ShadowOutcomeSet.from_json(outcome_row[0])
+    )
+    if (
+        decision.destination != record.destination
+        or decision.target_fingerprint != record.target_fingerprint
+        or report.target.connection != record.connection
+        or report.target.library != record.library
+        or report.target.item != record.work_id
+    ):
+        raise FieldEffectError("persistence")
+    # TargetFacts always serialises "fields" as a list of field objects.
+    target = next(
+        (
+            value
+            for value in cast("list[object]", case.target.get("fields", ()))
+            if type(value) is dict and value.get("destination") == record.destination
+        ),
+        None,
+    )
+    proposal = next(
+        (
+            value
+            for value in case.proposals
+            if value.get("proposal_id") == decision.proposal_id
+            and value.get("destination") == record.destination
+        ),
+        None,
+    )
+    result = proposal.get("result") if type(proposal) is dict else None
+    alternatives = result.get("alternatives") if type(result) is dict else None
+    if type(target) is not dict or target.get("state") not in {
+        "value",
+        "null",
+        "empty",
+        "missing",
+    }:
+        raise FieldEffectError("persistence")
+    pre_value = target.get("value") if target["state"] == "value" else None
+    if type(decision) is CoverAutomaticDecision:
+        consideration_row = connection.execute(
+            "SELECT consideration.document,report.document,report.document_digest,consideration.document_digest,consideration.report_id FROM current_cover_considerations current "
+            "JOIN cover_considerations consideration ON consideration.consideration_id=current.consideration_id "
+            "LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id "
+            "WHERE current.review_case_id=? AND current.consideration_id=?",
+            (decision.review_case_id, decision.consideration_id),
+        ).fetchone()
+        if consideration_row is None:
+            raise FieldEffectError("persistence")
+        value = _cover_automatic_decision_value(
+            connection,
+            decision,
+            case,
+            report,
+            proposal_set,
+            expand_cover_consideration(*consideration_row),
+        )
+    else:
+        if source_outcome is None:
+            raise FieldEffectError("persistence")
+        value = _automatic_decision_value(
+            cast(AutomaticDecision, decision),
+            case,
+            report,
+            proposal_set,
+            source_outcome,
+        )
+    if decision.outcome == "keep_current":
+        if value is not None:
+            raise FieldEffectError("persistence")
+        desired = pre_value
+    else:
+        selected = next(
+            (
+                value
+                for value in alternatives or ()
+                if type(value) is dict
+                and value.get("alternative_id") == decision.candidate_id
+            ),
+            None,
+        )
+        if type(selected) is not dict:
+            raise FieldEffectError("persistence")
+        desired = project_decision_value(record.destination, value)
+    explicit_absence_preservation = (
+        type(decision) is AutomaticDecision
+        and decision.destination == "explicit"
+        and decision.policy_category == "explicit"
+        and decision.policy_option == "adult_product:audiobook_explicit_preserve"
+        and decision.outcome == "keep_current"
+        and pre_value is None
+        and desired is None
+    )
+    if (
+        not explicit_absence_preservation
+        and not values_match(TargetDestination(record.destination), pre_value, desired)
+    ) or record.target_version != field_value_version(record.destination, pre_value):
+        raise FieldEffectError("persistence")
+
+
+def _validate_authored_no_change(
+    record: FieldEffectNoChange,
+    authored: AuthoredDescriptionDecision,
+    candidate: DescriptionAdviceCandidate,
+    report: MetadataReport | None,
+) -> None:
+    """An authored description's no-change row holds its decision's facts
+    and, while the report it was compared against is there, the advice is
+    the value that report showed."""
+    # The advice is compared as it is written: its visible text, by the same
+    # reading the write uses (#1995). Text the reader refuses was never
+    # recordable.
+    advised = read_description(candidate.output.description)[0]
+    if (
+        type(advised) is not str
+        or authored.review_case_id != record.review_case_id
+        or authored.report_id != record.report_id
+        or authored.target_fingerprint != record.target_fingerprint
+        or authored.origin != record.origin
+        or record.destination != "description"
+    ):
+        raise FieldEffectError("persistence")
+    if report is None:
+        return
+    target = next(
+        field
+        for field in report.target.fields
+        if field.destination is TargetDestination.DESCRIPTION
+    )
+    before = target.value if target.state.value == "value" else None
+    if (
+        report.target.connection != record.connection
+        or report.target.library != record.library
+        or report.target.item != record.work_id
+        or not values_match(TargetDestination.DESCRIPTION, before, advised)
+        or record.target_version != field_value_version("description", before)
+    ):
+        raise FieldEffectError("persistence")
+
+
+def _validate_no_changes(connection: sqlite3.Connection) -> None:
+    """Each no-change row is canonical and agrees with the decision it names.
+
+    An owner's decision is ledger and must be there: the row is checked
+    against it always, and against its case and report while they are there.
+    Automatic's decision is derived: where it is there the row is checked
+    against it in full, and where a regeneration took it the row stands on
+    its own shape (ADR-0108).
+    """
+    for row in connection.execute(
+        "SELECT decision_id,review_case_id,report_id,connection_name,library_name,work_id,destination,target_fingerprint,target_version,origin,occurred_at,event_id FROM field_effect_no_changes"
+    ).fetchall():
+        record = FieldEffectNoChange.create(
+            decision_id=row[0],
+            review_case_id=row[1],
+            report_id=row[2],
+            connection=row[3],
+            library=row[4],
+            work_id=row[5],
+            destination=row[6],
+            target_fingerprint=row[7],
+            target_version=row[8],
+            occurred_at=row[10],
+            origin=row[9],
+        )
+        if row[9] != record.origin or row[11] != record.event_id:
+            raise FieldEffectError("persistence")
+        # The owner's authored description keeps the candidate it chose;
+        # Automatic's names the candidate row, which must then be there.
+        authored_row = connection.execute(
+            "SELECT document,candidate_document FROM owner_authored_descriptions "
+            "WHERE decision_id=? UNION ALL SELECT d.document,c.document "
+            "FROM automatic_description_decisions d LEFT JOIN "
+            "description_advice_candidates c ON c.candidate_id=d.candidate_id "
+            "WHERE d.decision_id=?",
+            (record.decision_id,) * 2,
+        ).fetchone()
+        if authored_row is not None:
             report_row = connection.execute(
                 "SELECT document FROM metadata_reports WHERE report_id=?",
                 (record.report_id,),
             ).fetchone()
-            if decision_row is None or case_row is None or report_row is None:
-                raise FieldEffectError("persistence")
-            decision = parse_automatic_authority(decision_row[0])
-            case = ReviewCase.from_json(case_row[0])
-            report = MetadataReport.from_json(report_row[0])
-            proposal_row = connection.execute(
-                "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
-                (decision.proposal_set_id,),
-            ).fetchone()
-            # The outcome set of the decision's own generation: leaving
-            # Automatic with the policy unchanged projects the same case again
-            # under a new generation (#1568).
-            outcome_row = connection.execute(
-                "SELECT document FROM shadow_decision_outcomes WHERE review_case_id=? "
-                "AND report_id=? AND proposal_set_id=? AND resolved_policy_id=? "
-                "AND json_extract(document,'$.policy_generation')=?",
-                (
-                    decision.review_case_id,
-                    decision.report_id,
-                    decision.proposal_set_id,
-                    decision.resolved_policy_id,
-                    decision.policy_generation
-                    if type(decision) is AutomaticDecision
-                    else None,
-                ),
-            ).fetchone()
-            if proposal_row is None or (
-                type(decision) is AutomaticDecision and outcome_row is None
+            if record.origin != "human" and (
+                authored_row[1] is None or report_row is None
             ):
                 raise FieldEffectError("persistence")
-            proposal_set = ProposalSet.from_json(proposal_row[0])
-            source_outcome = (
-                None
-                if type(decision) is CoverAutomaticDecision
-                else ShadowOutcomeSet.from_json(outcome_row[0])
+            _validate_authored_no_change(
+                record,
+                AuthoredDescriptionDecision.from_json(authored_row[0]),
+                DescriptionAdviceCandidate.from_json(authored_row[1]),
+                None if report_row is None else MetadataReport.from_json(report_row[0]),
             )
-            if (
-                decision.destination != record.destination
-                or decision.target_fingerprint != record.target_fingerprint
-                or report.target.connection != record.connection
-                or report.target.library != record.library
-                or report.target.item != record.work_id
-            ):
-                raise FieldEffectError("persistence")
-            # TargetFacts always serialises "fields" as a list of field objects.
-            target = next(
-                (
-                    value
-                    for value in cast("list[object]", case.target.get("fields", ()))
-                    if type(value) is dict
-                    and value.get("destination") == record.destination
-                ),
-                None,
-            )
-            proposal = next(
-                (
-                    value
-                    for value in case.proposals
-                    if value.get("proposal_id") == decision.proposal_id
-                    and value.get("destination") == record.destination
-                ),
-                None,
-            )
-            result = proposal.get("result") if type(proposal) is dict else None
-            alternatives = result.get("alternatives") if type(result) is dict else None
-            if type(target) is not dict or target.get("state") not in {
-                "value",
-                "null",
-                "empty",
-                "missing",
-            }:
-                raise FieldEffectError("persistence")
-            pre_value = target.get("value") if target["state"] == "value" else None
-            if type(decision) is CoverAutomaticDecision:
-                consideration_row = connection.execute(
-                    "SELECT consideration.document,report.document,report.document_digest,consideration.document_digest,consideration.report_id FROM current_cover_considerations current "
-                    "JOIN cover_considerations consideration ON consideration.consideration_id=current.consideration_id "
-                    "LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id "
-                    "WHERE current.review_case_id=? AND current.consideration_id=?",
-                    (decision.review_case_id, decision.consideration_id),
-                ).fetchone()
-                if consideration_row is None:
-                    raise FieldEffectError("persistence")
-                value = _cover_automatic_decision_value(
-                    connection,
-                    decision,
-                    case,
-                    report,
-                    proposal_set,
-                    expand_cover_consideration(*consideration_row),
-                )
-            else:
-                if source_outcome is None:
-                    raise FieldEffectError("persistence")
-                value = _automatic_decision_value(
-                    cast(AutomaticDecision, decision),
-                    case,
-                    report,
-                    proposal_set,
-                    source_outcome,
-                )
-            if decision.outcome == "keep_current":
-                if value is not None:
-                    raise FieldEffectError("persistence")
-                desired = pre_value
-            else:
-                selected = next(
-                    (
-                        value
-                        for value in alternatives or ()
-                        if type(value) is dict
-                        and value.get("alternative_id") == decision.candidate_id
-                    ),
-                    None,
-                )
-                if type(selected) is not dict:
-                    raise FieldEffectError("persistence")
-                desired = project_decision_value(record.destination, value)
-            explicit_absence_preservation = (
-                type(decision) is AutomaticDecision
-                and decision.destination == "explicit"
-                and decision.policy_category == "explicit"
-                and decision.policy_option
-                == "adult_product:audiobook_explicit_preserve"
-                and decision.outcome == "keep_current"
-                and pre_value is None
-                and desired is None
-            )
-            if (
-                not explicit_absence_preservation
-                and not values_match(
-                    TargetDestination(record.destination), pre_value, desired
-                )
-            ) or record.target_version != field_value_version(
-                record.destination, pre_value
-            ):
-                raise FieldEffectError("persistence")
+            continue
+        human_row = connection.execute(
+            "SELECT h.document,c.document FROM human_decisions h "
+            "LEFT JOIN review_cases c ON c.review_case_id=h.review_case_id "
+            "WHERE h.decision_id=?",
+            (record.decision_id,),
+        ).fetchone()
+        if human_row is not None:
+            _validate_owner_no_change(connection, record, human_row)
+            continue
+        decision_row = connection.execute(
+            "SELECT document FROM automatic_decisions WHERE decision_id=? "
+            "UNION ALL SELECT json_extract(document,'$.decision_document') "
+            "FROM automatic_cover_selections WHERE decision_id=?",
+            (record.decision_id, record.decision_id),
+        ).fetchone()
+        if decision_row is not None:
+            _validate_automatic_no_change(connection, record, decision_row[0])
+        elif record.origin == "human":
+            raise FieldEffectError("persistence")
+
+
+def _validate_companion_decisions(
+    connection: sqlite3.Connection,
+    operation: FieldEffectOperation,
+    companion: FieldEffectPlan,
+    bundle_id: str,
+    *,
+    offline: bool = False,
+) -> None:
+    """A title plan with its subtitle companion holds what its two automatic
+    decisions chose from their case, report, proposals and outcome set.
+
+    `offline` is regenerate-derived's ledger-only admission, which reads the
+    ledger beside an empty derived partition: there a live plan's missing
+    decision is expected, and the gate decides what the plan blocks.
+    """
+    plan = operation.plan
+    # Its decisions are derived. A live plan keeps every check,
+    # since a regeneration revokes it first; an ended one is
+    # checked against each decision that is there (ADR-0108).
+    live = operation.state not in TERMINAL_STATES or (
+        operation.state,
+        operation.failure,
+    ) == ("stale", "connection")
+    for member in (plan, companion):
+        decision_row = connection.execute(
+            "SELECT document FROM automatic_decisions WHERE decision_id=?",
+            (member.authority.decision_id,),
+        ).fetchone()
+        if decision_row is None:
+            if live and not offline:
+                raise FieldEffectError("invalid_operation")
+            continue
+        decision = AutomaticDecision.from_json(decision_row[0])
+        case_row = connection.execute(
+            "SELECT document FROM review_cases WHERE review_case_id=?",
+            (decision.review_case_id,),
+        ).fetchone()
+        report_row = connection.execute(
+            "SELECT document FROM metadata_reports WHERE report_id=?",
+            (decision.report_id,),
+        ).fetchone()
+        proposal_row = connection.execute(
+            "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
+            (decision.proposal_set_id,),
+        ).fetchone()
+        outcome_row = connection.execute(
+            "SELECT document FROM shadow_decision_outcomes WHERE review_case_id=? AND report_id=? AND proposal_set_id=? AND resolved_policy_id=? "
+            "AND json_extract(document,'$.policy_generation')=?",
+            (
+                decision.review_case_id,
+                decision.report_id,
+                decision.proposal_set_id,
+                decision.resolved_policy_id,
+                decision.policy_generation,
+            ),
+        ).fetchone()
+        if any(
+            row is None for row in (case_row, report_row, proposal_row, outcome_row)
+        ):
+            raise FieldEffectError("invalid_operation")
+        report = MetadataReport.from_json(report_row[0])
+        value = _automatic_decision_value(
+            decision,
+            ReviewCase.from_json(case_row[0]),
+            report,
+            ProposalSet.from_json(proposal_row[0]),
+            ShadowOutcomeSet.from_json(outcome_row[0]),
+        )
+        target_field = canonical_target_fields(report.target.fields)[
+            TargetDestination(member.destination)
+        ]
+        previous = (
+            target_field.value if target_field.state is TargetFieldState.VALUE else None
+        )
+        if (
+            decision.bundle_id != bundle_id
+            or member.pre_value != previous
+            or member.desired_value != project_decision_value(member.destination, value)
+            or member.target_version
+            != field_value_version(member.destination, previous)
+            or member.dependency_digests != (report.target.fingerprint,)
+        ):
+            raise FieldEffectError("invalid_operation")
+
+
+def _validate_field_effect_state(
+    connection: sqlite3.Connection, *, offline: bool = False
+) -> None:
+    """Fail closed on any non-canonical field-effect envelope or row mismatch.
+
+    `offline` relaxes one live-row check for regenerate-derived's ledger-only
+    admission (see `_validate_companion_decisions`); nothing else changes.
+    """
+    try:
+        _validate_no_changes(connection)
         control = connection.execute(
             "SELECT singleton,paused,updated_at FROM field_effect_control"
         ).fetchall()
@@ -1141,50 +1445,6 @@ def _validate_field_effect_state(connection: sqlite3.Connection) -> None:
             ):
                 raise FieldEffectError("invalid_consent")
 
-        pending_return = closed_document(
-            requested_at=non_negative_integer,
-            scan_id=lambda value: type(value) is str and value != "",
-        )
-        manual_hold = closed_document(
-            "destination",
-            "pending_return",
-            "review_case_id",
-            schema_version=literal("field-effect-manual-hold-v2"),
-            active=boolean,
-            decision_id=lambda value: (
-                type(value) is str
-                and re.fullmatch(r"human_decision_[0-9a-f]{64}", value) is not None
-            ),
-            updated_at=non_negative_integer,
-        )
-        for (
-            review_case_id,
-            destination,
-            active,
-            updated_at,
-            document,
-        ) in connection.execute(
-            "SELECT review_case_id,destination,active,updated_at,document "
-            "FROM field_effect_manual_holds"
-        ):
-            raw = json.loads(document)
-            if (
-                not manual_hold(raw)
-                or (
-                    raw["review_case_id"],
-                    raw["destination"],
-                    raw["active"],
-                    raw["updated_at"],
-                )
-                != (review_case_id, destination, bool(active), updated_at)
-                or (
-                    raw["pending_return"] is not None
-                    and (not raw["active"] or not pending_return(raw["pending_return"]))
-                )
-                or canonical_effect_json(raw) != document
-            ):
-                raise FieldEffectError("invalid_manual_hold")
-
         operations: dict[str, FieldEffectOperation] = {}
         # Rebound below both from a parsed document and from a dict lookup.
         operation: FieldEffectOperation | None
@@ -1223,68 +1483,13 @@ def _validate_field_effect_state(connection: sqlite3.Connection) -> None:
             ):
                 raise FieldEffectError("invalid_operation")
             if companion is not None and plan.subtitle_companion is not None:
-                for member in (plan, companion):
-                    decision_row = connection.execute(
-                        "SELECT document FROM automatic_decisions WHERE decision_id=?",
-                        (member.authority.decision_id,),
-                    ).fetchone()
-                    if decision_row is None:
-                        raise FieldEffectError("invalid_operation")
-                    decision = AutomaticDecision.from_json(decision_row[0])
-                    case_row = connection.execute(
-                        "SELECT document FROM review_cases WHERE review_case_id=?",
-                        (decision.review_case_id,),
-                    ).fetchone()
-                    report_row = connection.execute(
-                        "SELECT document FROM metadata_reports WHERE report_id=?",
-                        (decision.report_id,),
-                    ).fetchone()
-                    proposal_row = connection.execute(
-                        "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
-                        (decision.proposal_set_id,),
-                    ).fetchone()
-                    outcome_row = connection.execute(
-                        "SELECT document FROM shadow_decision_outcomes WHERE review_case_id=? AND report_id=? AND proposal_set_id=? AND resolved_policy_id=? "
-                        "AND json_extract(document,'$.policy_generation')=?",
-                        (
-                            decision.review_case_id,
-                            decision.report_id,
-                            decision.proposal_set_id,
-                            decision.resolved_policy_id,
-                            decision.policy_generation,
-                        ),
-                    ).fetchone()
-                    if any(
-                        row is None
-                        for row in (case_row, report_row, proposal_row, outcome_row)
-                    ):
-                        raise FieldEffectError("invalid_operation")
-                    report = MetadataReport.from_json(report_row[0])
-                    value = _automatic_decision_value(
-                        decision,
-                        ReviewCase.from_json(case_row[0]),
-                        report,
-                        ProposalSet.from_json(proposal_row[0]),
-                        ShadowOutcomeSet.from_json(outcome_row[0]),
-                    )
-                    target_field = canonical_target_fields(report.target.fields)[
-                        TargetDestination(member.destination)
-                    ]
-                    previous = (
-                        target_field.value
-                        if target_field.state is TargetFieldState.VALUE
-                        else None
-                    )
-                    if (
-                        decision.bundle_id != plan.subtitle_companion.bundle_id
-                        or member.pre_value != previous
-                        or member.desired_value
-                        != project_decision_value(member.destination, value)
-                        or member.target_version
-                        != field_value_version(member.destination, previous)
-                        or member.dependency_digests != (report.target.fingerprint,)
-                    ):
-                        raise FieldEffectError("invalid_operation")
+                _validate_companion_decisions(
+                    connection,
+                    operation,
+                    companion,
+                    plan.subtitle_companion.bundle_id,
+                    offline=offline,
+                )
             operations[plan.plan_id] = operation
 
         event = closed_document(
@@ -1295,7 +1500,7 @@ def _validate_field_effect_state(connection: sqlite3.Connection) -> None:
             "origin",
             "plan_id",
             "pre_value",
-            schema_version=literal("field-effect-event-v1"),
+            schema_version=literal(FIELD_EFFECT_EVENT_SCHEMA),
             sequence=bounded_integer(1),
             attempt=bounded_integer(0, 3),
             occurred_at=non_negative_integer,
@@ -1327,14 +1532,14 @@ def _validate_field_effect_state(connection: sqlite3.Connection) -> None:
                             for key, value in raw.items()
                             if key != "subtitle_companion"
                         },
-                        "schema_version": "field-effect-event-v1",
+                        "schema_version": FIELD_EFFECT_EVENT_SCHEMA,
                     }
                 )
                 or raw.get("schema_version")
                 != (
                     "field-effect-title-subtitle-event-v1"
                     if operation.plan.subtitle_companion is not None
-                    else "field-effect-event-v1"
+                    else FIELD_EFFECT_EVENT_SCHEMA
                 )
                 or ("subtitle_companion" in raw)
                 != (operation.plan.subtitle_companion is not None)

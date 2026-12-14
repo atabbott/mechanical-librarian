@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
+import shutil
+import sqlite3
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import Mock, patch
@@ -14,9 +16,16 @@ from mechanical_librarian.adapters.operational_evidence import (
     LocalTimingStore,
     SupportBundle,
 )
+from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.private_recovery import PrivateCoverRecoveryStore
-from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.metadata_report import (
+    LedgerFromNewerBuild,
+    LedgerRebuildRequired,
+    MetadataReportError,
+    PersistedStateRefusal,
+    provider_observation,
+)
 from mechanical_librarian.application.operations import (
     MAX_SUPPORT_BYTES,
     MAX_TIMINGS,
@@ -34,7 +43,15 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectPlan,
 )
 from mechanical_librarian.domain.setup_state import claim_token_digest
-from mechanical_librarian.infrastructure.first_boot import FirstBootMode
+from mechanical_librarian.infrastructure.first_boot import FirstBootError, FirstBootMode
+from mechanical_librarian.interfaces.web.upgrade_waiting import Waiting
+from tests.support.ledger_partition import rewrite
+from tests.unit.test_identity_refused_retention import (
+    PROVIDER,
+    _candidate,
+    _refused_lane,
+    _report,
+)
 
 
 def _plan() -> FieldEffectPlan:
@@ -96,7 +113,7 @@ def test_container_entrypoint_initializes_only_absent_exact_current_stores() -> 
                 side_effect=interrupt_before_kickoff,
             ) as serve,
         ):
-            container.main()
+            container.main([])
             serve.assert_called_once_with(
                 root / "config.json",
                 root / "application.sqlite3",
@@ -106,18 +123,12 @@ def test_container_entrypoint_initializes_only_absent_exact_current_stores() -> 
                 8443,
                 first_boot_mode=FirstBootMode.INITIALIZE_SETUP,
             )
+            # No reviewer directory is made since Codex was removed (#2056).
             assert {value.name for value in root.iterdir()} == {
                 "application.sqlite3",
-                "reviewer",
             }
-            reviewer = root / "reviewer"
-            assert {value.name for value in reviewer.iterdir()} == {"auth", "jobs"}
-            for value in (reviewer, reviewer / "auth", reviewer / "jobs"):
-                assert value.stat().st_uid == os.geteuid()
-                assert value.stat().st_mode & 0o777 == 0o700
-                assert not value.is_symlink()
             serve.reset_mock(side_effect=True)
-            container.main()
+            container.main([])
             serve.assert_called_once_with(
                 root / "config.json",
                 root / "application.sqlite3",
@@ -136,6 +147,250 @@ def test_container_entrypoint_initializes_only_absent_exact_current_stores() -> 
         assert root.stat().st_mode & 0o777 == 0o700
 
 
+def _patched_volume(root: Path) -> Any:
+    return patch.multiple(
+        container,
+        DATA=root,
+        CONFIG=root / "config.json",
+        DATABASE=root / "application.sqlite3",
+        CATALOGUE=root / "catalogue.sqlite3",
+        ARTIFACTS=root / "artifacts",
+    )
+
+
+_LEDGERS = Path(__file__).parents[1] / "fixtures" / "ledger"
+_PLAIN_ONLY = "DROP INDEX review_cases_report"
+_CLAIM = claim_token_digest("t" * 43)
+
+
+def _claimed(database: Path) -> None:
+    repository = open_repository(database)
+    try:
+        repository.setup_state_store().initialize(_CLAIM)
+    finally:
+        repository.close()
+
+
+def _sql(statement: str) -> Callable[[Path], None]:
+    def change(database: Path) -> None:
+        open_repository(database).close()
+        connection = sqlite3.connect(database)
+        try:
+            connection.executescript(statement)
+        finally:
+            connection.close()
+
+    return change
+
+
+def _another_build(database: Path) -> None:
+    open_repository(database).close()
+    rewrite(
+        database, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
+    )
+
+
+def _newer_ledger(database: Path) -> None:
+    open_repository(database).close()
+    rewrite(
+        database,
+        "UPDATE ledger_meta SET "
+        f"ledger_format_version={schema.LEDGER_FORMAT_VERSION + 1}",
+    )
+
+
+def _earlier_ledger(version: int) -> Callable[[Path], None]:
+    def copy(database: Path) -> None:
+        shutil.copyfile(_LEDGERS / f"v{version}.sqlite3", database)
+        database.chmod(0o600)
+
+    return copy
+
+
+def _claimed_of_another_build(database: Path) -> None:
+    _claimed(database)
+    rewrite(
+        database, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
+    )
+
+
+def _claimed_plain_only(database: Path) -> None:
+    _claimed(database)
+    _sql(_PLAIN_ONLY)(database)
+
+
+_SETUP = FirstBootMode.INITIALIZE_SETUP
+_RESUME = FirstBootMode.RESUME_SETUP
+# (case, the volume before the start, what the start does in store mode:
+# a first-boot mode it serves in, a waiting reason, or the failure it raises)
+_START_CASES: list[tuple[str, Callable[[Path], None] | None, object]] = [
+    ("absent", None, _SETUP),
+    ("exact", lambda database: open_repository(database).close(), _SETUP),
+    ("plain_only", _sql(_PLAIN_ONLY), _SETUP),
+    ("derived_of_another_build", _another_build, _SETUP),
+    ("earlier_ledger_v3", _earlier_ledger(3), FirstBootMode.NORMAL),
+    ("earlier_ledger_v4", _earlier_ledger(4), FirstBootMode.NORMAL),
+    ("newer_ledger", _newer_ledger, Waiting.NEWER_BUILD),
+    ("no_ledger_meta", _sql("DROP TABLE ledger_meta"), LedgerRebuildRequired),
+    (
+        "altered_ledger_object",
+        _sql("DROP TRIGGER owner_authored_descriptions_no_update"),
+        FirstBootError,
+    ),
+    (
+        "altered_derived_object",
+        _sql("CREATE TABLE planted(value TEXT)"),
+        _SETUP,
+    ),
+    ("setup_claimed_of_another_build", _claimed_of_another_build, _RESUME),
+    ("setup_claimed", _claimed, _RESUME),
+    ("setup_claimed_plain_only", _claimed_plain_only, _RESUME),
+]
+
+
+# The starts that regenerate and migrate before serving (#2155).
+_REGENERATED = frozenset(
+    {
+        "derived_of_another_build",
+        "earlier_ledger_v3",
+        "earlier_ledger_v4",
+        "altered_derived_object",
+        "setup_claimed_of_another_build",
+    }
+)
+
+
+@pytest.mark.parametrize("mode", ["file", "store"], ids=["file", "store"])
+@pytest.mark.parametrize(
+    ("case", "prepare", "expected"),
+    _START_CASES,
+    ids=[case for case, _, _ in _START_CASES],
+)
+def test_the_start_matrix(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    case: str,
+    prepare: Callable[[Path], None] | None,
+    expected: object,
+) -> None:
+    """Every start runs the upgrade first, in file and store mode: plain
+    indexes are updated and the server starts as before; a start that cannot
+    go ahead serves the waiting page instead, with the database unchanged and
+    no exit; a clean rebuild and an altered ledger object refuse as today
+    (#2163). A derived partition of another build and an earlier ledger are
+    regenerated and migrated, then served (#2155). The fake server opens the database as the real one does."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    database = root / "application.sqlite3"
+    if mode == "file":
+        (root / "config.json").write_text("{}", encoding="utf-8")
+    if prepare is not None:
+        prepare(database)
+    before = sorted(os.listdir(root))
+    digest = database.read_bytes() if database.exists() else None
+    waiting = expected if type(expected) is Waiting else None
+    refusal = expected if isinstance(expected, type) else None
+    served: object = FirstBootMode.FILE if mode == "file" else expected
+
+    def server(*_arguments: object, **_keywords: object) -> None:
+        open_repository(database, create=True, recover_stale_bindings=True).close()
+
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "run_review_server", side_effect=server) as serve,
+        patch.object(container, "serve_upgrade_waiting") as page,
+    ):
+        if refusal is LedgerRebuildRequired:
+            with pytest.raises(SystemExit) as exited:
+                container.main([])
+            assert exited.value.code == str(LedgerRebuildRequired())
+        elif refusal is FirstBootError:
+            with pytest.raises(
+                FirstBootError if mode == "store" else MetadataReportError
+            ):
+                container.main([])
+        else:
+            container.main([])
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    if waiting is not None:
+        page.assert_called_once_with(root / "config.json", "0.0.0.0", 8443, waiting)
+        serve.assert_not_called()
+        assert database.read_bytes() == digest
+        assert sorted(os.listdir(root)) == before
+        assert events == [{"event": "upgrade_waiting", "reason": waiting.value}]
+        return
+    page.assert_not_called()
+    if refusal is not None:
+        assert database.read_bytes() == digest
+        return
+    serve.assert_called_once_with(
+        root / "config.json",
+        database,
+        root / "catalogue.sqlite3",
+        root / "artifacts",
+        "0.0.0.0",
+        8443,
+        first_boot_mode=served,
+    )
+    updated = case.endswith("plain_only")
+    regenerated = case in _REGENERATED
+    assert sorted(os.listdir(root)) == sorted(
+        {*before, "application.sqlite3"}
+        | ({"regeneration-backup"} if updated or regenerated else set())
+    )
+    # An update and a regeneration log; a start that needs neither does not.
+    assert events == (
+        [{"event": "derived_index_update", "outcome": "updated", "tables": 1}]
+        if updated
+        else [
+            {"event": "derived_regeneration", "outcome": "started"},
+            {"event": "derived_regeneration", "outcome": "regenerated"},
+        ]
+        if regenerated
+        else []
+    )
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [LedgerRebuildRequired, LedgerFromNewerBuild],
+    ids=["clean_rebuild", "newer_ledger"],
+)
+def test_container_file_mode_prints_one_refusal_line_and_exits_1(
+    tmp_path: Path, refusal: type[PersistedStateRefusal]
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    (root / "config.json").write_text("{}", encoding="utf-8")
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "run_review_server", side_effect=refusal()),
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main([])
+    assert raised.value.code == str(refusal())
+
+
+def test_container_lets_any_other_failure_propagate(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    (root / "config.json").write_text("{}", encoding="utf-8")
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(
+            container,
+            "run_review_server",
+            side_effect=MetadataReportError("database is unavailable or incompatible"),
+        ),
+        pytest.raises(MetadataReportError),
+    ):
+        container.main([])
+
+
 def test_container_stop_handler_exits_successfully() -> None:
     with pytest.raises(SystemExit) as raised:
         container._exit_on_container_stop(container.signal.SIGTERM, None)
@@ -146,17 +401,6 @@ def test_container_definition_keeps_one_non_root_process_volume_and_port() -> No
     root = Path(__file__).parents[2]
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
     compose = (root / "compose.yaml").read_text(encoding="utf-8")
-    seccomp = json.loads(
-        (root / "config" / "seccomp" / "contained-reviewer.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    seccomp_bytes = (
-        root / "config" / "seccomp" / "contained-reviewer.json"
-    ).read_bytes()
-    seccomp_license = (
-        root / "config" / "seccomp" / "LICENSE.moby-profiles"
-    ).read_bytes()
     assert "USER 65532:65532" in dockerfile
     assert (
         'ENTRYPOINT ["/opt/mechanical-librarian/bin/mechanical-librarian-container"]'
@@ -171,75 +415,24 @@ def test_container_definition_keeps_one_non_root_process_volume_and_port() -> No
     assert "memswap_limit: 2g" in compose
     assert "mem_limit: 1g" not in compose
     assert "memswap_limit: 1g" not in compose
-    assert "seccomp=./config/seccomp/contained-reviewer.json" in compose
-    assert seccomp["defaultAction"] == "SCMP_ACT_ERRNO"
-    assert (
-        hashlib.sha256(seccomp_bytes).hexdigest()
-        == "04151878f5bb17b00d216d552f8b8a8bc3683549517193e4f8d6501f1e7530ff"
-    )
-    assert (
-        hashlib.sha256(seccomp_license).hexdigest()
-        == "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
-    )
-    exact_rules = {
-        (
-            rule["names"][0],
-            rule["args"][0]["value"],
-            rule["args"][0]["valueTwo"],
-        )
-        for rule in seccomp["syscalls"]
-        if rule.get("comment", "").startswith("Allow only the exact")
-        or rule.get("comment", "").startswith("Allow the same exact")
-        or rule.get("comment", "").startswith("Allow Bubblewrap")
-    }
-    assert exact_rules == {
-        ("clone", 2_114_060_288, 1_040_318_464),
-        ("clone", 2_114_060_288, 2_114_060_288),
-    }
-    assert any(
-        rule["names"] == ["mount", "pivot_root", "umount2"]
-        and rule["action"] == "SCMP_ACT_ALLOW"
-        and rule.get("comment", "").startswith("Admit mount-namespace")
-        for rule in seccomp["syscalls"]
-    )
+    # The image carries no Codex or Bubblewrap, and Compose runs under
+    # Docker's default seccomp profile (#2056).
+    for removed in (
+        "codex",
+        "bwrap",
+        "bubblewrap",
+        "reviewer-build",
+        "/opt/mechanical-librarian/reviewer",
+    ):
+        assert removed not in dockerfile.lower(), removed
+        assert removed not in compose.lower(), removed
+    assert "seccomp=" not in compose
+    assert not (root / "config" / "seccomp").exists()
     assert compose.count("127.0.0.1:8080:8443") == 1
     assert compose.count("mechanical-librarian-data:/data") == 1
     assert "stop_grace_period: 610s" in compose
-
-
-def test_container_bundles_the_exact_verified_reviewer_artifacts() -> None:
-    dockerfile = (Path(__file__).parents[2] / "Dockerfile").read_text(encoding="utf-8")
-    assert 'package_version="0.147.0-linux-x64"' in dockerfile
-    assert 'package_version="0.147.0-linux-arm64"' in dockerfile
-    assert (
-        'expected_sha256="c969740cf8297e4c31905cd551efeb2c99af5080c12c236bdf825598b250139a"'
-        in dockerfile
-    )
-    assert (
-        'expected_sha256="4d09bf000597768dfa070b0e7c612f0fc258ac7fab364e570104ea625f918546"'
-        in dockerfile
-    )
-    assert 'npm pack "@openai/codex@$package_version"' in dockerfile
-    assert "--ignore-scripts --no-audit --no-fund" in dockerfile
-    assert 'echo "$expected_sha256  /tmp/codex/$archive" | sha256sum -c -' in dockerfile
-    assert 'test "$(/reviewer/bin/codex --version)" = "codex-cli 0.147.0"' in dockerfile
-    assert all(
-        value in dockerfile
-        for value in (
-            "sha256sum",
-            "bin/codex",
-            "bin/bwrap",
-            "LICENSE.codex",
-            "LICENSE.bubblewrap",
-        )
-    )
-    assert (
-        "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc" in dockerfile
-    )
-    assert (
-        "COPY --from=build /reviewer-proof /opt/mechanical-librarian/reviewer"
-        in dockerfile
-    )
+    # A start waits as long for another holder of /data to stop (#2163).
+    assert container.STOP_GRACE_SECONDS == 610
 
 
 def test_container_lifecycle_qualifies_both_init_backed_application_runs() -> None:
@@ -473,6 +666,53 @@ def test_support_export_retains_only_a_browse_storage_exception_class(
     }
 
 
+def test_support_export_keeps_out_retained_refused_answers(tmp_path: Path) -> None:
+    """A stored report's refused WORK answers never reach a bundle (#1355)."""
+    report = _report(
+        provider_observation(
+            PROVIDER, (_refused_lane(_candidate("private-refused-volume")),)
+        )
+    )
+    (refused,) = report.providers[0].identity_refused_candidates
+    repository = open_repository(tmp_path / "application.sqlite3")
+    try:
+        repository.publish(report, lambda: True)
+        bundle = SupportBundle(
+            (
+                (
+                    "runtime",
+                    lambda: {
+                        "deployment": "single_container",
+                        "schema_state": "exact_current",
+                        "timing_records": 0,
+                    },
+                ),
+                (
+                    "operational_incidents",
+                    lambda: support_preparation_incidents(
+                        repository.operational_snapshot()
+                    ),
+                ),
+                (
+                    "browse_failures",
+                    lambda: {
+                        "exception_classes": repository.browse_unavailable_exception_classes()
+                    },
+                ),
+            )
+        )
+        exported = bundle.export().decode("utf-8")
+        previewed = json.dumps(bundle.preview())
+    finally:
+        repository.close()
+    for private in (
+        refused.identity,
+        *(str(claim.value) for claim in refused.claims),
+    ):
+        assert private not in exported
+        assert private not in previewed
+
+
 def test_support_preparation_incidents_match_status_and_exclude_private_values() -> (
     None
 ):
@@ -651,45 +891,6 @@ def test_runtime_preparation_stop_is_closed_and_shared_with_support() -> None:
     assert "private" not in json.dumps(invalid.to_data())
 
 
-def test_image_profile_is_deterministic_and_binds_verified_artifacts(tmp_path):
-    from scripts.generate_contained_reviewer_profile import generate_profile
-
-    from mechanical_librarian.adapters.reviewers.contained_reviewer import (
-        load_contained_reviewer_profile_bytes,
-    )
-    from mechanical_librarian.application.contained_reviewer_contract import (
-        cover_profile_contract_mismatch,
-    )
-
-    (tmp_path / "bin").mkdir()
-    (tmp_path / "metadata").mkdir()
-    (tmp_path / "bin/codex").write_bytes(b"synthetic pinned codex")
-    (tmp_path / "bin/bwrap").write_bytes(b"synthetic pinned sandbox")
-    (tmp_path / "metadata/codex-package.json").write_text('{"version":"0.147.0"}')
-    (tmp_path / "metadata/bubblewrap-version.txt").write_text("bubblewrap 0.11.0\n")
-    payload = generate_profile(tmp_path)
-    assert payload == generate_profile(tmp_path)
-    profile = load_contained_reviewer_profile_bytes(payload)
-    assert cover_profile_contract_mismatch(profile.identity) is None
-    assert (
-        profile.identity.executable_sha256
-        == hashlib.sha256(b"synthetic pinned codex").hexdigest()
-    )
-    assert (
-        profile.identity.sandbox_sha256
-        == hashlib.sha256(b"synthetic pinned sandbox").hexdigest()
-    )
-    assert str(profile.auth_store_path) == "/data/reviewer/auth"
-    assert str(profile.job_root_path) == "/data/reviewer/jobs"
-    assert json.loads(payload)["limits"] == {
-        "timeout_seconds": 180,
-        "output_bytes": 65536,
-        "file_bytes": 1048576,
-        "memory_bytes": 1073741824,
-        "processes": 32,
-    }
-
-
 @pytest.mark.parametrize(
     "credential,resumable", [(False, False), (True, False), (True, True)]
 )
@@ -723,11 +924,11 @@ def test_container_entrypoint_preserves_retained_reviewer_authority(
                 )
 
                 with pytest.raises(FirstBootError):
-                    container.main()
+                    container.main([])
                 serve.assert_not_called()
                 assert not (auth.parent / "jobs").exists()
             else:
-                container.main()
+                container.main([])
                 assert serve.call_args.kwargs["first_boot_mode"] is (
                     FirstBootMode.RESUME_SETUP
                     if resumable
@@ -736,3 +937,32 @@ def test_container_entrypoint_preserves_retained_reviewer_authority(
             if credential:
                 assert retained.read_bytes() == b'{"synthetic":true}'
                 assert retained.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    "code", ("item_no_media", "item_unreadable", "item_oversized", "not_a_code")
+)
+def test_an_unread_item_incident_carries_its_closed_code(code: str) -> None:
+    """A work discovery could not read is an incident with its own code (#2013)."""
+    from mechanical_librarian.application.operations import Incident
+
+    def incident() -> Incident:
+        return Incident(
+            "incident-1",
+            "owner_action_required",
+            "preparation_failed",
+            "work",
+            connection="primary",
+            library="fiction",
+            work_id="review_work_" + "a" * 64,
+            diagnostic_reference="prep-" + "0" * 16,
+            stage="extraction",
+            code=code,
+            attempt=0,
+        )
+
+    if code == "not_a_code":
+        with pytest.raises(OperationsError, match="invalid_incident"):
+            incident()
+    else:
+        assert incident().to_data()["code"] == code

@@ -24,6 +24,7 @@ from pydantic import (
 
 from mechanical_librarian.application.configuration import (
     ApplicationConfiguration,
+    ConfigSchemaVersion,
     ConfigurationError,
     LibraryConfiguration,
     MediaMountConfiguration,
@@ -33,11 +34,13 @@ from mechanical_librarian.application.configuration import (
     TargetConnectionConfiguration,
 )
 from mechanical_librarian.domain.field_outcomes import MAX_LIBRARY_LANGUAGES
+from mechanical_librarian.domain.owner_settings import WorkIdentityLevelValue
 from mechanical_librarian.domain.validation import (
     OWNER_SESSION_LIFETIME_DEFAULT,
     OWNER_SESSION_LIFETIME_MAXIMUM,
     OWNER_SESSION_LIFETIME_MINIMUM,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 _MAX_CONFIG_BYTES = 262_144
 Name = Annotated[StrictStr, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
@@ -353,28 +356,43 @@ class ReviewInput(_Closed):
     )
     graceful_shutdown_seconds: Annotated[StrictInt, Field(ge=1, le=300)] = 30
     diagnostic_timings_enabled: StrictBool = False
+    # Accepted so an earlier configuration still loads; nothing reads it
+    # since Codex was removed (ADR-0109), and the owner may delete it.
     cover_reviewer_profile_file: BoundedAbsolutePath | None = None
     cover_avoid_promotional_text: StrictBool = False
     cover_avoid_tie_in_branding: StrictBool = False
     cover_prefer_minimal_composition: StrictBool = False
+    cover_current_protection: Literal["protected", "unprotected", "proposals_only"] = (
+        "protected"
+    )
+    cover_prefer_edition: StrictBool = False
+    cover_taste_switching: Literal["suggest_only", "automatic"] = "suggest_only"
     description_remove_marketing: StrictBool = True
     description_remove_sales_boasts: StrictBool = True
     description_remove_praise: StrictBool = True
     description_automatic_application: StrictBool = False
+    # Book matching (#1355, ADR-0096): the closed `review.work_identity`
+    # levels. No other source sets it.
+    work_identity: WorkIdentityLevelValue = "identifier"
+    cover_taste_build_daily_requests: Annotated[StrictInt, Field(ge=1, le=100)] = 8
+    cover_taste_judge_daily_requests: Annotated[StrictInt, Field(ge=1, le=50_000)] = (
+        5_000
+    )
 
     @model_validator(mode="after")
     def validate_transport(self) -> ReviewInput:
         ReviewWebConfiguration(
             **{
-                **self.model_dump(),
+                **self.model_dump(exclude={"cover_reviewer_profile_file"}),
                 "trusted_proxy_ips": tuple(sorted(self.trusted_proxy_ips)),
+                "work_identity": WorkIdentityLevel(self.work_identity),
             }
         )
         return self
 
 
 class ConfigurationInput(_Closed):
-    schema_version: Literal["config-v9"]
+    schema_version: ConfigSchemaVersion
     provider_recovery_generation: Annotated[StrictInt, Field(ge=1)]
     connections: Annotated[list[ConnectionInput], Field(min_length=1, max_length=32)]
     libraries: Annotated[list[LibraryInput], Field(min_length=1, max_length=128)]
@@ -453,14 +471,19 @@ def load_configuration_document(payload: bytes) -> ApplicationConfiguration:
                 library_polling_interval_seconds=value.review.library_polling_interval_seconds,
                 graceful_shutdown_seconds=value.review.graceful_shutdown_seconds,
                 diagnostic_timings_enabled=value.review.diagnostic_timings_enabled,
-                cover_reviewer_profile_file=value.review.cover_reviewer_profile_file,
                 cover_avoid_promotional_text=value.review.cover_avoid_promotional_text,
                 cover_avoid_tie_in_branding=value.review.cover_avoid_tie_in_branding,
                 cover_prefer_minimal_composition=value.review.cover_prefer_minimal_composition,
+                cover_current_protection=value.review.cover_current_protection,
+                cover_prefer_edition=value.review.cover_prefer_edition,
+                cover_taste_switching=value.review.cover_taste_switching,
                 description_remove_marketing=value.review.description_remove_marketing,
                 description_remove_sales_boasts=value.review.description_remove_sales_boasts,
                 description_remove_praise=value.review.description_remove_praise,
                 description_automatic_application=value.review.description_automatic_application,
+                work_identity=WorkIdentityLevel(value.review.work_identity),
+                cover_taste_build_daily_requests=value.review.cover_taste_build_daily_requests,
+                cover_taste_judge_daily_requests=value.review.cover_taste_judge_daily_requests,
             ),
         )
     except ConfigurationError:

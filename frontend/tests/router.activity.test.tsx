@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { focusManager } from '@tanstack/react-query'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import {
   AmbiguousMutationError,
@@ -34,7 +34,10 @@ import {
   permissionReadiness,
   readActivity,
   renderRoute,
+  loadRouteModules,
 } from './fixtures'
+
+beforeAll(loadRouteModules)
 
 // A row's disclosure ends with the row's own time, as the row shows it.
 const rowAt = (seconds: number) => formatWhen(seconds, new Date(), { dayShown: true })
@@ -188,12 +191,75 @@ describe('Activity route', () => {
     ).toBeVisible()
     await user.click(within(asked).getByRole('button', { name: /asked again/u }))
     expect(
-      within(asked).getByText(
-        'This choice was made before the book came back for review, so the field asks you again.',
-      ),
+      within(asked).getByText('This choice no longer counts, so the field asks you again.'),
     ).toBeVisible()
     expect(
       within(plain).getByRole('button', { name: /^Details for ISBN, Plain Work, / }),
+    ).toBeVisible()
+  })
+
+  it.each([
+    ['asked_again_choices', 'The choices changed after this choice, so the field asks you again.'],
+    [
+      'asked_again_value',
+      'The value in Audiobookshelf changed after this choice, so the field asks you again.',
+    ],
+    [
+      'asked_again_withdrawn',
+      'You withdrew a later choice, so this one came back and the field asks you again.',
+    ],
+    [
+      'asked_again_resume',
+      'Resume automatic handling did not finish, so the field asks you again.',
+    ],
+    [
+      'asked_again_retired',
+      'This choice was not written before the upgrade, so the field asks you again.',
+    ],
+    ['asked_again', 'This choice no longer counts, so the field asks you again.'],
+  ] as const)('says why the record asks again: %s (#2039)', async (note, sentence) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(
+      activity({ events: [{ event_id: 'owner-asked', note, work_label: 'Asked Work' }] }),
+    )
+    renderRoute('/activity', http)
+    const asked = (await screen.findByText('Asked Work')).closest('article')
+    if (!asked) throw new Error('Expected the Asked Work row')
+    // Every reason keeps the one short label; Details says why.
+    expect(within(asked).getByText('Asked again')).toBeVisible()
+    await user.click(within(asked).getByRole('button', { name: /asked again/u }))
+    expect(within(asked).getByText(sentence)).toBeVisible()
+  })
+
+  it('notes an automatic choice a hold keeps unwritten as held by you', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(
+      activity({
+        events: [
+          {
+            event_id: 'automatic-held-by-you',
+            event_type: 'metadata',
+            category: 'automatic',
+            origin: 'automatic_policy',
+            state: 'recorded',
+            note: 'held',
+            work_label: 'Held Work',
+          },
+        ],
+      }),
+    )
+    renderRoute('/activity', http)
+    const held = (await screen.findByText('Held Work')).closest('article')
+    if (!held) throw new Error('Expected the Held Work row')
+    expect(within(held).getByText('Recorded')).toBeVisible()
+    expect(within(held).getByText('Held by you')).toBeVisible()
+    await user.click(within(held).getByRole('button', { name: /held by you/u }))
+    expect(
+      within(held).getByText(
+        'Your earlier decision holds this field, so this is not written until you choose Resume automatic handling.',
+      ),
     ).toBeVisible()
   })
 
@@ -234,6 +300,88 @@ describe('Activity route', () => {
     expect(screen.getByText(/Preparation grants no write authority/)).toBeVisible()
     expect(screen.queryByRole('button', { name: /Choose advised|Retry description/ })).toBeNull()
     expect(screen.queryByRole('radio', { name: /Choose advised/ })).toBeNull()
+  })
+
+  it("shows a description's formatting in Activity values, including a cut value", async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(
+      activity({
+        events: [
+          {
+            event_id: 'description-write-formatted',
+            destination: 'description',
+            field_label: 'Description',
+            state: 'succeeded',
+            origin: 'owner',
+            event_type: 'metadata',
+            category: 'automatic',
+            change: 'Description changed',
+            change_detail: 'Description changed',
+            evidence: [
+              {
+                label: 'Previous value',
+                value: 'Old words',
+                formatted: '<p>Old <b>words</b></p>',
+              },
+              // The server cuts a long copy as a copy, well nested (#2003).
+              {
+                label: 'New value',
+                value: `New words • More ${'w'.repeat(473)} …`,
+                formatted: `<p>New <i>words</i></p><p>More ${'w'.repeat(473)} …</p>`,
+              },
+              {
+                label: 'Selected description',
+                value: 'Chosen text',
+                formatted: '<p>Chosen <b>text</b></p>',
+              },
+              // A visible text holding literal markup, with no copy, is text.
+              { label: 'Current value', value: 'Literal <b>tags</b> stay' },
+              { label: 'Provenance', value: 'Advised · <b>Authored</b> content' },
+            ],
+          },
+        ],
+      }),
+    )
+    renderRoute('/activity', http)
+    await screen.findByText('Description changed')
+    await user.click(screen.getByRole('button', { name: /^Details for /u }))
+    const values = [...document.querySelectorAll('dd .description-formatted')]
+    expect(values.map((node) => node.innerHTML)).toEqual([
+      '<p>Old <strong>words</strong></p>',
+      `<p>New <em>words</em></p><p>More ${'w'.repeat(473)} …</p>`,
+      '<p>Chosen <strong>text</strong></p>',
+    ])
+    expect(screen.getByText('Literal <b>tags</b> stay').tagName).toBe('DD')
+    expect(document.querySelectorAll('dd strong')).toHaveLength(2)
+  })
+
+  it('leaves other evidence labels as text', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(
+      activity({
+        events: [
+          {
+            event_id: 'description-provenance-markup',
+            destination: 'description',
+            field_label: 'Description',
+            state: 'succeeded',
+            origin: 'adviser',
+            event_type: 'metadata',
+            category: 'automatic',
+            change: 'Description advice prepared for review',
+            change_detail: 'Description advice prepared for review',
+            evidence: [{ label: 'Provenance', value: 'Advised · <b>Authored</b> content' }],
+          },
+        ],
+      }),
+    )
+    renderRoute('/activity', http)
+    await screen.findByText('Description advice prepared for review')
+    await user.click(screen.getByRole('button', { name: /^Details for /u }))
+    expect(screen.getByText('Advised · <b>Authored</b> content')).toBeVisible()
+    expect(document.querySelector('dd .description-formatted, dd strong')).toBeNull()
   })
 
   it('polls idle Activity while mounted and tears the poll down after navigation', async () => {
@@ -902,6 +1050,21 @@ describe('Activity route', () => {
       'Kept current',
     ],
     [
+      'went back on a write',
+      {
+        events: [
+          {
+            work_label: 'Went back work',
+            state: 'went_back',
+            origin: 'human',
+            change: 'Anarres → The Dispossessed',
+          },
+        ],
+      },
+      // A keep that went back on the case's own write never reads Kept (#1523).
+      'Went back',
+    ],
+    [
       'rejected',
       { events: [{ work_label: 'Rejected work', state: 'reject', origin: 'human' }] },
       'Rejected',
@@ -969,6 +1132,22 @@ describe('Activity route', () => {
       },
       'Cover advice failed',
     ],
+    // The server's change already says Pinned or Unpinned; the result does
+    // not repeat it (#1346).
+    [
+      'pinned',
+      { events: [{ work_label: 'Pinned work', state: 'pin', origin: 'human', change: 'Pinned' }] },
+      'Recorded',
+    ],
+    [
+      'unpinned',
+      {
+        events: [
+          { work_label: 'Unpinned work', state: 'unpin', origin: 'human', change: 'Unpinned' },
+        ],
+      },
+      'Recorded',
+    ],
   ])('keeps the protected ledger row truthful for %s work', async (_name, current, rowStatus) => {
     const http: ReviewHttp = {
       ...createHttp(),
@@ -978,6 +1157,9 @@ describe('Activity route', () => {
 
     expect(await screen.findByRole('heading', { name: 'No action needed' })).toBeVisible()
     expect(screen.getAllByText(rowStatus).at(-1)).toBeVisible()
+    const change =
+      current.events[0] && 'change' in current.events[0] ? current.events[0].change : ''
+    if (change) expect(screen.getAllByText(change)).toHaveLength(1)
   })
 
   it.each([
@@ -1823,6 +2005,7 @@ describe('Activity route', () => {
     ['connection', 'Waiting to retry'],
     ['connection_exhausted', 'Closed'],
     ['target_changed', 'Closed because the item changed'],
+    ['matching_changed', 'Closed because Book matching changed'],
   ])('labels each lifecycle stale from its own %s failure', async (failure, latest) => {
     const user = userEvent.setup()
     const http: ReviewHttp = {
@@ -2890,6 +3073,76 @@ describe('Activity route', () => {
     },
   )
 
+  it.each([
+    ['hides', 1, 1, false],
+    ['shows', 1, 2, true],
+    ['shows', 2, 1, true],
+  ] as const)('%s the pager on page %i of %i', async (_verb, page, pageCount, shown) => {
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn((search: ActivitySearch) =>
+        Promise.resolve(
+          activity({
+            ledger: {
+              event_type: search.eventType,
+              page,
+              page_count: pageCount,
+              page_size: search.pageSize,
+              query: search.q ?? null,
+              range_days: search.rangeDays,
+              total: pageCount,
+            },
+          }),
+        ),
+      ),
+    }
+    renderRoute(`/activity?page=${String(page)}`, http)
+    await screen.findByRole('heading', { name: 'Activity' })
+    await waitFor(() => expect(http.getActivity).toHaveBeenCalled())
+    // One page needs no page controls; a later page keeps them to go back.
+    expect(await screen.findByText(`of ${String(pageCount)} events`)).toBeVisible()
+    const pager = screen.queryByRole('navigation', { name: 'Activity pages' })
+    if (shown) expect(pager).toBeVisible()
+    else expect(pager).toBeNull()
+  })
+
+  it('hands focus to the page size when a refetch leaves one page and the pager goes', async () => {
+    let pageCount = 2
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn((search: ActivitySearch) =>
+        Promise.resolve(
+          activity({
+            ledger: {
+              event_type: search.eventType,
+              page: 1,
+              page_count: pageCount,
+              page_size: search.pageSize,
+              query: search.q ?? null,
+              range_days: search.rangeDays,
+              total: pageCount,
+            },
+          }),
+        ),
+      ),
+    }
+    const { queryClient } = renderRoute('/activity', http)
+    const pager = await screen.findByRole('navigation', { name: 'Activity pages' })
+    const next = within(pager).getByRole('button', { name: 'Next' })
+    next.focus()
+    expect(next).toHaveFocus()
+
+    pageCount = 1
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['activity'] })
+    })
+    await waitFor(() =>
+      expect(screen.queryByRole('navigation', { name: 'Activity pages' })).toBeNull(),
+    )
+    // Focus stays beside where it was, never on the document.
+    expect(screen.getByRole('combobox', { name: 'Events per activity page' })).toHaveFocus()
+  })
+
   it('preserves the next query debounce when the prior response is acknowledged', async () => {
     let resolveFirst!: (value: ActivityView) => void
     const view = (search: ActivitySearch) =>
@@ -3580,13 +3833,22 @@ it('keeps history usable during checking and discards a late result after close 
 
 const pausedConnection = (state: 'paused' | 'recovered'): PreparationView => ({
   ...idlePreparation,
-  schema_version: 'review-preparation-v2',
+  schema_version: 'review-preparation-v3',
   recovery_required: false,
   active: false,
   actionable: false,
   paused: false,
   libraries: [],
-  connections: [{ connection: 'primary', code: 'unavailable', state, affected: 1, updated_at: 1 }],
+  connections: [
+    {
+      connection: 'primary',
+      code: 'unavailable',
+      state,
+      affected: 1,
+      updated_at: 1,
+      next_check_at: null,
+    },
+  ],
 })
 
 /** One Activity page with a hand-driven live stream and a checked, ticked draft. */
@@ -3706,6 +3968,133 @@ it('holds the ticks behind a connection condition and frees them on recovery', a
   expect(screen.getByRole('button', { name: 'Confirm write permissions' })).toBeEnabled()
 })
 
+it('keeps the ticks when a re-check finds a different write plan (#1336)', async () => {
+  const { http, user } = await renderDraft()
+  const review = screen.getByRole('region', { name: 'Write permissions' })
+  expect(
+    within(review).getByText(
+      '1 change is prepared so far. Permission also covers changes prepared after you allow writes.',
+    ),
+  ).toBeVisible()
+  vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue({
+    ...permissionReadiness(permissionHistory),
+    plan: {
+      total: 3,
+      groups: [{ library: 'fiction', destination: 'title', kind: 'automatic', count: 3, rows: [] }],
+    },
+  })
+
+  await user.click(screen.getByRole('button', { name: 'Check again' }))
+
+  expect(
+    await within(review).findByText(
+      '3 changes are prepared so far. Permission also covers changes prepared after you allow writes.',
+    ),
+  ).toBeVisible()
+  expect(screen.getByRole('checkbox')).toBeChecked()
+  expect(screen.getByRole('button', { name: 'Confirm write permissions' })).toBeEnabled()
+})
+
+it('saves the write plan file from the permission review without granting anything (#1336)', async () => {
+  const { http, user } = await renderDraft()
+  const saved: string[] = []
+  const created = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:plan')
+  const revoked = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    saved.push(this.download)
+  })
+  try {
+    await user.click(screen.getByRole('button', { name: 'Download CSV' }))
+
+    await waitFor(() => expect(saved).toEqual(['mechanical-librarian-write-plan.csv']))
+    expect(http.downloadActivityWritePlan).toHaveBeenCalledWith(
+      'csv',
+      expect.any(AbortSignal),
+      expect.any(Function),
+    )
+    // The saved file's URL outlives the click; it is let go a minute later.
+    expect(revoked).not.toHaveBeenCalled()
+    expect(http.activityCommand).not.toHaveBeenCalled()
+    expect(screen.getByRole('checkbox')).toBeChecked()
+  } finally {
+    created.mockRestore()
+    revoked.mockRestore()
+    click.mockRestore()
+  }
+})
+
+it('lists each field’s prepared changes under it in the permission review (#1336)', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  vi.mocked(http.getActivity).mockResolvedValue(permissionHistory)
+  vi.mocked(http.getActivityConsent).mockResolvedValue(consentOf(permissionHistory))
+  vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue({
+    ...permissionReadiness(permissionHistory),
+    plan: {
+      total: 1,
+      groups: [
+        {
+          library: 'fiction',
+          destination: 'title',
+          kind: 'automatic',
+          count: 1,
+          rows: [
+            {
+              work: 'Real Tigers',
+              authors: 'Mick Herron',
+              current: 'Not set',
+              new: 'Real Tigers',
+              reason: 'Title and subtitle: Separate title and subtitle',
+              sources: ['Hardcover'],
+            },
+          ],
+        },
+      ],
+    },
+  })
+  renderRoute('/activity', http, createLiveStream())
+  await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
+
+  const fields = await screen.findByRole('list', { name: /fields$/ })
+  const title = within(fields).getByText('Title').closest('li') as HTMLElement
+  const group = within(title).getByRole('group')
+  // A small plan starts open and lists every change where its field is decided.
+  expect(group).toHaveAttribute('open')
+  expect(within(title).getByText('Chosen automatically')).toBeVisible()
+  expect(within(title).getByText('1 change')).toBeVisible()
+  expect(within(title).getByText('Real Tigers', { selector: 'strong' })).toBeVisible()
+  expect(within(title).getByText('Not set')).toBeVisible()
+  expect(
+    within(title).getByText('Title and subtitle: Separate title and subtitle · Hardcover'),
+  ).toBeVisible()
+  // The ticks are untouched by reading the plan.
+  expect(screen.getByRole('checkbox')).not.toBeChecked()
+})
+
+it('groups the digits of prepared counts in the permission review (#1336)', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  const ready = permissionReadiness(permissionHistory)
+  vi.mocked(http.getActivity).mockResolvedValue(permissionHistory)
+  vi.mocked(http.getActivityConsent).mockResolvedValue(consentOf(permissionHistory))
+  vi.mocked(http.getActivityPermissionReadiness).mockResolvedValue({
+    ...ready,
+    capabilities: ready.capabilities.map((item) => ({
+      ...item,
+      destinations: item.destinations.map((entry) => ({ ...entry, prepared: 1100 })),
+    })),
+  })
+  renderRoute('/activity', http, createLiveStream())
+  await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
+
+  // The field lines agree with the plan's grouped counts beside them.
+  const fields = await screen.findAllByRole('list', { name: /fields$/ })
+  expect(fields[0]).toHaveTextContent('1,100 prepared')
+  expect(fields[0]).not.toHaveTextContent('1100 prepared')
+})
+
 const basisChanged = 'Your library settings changed. Check write permissions again.'
 const grantedHistory: ActivityView = {
   ...permissionHistory,
@@ -3739,7 +4128,9 @@ it.each(['consent', 'policy'] as const)(
     // A new check starts a new draft; the discarded ticks are not carried over.
     await user.click(check)
     expect(await screen.findByRole('checkbox')).not.toBeChecked()
-    expect(within(review).getByRole('status')).not.toHaveTextContent(basisChanged)
+    // The check's line and the write plan's download line (#1336).
+    for (const line of within(review).getAllByRole('status'))
+      expect(line).not.toHaveTextContent(basisChanged)
   },
 )
 
@@ -4034,7 +4425,9 @@ it.each([false, true])(
     const review = await screen.findByRole('region', { name: 'Write permissions' })
     await waitFor(() => expect(review).toHaveFocus())
     await screen.findByText('Checking the backup and write permissions…')
-    expect(http.getActivityPermissionReadiness).toHaveBeenCalledOnce()
+    // The busy text is drawn from the query's optimistic state, one effect
+    // before the request itself starts.
+    await waitFor(() => expect(http.getActivityPermissionReadiness).toHaveBeenCalledOnce())
     expect(signal?.aborted).toBe(false)
     // The busy check stays in the tab order, announced as unavailable, so a
     // keyboard owner who pressed it never loses focus to <body>.
@@ -5036,6 +5429,8 @@ describe('owner language in Activity (#1286)', () => {
       reasons: ['burst_throttled'],
       deferred: 3,
       next_retry_at: null,
+      notice_at: null,
+      untried: false,
       ...overrides,
     }
     const http: ReviewHttp = {
@@ -5043,13 +5438,18 @@ describe('owner language in Activity (#1286)', () => {
       getActivity: vi.fn(async () => activity()),
       getPreparation: vi.fn(async (): Promise<PreparationView> => ({
         ...idlePreparation,
-        schema_version: 'review-preparation-v2',
+        schema_version: 'review-preparation-v3',
         recovery_required: false,
         active: false,
         actionable: false,
         paused: false,
         libraries: [],
-        provider_throttling: { generation: 1, retry: 'available', entries: [throttle] },
+        provider_throttling: {
+          generation: 1,
+          retry: 'available',
+          entries: [throttle],
+          answered: [],
+        },
       })),
     }
     renderRoute('/activity', http)
@@ -5234,4 +5634,151 @@ describe('owner language in Activity (#1286)', () => {
       }
     },
   )
+})
+
+// Activity's Library progress card (#1335): after the status box and above the
+// Ledger, with its own states; ActivityPage only places it.
+describe('Library progress on Activity', () => {
+  const card = () => screen.findByRole('region', { name: 'Library progress' })
+
+  it('follows the status box and links its totals to their lenses', async () => {
+    const http = createHttp()
+    http.getLibraryProgress = vi.fn(async () => ({
+      totals: {
+        all: 2026,
+        attention: 174,
+        clear: 1840,
+        notMatched: 9,
+        failed: 3,
+        flagged: 0,
+        new: 0,
+      },
+      libraries: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          libraryDisplayName: 'Fiction',
+          counts: {
+            all: 26,
+            attention: 6,
+            clear: 20,
+            notMatched: 0,
+            failed: 0,
+            flagged: 0,
+            new: 0,
+          },
+        },
+        {
+          connection: 'primary',
+          library: 'audiobooks',
+          libraryDisplayName: 'audiobooks',
+          counts: {
+            all: 2000,
+            attention: 168,
+            clear: 1820,
+            notMatched: 9,
+            failed: 3,
+            flagged: 0,
+            new: 0,
+          },
+        },
+      ],
+      fields: [{ destination: 'cover' as const, needYou: 120 }],
+    }))
+    renderRoute('/activity', http)
+    await screen.findByRole('heading', { name: 'Activity' })
+    const region = await card()
+    // In the page's document order the card comes right after the status box;
+    // the stylesheet keeps it above the Ledger at every width.
+    expect(region.parentElement).toHaveClass('cm-activity-route')
+    expect(region.previousElementSibling).toHaveClass('cm-activity-status')
+    await waitFor(() =>
+      expect(region).toHaveTextContent(
+        '1,840 of 2,026 works settled · 174 need you · 3 could not finish · 9 not matched',
+      ),
+    )
+    const totals = region.querySelector<HTMLElement>('.library-progress-line')
+    if (!totals) throw new Error('no totals line')
+    expect(
+      within(totals)
+        .getAllByRole('link')
+        .map((link) => link.getAttribute('href')),
+    ).toEqual([
+      '/library?lens=no_attention_needed',
+      '/library?lens=needs_attention',
+      '/library?lens=preparation_failed',
+      '/library?lens=not_matched',
+    ])
+    expect(within(region).getByText('By library')).toBeVisible()
+    expect(within(region).getByText('Fields that need you')).toBeVisible()
+    // Only the totals link; the library and field rows are plain text.
+    expect(within(region).getAllByRole('link')).toHaveLength(4)
+  })
+
+  it('shows placeholders while counting, then a retry line after a failed read', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    let fail: (error: Error) => void = () => undefined
+    http.getLibraryProgress = vi
+      .fn<ReviewHttp['getLibraryProgress']>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            fail = reject
+          }),
+      )
+      .mockResolvedValue({
+        totals: { all: 1, attention: 0, clear: 1, notMatched: 0, failed: 0, flagged: 0, new: 0 },
+        libraries: [],
+        fields: [],
+      })
+    renderRoute('/activity', http)
+    const region = await card()
+    expect(within(region).getByRole('status')).toHaveTextContent('Counting works…')
+    expect(region).toHaveTextContent('… of … works settled · … need you')
+    expect(region).not.toHaveTextContent(/\d/u)
+    await act(async () => fail(new ApiError(503, 'unavailable')))
+    const alert = await within(region).findByRole('alert')
+    expect(alert).toHaveTextContent('Library progress could not be loaded.')
+    await user.click(within(alert).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(region).toHaveTextContent('1 of 1 work settled · 0 need you'))
+  })
+
+  it('is absent while Library has no works', async () => {
+    const http = createHttp()
+    http.getLibraryProgress = vi.fn(async () => ({
+      totals: { all: 0, attention: 0, clear: 0, notMatched: 0, failed: 0, flagged: 0, new: 0 },
+      libraries: [],
+      fields: [],
+    }))
+    renderRoute('/activity', http)
+    await screen.findByRole('heading', { name: 'Activity' })
+    await waitFor(() => expect(http.getLibraryProgress).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Library progress' })).toBeNull(),
+    )
+  })
+
+  it('takes focus when Activity opens at its hash, and keeps the route otherwise', async () => {
+    const { router } = renderRoute(
+      '/activity?eventType=all&rangeDays=30&page=1&pageSize=25#activity-library-progress',
+    )
+    const region = await card()
+    await waitFor(() => expect(region).toHaveTextContent('0 of 1 work settled'))
+    await waitFor(() => expect(region).toHaveFocus())
+    // Route-ready focus has run and does not take it back.
+    await new Promise((resolve) => window.setTimeout(resolve, 50))
+    expect(region).toHaveFocus()
+    expect(router.state.location.hash).toBe('activity-library-progress')
+  })
+
+  it('leaves focus to the route when Activity opens without the hash', async () => {
+    renderRoute('/activity')
+    const region = await card()
+    await waitFor(() => expect(region).toHaveTextContent('0 of 1 work settled'))
+    await waitFor(() =>
+      expect(document.querySelector('.cm-activity-route [data-route-focus]')).toHaveFocus(),
+    )
+    expect(region).not.toHaveFocus()
+  })
 })

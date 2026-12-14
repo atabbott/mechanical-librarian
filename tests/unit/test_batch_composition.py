@@ -7,6 +7,7 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import patch
 
 import pytest
@@ -103,7 +104,9 @@ def test_review_receipt_keeps_complete_mixed_provider_report_for_proposal():
     )
     service = unittest.mock.Mock()
     service.run.return_value = "report"
-    action = SimpleNamespace(action_id="work")
+    action = SimpleNamespace(
+        action_id="work", research=False, research_slot=False, refreshed=False
+    )
     report = SimpleNamespace(
         report_id="report-current",
         file=SimpleNamespace(format="epub"),
@@ -162,7 +165,9 @@ def test_review_receipt_ends_an_audiobook_report_at_its_local_evidence():
     )
     service = unittest.mock.Mock()
     service.run.return_value = "report"
-    action = SimpleNamespace(action_id="work")
+    action = SimpleNamespace(
+        action_id="work", research=False, research_slot=False, refreshed=False
+    )
     report = _audiobook_report()
     repository = unittest.mock.Mock()
     with (
@@ -1054,6 +1059,125 @@ def test_each_path_passes_its_own_pacer_for_the_adapter(adapter):
             composition._ProviderPacers(*(retry[name] for name in _ADAPTERS)),
         )
     assert [foreground[adapter], retry[adapter]] == received
+
+
+@pytest.mark.parametrize("adapter", _ADAPTERS)
+@pytest.mark.parametrize("research", (False, True), ids=("prepare", "research"))
+def test_each_path_binds_its_adapter_to_the_response_store(adapter, research):
+    """Preparation reuses held answers; a re-search and a retry ask live (#1064)."""
+    from mechanical_librarian.adapters.persistence.provider_responses import (
+        SQLiteProviderResponseStore,
+    )
+    from mechanical_librarian.adapters.providers.response_reuse import (
+        ProviderResponseReuse,
+        RetainingProvider,
+    )
+
+    provider = _provider_for(adapter)
+    config = _report_config((provider,))
+    credentials = (
+        {"provider:hardcover": "token", "target:primary": "target"}
+        if adapter == "hardcover"
+        else None
+    )
+    store = cast(SQLiteProviderResponseStore, object())
+    received: list[object] = []
+    with ExitStack() as stack:
+        for client in _PROVIDER_CLIENTS:
+            stack.enter_context(patch.object(composition, client))
+        for name in _ADAPTERS:
+            stack.enter_context(
+                patch.object(
+                    composition,
+                    _PROVIDER_CLASSES[name],
+                    side_effect=lambda *args, **kwargs: (
+                        received.append(kwargs["responses"]) or object()  # type: ignore[func-returns-value]  # reason: the `append(...) or value` recorder idiom is deliberate
+                    ),
+                )
+            )
+        (binding,) = _foreground_bindings(
+            config,
+            credentials,
+            provider_responses=store,
+            review_action=SimpleNamespace(
+                research=research, research_slot=False, refreshed=False
+            ),
+        )
+        built = [
+            binding.factory(),
+            composition._retry_provider(
+                provider,
+                config,
+                credentials,
+                ("us",),
+                composition._provider_pacers((provider,)),
+                store,
+            ),
+        ]
+        (bare,) = _foreground_bindings(config, credentials)
+        built.append(bare.factory())
+    foreground, retry, unbound = received
+    assert all(type(value) is ProviderResponseReuse for value in (foreground, retry))
+    assert [value._adapter for value in (foreground, retry)] == [adapter] * 2
+    assert [value._refresh for value in (foreground, retry)] == [research, True]
+    assert unbound is None
+    assert [type(value) for value in built[:2]] == [RetainingProvider] * 2
+    assert type(built[2]) is not RetainingProvider
+
+
+@pytest.mark.parametrize("research", (False, True), ids=("prepare", "research"))
+def test_the_cover_observer_reuses_downloads_unless_the_book_is_searched(research):
+    """The observer gets the kept downloads and refreshes on a re-search, the
+    same flag provider reuse takes; a retry builds no cover observer (#2151)."""
+    from mechanical_librarian.adapters.persistence.cover_downloads import (
+        SQLiteCoverDownloadStore,
+    )
+
+    config = _report_config((_provider_for("hardcover"),))
+    store = cast(SQLiteCoverDownloadStore, object())
+    service = unittest.mock.Mock()
+    service.run.return_value = "report"
+    with (
+        patch.object(composition, "CoverArtifactStore"),
+        patch.object(composition, "AudiobookshelfItemReader"),
+        patch.object(composition, "GenerateMetadataReport", return_value=service),
+        patch.object(composition, "CoverEvidenceObserver") as observer,
+    ):
+        for arguments in (
+            {
+                "cover_downloads": store,
+                "review_action": SimpleNamespace(
+                    research=research, research_slot=False, refreshed=False
+                ),
+            },
+            {},
+        ):
+            composition.run_metadata_report_loaded(
+                config,
+                Path("/reports"),
+                Path("/artifacts"),
+                "primary",
+                "books",
+                "item",
+                0,
+                **arguments,
+            )
+        activation, _, _ = composition._provider_recovery_wiring(
+            config,
+            Path("/artifacts"),
+            None,
+            composition._provider_pacers(()),
+            unittest.mock.Mock(),
+            unittest.mock.Mock(),
+            {},
+        )
+        built = observer.call_count
+        activation._observers(*config.select("primary", "books")[:3])
+    assert [
+        (call.kwargs["downloads"], call.kwargs["refresh"])
+        for call in observer.call_args_list
+    ] == [(store, research), (None, False)]
+    assert observer.call_count == built == 2
 
 
 _PACER_CLASSES = {

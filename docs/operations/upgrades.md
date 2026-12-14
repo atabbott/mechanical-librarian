@@ -1,42 +1,283 @@
 # Upgrades
 
-Mechanical Librarian is pre-release: an upgrade either starts normally or
-refuses a store that needs a clean rebuild, under the rule in
+Mechanical Librarian is pre-release: building a new image and
+starting it is the whole upgrade. When the database needs a regeneration, a
+ledger migration or an index update, the container does it before the server
+starts. A store that needs a clean rebuild is refused, under the rule in
 [Compatibility](../reference/compatibility.md#the-clean-state-rule).
 
-[CHANGELOG.md](../../CHANGELOG.md) marks every change that needs one with
-**Clean rebuild required.** Read the entries between your build and the new
-one before you upgrade.
+[CHANGELOG.md](../../CHANGELOG.md) marks a change the container applies as it
+starts with **Derived regeneration required**, **Ledger migration** or
+**Index update**, and a change that needs a rebuild with **Clean rebuild
+required**. Read the entries between your build and the new one before you
+upgrade.
 
 ## Before every upgrade
 
 1. Read the changelog entries since your build.
-2. Stop the container gracefully (`docker compose down`, without `-v`).
-3. Take a complete backup of the stopped `/data` volume, as described in
+2. Let waiting writes finish in Activity before you stop the container.
+3. Stop the container gracefully (`docker compose down`, without `-v`).
+4. Take a complete backup of the stopped `/data` volume, as described in
    [Backups and recovery](backups-and-recovery.md). The application database
    and `/data/artifacts` are a pair; keep them together.
-4. Keep your deploy-side material: in file mode, `/data/config.json` and every
+5. Keep your deploy-side material: in file mode, `/data/config.json` and every
    secret and TLS file it references; in store mode, the
    `review-bootstrap.json` document and its TLS material.
 
-## Upgrading without a rebuild
+## Upgrading
 
-If no entry since your build says **Clean rebuild required**, rebuild and start
-as usual:
+There is no published image. With the new build's source checked out,
+build and start it with `docker compose up --build -d`, as in
+[Deployment](deployment.md); `docker compose up -d` alone starts the image
+you already built. When the database needs a regeneration, a ledger
+migration or an index update, the container does it before the server
+starts. Nothing answers at the address until it finishes. A regeneration logs
+a `derived_regeneration` line when it starts and when it is done, and an
+index update one `derived_index_update` line
+([Observability](observability.md)). A regeneration reads every library
+again.
 
-```text
-docker compose up --build -d
-```
+A **Derived regeneration required** entry changes only what preparation
+rebuilds from the library, its providers and your decisions. A **Ledger
+migration** entry also changes the format your answers, settings and write
+history are stored in, and the same start converts them. Either way the start
+takes the [restore point](#the-restore-point) first. It keeps your settings,
+consents and write history, and each answer and cover choice as
+[the report](#the-report) describes, drops everything preparation made, and
+leaves preparation to make it again. It closes an open Resume automatic
+handling request and a policy change still checking works, as
+`--retire-pending` does, and Activity's notice lists what it set aside
+([After a regeneration](#after-a-regeneration)). It contacts neither
+Audiobookshelf nor any provider. A write that may have reached Audiobookshelf
+stops it: see [Writes still under way](#writes-still-under-way).
 
 Startup opens the existing stores, and restart recovery resumes any work that
 was in flight. Reload any browser tab left open: the workspace refuses changes
 from a page built for a different bundle.
 
+### Reading the report first
+
+To see an open Resume request or a policy change still checking works before
+a regeneration closes it, run `regenerate-derived` yourself on the stopped
+volume before you start the new build. It stops at its report only when one
+of those is listed; otherwise it regenerates at once and prints the report as
+done. It refuses while a server holds the volume.
+
+1. Stop the container and back up `/data`, as in
+   [Before every upgrade](#before-every-upgrade).
+2. Build the new image with `docker compose build`.
+3. Run the command:
+
+   ```text
+   docker compose run --rm mechanical-librarian regenerate-derived
+   ```
+
+4. If it stops at its report, read it, then run it again with
+   `--retire-pending` ([The report](#the-report)).
+5. When it prints `Regenerated.` or `Updated in place.`, start the server
+   with `docker compose up -d`, which runs the image step 2 built.
+
+The command exits 0 when it regenerated, updated in place or found nothing to
+do, 1 when it
+refused or stopped at its report, and 2 when given anything but
+`regenerate-derived` with or without `--retire-pending`. Whenever it exits 1
+or 2, nothing was changed. A run that is interrupted rolls back; run it again.
+
+### Index updates
+
+An **Index update** entry changes only plain indexes on derived tables, the
+indexes the database is read through. When they are the only difference, the
+container updates them in place when it starts, before the server opens the
+database. It takes the [restore point](#the-restore-point) first, keeps every
+answer, write and prepared work, reads no library again and shows no notice.
+A write still under way does not stop it. If the volume fills while it takes
+the restore point, it leaves the database as it was and the
+[waiting page](#the-waiting-page) says the volume is too full. If the volume
+or its temporary space fills while it builds the indexes, it undoes the
+change and goes on as a regeneration with the same restore point, unless a
+write may have reached Audiobookshelf: then the waiting page says so, as in
+[Writes still under way](#writes-still-under-way).
+`regenerate-derived` does the same update when you run it, printing
+`Updated in place.`, with no report and no `--retire-pending`. Any
+other index difference is a regeneration or a refusal, as before. The restore
+point from the last regeneration is kept until the update or the regeneration
+is saved. A plain index on a derived table added or removed by hand is put
+right the same way.
+
+### Writes still under way
+
+A start and the command first check for work the previous build has to
+finish. A write that may have reached Audiobookshelf always stops a
+regeneration, including an index update that fell back to one; an index
+update that succeeds goes ahead. The
+start then changes nothing and the [waiting page](#the-waiting-page) says
+"Audiobookshelf may have received a write the previous build sent, so
+nothing was changed. Start the previous build with the connection reachable
+and let it finish. Upgrades has the steps." The command lists such work
+grouped by reason, then each work by library, work item id and field.
+
+A Resume automatic handling waiting for its scan and a policy change still
+checking works do not stop a start: it closes them and lists them. The
+command lists them above the report and goes ahead only with
+`--retire-pending`, which closes them. Where it can tell offline, the reason
+says why the work cannot finish now: writes paused, a suspension,
+preparation paused, or a library no longer in the configuration. Each reason
+ends with what to do; a library no longer configured has to be added back in
+Settings on the previous build first.
+
+To let the work finish on the previous build:
+
+1. Check out the version you ran before, and start it with
+   `docker compose up --build -d`.
+2. With the connection reachable, wait until Activity shows the work done.
+3. Stop the container, check out the new version again, and start it with
+   `docker compose up --build -d`.
+
+### The report
+
+Before it changes anything, the command reports per library, naming works
+only by item id and field, never by title, author, path or value. A start
+keeps and asks again by the same rules without printing it. A list with
+nothing in it is left out:
+
+- answers not yet written, as a count, each kept if the next read asks the
+  same question and asked again otherwise (an answer under an open Resume
+  request or whose write stopped for your decision is asked again, so it is
+  not counted);
+- answers already written, as a count;
+- descriptions you chose that are not yet in Audiobookshelf, each kept if
+  the next read asks the same question and asked again otherwise;
+- descriptions you chose before 0.40.0 that are not yet in
+  Audiobookshelf, each asked again, with Automatic staying off the
+  description (a description under an open Resume request or whose write
+  stopped for your decision is in neither line, as above);
+- cover choices not yet written, each kept if the next read offers the same
+  cover and asked again otherwise;
+- an original you put back or a larger copy of the current cover, not yet
+  written, each asked again;
+- writes stopped for your decision, which Activity no longer counts as
+  needing you.
+
+Counts can include answers from earlier reads, so they are upper limits. When
+anything is listed above the report, the command stops after the report and
+changes nothing. Read the
+report, then run it again with `--retire-pending` to go ahead:
+
+```text
+docker compose run --rm mechanical-librarian regenerate-derived --retire-pending
+```
+
+With the flag the command closes the open Resume requests and policy checks
+it listed, and prints the report again as done. The answer under a Resume it
+closes is asked again. A policy change it closes reads as finished with
+failures and cannot be retried.
+
+Every run, on start or by the command, closes a write that was never sent,
+and keeps your answer: the next
+read writes it once if it asks the same question, and asks again otherwise. A
+field whose write stopped for your decision is asked again on the next read,
+or decided again by Automatic where Automatic chose it. A write that was sent
+once and is waiting to be tried again may have reached Audiobookshelf, so it
+stops the run like any other.
+
+### The restore point
+
+Before it changes anything, the start or the command copies the application
+database, checks the copy against it, and keeps it as
+`/data/regeneration-backup/epoch-<n>.sqlite3`, replacing any earlier copy. The
+folder is private (`0700`) and the file owner-only (`0600`). A
+`regeneration-backup` that is not such a folder, or that holds anything else,
+refuses the run. The copy is the whole application database, with the owner
+settings and their secrets in store mode, so protect it as you protect your
+backups.
+
+The volume needs free space for four times the application database: the
+copy, the rollback journal, and crash recovery's copies of the file and
+journal. Each run checks this before its first write, and a volume that
+fills while it runs stops it with the same message. After an interrupted run,
+while nothing has changed the database since, the copy that run left counts as
+free space, since the next run replaces it: it removes it just before taking
+the new copy. Any other earlier copy takes space;
+deleting `/data/regeneration-backup` frees it.
+
+While the folder holds anything, unused cover files in `/data/artifacts` are
+kept and released cover originals are not removed, so the copy and the
+artifact store stay a pair. An empty folder holds nothing back.
+
+After a **Ledger migration**, the build before it refuses the database until
+you put back the copy that run took. It says "This database was upgraded by a
+newer build. Start that build again, or put back the restore point. Upgrades
+has the steps." A build from before that message asks for a clean rebuild
+instead; putting the copy back is still all it needs. If a later update or
+regeneration has replaced that copy, put back your own backup from before the
+upgrade instead.
+
+To go back to the build before the regeneration:
+
+1. Stop the container.
+2. Move `/data/private/provider-recovery.sqlite` out of the volume. Keep
+   `private/provider-responses.sqlite`, `private/reviewer-answers.sqlite`
+   and `private/cover-downloads.sqlite`.
+3. From the volume's directory on the host, put the copy in place of the
+   database, owned by the container user:
+
+   ```text
+   sudo install -m 0600 -o 65532 -g 65532 regeneration-backup/epoch-<n>.sqlite3 application.sqlite3
+   ```
+
+4. Start the previous build, as in
+   [Writes still under way](#writes-still-under-way).
+
+Anything you did in Mechanical Librarian since the regeneration is lost.
+Values already written to Audiobookshelf stay written.
+
+The restore point stays until the next run replaces it or you delete it;
+nothing deletes it on a timer. Once you are satisfied with the new build,
+delete it in Settings, under Access and diagnostics: Delete restore point is
+there only while one is kept, and asks once more. It deletes the copies and
+their folder and changes nothing else. A delete that is interrupted leaves the
+newest copy whole, which Settings offers again, or nothing. Unused cover files are then
+removed as usual: released cover originals within seconds while writes run,
+and other unused files in `/data/artifacts` the next time the server prepares
+a library after a start or, in store mode, after a settings save.
+
+While the container is stopped, delete it by hand. The container user (UID
+65532) owns it, so from the volume's directory on the host run:
+
+```text
+sudo rm -r regeneration-backup
+```
+
+### After a regeneration
+
+Preparation reads every configured library from the start, reusing stored
+provider and reviewer answers, and a preparation pause you set stays. The first read of
+each work keeps your answer on a field when it asks the same question, and
+asks again when the choices or the value in Audiobookshelf changed. A cover
+you chose that is not yet written is kept when the work's new covers include
+the same picture, and asked again otherwise. For a
+description you chose from the adviser, the choices are the descriptions its
+sources offer and your cleanup choices. One chosen before 0.40.0 is
+asked again. Activity keeps your rows, every write and every "no change
+required" row, but loses Automatic's other rows from before the
+regeneration. Provider recovery jobs from before it fail closed.
+
+Activity shows a notice until you dismiss it. It counts the answers kept and
+asked again, and lists what the run set aside: each Resume request it closed,
+with its work and field; a policy change it stopped, which reads as finished
+with failures; and each description chosen before 0.40.0 and each Put back or
+larger cover copy it asks again. It also says how many questions the reviewer
+was asked that it had not answered before, which write permissions lapsed,
+and that the restore point is kept, with a link to delete it in Settings. A
+listed work that has been read again links to the field it asks again in
+Library, as Attention does. The Attention rail shows its first sentence.
+
 ## Clean rebuild
 
 A clean rebuild means starting the application with an absent application
-database and an empty artifact store. It is needed when the changelog says so,
-or when startup refuses the application database.
+database and an empty artifact store. It is needed when the changelog says
+**Clean rebuild required**, or when startup refuses the application database
+because it has no ledger record or a ledger format this build cannot convert.
 
 What you lose from Mechanical Librarian: reports, proposals, review cases,
 owner and automatic decisions, consents, cover work, guarded-write history and
@@ -52,8 +293,9 @@ File mode is selected whenever `/data/config.json` exists.
 1. Stop the container and back up `/data`.
 2. Move the old `/data` contents somewhere outside the volume and keep them
    offline if their history matters. The new build will not read them.
-3. Put back only `config.json`. Leave the secret, password-hash and TLS
-   mounts it names as they are. If a changelog entry names a new configuration
+3. Put back only `config.json`, and the earlier answers and covers if you
+   are [keeping them](#keeping-earlier-answers). Leave the secret, password-hash
+   and TLS mounts it names as they are. If a changelog entry names a new configuration
    version, write that version instead; see
    [Configuration](../reference/configuration.md).
 4. Start the container. It creates fresh stores, and preparation regenerates
@@ -67,13 +309,57 @@ the application database, so a clean rebuild repeats first-run setup.
 
 1. Stop the container and back up `/data`.
 2. Move the old `/data` contents out of the volume, or start with a new empty
-   volume. First-run setup only starts on an empty volume.
+   volume. First-run setup only starts on an empty volume, or on one that
+   holds nothing but [kept answers and covers](#keeping-earlier-answers).
 3. Start the container. Read the new setup claim token from
    `docker compose logs mechanical-librarian`.
 4. Complete the setup steps in
    [First-run setup](deployment.md#first-run-setup). Your
    `review-bootstrap.json` is reused as it is.
 5. Grant consent in Activity before anything is written.
+
+### Keeping earlier answers
+
+This step is optional and works in both modes. Three files in `private/`
+hold what preparation reuses instead of asking again:
+`provider-responses.sqlite`, the answers your sources gave
+([Held provider answers](metadata-report.md#held-provider-answers)),
+`reviewer-answers.sqlite`, the answers your reviewer gave, and
+`cover-downloads.sqlite`, the covers your sources offered. None holds
+decisions or anything the new build depends on. A volume last run by a build
+before 0.37.0 has none of them, and one before 0.40.0 has only the first.
+
+1. Before you move the old contents away, copy whichever of the three files
+   exist out of the stopped volume to a directory outside it. Copy each
+   file's `-journal` file with it when there is one: it holds a write the
+   file needs to undo.
+2. In the emptied or new volume, create `private/` with mode `0700` and put
+   the files back inside it with mode `0600`, all owned by the container user
+   (UID 65532). Put nothing else in `private/`. In store mode, put nothing
+   beside it in the volume either; file mode keeps `config.json` there. From
+   the volume's directory on the host, with your copies in
+   `~/kept-answers`, create the directory and then install each file you
+   copied, journals included, one command per file:
+
+   ```text
+   sudo install -d -m 0700 -o 65532 -g 65532 private
+   sudo install -m 0600 -o 65532 -g 65532 ~/kept-answers/provider-responses.sqlite private/
+   sudo install -m 0600 -o 65532 -g 65532 ~/kept-answers/reviewer-answers.sqlite private/
+   sudo install -m 0600 -o 65532 -g 65532 ~/kept-answers/cover-downloads.sqlite private/
+   ```
+
+3. Continue with the steps for your mode.
+
+In either mode, a `private/` with another owner or mode stops startup. In
+store mode, first-run setup also refuses to start if `private/` holds anything
+else or any of the files has another owner or mode. A file that is damaged or
+was written by an incompatible build never stops startup: every source is asked
+live and a `provider_response_store` line says `unavailable`
+([Rebuilding one store](#rebuilding-one-store)). A damaged or incompatible
+reviewer file never stops startup either: the reviewer is asked and a
+`reviewer_answer_store` line says `unavailable`. A damaged or incompatible
+cover file never stops startup either: covers are downloaded and a
+`cover_download_store` line says `unavailable`.
 
 ## Rebuilding one store
 
@@ -83,8 +369,15 @@ Some refusals affect one store only. Fix only that store.
 | --- | --- |
 | Session database (`/data/private/review-sessions.sqlite`) | Follow [Session database refused](backups-and-recovery.md#session-database-refused). |
 | Incomplete first-run setup state | Start setup again on an empty `/data` volume. |
-| Configuration document | Replace it with the current version (`config-v9` or `review-bootstrap-v2`). No conversion is provided. |
+| Configuration document | Replace it with the current version (`config-v14` or `review-bootstrap-v2`). No conversion is provided. |
 | Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Stop the container, move the file aside, restart. A fresh store is created; the next refresh rebuilds the catalogue. Pending provider recovery jobs, retry backoff and their history are lost. |
+| Provider-response database (`/data/private/provider-responses.sqlite`) | It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and providers are asked again. |
+| Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and the reviewer is asked again. |
+| Cover-download database (`/data/private/cover-downloads.sqlite`) | It never stops startup: while refused, every cover is downloaded and a `cover_download_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and covers are downloaded again. |
+
+On a volume not yet set up after a clean rebuild, also remove `private/` if
+moving a store aside leaves it empty: setup starts only on an empty volume or
+one whose `private/` holds kept stores.
 
 ## Changes that need owner action without a rebuild
 
@@ -93,14 +386,51 @@ Some refusals affect one store only. Fix only that store.
   every existing consent. Activity and the Library write notice say why. Grant
   consent again in Activity; nothing is planned, claimed or scheduled until you
   do. Activating a new metadata policy does not lapse consent.
-- **A different Python can need a rebuild.** If the new build's Python has
-  different Unicode data, startup refuses the application database
-  ([Compatibility](../reference/compatibility.md#the-clean-state-rule)). Do a
-  clean rebuild.
+- **A different Python can need a regeneration.** If the new build's Python
+  has different Unicode data, the container regenerates when it starts
+  ([Compatibility](../reference/compatibility.md#the-clean-state-rule)), as
+  in [Upgrading](#upgrading).
 - **Open pages must be reloaded.** A page from an older bundle is refused on
   every unsafe request.
 
+## The waiting page
+
+When a start cannot go ahead, the container keeps running, leaves the
+database as it was and shows one page at its usual address that says why and
+what to do. A start that stopped during an index update or a regeneration may already have
+taken the [restore point](#the-restore-point), replacing a copy of the same
+database, or removed that copy to make room for it. It
+needs no sign-in and shows nothing from your library. `/health/ready` answers
+`503 upgrade_waiting`, so Docker reports the container unhealthy, and the log
+has one `upgrade_waiting` line naming the reason
+([Observability](observability.md)). Each start makes one attempt; if another
+container holds `/data`, it waits up to 10 minutes first, and nothing answers
+at the address until that wait ends. After you act, restart the container:
+that is the next attempt.
+
+| The page says | What to do |
+| --- | --- |
+| "The /data volume is too full to upgrade the database. Free some space, then restart the container." | Free space for four times the database ([The restore point](#the-restore-point)), then restart. |
+| "The database failed SQLite's integrity check, so nothing was changed. Restore your backup of /data, then restart the container." | Restore your backup, as in [Backups and recovery](backups-and-recovery.md). |
+| "/data/regeneration-backup is not a private folder Mechanical Librarian made. Move it out of /data, then restart the container." | Move the folder out of the volume, then restart. |
+| "Another container is using /data. When it stops, restart this one." | Let the other container or `regenerate-derived` run finish, or stop it, then restart. |
+| "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
+| "Audiobookshelf may have received a write the previous build sent, so nothing was changed. Start the previous build with the connection reachable and let it finish. Upgrades has the steps." | [Writes still under way](#writes-still-under-way). |
+| "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
+
 ## What is refused
+
+The container does not start the server on the application database in these
+cases, in file and store mode alike, and changes nothing. A newer build's
+database shows the [waiting page](#the-waiting-page); a clean rebuild still
+exits with one line on standard error and exit status 1. A database prepared
+by another build, or stored in an earlier format this build converts, is
+regenerated or migrated as the container starts ([Upgrading](#upgrading)):
+
+| Startup says | Cause | What to do |
+| --- | --- | --- |
+| "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | A newer build converted your answers and settings to its format | Start that build again, or put back the [restore point](#the-restore-point) its upgrade took; if a later run replaced it, your backup from before the upgrade |
+| "This database is from a build this one cannot read, so it needs a clean rebuild. Upgrades has the steps." | Your answers and settings are stored in an earlier format this build cannot convert, or in one from before this format existed | [Clean rebuild](#clean-rebuild) |
 
 Everything listed under
 [Not supported](../reference/compatibility.md#not-supported) is refused. Two
@@ -109,8 +439,8 @@ upgrade-specific cases:
 - Editing rows, pointers, schema or artifact files to force a store open is
   refused at the next open, or produces state the runtime will not trust.
 - Restore only into a build whose schemas match the backup; see
-  [Backups and recovery](backups-and-recovery.md). Otherwise do a clean
-  rebuild.
+  [Backups and recovery](backups-and-recovery.md). Otherwise follow what
+  startup says: a regeneration or a clean rebuild.
 
 `scripts/qualification_state_bridge.py` is a maintainer tool for private test
 state, not an upgrade path. It accepts only one exact retained test schema and

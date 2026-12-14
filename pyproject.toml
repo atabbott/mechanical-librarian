@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools==84.1.0"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -22,19 +22,19 @@ classifiers = [
 ]
 dependencies = [
   "argon2-cffi==25.1.0",
-  "fastapi==0.162.0",
+  "fastapi==0.165.0",
   "httpcore==1.0.9",
   "httpx==0.28.1",
   "pillow==13.0.0",
-  "pydantic==2.14.2",
+  "pydantic==2.14.4",
   # `interfaces/web/app.py` imports `starlette.types` directly, so Starlette is
   # a direct dependency and is pinned here rather than floating under FastAPI's
   # open `starlette>=0.46.0`. The floor is what clears the last advisory
   # affecting the locked closure: GHSA-82w8-qh3p-5jfq is fixed in 1.3.1, and
   # GHSA-86qp-5c8j-p5mr -- the `Host`-header path poisoning this project's own
   # trust boundary was decided on -- in 1.0.1.
-  "starlette==1.6.0",
-  "uvicorn==0.52.4",
+  "starlette==1.10.0",
+  "uvicorn==0.54.0",
 ]
 
 [dependency-groups]
@@ -45,8 +45,8 @@ dev = [
   # keeps them out of a tier run even though `coverage` ships a `.pth`. That
   # `.pth` is inert unless `COVERAGE_PROCESS_START` is set, which no
   # documented command does.
-  "coverage==7.17.0",
-  "hypothesis==6.170.11",
+  "coverage==7.17.4",
+  "hypothesis==6.170.17",
   # `starlette.testclient` prefers `httpx2` and warns on the
   # `StarletteDeprecationWarning` class when it has to fall back to `httpx`.
   # `scripts/qualify_exact_artifact.py` fails its installed-workspace probe on
@@ -54,13 +54,13 @@ dev = [
   # failure, not cosmetic. This is the transport the test client uses; the
   # runtime `httpx==0.28.1` the adapters call remains a separate distribution
   # with a separate import name and is unaffected by it.
-  "httpx2==2.16.0",
-  "mutmut==3.7.0",
-  "mypy==2.3.1",
+  "httpx2==2.16.2",
+  "mutmut==3.8.1",
+  "mypy==2.4.1",
   "playwright==1.62.0",
-  "pytest==9.1.1",
-  "ruff==0.16.10",
-  "setuptools==84.1.0",
+  "pytest==9.2.0",
+  "ruff==0.17.6",
+  "setuptools==84.2.1",
 ]
 
 [tool.mutmut]
@@ -70,7 +70,6 @@ source_paths = [
   "src/mechanical_librarian/adapters/evidence_extractors/isolated_epub.py",
   "src/mechanical_librarian/adapters/evidence_extractors/local_media.py",
   "src/mechanical_librarian/adapters/persistence/metadata_reports.py",
-  "src/mechanical_librarian/adapters/reviewers/codex_auth_lease.py",
   "src/mechanical_librarian/application/configuration.py",
   "src/mechanical_librarian/application/description_advice.py",
   "src/mechanical_librarian/application/provider_retry_successor.py",
@@ -296,15 +295,6 @@ module = "mechanical_librarian.adapters.library_services.audiobookshelf_field_ef
 disable_error_code = ["attr-defined"]
 
 [[tool.mypy.overrides]]
-module = ["mutmut.*"]
-# reason: mutmut ships no `py.typed`, so its mutation engine and stats
-# collector are untyped to mypy. Only the three `scripts/` entry points for
-# #737's one-off audit import it; nothing under `src/` does, and nothing the
-# gate runs loads it. Narrowed to the distribution rather than relaxing the
-# importing modules, so every other symbol in them stays checked.
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
 module = ["tests.*", "scripts.*"]
 # reason: `tests/` and `scripts/` are checked, but not held to strict mode's
 # annotation requirements. #652 scopes strict to `src/`, which is what ships
@@ -379,7 +369,6 @@ module = [
   "tests.unit.test_batch_composition",
   "tests.unit.test_bibliographic_bundles",
   "tests.unit.test_catalogue",
-  "tests.unit.test_contained_reviewer",
   "tests.unit.test_continuous_field_effects",
   "tests.unit.test_cover_activation",
   "tests.unit.test_cover_consideration",

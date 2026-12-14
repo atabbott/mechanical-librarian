@@ -3,13 +3,15 @@
 // under the route-size rule (#1571).
 import { useRef } from 'react'
 import { BuildMismatchError } from '../api/http'
-import type { LibraryWorkView, ProviderOutcomeView } from '../api/http'
+import type { LibraryWorkView, ProviderOutcomeView, ReportEvidenceView } from '../api/http'
 import { BookMark } from '../components/BookMark'
 import { MediaHealth } from '../components/MediaHealth'
 import { RecordingIdentityBasis } from '../components/RecordingIdentityBasis'
+import { SettingsPathText } from '../components/SettingsPathText'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { formatRunningTime } from '../dates'
 import { retryInPlace } from '../focusAfterRetry'
+import { FormattedDescription } from '../descriptionFormatting'
 import { valueText } from '../fieldDecision'
 import {
   audioSurfaceLabels,
@@ -19,13 +21,16 @@ import {
   fieldStateLabels,
   sourceLookupLabel,
   mediaKindLabels,
+  performanceTypeLabel,
   preparationStageLabels,
   preparationStatusLabels,
   sourceStatusLabel,
+  standaloneLabelStatuses,
 } from '../labels'
 import { authorLine, reportEvidenceUrl } from '../libraryWork'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useReviewContext } from '../router'
+import { FindThisBookEntry } from './FindThisBook'
 
 const chapterSpan = (start: number, end: number) => {
   const clock = (value: number) => {
@@ -39,6 +44,35 @@ const chapterSpan = (start: number, end: number) => {
 // source supplied as unsafe or oversized text reads as such, never as its digest.
 const claimRole = (role: string) =>
   /^(?:unsafe|oversized)-source-text-sha256:/u.test(role) ? 'role not shown' : role
+// One Recorded evidence row, as it reads. Only a valid running time reads in
+// hours and minutes and only a valid performance reads as a word; any other
+// claim keeps its recorded text. An oversized value is retained as its
+// beginning only, so it says so rather than reading as the whole (#1290).
+const evidenceRow = (claim: ReportEvidenceView) => {
+  const valid = claim.state === 'valid'
+  const value =
+    (claim.kind === 'duration' && valid ? formatRunningTime(claim.value) : null) ??
+    (claim.kind === 'performance_type' && valid ? performanceTypeLabel(claim.value) : claim.value)
+  return {
+    term: `${claimKindLabels[claim.kind]}${claim.role ? ` · ${claimRole(claim.role)}` : ''}`,
+    value: `${value}${claim.state === 'oversized' ? '…' : ''}`,
+    note: `${claimBasisLabels[claim.basis]}${valid ? '' : ` · ${fieldStateLabels[claim.state]}`}${
+      claim.state === 'oversized' ? ' · Only the beginning is shown' : ''
+    }`,
+  }
+}
+// Rows that would read the same show once, the first in the report's order:
+// two claims can differ only in what the row does not show, such as the
+// record's own text behind one dramatisation (#2073). What is stored is
+// unchanged; only the reading is.
+const evidenceRows = (claims: readonly ReportEvidenceView[]) => {
+  const rows = new Map<string, ReturnType<typeof evidenceRow>>()
+  for (const row of claims.map(evidenceRow)) {
+    const key = JSON.stringify([row.term, row.value, row.note])
+    if (!rows.has(key)) rows.set(key, row)
+  }
+  return [...rows]
+}
 // Two surfaces, one disclosure. The review comparison carries the protected
 // evidence footer -- one line, no subtitle -- while the work summary, which is
 // not a comparison, keeps naming what it consulted.
@@ -142,26 +176,12 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
       />
       {data.evidence.length === 0 ? null : (
         <dl className="library-work-values">
-          {data.evidence.map((claim, index) => (
-            <div key={`${claim.kind}-${claim.basis}-${String(index)}`}>
-              <dt>
-                {claimKindLabels[claim.kind]}
-                {claim.role ? ` · ${claimRole(claim.role)}` : ''}
-              </dt>
+          {evidenceRows(data.evidence).map(([key, row]) => (
+            <div key={key}>
+              <dt>{row.term}</dt>
               <dd>
-                {/* Only a valid running time reads in hours and minutes; any
-                    other claim keeps its recorded text. */}
-                {(claim.kind === 'duration' && claim.state === 'valid'
-                  ? formatRunningTime(claim.value)
-                  : null) ?? claim.value}
-                {/* An oversized value is retained as its beginning only, so it
-                    says so rather than reading as the whole (#1290). */}
-                {claim.state === 'oversized' ? '…' : null}
-                <small>
-                  {claimBasisLabels[claim.basis]}
-                  {claim.state === 'valid' ? '' : ` · ${fieldStateLabels[claim.state]}`}
-                  {claim.state === 'oversized' ? ' · Only the beginning is shown' : null}
-                </small>
+                {row.value}
+                <small>{row.note}</small>
               </dd>
             </div>
           ))}
@@ -198,6 +218,37 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
   )
 }
 
+// A work with no case has no Evidence or History in its header, so its one
+// work action is Find this book or its link (#1477, L1). The link belongs to
+// the report's catalogue address, which the work's own report names.
+function WorkActions({ work, detailUrl }: { work: LibraryWorkView; detailUrl: string }) {
+  const { http } = useReviewContext()
+  const report = useQuery({
+    queryKey: ['library-report', detailUrl],
+    queryFn: (queryContext) =>
+      http.getReportDetail(detailUrl, queryContext.signal, queryWorkClass(queryContext)),
+    staleTime: 15_000,
+    retry: false,
+  })
+  const address = report.data
+    ? { connection: report.data.connection, library: report.data.library, item: report.data.item }
+    : undefined
+  return (
+    <FindThisBookEntry
+      address={address}
+      addressFailed={report.isError && !report.isFetching}
+      readAddress={() => void report.refetch()}
+      row={work}
+      work={work}
+      wrap={(entry) => (
+        <nav className="selected-work-diagnostics" aria-label="Work actions">
+          {entry}
+        </nav>
+      )}
+    />
+  )
+}
+
 export function WorkSummary({ work }: { work: LibraryWorkView }) {
   const summary = work.summary
   const evidenceUrl = reportEvidenceUrl(work)
@@ -212,6 +263,7 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
             {mediaKindLabels[work.mediaKind]}
           </p>
         </div>
+        {evidenceUrl ? <WorkActions work={work} detailUrl={evidenceUrl} /> : null}
       </header>
       <p className="library-work-summary-reason" role="status">
         {summary?.reason ?? 'Nothing to decide for this work.'}
@@ -220,12 +272,14 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
         <aside className="comparison-notice" aria-label="Preparation condition">
           <p>
             <strong>
-              {preparationStatusLabels[work.preparation.status]}{' '}
-              {preparationStageLabels[work.preparation.stage]}
+              {preparationStatusLabels[work.preparation.status]}
+              {standaloneLabelStatuses.has(work.preparation.status)
+                ? null
+                : ` ${preparationStageLabels[work.preparation.stage]}`}
             </strong>
           </p>
           <p>
-            {work.preparation.reason} {work.preparation.recovery}
+            {work.preparation.reason} <SettingsPathText text={work.preparation.recovery} />
           </p>
         </aside>
       ) : null}
@@ -235,7 +289,15 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
             <div key={field.destination}>
               <dt>{destinationLabel(field.destination)}</dt>
               <dd>
-                {field.state === 'value' ? valueText(field.destination, field.value) : field.value}
+                {field.state === 'value' && field.destination === 'description' ? (
+                  <FormattedDescription value={field.formatted ?? field.value}>
+                    {field.value}
+                  </FormattedDescription>
+                ) : field.state === 'value' ? (
+                  valueText(field.destination, field.value)
+                ) : (
+                  field.value
+                )}
               </dd>
             </div>
           ))}

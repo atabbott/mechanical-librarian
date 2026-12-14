@@ -53,14 +53,21 @@ SLACK = 10
 # Child, probe and container entry points stay in bootstrap by design. They
 # are exempt from the construct rules but pinned by ncnc size.
 ENTRY_POINTS = {
-    "audio_child.py": 267,
-    # 150 since #1363 moved the hash into adapters/cover_measures.py beside
-    # the same-art measures, which the child imports and calls, and reports
-    # the oriented size the preview and measures read.
-    "cover_child.py": 150,
-    "epub_child.py": 667,
-    "probe_shim.py": 66,
-    "container.py": 77,
+    # The four parser children each gained one import and one call when
+    # confinement moved into adapters/child_confinement.py; the cover child
+    # shrank because its own network filter moved there.
+    "audio_child.py": 269,
+    "cover_child.py": 116,
+    "epub_child.py": 653,
+    "probe_shim.py": 70,
+    # 107 since #2040 wired regenerate-derived, its upgrade notice and the
+    # question check into the container entry point (owner raised, 2026-11-26).
+    # 98 since #2056 stopped creating the reviewer directory. 112 since #2163
+    # runs the index update on every start and serves the waiting page when it
+    # cannot go ahead: two imports, the grace constant, one call and one
+    # dispatch (straight-line wiring). 113 since #2155 passes the command's
+    # configuration callable to the run on start (one straight-line line).
+    "container.py": 113,
     "container_health.py": 110,
 }
 CEILING = {
@@ -69,15 +76,86 @@ CEILING = {
     # write and the owner check, and the coalesced scan request into each
     # guarded application: straight-line construction and keyword arguments.
     # The currentness check also skips a retained source, whose original is
-    # in the retained store only (one import).
-    "composition.py": 3243,
-    "contained_reviewer.py": 124,
+    # in the retained store only (one import). 3245 since #1363's activation
+    # passed the two Current covers settings into the cover preferences. 3250
+    # since #1355 passed each generation's Book matching alignment to the
+    # review application: one keyword argument per mode, straight-line wiring.
+    # 3286 since #1372 wired the taste profile build service into the
+    # preparation runner's background lane and both review applications, and
+    # passed its daily limit to reviewer access: construction and keywords,
+    # with its artifact store opened on first read, and its lane's repository
+    # leased and closed when the supervisor stops. 3302 since #1372 PR 1c
+    # bound the Codex taste build like description advice: one binding and
+    # its guarded runner, one import line each and one keyword argument.
+    # 3312 since #1385 shared one live owner verifier across a store
+    # activation's generations: one holder, its seed, three bound methods and
+    # one keyword argument, plus the offline store's purge refusal.
+    # 3350 since #1064 opened the provider-response store beside the recovery
+    # store, closed it on stop, and passed it and each adapter's reuse binding
+    # through the report and retry constructors: imports and keyword arguments.
+    # 3354 since #1385's sign-out refusal (2026-11-15): the offline store
+    # refuses signing out other browsers too.
+    # 3367 since #1336 opened the write plan's export reader beside the
+    # permission reader: one more query-only projection, its window and close,
+    # and one keyword argument at each review application. 3368 since #1494
+    # passed the recovery store's answered sources to the throttling read: one
+    # argument. 3370 since #1523 passed the scan's time to admission: one
+    # parameter and one argument. 3427 since #1477 composed each generation's
+    # owner search: one constructor of the service on the pipeline's own pacers
+    # and adapter factory, the pacers built once and passed to the pipeline,
+    # and one keyword argument at each review application; and kept owner
+    # search's hourly counts on the activation, one argument to each service.
+    # 3486 since #1372 PR 4 wired the taste judge: one constructor of the
+    # judge service, one opener that binds the cover authority to the lane's
+    # repository, the two lanes passed to CoverTasteBackground, and one
+    # keyword argument for the judge's daily limit. 3487 since #1372 PR 4b
+    # passed that limit to the taste profile read: one keyword argument. 3494
+    # since #2024 passed the pipeline's catalogue schema admission to each
+    # catalogue open: one constructor, one import and one keyword argument.
+    # 3503 since #2033 closes the pipeline's two private stores when its
+    # composition fails: one ExitStack around the body and the re-wraps
+    # its indent forced (owner's instruction, 2026-11-24). 3276 since #2056
+    # removed Codex: its sign-in manager, lease, bindings and runners. 3278
+    # since #1342 passed each mount's service path to both review
+    # applications: one keyword argument line each, straight-line wiring.
+    # 3296 since #2097 wired the Anthropic and OpenAI adapters: two imports,
+    # the lab factory keyword and the description identity's lab profile.
+    # 3305 since #2122 gated the Activity projector on admission: one
+    # parameter on each opener, the history reader's argument, and in each
+    # mode one Event, its reader keyword and its admit keyword. 3308 since
+    # #1353 passed the scheduled search's two marks and its refresh flag to
+    # the report service: one keyword argument line each, straight-line wiring.
+    # 3314 since #2115 handed the process's document store to the store
+    # generation's repository (one keyword, wrapped over three lines) and, in
+    # file mode, created one and passed it to the root and its Activity
+    # readers: straight-line wiring. 3316 since #2116 marked the store
+    # generation's repository and file mode's root as the request connection:
+    # one keyword argument line each. 3334 since #2150 opens the
+    # reviewer-answer store beside the provider-answer store and passes it to
+    # the three reviewer tasks: straight-line wiring. 3364 since #2151 opens
+    # the cover-download store beside them and in each web generation for
+    # Find this book, passes it to the observer and the preview, and closes
+    # it: straight-line wiring. 3398 since #2163 moved the server's listener
+    # loading into _review_listener, shared with serve_upgrade_waiting, which
+    # serves the upgrade waiting page on the same listener: one import, one
+    # helper and one server, no decision added. The helper returns the
+    # loaded bootstrap itself, so the server picks store mode by whether one
+    # was loaded, as before, rather than by its type.
+    "composition.py": 3398,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
     "__init__.py": 1,
-    "composition.py": 111,
-    "contained_reviewer.py": 5,
+    # 111 since #1372's _compose_cover_taste, a one-call constructor; 113
+    # since PR 1c's Codex taste binding and its runner; 114 since #1385's
+    # _OfflineSessionStore.end_review_sessions_except; 115 since #1385's
+    # sign-out refusal, _OfflineSessionStore.end_other_review_sessions
+    # (2026-11-15); 116 since #1477's _compose_owner_search, a one-call
+    # constructor; 118 since #1372 PR 4's _compose_cover_taste_judge and
+    # _open_cover_taste_repository, one-call constructors. 103 since #2056
+    # removed the Codex bindings, runners and lease. 105 since #2163's
+    # _review_listener and serve_upgrade_waiting.
+    "composition.py": 105,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
 # stage's own net change; raised only on the owner's instruction.
@@ -93,42 +171,93 @@ _C = "composition.py::"
 RESIDUAL: dict[str, int | None] = {
     # Builds a store generation at setup completion or a Settings change and
     # swaps it in; it calls compose_store_runtime_generation, so it stays here.
-    _C + "_StoreRuntimeActivation": 118,
+    # 121 since #1385 gave it the live owner verifier its generations share.
+    # 123 since #1477 gave it the owner search limits its generations share.
+    # 119 since #2056 removed its Codex sign-in manager.
+    _C + "_StoreRuntimeActivation": 119,
     # Builds each configured library's Audiobookshelf target, capability
     # observer and guarded application from adapters: construction only.
     _C + "compose_continuous_guarded_application": 97,
     # Report composer shared by the CLI, run_batch and the review pipeline;
     # builds the target reader, artifact store and provider adapters per call.
-    _C + "run_metadata_report_loaded": 180,
+    # 187 since #1064 binds each provider factory to the response store.
+    # 190 since #1353 passes the scheduled search's two marks and refresh flag.
+    # 195 since #2151 passes the observer the cover-download store and the
+    # same refresh flag.
+    _C + "run_metadata_report_loaded": 195,
     # Chooses an adapter class per provider configuration; needs the adapters.
-    _C + "_metadata_provider": 98,
+    # 107 since #1064 passes each adapter its response reuse.
+    _C + "_metadata_provider": 107,
     # Binds adapter-typed callbacks (SQLite repositories, Audiobookshelf reader)
     # into ReviewPipelineStages; the stage logic moved to application in stage 4.
-    _C + "create_review_pipeline": 195,
+    # 202 since #1372 passed the taste build's wake as the background lane;
+    # 203 since it leases that lane's repository and closes it on stop; 216
+    # since #1064 opens the provider-response store and closes it on stop;
+    # 217 since #1523 passes the scan's time to admission; 219 since #1477
+    # accepts the generation's pacers its owner search shares; 236 since
+    # #1372 PR 4 passes the taste judge beside the build as the background
+    # lane and opens the lane's repository with the cover authority bound;
+    # 240 since #2024 builds one catalogue schema admission and passes it to
+    # each catalogue open: one constructor and one keyword argument; 251
+    # since #2033 closes both private stores when composition fails: one
+    # ExitStack around the body, no new decision, and the lines its indent
+    # re-wrapped (owner's instruction, 2026-11-24). 262 since #2150 opens and
+    # closes the reviewer-answer store and passes it to three stages: wiring.
+    # 271 since #2151 opens and closes the cover-download store the same way
+    # and passes it to the report composer: wiring.
+    _C + "create_review_pipeline": 271,
     # Wires recovery to the built pipeline; catches an adapter error type.
-    _C + "_provider_recovery_wiring": 95,
+    # 96 since #1064 passes the response store to the retry constructor.
+    _C + "_provider_recovery_wiring": 96,
     # CLI entries: each opens its own stores and adapters for one command and
     # shapes the result for the CLI (the CLI projections A-U4 kept).
     # run_batch also checks its manifest against configuration and catalogue.
     _C + "run_catalogue": 70,
     _C + "run_batch": 125,
-    _C + "run_cover_review": 105,
+    # 102 since #2056 stopped closing a Codex reviewer it no longer opens.
+    _C + "run_cover_review": 102,
     # Build the whole store and setup runtimes from adapters (wiring kept by
     # A-U4); a feature split of composition is A-U6, deferred to stage 7.
-    _C + "compose_store_runtime_generation": 238,
-    _C + "_compose_setup_runtime_generation": 145,
+    # 247 since #1372 passed the taste build service to the review application.
+    # 253 since #1385 read the owner verifier from the activation's holder.
+    # 256 since #1336 passed the write plan's export reader to it.
+    # 266 since #1477 built the pacers once for the pipeline and the owner
+    # search, and passed the owner search to it. 267 since #1477 passed it the
+    # activation's owner search limits. 262 since #2056 removed Codex. 263
+    # since #1342 passed the mounts' service paths to it. 266 since #2122
+    # gated its Activity projector on admission: one Event and two keywords.
+    # 269 since #2115 handed the activation's document store to its
+    # repository: one keyword, wrapped over three lines. 270 since #2116
+    # marked that repository as the request connection: one keyword. 279
+    # since #2151 opens the cover-download store for its owner search, passes
+    # it, and closes it with the generation.
+    _C + "compose_store_runtime_generation": 279,
+    # 136 since #2056 removed the setup generation's Codex sign-in.
+    _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file-authority branch still duplicates
     # compose_store_runtime_generation: the residual A-U4 kept.
-    _C + "run_review_server": 351,
-    # Constructs the Codex device-auth manager, which tests replace on
-    # composition, and the reviewer access around it.
-    _C + "_compose_reviewer_access": 167,
+    # 360 since #1372 passed the taste build service to the review application.
+    # 363 since #1336 passed the write plan's export reader to it.
+    # 373 since #1477 built the pacers once and passed the owner search to it.
+    # 375 since #2122 gated its Activity projector on admission: one Event
+    # and two keywords. 380 since #2115 created file mode's one document
+    # store and passed it to the root and its Activity readers: one
+    # constructor and two keywords. 381 since #2116 marked file mode's root
+    # as the request connection: one keyword. 388 since #2151 opens file
+    # mode's cover-download store for its owner search, passes it, and closes
+    # it with the generation. 368 since #2163 moved its listener loading
+    # into _review_listener.
+    _C + "run_review_server": 368,
     # Opens the cover artifact store and binds the SQLite repository's cover
-    # hooks to CoverConsiderationService; both are adapter calls.
-    _C + "_compose_cover_considerations": 82,
+    # hooks to CoverConsiderationService; both are adapter calls. 84 since
+    # #1363 passed the Current covers settings as two keyword arguments. 79
+    # since #2150 passes the reviewer-answer store to the service.
+    _C + "_compose_cover_considerations": 79,
     # Fail-closed session store for run_cover_review, its only user; the
-    # optional move to application was not taken (A-U4).
-    _C + "_OfflineSessionStore": 40,
+    # optional move to application was not taken (A-U4). 43 since #1385's
+    # end_review_sessions_except refusal; 48 since #1385's sign-out refusal,
+    # end_other_review_sessions (2026-11-15).
+    _C + "_OfflineSessionStore": 48,
 }
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)

@@ -10,6 +10,9 @@ import pytest
 
 from mechanical_librarian.application import cover_observation
 from mechanical_librarian.application.cover_consideration import (
+    SCHEMA_VERSION as COVER_CONSIDERATION_SCHEMA,
+)
+from mechanical_librarian.application.cover_consideration import (
     CoverConsideration,
     CoverConsiderationError,
     CoverConsiderationService,
@@ -22,6 +25,10 @@ from mechanical_librarian.application.cover_consideration import (
 )
 from mechanical_librarian.application.cover_packet_semantics import (
     canonical_packet_json,
+)
+from mechanical_librarian.application.cover_packets import cover_source_reference
+from mechanical_librarian.application.cover_policy import (
+    POLICY_SCHEMA_VERSION as COVER_POLICY_SCHEMA,
 )
 from mechanical_librarian.application.cover_policy import CoverPolicy
 from mechanical_librarian.application.review_web import _needs_attention
@@ -51,7 +58,11 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import work_route_cover_sources
 from mechanical_librarian.domain.reviewer_access import ReviewerEngine
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.audiobook_reports import asserted_asin_report
+from tests.support.cover_consideration_store import (
+    InMemoryCoverConsiderationStore as _Store,
+)
 from tests.support.hardcover_work_route import (
     WORK,
     hardcover_work_report,
@@ -120,6 +131,55 @@ def test_dynamic_dispatch_binds_engine_model_profile_schema_and_candidate(
     }
 
 
+def test_the_owners_try_again_is_not_counted_for_the_upgrade_notice(
+    case: _Case,
+) -> None:
+    """A live first check is a question the reviewer had not answered; the
+    owner's Try again asks live too, but is not counted (#2155, ADR-0112)."""
+    profile = b"openrouter-profile"
+    dispatches: list[str] = []
+
+    def reviewer(*args: object) -> str:
+        dispatches.append("openrouter")
+        return _observer_result(
+            *cast(
+                "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
+                args,
+            )
+        )
+
+    asked: list[tuple[object, object]] = []
+    record = case.store.record_cover_consideration
+
+    def recording(document: str, **values: object) -> object:
+        asked.append((values["preparation_kind"], values["reviewer_asked"]))
+        return record(document, **values)
+
+    case.store.record_cover_consideration = recording  # type: ignore[method-assign]  # reason: observe what the service hands the store's counter
+    service = CoverConsiderationService(
+        case.store,
+        read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
+        read_preview_digest=lambda digest: case.payload_by_preview[digest],
+        clock=lambda: case.now,
+        reviewer_dispatch=lambda: ReviewerDispatch(
+            7,
+            "openrouter",
+            "example/vision",
+            profile,
+            cast("ReviewRunner", reviewer),
+        ),
+        reviewer_identity=lambda: (7, "openrouter", "example/vision", profile),
+        reviewer_revision_current=lambda revision: revision == 7,
+    )
+    case_id = "review_case_" + "7" * 64
+    service.ensure(case_id, case.report.to_json(), case.proposal)
+    case.now += 1
+    service.ensure(case_id, case.report.to_json(), case.proposal, retry=True)
+
+    assert dispatches == ["openrouter", "openrouter"]
+    assert asked == [("automatic_prepared", True), ("owner_retry_prepared", False)]
+
+
 def test_failed_dynamic_dispatch_preserves_current_owner_identity(case: _Case) -> None:
     identity = (7, "openrouter", "example/vision", b"openrouter-profile")
 
@@ -149,56 +209,6 @@ def test_failed_dynamic_dispatch_preserves_current_owner_identity(case: _Case) -
     assert projected["reviewer_engine"] == "openrouter"
     assert projected["reviewer_model"] == "example/vision"
     assert projected["reviewer_access_revision"] == 7
-
-
-class _Store:
-    def __init__(self) -> None:
-        self.current: dict[str, str] = {}
-        self.events: list[dict[str, object]] = []
-
-    def current_cover_consideration(self, review_case_id: str, replay_digest: str):
-        document = self.current.get(review_case_id)
-        if document is None or json.loads(document)["replay_digest"] != replay_digest:
-            return None
-        return document
-
-    def current_cover_consideration_document(self, review_case_id: str):
-        return self.current.get(review_case_id)
-
-    def latest_cover_consideration_document(self, review_case_id: str):
-        return self.current.get(review_case_id)
-
-    def record_cover_consideration(self, document: str, **values):
-        review_case_id = values["review_case_id"]
-        previous = self.current.get(review_case_id)
-        if previous is not None:
-            self.events.append(
-                {"kind": "superseded", "occurred_at": values["occurred_at"]}
-            )
-        self.current[review_case_id] = document
-        self.events.append(
-            {
-                "kind": values.get("preparation_kind", "automatic_prepared"),
-                "occurred_at": values["occurred_at"],
-            }
-        )
-        return document
-
-    def record_cover_consideration_outcome(
-        self, consideration_id, kind, occurred_at, decision_id=None
-    ):
-        self.events.append(
-            {
-                "consideration_id": consideration_id,
-                "decision_id": decision_id,
-                "kind": kind,
-                "occurred_at": occurred_at,
-            }
-        )
-
-    def cover_consideration_history(self, review_case_id, limit=50):
-        del review_case_id
-        return tuple(reversed(self.events[-limit:]))
 
 
 class _Case:
@@ -445,8 +455,10 @@ def test_exact_policy_preferences_are_persisted_and_projected(case: _Case) -> No
     assert value["policy_preferences"] == {
         "avoid_promotional_text": True,
         "avoid_tie_in_branding": True,
+        "current_protection": "protected",
+        "prefer_edition": False,
         "prefer_minimal_composition": True,
-        "schema_version": "cover-policy-v1",
+        "schema_version": COVER_POLICY_SCHEMA,
     }
     persisted = json.loads(case.store.current[case_id])
     assert json.loads(persisted["policy_document"]) == value["policy_preferences"]
@@ -462,11 +474,11 @@ def test_live_policy_update_changes_the_next_evaluation_and_rolls_back_on_bindin
         read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
         read_preview_digest=lambda digest: case.payload_by_preview[digest],
         clock=lambda: case.now,
-        bind_policy=lambda policy, replay: bindings.append((policy, replay)),
+        bind_policy=lambda policy, replay, _level: bindings.append((policy, replay)),
     )
     changed = CoverPolicy(True, True, True)
 
-    with service.policy_update(changed):
+    with service.policy_update(changed, WorkIdentityLevel.IDENTIFIER):
         pass
     value = service.ensure(
         "review_case_" + "9" * 64, case.report.to_json(), case.proposal
@@ -476,7 +488,7 @@ def test_live_policy_update_changes_the_next_evaluation_and_rolls_back_on_bindin
     assert bindings == [(changed.reference, service.replay_reference)]
 
     previous_replay = service.replay_reference
-    service._bind_policy = lambda _policy, _replay: (_ for _ in ()).throw(
+    service._bind_policy = lambda _policy, _replay, _level: (_ for _ in ()).throw(
         RuntimeError("synthetic binding fault")
     )
     with pytest.raises(RuntimeError, match="binding fault"):
@@ -601,6 +613,16 @@ def test_currentness_facts_derive_from_complete_producer(case: _Case) -> None:
         "provider_fetching": False,
         "manual_ready": True,
         "replay_reference": case.service.replay_reference,
+        "cover_stage": {
+            # The current cover and the candidate show different art.
+            "arts": 2,
+            "outcome": json.loads(json.loads(document)["policy_report_document"])[
+                "stage"
+            ]["outcome"],
+            "reason": json.loads(json.loads(document)["policy_report_document"])[
+                "stage"
+            ]["reason"],
+        },
     }
     facts = cover_consideration_currentness_document(document)
     observed: list[tuple[str, str, str, str]] = []
@@ -849,7 +871,7 @@ def test_absent_mismatch_binding_preserves_existing_replays_and_decisions(
         clock=lambda: case.now + 1,
     )
     assert model_free.replay_reference == (
-        "cover_replay_7e01dc0df44fb20c807b63543128f0ca598a9c42b4a96d733ac438abac4c3eeb"
+        "cover_replay_3aea18de6152271c7a4e99387fd1fc5d77c3b9f3d4b70f41729063bc02c34d9d"
     )
     assert (
         model_free.ensure(case_id, case.report.to_json(), case.proposal)[
@@ -892,7 +914,7 @@ def test_absent_mismatch_binding_preserves_existing_replays_and_decisions(
     assert len(dispatches) == 1
     replayed_qualified = qualified()
     assert replayed_qualified.replay_reference == (
-        "cover_replay_97e8f9dcef35140f8d252313b1b071cdee3c070fa67d1c87c46af9b28984dba0"
+        "cover_replay_7ac67e3e41122a2aa6ff31e4dfc6e2693f17f56ca0588aa92a7dccd735286eb4"
     )
     assert (
         replayed_qualified.ensure(
@@ -1007,7 +1029,7 @@ def test_stale_reviewer_binding_is_current_only_and_replays_exactly(
         "profile contract requires process_limit=32"
     )
     different_document = json.loads(case.store.current[case_id])
-    assert different_document["schema_version"] == "cover-consideration-v6"
+    assert different_document["schema_version"] == COVER_CONSIDERATION_SCHEMA
     assert different_document["reviewer_failure"] is None
     assert "reviewer_unavailable_reason" not in different_document
 
@@ -1352,6 +1374,13 @@ def test_an_audiobook_consideration_dispatches_no_observer(
     assert persisted["observation_document"] is None
     assert (persisted["identity_document"] is not None) is recording
     assert (persisted["policy_report_document"] is not None) is recording
+    # With no stage the currentness `arts` is absent with it (#1372 S10).
+    facts = json.loads(
+        cover_consideration_currentness_document(
+            cast("_Store", service._store).current["review_case_" + "e" * 64]
+        )
+    )
+    assert (facts["cover_stage"] is None) is not recording
     # The same evidence on the ebook path still packets and still observes.
     assert case.service.ensure(
         "review_case_" + "f" * 64, case.report.to_json(), case.proposal
@@ -1401,6 +1430,83 @@ def test_recording_bound_cover_reaches_deterministic_consumer_without_observer(
         assert elected["identity"]["reasons"] == ["retained_recording_admission"]
         assert elected["selectable"] is True
         assert elected["deterministic_rank"] == 1
+
+
+def _audible_cover_beside_incumbent(*, with_audible: bool) -> list[dict[str, Any]]:
+    """Consider an admitted recording's Audible cover beside an ABS incumbent."""
+    _service, original_document, _dispatches, proposal = _audiobook_case()
+    original = MetadataReport.from_json(original_document)
+    base = asserted_asin_report(provider_duration="58200.000")
+    provider = base.providers[0]
+    candidate = provider.candidates[0]
+    audible = original.cover_sources[0]
+    assert audible.kind is CoverSourceKind.AUDIBLE_CATALOG
+    assert audible.provenance is not None and audible.artifact is not None
+    audible = replace(
+        audible,
+        provenance=replace(
+            audible.provenance,
+            provider=provider.provider,
+            work_identity=candidate.work_identity,
+            edition_identity=candidate.identity,
+        ),
+    )
+    incumbent = _source(1, _preview(1), incumbent=True)
+    assert incumbent.artifact is not None and audible.artifact is not None
+    payloads = {
+        incumbent.artifact.artifact_id: _preview(1),
+        audible.artifact.artifact_id: _preview(41),
+    }
+    previews = {
+        incumbent.artifact.preview_digest: _preview(1),
+        audible.artifact.preview_digest: _preview(41),
+    }
+    service = CoverConsiderationService(
+        _Store(),
+        read_preview=lambda artifact, _variant: payloads[artifact],
+        read_preview_digest=lambda digest: previews[digest],
+        clock=lambda: 10,
+    )
+    report = MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=base.providers,
+        audio=base.audio,
+        cover_sources=(incumbent, audible) if with_audible else (incumbent,),
+    )
+    actual = service.ensure("review_case_" + "e" * 64, report.to_json(), proposal)
+    return cast("list[dict[str, Any]]", actual["candidates"])
+
+
+def test_an_admitted_audible_cover_is_selectable_beside_the_incumbent() -> None:
+    """The Cover field offers Audible's cover, not only the incumbent (#2014).
+
+    Without the Audible source, which is what a stored `cover_enabled: false`
+    leaves, the incumbent is the only candidate and cannot be chosen.
+    """
+    offered = _audible_cover_beside_incumbent(with_audible=True)
+    assert sorted(item["source_kinds"] for item in offered) == [
+        ["abs"],
+        ["audible_catalog"],
+    ]
+    by_kind = {item["source_kinds"][0]: item for item in offered}
+
+    assert by_kind["abs"]["incumbent"] is True
+    assert by_kind["abs"]["state"] == "excluded"
+    assert by_kind["abs"]["selectable"] is False
+    audible = by_kind["audible_catalog"]
+    assert audible["incumbent"] is False
+    assert audible["state"] == "acceptable"
+    assert audible["selectable"] is True
+    assert audible["identity"]["outcome"] == "verified_work_match"
+
+    alone = _audible_cover_beside_incumbent(with_audible=False)
+    assert [(item["source_kinds"], item["state"]) for item in alone] == [
+        (["abs"], "excluded")
+    ]
+    assert alone[0]["selectable"] is False
 
 
 @pytest.mark.parametrize(
@@ -1627,18 +1733,22 @@ def test_base_produced_observation_is_refused_and_current_semantics_create_one_s
 
 
 @pytest.mark.parametrize(
-    ("engine", "code", "exposed"),
+    ("kind", "code", "exposed"),
     (
         ("openrouter", "timed_out", "timed_out"),
         ("openrouter", "data_policy_refused", "data_policy_refused"),
         ("openrouter", "image_limit_exceeded", "image_limit_exceeded"),
         ("openrouter", "response_too_large", "response_too_large"),
         ("openrouter", "transport", None),
-        ("codex", "timeout", None),
+        # A direct lab's failure is the same closed code (ADR-0109 s4).
+        ("lab", "invalid_key", "invalid_key"),
+        ("lab", "rate_limited", "rate_limited"),
+        ("lab", "transport", None),
+        ("untyped", "timeout", None),
     ),
 )
 def test_chat_time_reviewer_failure_exposes_only_a_closed_code(
-    case: _Case, engine: str, code: str, exposed: str | None
+    case: _Case, kind: str, code: str, exposed: str | None
 ) -> None:
     from mechanical_librarian.application.reviewer_contracts import (
         OpenRouterReviewerError,
@@ -1648,13 +1758,14 @@ def test_chat_time_reviewer_failure_exposes_only_a_closed_code(
     profile = b"reviewer-profile"
 
     def reviewer(*_args: object) -> str:
-        if engine == "openrouter":
+        if kind in {"openrouter", "lab"}:
             raise OpenRouterReviewerError(cast("OpenRouterFailure", code))
         error = RuntimeError("private reviewer canary")
         error.code = code
         raise error
 
-    model = "example/vision" if engine == "openrouter" else "gpt-5.6-sol"
+    engine = "anthropic" if kind == "lab" else "openrouter"
+    model = "claude-haiku-5-5" if kind == "lab" else "example/vision"
     service = CoverConsiderationService(
         case.store,
         read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
@@ -2026,7 +2137,7 @@ def test_a_verified_work_route_cover_never_gains_automatic_authority(
         with patch.object(
             cover_identity,
             "_classify_sources",
-            lambda _report, sources: (
+            lambda _report, sources, _level: (
                 verified
                 if any(source.kind is CoverSourceKind.HARDCOVER for source in sources)
                 else ("unknown", ["no_provider_identity"], [])
@@ -2036,7 +2147,7 @@ def test_a_verified_work_route_cover_never_gains_automatic_authority(
                 repository,
                 report,
                 ("cover_order",),
-                selected_options={"cover_order": "replace_if_strictly_better"},
+                selected_options={"cover_order": "fixed_source_order"},
             )
             case = ReviewCase.create_from_data(
                 json.loads(repository.get_review_case(case_id))["case"]
@@ -2173,7 +2284,10 @@ def _with_cover(
                 TargetField(
                     field.destination,
                     state,
-                    held if state is TargetFieldState.VALUE else None,
+                    # A cover the decoder refused still names a value.
+                    (held or "current-cover")
+                    if state is TargetFieldState.VALUE
+                    else None,
                 )
                 if field.destination is TargetDestination.COVER
                 else field
@@ -2369,6 +2483,221 @@ def test_a_retained_original_never_fills_an_empty_cover(case: _Case) -> None:
     )
 
 
+_UNDECODABLE_DIGEST = "9" * 64
+
+
+def _undecodable_retained_report(
+    case: _Case,
+) -> tuple[MetadataReport, tuple[str, str, str]]:
+    """A switch's original the decoder refused, kept by its digest (#1362)."""
+    source = CoverSource(
+        cover_source_id(CoverSourceKind.RETAINED, _PLAN),
+        CoverSourceKind.RETAINED,
+        CoverSourceState.DECODE_FAILED,
+        original_digest=_UNDECODABLE_DIGEST,
+    )
+    return (
+        _over_a_cover((*case.sources, source)),
+        (_UNDECODABLE_DIGEST, _PLAN, _DECISION),
+    )
+
+
+def test_an_undecodable_retained_original_is_a_candidate_with_no_preview(
+    case: _Case,
+) -> None:
+    """Put back of an original the decoder refused (#1362, S11)."""
+    report, binding = _undecodable_retained_report(case)
+    service, _, _ = _retaining_service(case, binding, lambda _digest: None)
+    case_id = "review_case_" + "n" * 64
+
+    projected = service.ensure(case_id, report.to_json(), case.proposal)
+
+    document = case.store.current[case_id]
+    retained = json.loads(document)["candidates"][-1]
+    assert retained["candidate_kind"] == "retained"
+    assert (retained["artifact_id"], retained["original_sha256"]) == (
+        "cover_" + _UNDECODABLE_DIGEST,
+        _UNDECODABLE_DIGEST,
+    )
+    assert (
+        retained["height"],
+        retained["width"],
+        retained["preview_sha256"],
+        retained["transport_sha256"],
+    ) == (None, None, None, None)
+    # It is a card of its own, never an omission a reviewer or the page
+    # would read as a cover not shown (#1362, S18).
+    retained_reference = retained["reference"]
+    assert all(
+        omission["reference"] != retained_reference
+        for omission in [
+            *json.loads(document)["omissions"],
+            *json.loads(cast(str, json.loads(document)["packet_document"]))[
+                "omissions"
+            ],
+            *cast("list[dict[str, object]]", projected["omissions"]),
+        ]
+    )
+    # The stored document rebuilds exactly, so it reads back unchanged.
+    offered = service.project_historical(document)["candidates"][-1]
+    assert offered == projected["candidates"][-1]
+    assert (offered["selectable"], offered["manual_eligible"]) == (True, True)
+    with pytest.raises(CoverConsiderationError, match="not_found"):
+        service.image(
+            case_id, str(projected["consideration_id"]), str(offered["reference"])
+        )
+    service.validate_decision(
+        case_id,
+        projected["consideration_id"],
+        "accept",
+        {"kind": "cover", "value": offered["artifact_id"]},
+    )
+    service.require_owner_cover(document, offered["artifact_id"])
+
+
+def test_an_undecodable_retained_original_with_nothing_to_review_is_no_omission(
+    case: _Case,
+) -> None:
+    """With no readable cover at all there is no packet; the original is
+    still offered and is still not named as a cover not shown (#1362)."""
+    current = CoverSource(
+        cover_source_id(CoverSourceKind.ABS, "current"),
+        CoverSourceKind.ABS,
+        CoverSourceState.DECODE_FAILED,
+        original_digest="7" * 64,
+    )
+    retained = CoverSource(
+        cover_source_id(CoverSourceKind.RETAINED, _PLAN),
+        CoverSourceKind.RETAINED,
+        CoverSourceState.DECODE_FAILED,
+        original_digest=_UNDECODABLE_DIGEST,
+    )
+    report = _with_cover(
+        _report((current, retained)), TargetFieldState.VALUE, (current, retained)
+    )
+    service, _, _ = _retaining_service(
+        case, (_UNDECODABLE_DIGEST, _PLAN, _DECISION), lambda _digest: None
+    )
+    case_id = "review_case_" + "p" * 64
+
+    projected = service.ensure(case_id, report.to_json(), case.proposal)
+
+    stored = json.loads(case.store.current[case_id])
+    assert stored["packet_document"] is None
+    assert [item["candidate_kind"] for item in stored["candidates"]] == ["retained"]
+    # The unread current cover has its own card, so its source is stored as
+    # an omission but not counted as a cover not shown (#1866).
+    assert [omission["reference"] for omission in stored["omissions"]] == [
+        cover_source_reference(report.report_id, current.source_id)
+    ]
+    assert projected["omissions"] == []
+    assert service.project_historical(case.store.current[case_id])["omissions"] == []
+
+
+def test_a_current_cover_not_returned_is_not_counted_as_a_cover_not_shown(
+    case: _Case,
+) -> None:
+    """#1866: a transient read of the current cover is not a cover not shown.
+
+    Another source the read missed is still counted, and the stored and
+    packet omissions keep both.
+    """
+    current = CoverSource(
+        cover_source_id(CoverSourceKind.ABS, "current"),
+        CoverSourceKind.ABS,
+        CoverSourceState.TIMEOUT,
+        timeout_scope="attempted",
+    )
+    missed = CoverSource(
+        cover_source_id(CoverSourceKind.HARDCOVER, "missed"),
+        CoverSourceKind.HARDCOVER,
+        CoverSourceState.TIMEOUT,
+        provenance=CoverProvenance(
+            "hardcover", CoverDesignation.WORK, "work-missed", None
+        ),
+        timeout_scope="attempted",
+    )
+    sources = (current, case.sources[1], missed)
+    report = _with_cover(_report(sources), TargetFieldState.VALUE, sources)
+    case_id = "review_case_" + "q" * 64
+
+    projected = case.service.ensure(case_id, report.to_json(), case.proposal)
+
+    stored = json.loads(case.store.current[case_id])
+    assert stored["incumbent"]["state"] == "unavailable"
+    current_reference = cover_source_reference(report.report_id, current.source_id)
+    missed_reference = cover_source_reference(report.report_id, missed.source_id)
+    assert {omission["reference"] for omission in stored["omissions"]} >= {
+        current_reference,
+        missed_reference,
+    }
+    packet = json.loads(stored["packet_document"])
+    assert {omission["reference"] for omission in packet["omissions"]} >= {
+        current_reference,
+        missed_reference,
+    }
+    references = [omission["reference"] for omission in projected["omissions"]]
+    assert current_reference not in references
+    assert missed_reference in references
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    (
+        pytest.param({"width": 400}, id="width"),
+        pytest.param({"preview_sha256": "a" * 64}, id="preview"),
+        pytest.param({"original_sha256": "8" * 64}, id="digest"),
+        pytest.param({"artifact_id": "cover_" + "8" * 64}, id="artifact_id"),
+    ),
+)
+def test_a_tampered_undecodable_retained_candidate_is_refused(
+    case: _Case, tamper: dict[str, object]
+) -> None:
+    report, binding = _undecodable_retained_report(case)
+    service, _, _ = _retaining_service(case, binding)
+    case_id = "review_case_" + "o" * 64
+    service.ensure(case_id, report.to_json(), case.proposal)
+    document = json.loads(case.store.current[case_id])
+    document["candidates"][-1] = {**document["candidates"][-1], **tamper}
+
+    with pytest.raises(ValueError, match="cover consideration"):
+        service.project_historical(json.dumps(document))
+
+
+def test_an_undecodable_retained_original_that_is_the_current_cover_is_not_offered(
+    case: _Case,
+) -> None:
+    current = CoverSource(
+        cover_source_id(CoverSourceKind.ABS, "current"),
+        CoverSourceKind.ABS,
+        CoverSourceState.DECODE_FAILED,
+        original_digest=_UNDECODABLE_DIGEST,
+    )
+    retained = CoverSource(
+        cover_source_id(CoverSourceKind.RETAINED, _PLAN),
+        CoverSourceKind.RETAINED,
+        CoverSourceState.DECODE_FAILED,
+        original_digest=_UNDECODABLE_DIGEST,
+    )
+    sources = (
+        *(source for source in case.sources if source.kind is not CoverSourceKind.ABS),
+        current,
+        retained,
+    )
+    report = _with_cover(_report(sources), TargetFieldState.VALUE, sources)
+    service, _, _ = _retaining_service(
+        case, (_UNDECODABLE_DIGEST, _PLAN, _DECISION), lambda _digest: None
+    )
+    case_id = "review_case_" + "q" * 64
+
+    service.ensure(case_id, report.to_json(), case.proposal)
+
+    assert all(
+        candidate["candidate_kind"] == "candidate"
+        for candidate in json.loads(case.store.current[case_id])["candidates"]
+    )
+
+
 @pytest.mark.parametrize(
     "tamper",
     (
@@ -2440,4 +2769,235 @@ def test_a_held_cover_that_could_not_be_read_is_an_unavailable_current_cover(
         expected,
         None,
         None,
+    )
+
+
+def _arts_of(root, **report_options) -> object:
+    """The currentness `arts` of a real consideration (#1372 S10)."""
+    from mechanical_librarian.adapters.persistence.cover_artifacts import (
+        CoverArtifactStore,
+    )
+    from tests.support.cover_producers import _qualified_cover_report
+
+    report, _ = _qualified_cover_report(root, **report_options)
+    artifacts = CoverArtifactStore(root / "artifacts")
+    digests = {
+        source.artifact.artifact_id: source.artifact.preview_digest
+        for source in report.cover_sources
+        if source.artifact is not None
+    }
+    store = _Store()
+    service = CoverConsiderationService(
+        store,
+        read_preview=lambda artifact_id, _variant: artifacts.read_preview_digest(
+            digests[artifact_id]
+        ),
+        read_preview_digest=artifacts.read_preview_digest,
+        clock=lambda: 10,
+    )
+    case_id = "review_case_" + "e" * 64
+    service.ensure(
+        case_id, report.to_json(), {"proposal_id": "review_proposal_" + "f" * 64}
+    )
+    stage = json.loads(
+        cover_consideration_currentness_document(store.current[case_id])
+    )["cover_stage"]
+    return None if stage is None else stage["arts"]
+
+
+def test_arts_counts_distinct_art_after_same_art_collapse(tmp_path) -> None:
+    from mechanical_librarian.domain.cover_rules import (
+        COLOUR_BINS,
+        LAYOUT_VALUES,
+        CoverMeasures,
+    )
+
+    (tmp_path / "two").mkdir()
+    (tmp_path / "same").mkdir()
+    assert _arts_of(tmp_path / "two") == 2
+    shared = CoverMeasures("0" * 16, "0" * 16, (1,) * COLOUR_BINS, (0,) * LAYOUT_VALUES)
+    assert _arts_of(tmp_path / "same", shared_measures=shared) == 1
+
+
+def _policy_over(tmp_path, policy: CoverPolicy = CoverPolicy(), **options: Any):
+    """The policy report a consideration records over a qualified cover report."""
+    from mechanical_librarian.adapters.persistence.cover_artifacts import (
+        CoverArtifactStore,
+    )
+    from tests.support.cover_producers import _qualified_cover_report
+
+    report, _ = _qualified_cover_report(tmp_path, **options)
+    artifacts = CoverArtifactStore(tmp_path / "artifacts")
+    service = CoverConsiderationService(
+        _Store(),
+        read_preview=lambda artifact_id, _variant: artifacts.read_preview_digest(
+            next(
+                source.artifact.preview_digest
+                for source in report.cover_sources
+                if source.artifact is not None
+                and source.artifact.artifact_id == artifact_id
+            )
+        ),
+        read_preview_digest=artifacts.read_preview_digest,
+        clock=lambda: 10,
+        policy=policy,
+    )
+    projection = service.ensure(
+        "review_case_" + "e" * 64,
+        report.to_json(),
+        {"proposal_id": "review_proposal_" + "f" * 64},
+    )
+    return cast("dict[str, Any]", projection["policy"])
+
+
+_DIGEST = hashlib.sha256(b"refused bytes").hexdigest()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"abs_state": CoverSourceState.TIMEOUT},
+        {"abs_state": CoverSourceState.UNAVAILABLE},
+        {"abs_state": CoverSourceState.SOURCE_CHANGED},
+        {"abs_state": CoverSourceState.REJECTED},
+        {},
+        {"target_state": TargetFieldState.MALFORMED},
+        {"target_state": TargetFieldState.OVERSIZED},
+        {"target_state": TargetFieldState.UNLOADED},
+        {
+            "target_state": TargetFieldState.MALFORMED,
+            "abs_state": CoverSourceState.DECODE_FAILED,
+            "abs_digest": _DIGEST,
+        },
+    ],
+    ids=[
+        "timeout",
+        "unavailable",
+        "source_changed",
+        "other_state",
+        "no_abs_source",
+        "malformed_target",
+        "oversized_target",
+        "unloaded_target",
+        "refused_over_malformed_target",
+    ],
+)
+def test_a_read_that_settled_nothing_keeps_the_current_cover(
+    tmp_path, options: dict[str, object]
+) -> None:
+    """ADR-0094 S2 and S3: an unknown read decides nothing, in every mode."""
+    for index, protection in enumerate(("protected", "unprotected", "proposals_only")):
+        policy = _policy_over(
+            tmp_path / str(index),
+            CoverPolicy(current_protection=protection),
+            readable_current=False,
+            **options,
+        )
+        assert policy["stage"]["outcome"] == "keep"
+        assert policy["stage"]["issues"] == []
+        assert policy["stage"]["choice"] is None
+        assert policy["recommended_candidate_reference"] is None
+        assert policy["reasons"] == ["current_cover_kept"]
+        assert policy["actual_target_state"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("options", "outcome"),
+    [
+        (
+            {"abs_state": CoverSourceState.DECODE_FAILED, "abs_digest": _DIGEST},
+            "replace",
+        ),
+        (
+            {
+                "abs_state": CoverSourceState.ANIMATED_OR_MULTIFRAME,
+                "abs_digest": _DIGEST,
+            },
+            "replace",
+        ),
+        ({"abs_state": CoverSourceState.OVERSIZED, "abs_digest": _DIGEST}, "replace"),
+        (
+            {"abs_state": CoverSourceState.UNSUPPORTED_FORMAT, "abs_digest": _DIGEST},
+            "replace",
+        ),
+        ({"abs_state": CoverSourceState.ABSENT}, "replace"),
+        ({"abs_state": CoverSourceState.DECODE_FAILED}, "suggest"),
+        ({"abs_state": CoverSourceState.OVERSIZED}, "suggest"),
+        ({"abs_state": CoverSourceState.UNSUPPORTED_FORMAT}, "suggest"),
+    ],
+    ids=[
+        "decode_failed_bound",
+        "animated_bound",
+        "oversized_bound",
+        "unsupported_bound",
+        "absent_404",
+        "decode_failed_unbound",
+        "oversized_unbound",
+        "unsupported_unbound",
+    ],
+)
+def test_a_terminal_unreadable_read_is_switched_only_when_it_can_be_kept(
+    tmp_path, options: dict[str, object], outcome: str
+) -> None:
+    """ADR-0094 S2 and S4: bound bytes or a 404 may switch; anything else suggests."""
+    policy = _policy_over(tmp_path, readable_current=False, **options)
+
+    assert policy["stage"]["outcome"] == outcome
+    assert policy["stage"]["reason"] == "unreadable"
+    assert policy["stage"]["issues"] == ["unreadable"]
+    assert policy["stage"]["choice"] is not None
+    assert policy["recommended_candidate_reference"] == policy["stage"]["choice"]
+    assert policy["actual_target_state"] == "unknown"
+
+    proposals_only = _policy_over(
+        tmp_path / "proposals_only",
+        CoverPolicy(current_protection="proposals_only"),
+        readable_current=False,
+        **options,
+    )
+    assert proposals_only["stage"]["outcome"] == "suggest"
+
+
+@pytest.mark.parametrize(
+    ("identity", "outcome"),
+    [
+        (("conflict", ("edition_work_contradiction",)), "hold"),
+        (("unknown", ("retained_creator_or_contributor_disagreement",)), "hold"),
+        (("unknown", ("work_identity_level_refused",)), "keep"),
+        (("plausible_match", ()), "keep"),
+    ],
+    ids=["conflict", "creator_disagreement", "level_refused", "plausible_match"],
+)
+def test_a_current_cover_whose_sources_name_another_book_is_held(
+    tmp_path, identity: tuple[str, tuple[str, ...]], outcome: str
+) -> None:
+    """ADR-0094 S6: a positive contradiction holds the field; nothing else does."""
+    from tests.support.cover_producers import incumbent_identity
+
+    for index, protection in enumerate(("protected", "unprotected", "proposals_only")):
+        with incumbent_identity(*identity):
+            # A square ebook cover has a fault, which the hold overrides.
+            policy = _policy_over(
+                tmp_path / str(index),
+                CoverPolicy(current_protection=protection),
+                incumbent_size=(500, 500),
+            )
+        held = outcome == "hold"
+        assert policy["stage"]["outcome"] == (
+            "hold" if held else "suggest" if index == 2 else "replace"
+        )
+        assert policy["stage"]["issues"] == (
+            ["current_contradicted"] if held else ["wrong_shape"]
+        )
+        assert policy["stage"]["reason"] == (
+            "current_contradicted" if held else "wrong_shape"
+        )
+        assert (policy["recommended_candidate_reference"] is None) is held
+        assert policy["actual_target_state"] == "unknown"
+
+    with incumbent_identity(*identity):
+        fault_free = _policy_over(tmp_path / "fault_free")
+    assert fault_free["stage"]["outcome"] == outcome
+    assert fault_free["stage"]["issues"] == (
+        ["current_contradicted"] if outcome == "hold" else []
     )

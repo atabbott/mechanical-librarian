@@ -10,11 +10,12 @@ import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Self, cast
+from typing import TYPE_CHECKING, Any, Callable, Final, Literal, Mapping, Self, cast
 
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
+    asin_lane_admission_basis_replays,
     candidate_edition_asin,
     candidate_recording_runtime_veto,
     carried_asin_precedence,
@@ -61,6 +62,8 @@ from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
     AUDIOBOOK_PROVIDER_AUTHORITIES,
     CORROBORATED_RULE_AUTHORITY,
+    RECORD_LOOKUP_SOURCES,
+    CarriedRecord,
     ClaimKind,
     ClaimScope,
     Comparison,
@@ -69,6 +72,7 @@ from mechanical_librarian.domain.metadata_report import (
     IdentifierRelation,
     LocalClaim,
     MetadataReport,
+    OwnerLinkFacts,
     ProviderCandidate,
     ProviderClaim,
     ProviderEvidenceKind,
@@ -84,18 +88,24 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
     TargetSeries,
     WorkIdentityContradiction,
+    _provider_candidate_has_work_identity_veto,
     canonical_asin,
     canonical_json,
+    carried_record_identity,
     complete_creator_identity_bindings,
     creator_comparison_key,
+    creator_list_relation,
     creator_sequence_methods,
+    derive_identifier_evidence,
     discovery_lane_identity,
     echoed_target_values,
     field_evidence_providers,
     isbn_family,
     manifestation_publication_compatible,
+    manifestation_publication_contradicted,
     normalize_date_value,
     normalize_title,
+    owner_link_admission,
     provider_candidate_exact_work_identity_admission,
     provider_candidate_series_identity_matches,
     provider_candidate_set_exact_work_identity_admission,
@@ -106,6 +116,7 @@ from mechanical_librarian.domain.metadata_report import (
     recording_association_references,
     recording_corroboration,
     recording_variant_conflict,
+    report_work_identity_context,
     target_work_identity_context,
     work_discovery_lane_payloads,
 )
@@ -116,10 +127,18 @@ from mechanical_librarian.domain.provider_value_language import (
 from mechanical_librarian.domain.work_identity import (
     WorkTitleElectionMatch,
     WorkTitleTransformationFamily,
+    comparison_author,
     direct_work_title_election_matches,
+    initials_folded_name,
     series_label_name,
     series_label_segment,
     work_title_election_matches,
+)
+from mechanical_librarian.domain.work_identity_levels import (
+    LevelAdmission,
+    WorkIdentityLevel,
+    level_admission,
+    omnibus_against_volume,
 )
 
 if TYPE_CHECKING:
@@ -131,7 +150,9 @@ PROPOSAL_SCHEMA = "proposal-set-v8"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v46"
+POLICY_VERSION = "fixed-conservative-v50"
+# The identifier destinations S25 keeps off owner-link evidence (#1477).
+_IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
 MAX_BIBLIOGRAPHIC_COMBINATIONS = 256
 MAX_PROPOSAL_BYTES = 2_097_152
@@ -941,10 +962,15 @@ class ProposalSet:
     media_kind: str = "ebook"
     schema_version: str = PROPOSAL_SCHEMA
     policy_version: str = POLICY_VERSION
+    # The ledger's derived epoch the set was evaluated at (ADR-0108). The
+    # document names it only above 0, so ids made before it existed hold.
+    derived_epoch: int = 0
 
     def __post_init__(self) -> None:
         if (
             _PROPOSAL_SET_ID.fullmatch(self.proposal_set_id) is None
+            or type(self.derived_epoch) is not int
+            or self.derived_epoch < 0
             or _REPORT_ID.fullmatch(self.report_id) is None
             or _DIGEST.fullmatch(self.target_fingerprint) is None
             or self.media_kind not in MEDIA_KINDS
@@ -1035,7 +1061,10 @@ class ProposalSet:
         resolved_policy_id: str,
         bibliographic_combinations: tuple[BibliographicCombination, ...] = (),
         media_kind: str = "ebook",
+        derived_epoch: int = 0,
     ) -> Self:
+        if type(derived_epoch) is not int or derived_epoch < 0:
+            raise ProposalValueError("proposal set is invalid")
         combinations = tuple(
             sorted(
                 bibliographic_combinations,
@@ -1050,6 +1079,7 @@ class ProposalSet:
                 resolved_policy_id,
                 combinations,
                 media_kind,
+                derived_epoch,
             )
         )
         return cls(
@@ -1060,6 +1090,7 @@ class ProposalSet:
             resolved_policy_id,
             combinations,
             media_kind,
+            derived_epoch=derived_epoch,
         )
 
     def _identity_data(self) -> dict[str, object]:
@@ -1073,6 +1104,7 @@ class ProposalSet:
             self.resolved_policy_id,
             self.bibliographic_combinations,
             self.media_kind,
+            self.derived_epoch,
         )
 
     def to_json(self) -> str:
@@ -1199,9 +1231,15 @@ class AudiobookReviewScope(StrEnum):
 
 
 def _supported_work_source(
-    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+    report: MetadataReport,
+    provider: ProviderObservation,
+    candidate: ProviderCandidate,
+    level: LevelEvidence | None = None,
 ) -> bool:
-    context = target_work_identity_context(report.target)
+    # A level admission is the level's exact work source (#1355, S10).
+    if level is not None and level.admits(provider, candidate):
+        return True
+    context = report_work_identity_context(report)
     return (
         context is not None
         and provider_candidate_exact_work_identity_admission(
@@ -1209,6 +1247,45 @@ def _supported_work_source(
         ).admitted
         and provider_candidate_represents_target_work(report, provider, candidate)
     )
+
+
+def admitted_source_records(report: MetadataReport) -> tuple[CarriedRecord, ...]:
+    """The record each lookup source matched in this report, to carry (#1353).
+
+    A source carries the one record that is its exact work source here
+    (`_supported_work_source`): a Hardcover book (an edition stands for its
+    book), an Open Library edition or an Inventaire work. A source that
+    matched more than one record, or none, carries nothing, unless one of
+    them is the record this report carried, which it carries again. The
+    caller reads the current report of the same file and leaves every carry
+    out while the owner's link stands (ADR-0111).
+    """
+    carried: list[CarriedRecord] = []
+    for provider in report.providers:
+        authority = provider.authority
+        if authority is None or authority not in RECORD_LOOKUP_SOURCES:
+            continue
+        matched = {
+            carried_record_identity(authority, candidate) or candidate.identity
+            for candidate in provider.candidates
+            if _supported_work_source(report, provider, candidate)
+        }
+        kept = matched & {
+            record.identity
+            for record in report.carried_records
+            if record.provider == provider.provider
+        }
+        if len(kept) == 1:
+            matched = kept
+        if len(matched) != 1:
+            continue
+        try:
+            carried.append(CarriedRecord(provider.provider, authority, matched.pop()))
+        except ReportValueError:
+            # A record no key reads (an Open Library work without an
+            # edition) cannot be looked up, so it is not carried.
+            continue
+    return tuple(sorted(carried, key=lambda value: value.provider))
 
 
 def audiobook_review_scope(report: MetadataReport) -> AudiobookReviewScope | None:
@@ -1228,7 +1305,9 @@ def audiobook_review_scope(report: MetadataReport) -> AudiobookReviewScope | Non
 
 
 def _work_route_offers(
-    report: MetadataReport, targets: dict[TargetDestination, TargetField]
+    report: MetadataReport,
+    targets: dict[TargetDestination, TargetField],
+    level: LevelEvidence | None = None,
 ) -> frozenset[TargetDestination]:
     """The fields witnessed book evidence answers while the recording is unresolved.
 
@@ -1250,11 +1329,11 @@ def _work_route_offers(
             TargetDestination.GENRES,
             TargetDestination.SERIES,
         )
-        if _observations(report, destination)
+        if _observations(report, destination, level)
     }
     if any(
         _work_title_cleanup(targets[TargetDestination.TITLE], observed.value)
-        for observed in _observations(report, TargetDestination.TITLE)
+        for observed in _observations(report, TargetDestination.TITLE, level)
     ):
         offers.add(TargetDestination.TITLE)
     if _date_observations(report):
@@ -1521,10 +1600,23 @@ def evaluate_report(
     report: MetadataReport,
     resolved_policy_id: str | None = None,
     policy_destinations: Mapping[str, str] | None = None,
+    *,
+    work_identity_level: WorkIdentityLevel = WorkIdentityLevel.IDENTIFIER,
+    derived_epoch: int = 0,
 ) -> ProposalSet:
-    """Evaluate one exact report without I/O, configuration, or provider calls."""
+    """Evaluate one exact report without I/O, configuration, or provider calls.
+
+    ``derived_epoch`` is the ledger's epoch the set is addressed over
+    (ADR-0108); every caller in ``src`` names it.
+
+    At ``identifier`` this is the live derivation, whatever level is
+    configured. A wider ``work_identity_level`` derives the level set (#1355,
+    S10): the level's admissions count as representing the work for S7's
+    destinations only, and nothing else differs.
+    """
     if type(report) is not MetadataReport:
         raise ProposalValueError("proposal report is invalid")
+    level = level_evidence(report, work_identity_level)
     ignored = _ignored_policy_targets(policy_destinations)
     targets = canonical_target_fields(report.target.fields)
     results: dict[TargetDestination, ProposalResult] = {}
@@ -1538,7 +1630,7 @@ def evaluate_report(
             TargetDestination.COVER,
         }:
             continue
-        observations = _observations(report, destination)
+        observations = _observations(report, destination, level)
         if work_only and destination is TargetDestination.TITLE:
             # Book evidence offers only a cleanup; any other title it states
             # is no alternative to the current one (#1253).
@@ -1556,6 +1648,7 @@ def evaluate_report(
             observations,
             report,
             _dependencies(destination),
+            level,
         )
         if destination is TargetDestination.SERIES:
             result = _resolve_series_subset(
@@ -1606,7 +1699,7 @@ def evaluate_report(
         unoffered = (
             frozenset()
             if destination is TargetDestination.TITLE
-            else _unoffered_references(report, destination)
+            else _unoffered_references(report, destination, level)
         )
         if unoffered:
             result = _withhold_unoffered(result, unoffered, targets[destination])
@@ -1631,7 +1724,7 @@ def evaluate_report(
         # (#1253, #1642); every other field stays masked. Description and
         # genres stay open on every work route, so a current value with no
         # evidence keeps its owner controls (#1253).
-        offers = _work_route_offers(report, targets) | {
+        offers = _work_route_offers(report, targets, level) | {
             TargetDestination.DESCRIPTION,
             TargetDestination.GENRES,
         }
@@ -1670,7 +1763,9 @@ def evaluate_report(
         result = results[destination]
         if result.alternatives and result.reasons != (EVIDENCE_LED_TITLE_REASON,):
             results[destination] = _bibliographic_unresolved(result)
-    combinations = _withhold_unoffered_title(report, targets, results, combinations)
+    combinations = _withhold_unoffered_title(
+        report, targets, results, combinations, level
+    )
     for destination in (TargetDestination.DESCRIPTION, TargetDestination.GENRES):
         results[destination] = _populated_value_meets_floor(
             results[destination], targets[destination]
@@ -1696,6 +1791,7 @@ def evaluate_report(
         media_kind=(
             "audiobook" if report.file.format in AUDIO_FILE_FORMATS else "ebook"
         ),
+        derived_epoch=derived_epoch,
     )
 
 
@@ -1893,7 +1989,9 @@ def _bound_immaterial_work_alternatives(
 
 
 def _unoffered_references(
-    report: MetadataReport, destination: TargetDestination
+    report: MetadataReport,
+    destination: TargetDestination,
+    level: LevelEvidence | None = None,
 ) -> frozenset[str]:
     """Return claims whose values are never offered for this destination (#1497).
 
@@ -1913,7 +2011,7 @@ def _unoffered_references(
         return frozenset(
             claim.reference
             for provider in report.providers
-            for candidate in provider.candidates
+            for candidate in _level_candidates(provider, destination, level)
             for claim in candidate.claims
             if claim.kind is kind
             and claim.state is FieldState.VALID
@@ -1937,7 +2035,7 @@ def _unoffered_references(
     for provider in report.providers:
         if provider.authority != HARDCOVER_AUTHORITY:
             continue
-        for candidate in provider.candidates:
+        for candidate in _level_candidates(provider, destination, level):
             # One candidate's authors are one list: it is left out when it
             # names as many authors as the book, at least one is a rotated
             # book author name and every other is a book author name as it
@@ -1982,6 +2080,7 @@ def _withhold_unoffered_title(
     targets: Mapping[TargetDestination, TargetField],
     results: dict[TargetDestination, ProposalResult],
     combinations: tuple[BibliographicCombination, ...],
+    level: LevelEvidence | None = None,
 ) -> tuple[BibliographicCombination, ...]:
     """Withhold unoffered titles once the combinations stand (#1497).
 
@@ -1990,7 +2089,7 @@ def _withhold_unoffered_title(
     withheld title goes, and a subtitle or series change that only such a
     combination allowed asks the owner instead. Nothing is ever admitted.
     """
-    unoffered = _unoffered_references(report, TargetDestination.TITLE)
+    unoffered = _unoffered_references(report, TargetDestination.TITLE, level)
     if not unoffered:
         return combinations
     before = results[TargetDestination.TITLE]
@@ -2154,6 +2253,7 @@ def _withhold_unoffered(
 def _observations(
     report: MetadataReport,
     destination: TargetDestination,
+    level: LevelEvidence | None = None,
 ) -> tuple[_Observed, ...]:
     if destination is TargetDestination.EXPLICIT:
         return tuple(
@@ -2186,9 +2286,9 @@ def _observations(
         TargetDestination.GENRES,
         TargetDestination.TAGS,
     }:
-        return _list_observations(report, destination)
+        return _list_observations(report, destination, level)
     if destination is TargetDestination.SERIES:
-        return _series_observations(report)
+        return _series_observations(report, level)
     mapping = {
         TargetDestination.TITLE: (ClaimKind.TITLE, ClaimScope.WORK),
         TargetDestination.PUBLISHER: (ClaimKind.PUBLISHER, ClaimScope.EDITION),
@@ -2245,11 +2345,21 @@ def _observations(
     withheld = carried_asin_precedence(report) if edition_asins else frozenset()
     current_asin = target_current_asin(report) if edition_asins else None
     carried_asin = verified_carried_asin(report) if edition_asins else None
+    level = level if destination in LEVEL_READ_DESTINATIONS else None
     for provider in field_evidence_providers(report):
-        for candidate in provider.candidates:
-            if work_only and not _supported_work_source(report, provider, candidate):
+        for candidate in _level_candidates(provider, destination, level):
+            if work_only and not _supported_work_source(
+                report, provider, candidate, level
+            ):
                 continue
             if (provider.provider, candidate.identity) in withheld:
+                continue
+            # An identifier is never proposed from a record only the owner's
+            # link or its anchor kept (#1477, S25): the link names the work,
+            # and identifiers keep their own rules.
+            if destination in _IDENTIFIER_DESTINATIONS and (
+                owner_link_reached(report, provider, candidate) is not None
+            ):
                 continue
             # Sibling ASINs of one recording are one edition (#1316).
             edition_asin = (
@@ -3162,7 +3272,7 @@ def _plausible_narrator_candidates(
     report: MetadataReport, provider: ProviderObservation
 ) -> tuple[ProviderCandidate, ...]:
     """Retain each source-bound plausible recording, including lookup witnesses."""
-    context = target_work_identity_context(report.target)
+    context = report_work_identity_context(report)
     if (
         report.audio is None
         or context is None
@@ -3510,7 +3620,9 @@ def _unconfirmed_edition_narrators(report: MetadataReport) -> tuple[_Observed, .
 
 
 def _list_observations(
-    report: MetadataReport, destination: TargetDestination
+    report: MetadataReport,
+    destination: TargetDestination,
+    level: LevelEvidence | None = None,
 ) -> tuple[_Observed, ...]:
     if destination is TargetDestination.AUTHORS:
         kind, role, scope = ClaimKind.CREATOR, "author", ClaimScope.WORK
@@ -3529,9 +3641,76 @@ def _list_observations(
         else _scope(scope)
     )
     work_only = report.audio is not None and not admitted_audiobook_identity(report)
+    values = _local_list_observations(
+        report, destination, kind, role, scope, observed_scope, work_only
+    )
+    if work_only and destination is TargetDestination.NARRATORS:
+        return _unconfirmed_edition_narrators(report)
+    values.extend(
+        _provider_list_observations(
+            report, destination, kind, role, scope, observed_scope, work_only, level
+        )
+    )
+    if destination is TargetDestination.AUTHORS:
+        # Neutral package metadata is not an author assertion. Admit its complete
+        # set only when an already-admitted explicit set supplies the role.
+        neutral = tuple(
+            claim
+            for claim in report.local_claims
+            if claim.basis == "package_metadata"
+            and claim.kind is ClaimKind.CREATOR
+            and claim.scope is ClaimScope.WORK
+        )
+        if (
+            neutral
+            and all(
+                claim.role is None
+                and claim.state is FieldState.VALID
+                and claim.canonical is not None
+                for claim in neutral
+            )
+            and not any(
+                claim.basis == "package_metadata"
+                and claim.kind is ClaimKind.CONTRIBUTOR
+                and claim.scope is ClaimScope.WORK
+                and claim.role in {None, "author", "pseudonym", "collective"}
+                for claim in report.local_claims
+            )
+        ):
+            names = tuple(cast("str", claim.canonical) for claim in neutral)
+            keys = tuple(creator_comparison_key(name) for name in names)
+            if len(set(keys)) == len(keys) and any(
+                tuple(
+                    creator_comparison_key(name)
+                    for name in cast("tuple[str, ...]", observation.value.value)
+                )
+                == keys
+                for observation in values
+            ):
+                values.append(
+                    _Observed(
+                        _value(destination, names),
+                        tuple(claim.reference for claim in neutral),
+                        _local_correlation(report),
+                        ProposalScope.WORK,
+                        _local_representation("package_metadata"),
+                    )
+                )
+        values.extend(_corroborated_untyped_author_observations(report))
+    return tuple(values)
+
+
+def _local_list_observations(
+    report: MetadataReport,
+    destination: TargetDestination,
+    kind: ClaimKind,
+    role: str | None,
+    scope: ClaimScope,
+    observed_scope: ProposalScope,
+    work_only: bool,
+) -> list[_Observed]:
+    """One list observation per local basis."""
     values: list[_Observed] = []
-    members: tuple[LocalClaim, ...] | tuple[ProviderClaim, ...]
-    claims: tuple[LocalClaim, ...] | tuple[ProviderClaim, ...]
     bases = tuple(
         sorted(
             {
@@ -3608,10 +3787,24 @@ def _list_observations(
                     _local_representation(basis),
                 )
             )
-    if work_only and destination is TargetDestination.NARRATORS:
-        return _unconfirmed_edition_narrators(report)
+    return values
+
+
+def _provider_list_observations(
+    report: MetadataReport,
+    destination: TargetDestination,
+    kind: ClaimKind,
+    role: str | None,
+    scope: ClaimScope,
+    observed_scope: ProposalScope,
+    work_only: bool,
+    level: LevelEvidence | None,
+) -> list[_Observed]:
+    """One list observation per provider candidate."""
+    values: list[_Observed] = []
+    level = level if destination in LEVEL_READ_DESTINATIONS else None
     for provider in field_evidence_providers(report):
-        candidates = provider.candidates
+        candidates = _level_candidates(provider, destination, level)
         if destination is TargetDestination.NARRATORS and report.audio is not None:
             ordinary_ids = {candidate.identity for candidate in candidates}
             candidates = (
@@ -3623,7 +3816,9 @@ def _list_observations(
                 ),
             )
         for candidate in candidates:
-            if work_only and not _supported_work_source(report, provider, candidate):
+            if work_only and not _supported_work_source(
+                report, provider, candidate, level
+            ):
                 continue
             if (
                 destination is TargetDestination.NARRATORS
@@ -3700,53 +3895,7 @@ def _list_observations(
                         _provider_representation(provider, candidate),
                     )
                 )
-    if destination is TargetDestination.AUTHORS:
-        # Neutral package metadata is not an author assertion. Admit its complete
-        # set only when an already-admitted explicit set supplies the role.
-        neutral = tuple(
-            claim
-            for claim in report.local_claims
-            if claim.basis == "package_metadata"
-            and claim.kind is ClaimKind.CREATOR
-            and claim.scope is ClaimScope.WORK
-        )
-        if (
-            neutral
-            and all(
-                claim.role is None
-                and claim.state is FieldState.VALID
-                and claim.canonical is not None
-                for claim in neutral
-            )
-            and not any(
-                claim.basis == "package_metadata"
-                and claim.kind is ClaimKind.CONTRIBUTOR
-                and claim.scope is ClaimScope.WORK
-                and claim.role in {None, "author", "pseudonym", "collective"}
-                for claim in report.local_claims
-            )
-        ):
-            names = tuple(cast("str", claim.canonical) for claim in neutral)
-            keys = tuple(creator_comparison_key(name) for name in names)
-            if len(set(keys)) == len(keys) and any(
-                tuple(
-                    creator_comparison_key(name)
-                    for name in cast("tuple[str, ...]", observation.value.value)
-                )
-                == keys
-                for observation in values
-            ):
-                values.append(
-                    _Observed(
-                        _value(destination, names),
-                        tuple(claim.reference for claim in neutral),
-                        _local_correlation(report),
-                        ProposalScope.WORK,
-                        _local_representation("package_metadata"),
-                    )
-                )
-        values.extend(_corroborated_untyped_author_observations(report))
-    return tuple(values)
+    return values
 
 
 def _corroborated_untyped_author_observations(
@@ -3911,7 +4060,8 @@ def _target_backed_lookup_contains(
     # field holds a tuple of strings rather than a tuple of TargetSeries.
     expected_authors = (
         tuple(
-            normalize_title(value) for value in cast("tuple[str, ...]", authors.value)
+            normalize_title(comparison_author(value))
+            for value in cast("tuple[str, ...]", authors.value)
         )
         if authors.state is TargetFieldState.VALUE
         and type(authors.value) is tuple
@@ -3919,7 +4069,7 @@ def _target_backed_lookup_contains(
         and all(type(value) is str for value in authors.value)
         and len(
             {
-                normalize_title(value).casefold()
+                normalize_title(comparison_author(value)).casefold()
                 for value in cast("tuple[str, ...]", authors.value)
             }
         )
@@ -4016,6 +4166,25 @@ def _target_backed_lookup_contains(
                         "title": expected_title,
                     }
                 )
+            )
+            # A record kept through a lookup is target-backed by repeating the
+            # exact admission it was kept by (#1353, ADR-0111).
+            or (
+                lane.kind is ProviderQueryKind.RECORD
+                and expected_title is not None
+                and bool(expected_authors)
+                and any(
+                    record.provider == provider.provider
+                    and record.identity == candidate.identity
+                    and record.lane_identity == lane.identity
+                    for record in report.carried_records
+                )
+                and provider_candidate_exact_work_identity_admission(
+                    candidate,
+                    expected_title,
+                    expected_authors,
+                    audiobook=report.audio is not None,
+                ).admitted
             )
         )
         for lane in provider.lanes
@@ -4124,12 +4293,23 @@ def _asserted_lane_corroboration(
     )
 
 
+_REPORT_CONTEXT: Final = object()
+
+
 def provider_candidate_represents_target_work(
     report: MetadataReport,
     provider: ProviderObservation,
     candidate: ProviderCandidate,
+    *,
+    context: object = _REPORT_CONTEXT,
 ) -> bool:
-    """Prove one retained candidate describes the target work through its lane."""
+    """Prove one retained candidate describes the target work through its lane.
+
+    The title and creators compared with are the report's own
+    (`report_work_identity_context`) unless `context` names others, which
+    `owner_link_reached` uses to ask whether the target's own values would
+    also have held (#1477).
+    """
     if not provider_supplies_field_evidence(report, provider):
         return False
     if provider_candidate_represents_target_recording(report, provider, candidate):
@@ -4154,9 +4334,13 @@ def provider_candidate_represents_target_work(
         )
     ):
         return True
-    context = target_work_identity_context(report.target)
+    work = (
+        report_work_identity_context(report)
+        if context is _REPORT_CONTEXT
+        else cast("tuple[str, tuple[str, ...]] | None", context)
+    )
     if (
-        context is not None
+        work is not None
         and report.audio is not None
         and provider in report.providers
         and provider.authority in AUDIOBOOK_PROVIDER_AUTHORITIES
@@ -4191,15 +4375,13 @@ def provider_candidate_represents_target_work(
                 for lane in provider.lanes
             )
             and provider_candidate_exact_work_identity_admission(
-                candidate, *context, audiobook=True
+                candidate, *work, audiobook=True
             ).admitted
         ):
             return True
-    if context is None or not _target_backed_lookup_contains(
-        report, provider, candidate
-    ):
+    if work is None or not _target_backed_lookup_contains(report, provider, candidate):
         return False
-    expected_title, expected_authors = context
+    expected_title, expected_authors = work
     candidates_by_identity = {value.identity: value for value in provider.candidates}
     for lane in provider.lanes:
         if (
@@ -4218,7 +4400,15 @@ def provider_candidate_represents_target_work(
         lane_candidates = tuple(
             candidates_by_identity[value.edition_identity] for value in lane.candidates
         )
-        if lane.kind is ProviderQueryKind.ISBN:
+        if lane.kind is ProviderQueryKind.RECORD:
+            admission = provider_candidate_set_exact_work_identity_admission(
+                lane_candidates,
+                expected_title,
+                expected_authors,
+                audiobook=report.audio is not None,
+            )
+            lineage_matches = True
+        elif lane.kind is ProviderQueryKind.ISBN:
             provider_isbn_families = tuple(
                 family
                 for claim in candidate.claims
@@ -4271,6 +4461,595 @@ def provider_candidate_represents_target_work(
         ):
             return True
     return False
+
+
+CreatorComparison = Literal["closed", "initials_fold"]
+LevelRefusal = Literal["refused", "ambiguous", "truncated"]
+_CREATOR_OR_CONTRIBUTOR_CLAIMS = frozenset({ClaimKind.CREATOR, ClaimKind.CONTRIBUTOR})
+_CREATOR_OR_CONTRIBUTOR_EVIDENCE = frozenset(
+    {ProviderEvidenceKind.AUTHOR_IDENTITY, ProviderEvidenceKind.CONTRIBUTOR_IDENTITY}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class LevelAdmissionRecord:
+    """One candidate's verdict at one ADR-0096 level (#1355, S5).
+
+    Exactly one of ``admission`` and ``refusal`` is set. ``ambiguous`` is the
+    set rule's refusal: candidates of more than one provider work identity met
+    the level in one set (S6). ``truncated`` refuses every retained refused
+    answer of an observation whose set lost records to its bound or the
+    report's byte budget, since the survivors cannot be shown to be one work
+    (S6 rule 3). ``creator_comparison`` is lineage only: it says
+    whether the admission needed the dotted-initials fold (S13).
+    """
+
+    admission: LevelAdmission | None
+    refusal: LevelRefusal | None
+    creator_comparison: CreatorComparison = "closed"
+
+    def __post_init__(self) -> None:
+        if (
+            (self.admission is None) == (self.refusal is None)
+            or (
+                self.admission is not None
+                and type(self.admission) is not LevelAdmission
+            )
+            or self.refusal not in {None, "refused", "ambiguous", "truncated"}
+            or self.creator_comparison not in {"closed", "initials_fold"}
+            or (self.admission is None and self.creator_comparison != "closed")
+        ):
+            raise ReportValueError("level admission record is invalid")
+
+
+def candidate_title_and_creator_evidence(
+    candidate: ProviderCandidate,
+    local_claims: tuple[LocalClaim, ...] | tuple[object, ...],
+    *,
+    fold_initials: bool = False,
+) -> tuple[bool, bool, bool]:
+    """Title agreement, creator agreement and creator disagreement of a record.
+
+    Agreement is an AGREEMENT link, or a creator or contributor value the item
+    states under the closed creator key; with ``fold_initials`` (ADR-0096's
+    level path only) also one that agrees once dotted initials fold, so a
+    respelled-initials record is not called contradicting (#1790).
+    """
+    title_agreement = False
+    agreement = False
+    disagreement = False
+    for claim in candidate.claims:
+        outcomes = {link.outcome for link in claim.links}
+        if claim.kind is ClaimKind.TITLE:
+            title_agreement = title_agreement or Comparison.AGREEMENT in outcomes
+        if claim.kind in _CREATOR_OR_CONTRIBUTOR_CLAIMS:
+            agreement = agreement or Comparison.AGREEMENT in outcomes
+            disagreement = disagreement or Comparison.DISAGREEMENT in outcomes
+    for item in candidate.evidence:
+        if item.kind not in _CREATOR_OR_CONTRIBUTOR_EVIDENCE:
+            continue
+        outcomes = {link.outcome for link in item.links}
+        agreement = agreement or Comparison.AGREEMENT in outcomes
+        disagreement = disagreement or Comparison.DISAGREEMENT in outcomes
+    # Both comprehensions filter on the attribute they then read, so the
+    # retained claims carry a value and the local claims are ``LocalClaim``.
+    retained = {
+        creator_comparison_key(cast("str", claim.value))
+        for claim in candidate.claims
+        if (
+            getattr(claim, "kind", None) in _CREATOR_OR_CONTRIBUTOR_CLAIMS
+            and getattr(claim, "value", None) is not None
+        )
+    }
+    local = {
+        creator_comparison_key(cast("LocalClaim", claim).observed)
+        for claim in local_claims
+        if (
+            getattr(claim, "kind", None) in _CREATOR_OR_CONTRIBUTOR_CLAIMS
+            and getattr(claim, "canonical", None) is not None
+        )
+    }
+    agreement = agreement or bool(retained & local)
+    if fold_initials and not agreement:
+        agreement = bool(
+            {initials_folded_name(key) or key for key in retained}
+            & {initials_folded_name(key) or key for key in local}
+        )
+    return title_agreement, agreement, disagreement
+
+
+def provider_candidate_bound_identifiers(
+    report: MetadataReport, provider: str, candidate: ProviderCandidate
+) -> tuple[IdentifierEvidence, ...]:
+    """The identifier evidence the report binds to exactly this candidate."""
+    return tuple(
+        item
+        for item in report.identifier_evidence
+        if item.provider == provider
+        and item.candidate_identity == candidate.identity
+        and item.work_identity == candidate.work_identity
+    )
+
+
+def _target_stored_authors(report: MetadataReport) -> tuple[str, ...]:
+    """The target's AUTHORS value as stored, in order, each compared without a
+    producer suffix (#1880); empty when not a value."""
+    for field in report.target.fields:
+        if field.destination is TargetDestination.AUTHORS:
+            if field.state is TargetFieldState.VALUE and type(field.value) is tuple:
+                return tuple(
+                    comparison_author(value)
+                    for value in field.value
+                    if type(value) is str
+                )
+            return ()
+    return ()
+
+
+def _level_work_claims(candidate: ProviderCandidate, kind: ClaimKind) -> list[str]:
+    return [
+        claim.value
+        for claim in sorted(candidate.claims, key=lambda claim: claim.raw_order)
+        if claim.kind is kind
+        and claim.scope is ClaimScope.WORK
+        and claim.state is FieldState.VALID
+        and type(claim.value) is str
+        and (kind is not ClaimKind.CREATOR or claim.role in {None, "author"})
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class LevelIdentityInputs:
+    """The target and record a wider level compares (#1355, S5).
+
+    The target is the report's stored title and AUTHORS, never a query
+    spelling. The record is its single valid work title (``None`` unless it
+    states exactly one) and its valid work author creators in raw order,
+    each once. The level seam reads exactly these, so an offline replay
+    reads the same inputs through this one function.
+    """
+
+    target_title: str | None
+    target_authors: tuple[str, ...]
+    record_title: str | None
+    record_creators: tuple[str, ...]
+
+
+def level_identity_inputs(
+    report: MetadataReport, candidate: ProviderCandidate
+) -> LevelIdentityInputs:
+    """The stored target and the record one wider level compares (#1355).
+
+    While the owner's link stands, the target is its anchor, and nothing
+    while no anchor was read: a wider level never admits a record on the
+    item's own title and authors that the anchored search would refuse
+    (#1477, ADR-0104 decision 5).
+    """
+    titles = _level_work_claims(candidate, ClaimKind.TITLE)
+    link = report.owner_link
+    target_title, target_authors = (
+        (report.target.current_title, _target_stored_authors(report))
+        if link is None or not link.stands
+        else (None, ())
+        if link.anchor is None
+        else link.anchor
+    )
+    return LevelIdentityInputs(
+        target_title,
+        target_authors,
+        titles[0] if len(titles) == 1 else None,
+        tuple(dict.fromkeys(_level_work_claims(candidate, ClaimKind.CREATOR))),
+    )
+
+
+def _level_bound_identifiers(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    candidate: ProviderCandidate,
+) -> tuple[IdentifierEvidence, ...]:
+    """The identifier evidence bound to a record on the level path (S6).
+
+    A live candidate's is the report's own. A retained refused answer has
+    none there, since the report classifies only live candidates (#1355), so
+    the same classification runs here as if that one record were the
+    provider's answer; an observation keeping refused answers has no live
+    candidate. It is never written into the report.
+    """
+    if candidate not in provider.identity_refused_candidates:
+        return provider_candidate_bound_identifiers(
+            report, provider.provider, candidate
+        )
+    beside = ProviderObservation(
+        provider.provider,
+        ProviderStatus.CANDIDATES,
+        (),
+        (candidate,),
+        ProviderQueryKind.WORK,
+        provider.authority,
+    )
+    return tuple(
+        item
+        for item in derive_identifier_evidence(
+            report.local_claims,
+            tuple(beside if value is provider else value for value in report.providers),
+            report.target,
+            report.audio,
+        )
+        if item.provider == provider.provider
+        and item.candidate_identity == candidate.identity
+        and item.work_identity == candidate.work_identity
+    )
+
+
+def level_contradiction(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    candidate: ProviderCandidate,
+    level: WorkIdentityLevel,
+) -> bool:
+    """Whether retained evidence contradicts a record at one wider level (S6).
+
+    Any of: the classifier's explicit contradiction read with the initials
+    fold, and at ``title_and_creator`` with partial author lists (a record
+    whose author list contains the target's stored AUTHORS, or is contained
+    in them, is compared against its own list); at ``title_and_creator``
+    only, author lists that overlap while each names a creator the other
+    lacks, whatever claim set the record states (#1355); an unrelated
+    identifier bound to the record or an edition-work contradiction; an
+    accepted manifestation whose publication is contradicted (an ISBN that
+    merely differs is not a contradiction); an audiobook recording variant
+    conflict; or a creator disagreement with no agreement, the fold counting
+    as agreement. ``identifier`` adds no level path, so it is refused.
+    """
+    if type(level) is not WorkIdentityLevel or level is WorkIdentityLevel.IDENTIFIER:
+        raise ReportValueError("work identity level is invalid")
+    wide = level is WorkIdentityLevel.TITLE_AND_CREATOR
+    inputs = level_identity_inputs(report, candidate)
+    target_title = inputs.target_title
+    target_authors = inputs.target_authors
+    if (
+        target_title is not None
+        and target_authors
+        and provider_candidate_work_identity_contradiction(
+            candidate,
+            target_title,
+            target_authors,
+            fold_initials=True,
+            partial_authors=wide,
+        )
+        is WorkIdentityContradiction.EXPLICIT
+    ):
+        return True
+    record_creators = inputs.record_creators
+    if (
+        wide
+        and target_authors
+        and record_creators
+        and creator_list_relation(target_authors, record_creators, fold_initials=True)
+        == "overlap"
+    ):
+        return True
+    bound = _level_bound_identifiers(report, provider, candidate)
+    if any(item.relation is IdentifierRelation.UNRELATED for item in bound) or any(
+        item.kind is ProviderEvidenceKind.EDITION_WORK_RELATION_CONTRADICTION
+        for item in candidate.evidence
+    ):
+        return True
+    if any(
+        item.relation is IdentifierRelation.ACCEPTED for item in bound
+    ) and manifestation_publication_contradicted(candidate, report.local_claims):
+        return True
+    if (
+        report.audio is not None
+        and recording_variant_conflict(
+            candidate,
+            report.local_claims,
+            target_title or "",
+            report.library_languages,
+            _echoed_languages(report),
+        )
+        is not None
+    ):
+        return True
+    _title, agreement, disagreement = candidate_title_and_creator_evidence(
+        candidate, report.local_claims, fold_initials=True
+    )
+    return disagreement and not agreement
+
+
+def _level_work_key(candidate: ProviderCandidate) -> str:
+    return (
+        candidate.identity
+        if candidate.work_identity in {"", "unresolved"}
+        else candidate.work_identity
+    )
+
+
+def _level_candidate_sets(
+    provider: ProviderObservation, candidate: ProviderCandidate
+) -> tuple[tuple[ProviderCandidate, ...], ...]:
+    """Every retained lane set holding the candidate, else the provider's set.
+
+    A retained refused answer's set is the observation's refused set
+    (#1355): the union its lanes refused, which no lane admitted.
+    """
+    if candidate in provider.identity_refused_candidates:
+        return (provider.identity_refused_candidates,)
+    retained = {value.identity: value for value in provider.candidates}
+    sets = tuple(
+        tuple(
+            retained[member.edition_identity]
+            for member in lane.candidates
+            if member.edition_identity in retained
+        )
+        for lane in provider.lanes
+        if any(
+            member.edition_identity == candidate.identity
+            and member.work_identity == candidate.work_identity
+            for member in lane.candidates
+        )
+    )
+    if sets:
+        return sets
+    return (provider.candidates if candidate in provider.candidates else (candidate,),)
+
+
+def _candidate_level_admission(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    candidate: ProviderCandidate,
+    level: WorkIdentityLevel,
+    *,
+    fold_initials: bool,
+) -> LevelAdmission | None:
+    inputs = level_identity_inputs(report, candidate)
+    target_title = inputs.target_title
+    target_authors = inputs.target_authors
+    if not target_authors:
+        return None
+    record_title = inputs.record_title
+    record_creators = inputs.record_creators
+    omnibus = (
+        target_title is not None
+        and record_title is not None
+        and (
+            omnibus_against_volume(record_title, target_title)
+            or omnibus_against_volume(target_title, record_title)
+        )
+    )
+    return level_admission(
+        level,
+        target_title,
+        target_authors,
+        record_title,
+        record_creators,
+        omnibus_against_volume=omnibus,
+        contradicted=level_contradiction(report, provider, candidate, level),
+        fold_initials=fold_initials,
+    )
+
+
+def provider_candidate_level_admission(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    candidate: ProviderCandidate,
+    level: WorkIdentityLevel,
+) -> LevelAdmissionRecord | None:
+    """ADR-0096's one level-admission seam for provider records (#1355, S5).
+
+    ``None`` at ``identifier``. At a wider level every candidate is evaluated,
+    including one ``provider_candidate_represents_target_work`` already admits.
+    The target is the report's stored title and AUTHORS, never a query
+    spelling, so an item with no stored author gets no level admission and an
+    inverted query-only creator form never reaches the predicate (#1380). The
+    record is its single valid work title and its valid work author creators.
+    S6's set rule runs over every retained set holding the candidate: a work
+    identity with a vetoed sibling is refused, and when candidates of more
+    than one work identity meet the level in one set, none is admitted. A
+    retained refused answer's set is its observation's refused set, and an
+    observation whose set was truncated admits none of it.
+    """
+    if type(level) is not WorkIdentityLevel:
+        raise ReportValueError("work identity level is invalid")
+    if level is WorkIdentityLevel.IDENTIFIER:
+        return None
+    if (
+        provider.identity_refused_truncated
+        and candidate in provider.identity_refused_candidates
+    ):
+        return LevelAdmissionRecord(None, "truncated")
+    key = _level_work_key(candidate)
+    for members in _level_candidate_sets(provider, candidate):
+        vetoed = {
+            _level_work_key(value)
+            for value in members
+            if _provider_candidate_has_work_identity_veto(value)
+        }
+        if key in vetoed or _provider_candidate_has_work_identity_veto(candidate):
+            return LevelAdmissionRecord(None, "refused")
+        meeting = {
+            _level_work_key(value)
+            for value in members
+            if _level_work_key(value) not in vetoed
+            and _candidate_level_admission(
+                report, provider, value, level, fold_initials=True
+            )
+            is not None
+        }
+        if key in meeting and len(meeting) > 1:
+            return LevelAdmissionRecord(None, "ambiguous")
+    admission = _candidate_level_admission(
+        report, provider, candidate, level, fold_initials=True
+    )
+    if admission is None:
+        return LevelAdmissionRecord(None, "refused")
+    closed = _candidate_level_admission(
+        report, provider, candidate, admission.level, fold_initials=False
+    )
+    return LevelAdmissionRecord(
+        admission, None, "closed" if closed is not None else "initials_fold"
+    )
+
+
+# The destinations a wider Book matching level reads (ADR-0096, S7). Every
+# other destination is manifestation scope or advice and stays at
+# ``identifier`` at every configured level.
+LEVEL_READ_DESTINATIONS: Final = frozenset(
+    {
+        TargetDestination.TITLE,
+        TargetDestination.SUBTITLE,
+        TargetDestination.AUTHORS,
+        TargetDestination.DESCRIPTION,
+        TargetDestination.GENRES,
+        TargetDestination.TAGS,
+        TargetDestination.SERIES,
+        TargetDestination.COVER,
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class LevelEvidence:
+    """What one wider Book matching level adds to a report's work evidence.
+
+    S10's level derivation reads this and nothing else (#1355). ``refused``
+    holds, per report observation in order, the retained refused WORK answers
+    S5 admits after S6's set rule. ``admitted`` holds, per observation, the
+    identities of live candidates S5 admits that the live rule does not
+    represent; a candidate the live rule represents already counts, so it is
+    never listed. ``comparisons`` maps each listed candidate's claim
+    references to its creator comparison, for lineage (S13).
+    """
+
+    report: MetadataReport
+    level: WorkIdentityLevel
+    refused: tuple[tuple[ProviderCandidate, ...], ...]
+    admitted: tuple[frozenset[str], ...]
+    comparisons: Mapping[str, CreatorComparison]
+
+    def _index(self, provider: ProviderObservation) -> int | None:
+        return next(
+            (
+                index
+                for index, value in enumerate(self.report.providers)
+                if value is provider
+            ),
+            None,
+        )
+
+    def candidates(
+        self, provider: ProviderObservation
+    ) -> tuple[ProviderCandidate, ...]:
+        """The observation's live candidates, then its level-admitted refused ones."""
+        index = self._index(provider)
+        if index is None:
+            return provider.candidates
+        return (*provider.candidates, *self.refused[index])
+
+    def admits(
+        self, provider: ProviderObservation, candidate: ProviderCandidate
+    ) -> bool:
+        """Whether only the level admits this candidate as the target work."""
+        index = self._index(provider)
+        return index is not None and (
+            candidate.identity in self.admitted[index]
+            and candidate in provider.candidates
+            or candidate in self.refused[index]
+        )
+
+    def represents(
+        self, provider: ProviderObservation, candidate: ProviderCandidate
+    ) -> bool:
+        """The live represents rule, widened by this level's admissions."""
+        return self.admits(provider, candidate) or (
+            candidate in provider.candidates
+            and provider_candidate_represents_target_work(
+                self.report, provider, candidate
+            )
+        )
+
+    def contradiction(
+        self,
+        candidate: ProviderCandidate,
+        target_title: str,
+        target_authors: tuple[str, ...],
+    ) -> WorkIdentityContradiction:
+        """The level path's contradiction classifier (S10).
+
+        It reads the initials fold, and at ``title_and_creator`` partial
+        author lists, as ``level_contradiction`` does (#1355).
+        """
+        return provider_candidate_work_identity_contradiction(
+            candidate,
+            target_title,
+            target_authors,
+            fold_initials=True,
+            partial_authors=self.level is WorkIdentityLevel.TITLE_AND_CREATOR,
+        )
+
+    def references(self) -> frozenset[str]:
+        """Every claim reference of a candidate only this level admits."""
+        return frozenset(self.comparisons)
+
+
+def level_evidence(
+    report: MetadataReport, level: WorkIdentityLevel
+) -> LevelEvidence | None:
+    """The level's admissions over one report, ``None`` at ``identifier`` (S10).
+
+    Each candidate is decided by ``provider_candidate_level_admission``, so S6's
+    set rule and every refusal apply exactly as for covers. Only observations
+    that supply field evidence are read.
+    """
+    if type(report) is not MetadataReport or type(level) is not WorkIdentityLevel:
+        raise ProposalValueError("level evidence input is invalid")
+    if level is WorkIdentityLevel.IDENTIFIER:
+        return None
+    refused: list[tuple[ProviderCandidate, ...]] = []
+    admitted: list[frozenset[str]] = []
+    comparisons: dict[str, CreatorComparison] = {}
+    for provider in report.providers:
+        if not provider_supplies_field_evidence(report, provider):
+            refused.append(())
+            admitted.append(frozenset())
+            continue
+        live: set[str] = set()
+        for candidate in provider.candidates:
+            if provider_candidate_represents_target_work(report, provider, candidate):
+                continue
+            record = provider_candidate_level_admission(
+                report, provider, candidate, level
+            )
+            if record is not None and record.admission is not None:
+                live.add(candidate.identity)
+                comparisons.update(
+                    (claim.reference, record.creator_comparison)
+                    for claim in candidate.claims
+                )
+        kept: list[ProviderCandidate] = []
+        for candidate in provider.identity_refused_candidates:
+            record = provider_candidate_level_admission(
+                report, provider, candidate, level
+            )
+            if record is not None and record.admission is not None:
+                kept.append(candidate)
+                comparisons.update(
+                    (claim.reference, record.creator_comparison)
+                    for claim in candidate.claims
+                )
+        refused.append(tuple(kept))
+        admitted.append(frozenset(live))
+    return LevelEvidence(report, level, tuple(refused), tuple(admitted), comparisons)
+
+
+def _level_candidates(
+    provider: ProviderObservation,
+    destination: TargetDestination,
+    level: LevelEvidence | None,
+) -> tuple[ProviderCandidate, ...]:
+    if level is None or destination not in LEVEL_READ_DESTINATIONS:
+        return provider.candidates
+    return level.candidates(provider)
 
 
 def provider_candidate_represents_target_recording(
@@ -4394,7 +5173,12 @@ def provider_candidate_represents_target_series_work(
             )
             and all(family == lane.matched_family for family in families)
             and provider_candidate_series_identity_matches(
-                source, title.value, cast("tuple[str, ...]", authors.value)
+                source,
+                title.value,
+                tuple(
+                    comparison_author(value)
+                    for value in cast("tuple[str, ...]", authors.value)
+                ),
             )
             for source in sources
         ):
@@ -4521,7 +5305,9 @@ def _resolve_series_subset(
     )
 
 
-def _series_observations(report: MetadataReport) -> tuple[_Observed, ...]:
+def _series_observations(
+    report: MetadataReport, level: LevelEvidence | None = None
+) -> tuple[_Observed, ...]:
     # A recording without admitted identity reads only witnessed book sources,
     # as `_observations` and `_list_observations` do (#1253).
     work_only = report.audio is not None and not admitted_audiobook_identity(report)
@@ -4559,8 +5345,10 @@ def _series_observations(report: MetadataReport) -> tuple[_Observed, ...]:
                 )
             )
     for provider in field_evidence_providers(report):
-        for candidate in provider.candidates:
-            if work_only and not _supported_work_source(report, provider, candidate):
+        for candidate in _level_candidates(provider, TargetDestination.SERIES, level):
+            if work_only and not _supported_work_source(
+                report, provider, candidate, level
+            ):
                 continue
             source_claims = tuple(
                 claim
@@ -4657,7 +5445,7 @@ def _date_observations(report: MetadataReport) -> tuple[_Observed, ...]:
         else DateEvent.MANIFESTATION_PUBLICATION
     )
     scope = ClaimScope.WORK if report.audio is not None else ClaimScope.EDITION
-    work_context = target_work_identity_context(report.target)
+    work_context = report_work_identity_context(report)
     work_only = report.audio is not None and not admitted_audiobook_identity(report)
     claim: LocalClaim | ProviderClaim
     for claim in report.local_claims:
@@ -4925,7 +5713,46 @@ def _date_compatible_with_projection(
     return observation.value.value[:shared_length] == candidate[:shared_length]
 
 
-def _cover_result(report: MetadataReport, target: TargetField) -> ProposalResult:
+def _undecodable_retained_alternatives(
+    considered: tuple[CoverSource, ...],
+    target: TargetField,
+    decoded: dict[str, list[Any]],
+) -> list[ProposalAlternative]:
+    """The way back to a replaced original the decoder refused (#1362).
+
+    It is named by its bytes' digest, the same form as an artifact id, which
+    the guarded writer reads from the retained store. Like a decoded original
+    it is offered only over a populated cover, and never when it is the
+    current cover itself.
+    """
+    if target.state is not TargetFieldState.VALUE:
+        return []
+    current = {
+        source.bytes_digest
+        for source in considered
+        if source.kind is CoverSourceKind.ABS
+    }
+    return [
+        ProposalAlternative.create(
+            ProposalValue(ProposalValueKind.COVER, "cover_" + source.original_digest),
+            ProposalAssessment.REPLACES_TARGET,
+            (source.source_id,),
+            (_correlation("cover:" + source.kind.value),),
+            ProposalScope.COVER,
+        )
+        for source in considered
+        if source.kind is CoverSourceKind.RETAINED
+        and source.artifact is None
+        and source.original_digest is not None
+        and source.original_digest not in current
+        and source.original_digest not in decoded
+    ]
+
+
+def _considered_cover_sources(
+    report: MetadataReport, target: TargetField
+) -> tuple[CoverSource, ...] | None:
+    """Return the cover sources this proposal considers, or None when withheld."""
     considered = report.cover_sources
     if report.file.format in AUDIO_FILE_FORMATS and not any(
         provider_candidate_represents_target_recording(report, provider, candidate)
@@ -4936,13 +5763,7 @@ def _cover_result(report: MetadataReport, target: TargetField) -> ProposalResult
         # considered, beside the current cover itself (#1642).
         offered = _work_cover_sources(report, target)
         if not offered:
-            return ProposalResult(
-                TargetDestination.COVER,
-                ProposalOutcome.INELIGIBLE,
-                (),
-                None,
-                ("audiobook_cover_withheld",),
-            )
+            return None
         # A work cover still pending keeps the gallery incomplete (#1642).
         considered = tuple(
             source
@@ -4955,6 +5776,13 @@ def _cover_result(report: MetadataReport, target: TargetField) -> ProposalResult
                 and _cover_bound_to_work_source(report, source)
             )
         )
+    return considered
+
+
+def _cover_alternatives(
+    considered: tuple[CoverSource, ...], target: TargetField
+) -> tuple[ProposalAlternative, ...]:
+    """Group the retrieved cover sources into ordered proposal alternatives."""
     # A retained original is only ever a way back to a replaced cover: it is
     # offered over a populated cover and never fills an empty one (#1363, D2).
     retrieved = [
@@ -5006,7 +5834,21 @@ def _cover_result(report: MetadataReport, target: TargetField) -> ProposalResult
                 ProposalScope.COVER,
             )
         )
-    ordered = tuple(sorted(alternatives, key=lambda value: value.alternative_id))
+    alternatives.extend(_undecodable_retained_alternatives(considered, target, grouped))
+    return tuple(sorted(alternatives, key=lambda value: value.alternative_id))
+
+
+def _cover_result(report: MetadataReport, target: TargetField) -> ProposalResult:
+    considered = _considered_cover_sources(report, target)
+    if considered is None:
+        return ProposalResult(
+            TargetDestination.COVER,
+            ProposalOutcome.INELIGIBLE,
+            (),
+            None,
+            ("audiobook_cover_withheld",),
+        )
+    ordered = _cover_alternatives(considered, target)
     if target.state in {
         TargetFieldState.UNLOADED,
         TargetFieldState.MALFORMED,
@@ -5019,6 +5861,15 @@ def _cover_result(report: MetadataReport, target: TargetField) -> ProposalResult
             None,
             ("target_state_unusable",),
         )
+    if target.state is TargetFieldState.VALUE:
+        return _populated_cover_result(ordered)
+    return _empty_cover_result(ordered, considered)
+
+
+def _populated_cover_result(
+    ordered: tuple[ProposalAlternative, ...],
+) -> ProposalResult:
+    """Decide a populated cover: keep, review, or defer the current one."""
     current = next(
         (
             value
@@ -5048,38 +5899,45 @@ def _cover_result(report: MetadataReport, target: TargetField) -> ProposalResult
             None,
             ("current_cover_verified",),
         )
-    if target.state is TargetFieldState.VALUE:
-        candidates = tuple(
-            value
-            for value in ordered
-            if value.assessment is not ProposalAssessment.PRESERVES_TARGET
-        )
-        if candidates:
-            return ProposalResult(
-                TargetDestination.COVER,
-                ProposalOutcome.UNRESOLVED_CHOICE,
-                candidates,
-                None,
-                (
-                    "current_cover_unavailable",
-                    "current_cover_unverified",
-                    "owner_cover_choice_required",
-                ),
-            )
-        return ProposalResult(
-            TargetDestination.COVER,
-            ProposalOutcome.DEFER,
-            (),
-            None,
-            ("current_cover_unverified",),
-        )
     candidates = tuple(
         value
         for value in ordered
         if value.assessment is not ProposalAssessment.PRESERVES_TARGET
     )
+    if candidates:
+        return ProposalResult(
+            TargetDestination.COVER,
+            ProposalOutcome.UNRESOLVED_CHOICE,
+            candidates,
+            None,
+            (
+                "current_cover_unavailable",
+                "current_cover_unverified",
+                "owner_cover_choice_required",
+            ),
+        )
+    return ProposalResult(
+        TargetDestination.COVER,
+        ProposalOutcome.DEFER,
+        (),
+        None,
+        ("current_cover_unverified",),
+    )
+
+
+def _empty_cover_result(
+    ordered: tuple[ProposalAlternative, ...], considered: tuple[CoverSource, ...]
+) -> ProposalResult:
+    """Decide an empty cover: fill it, wait for the gallery, or ask the owner."""
+    candidates = tuple(
+        value
+        for value in ordered
+        if value.assessment is not ProposalAssessment.PRESERVES_TARGET
+    )
+    # A retained original never fills an empty cover, so one the decoder
+    # refused leaves nothing pending.
     incomplete = any(
-        source.kind is not CoverSourceKind.ABS
+        source.kind not in {CoverSourceKind.ABS, CoverSourceKind.RETAINED}
         and source.state not in {CoverSourceState.RETRIEVED, CoverSourceState.ABSENT}
         for source in considered
     )
@@ -5130,6 +5988,7 @@ def _evaluate(
     observations: tuple[_Observed, ...],
     report: MetadataReport,
     dependencies: tuple[TargetDestination, ...] = (),
+    level: LevelEvidence | None = None,
 ) -> ProposalResult:
     if (
         destination is TargetDestination.LANGUAGE
@@ -5137,7 +5996,7 @@ def _evaluate(
         and language_is_unknown(target.value)
     ):
         target = TargetField(destination, TargetFieldState.MISSING)
-    alternatives = _alternatives(destination, target, observations, report)
+    alternatives = _alternatives(destination, target, observations, report, level)
     if (
         destination is TargetDestination.LANGUAGE
         and target.state is TargetFieldState.VALUE
@@ -5394,6 +6253,7 @@ def _alternatives(
     target: TargetField,
     observations: tuple[_Observed, ...],
     report: MetadataReport,
+    level: LevelEvidence | None = None,
 ) -> tuple[ProposalAlternative, ...]:
     grouped: dict[
         tuple[
@@ -5429,7 +6289,9 @@ def _alternatives(
         values = grouped[key]
         proposal_values = tuple(value.value for value in values)
         if destination is TargetDestination.DESCRIPTION:
-            ordinary_provider_values = _ordinary_description_values(report, values)
+            ordinary_provider_values = _ordinary_description_values(
+                report, values, level
+            )
             if ordinary_provider_values:
                 proposal_values = ordinary_provider_values
         if destination is TargetDestination.ISBN:
@@ -5502,10 +6364,50 @@ def _alternatives(
             # A recording's authors in another order name the same people, so
             # the alternative states the target's own order and preserves it
             # rather than adding to it; an ebook's order stays a difference
-            # (#1252).
+            # (#1252). It is then one alternative with any source that names
+            # them in that order (#2074).
             proposal_value = _value(
                 destination, tuple(cast("tuple[str, ...]", target.value))
             )
+            respelled = True
+        if (
+            destination is TargetDestination.AUTHORS
+            and target.state is TargetFieldState.VALUE
+            and type(target.value) is tuple
+            and all(type(value) is str for value in target.value)
+            and type(proposal_value.value) is tuple
+            and (
+                folded := tuple(
+                    comparison_author(value)
+                    for value in cast("tuple[str, ...]", target.value)
+                )
+            )
+            != target.value
+            and (
+                folded_spellings := _value(
+                    destination,
+                    _incumbent_spellings(
+                        folded, cast("tuple[str, ...]", proposal_value.value)
+                    ),
+                )
+            )
+            is not None
+            and (
+                _matches(destination, folded, folded_spellings)
+                or (
+                    report.audio is not None
+                    and creator_list_reordered(folded, folded_spellings.value)
+                )
+            )
+        ):
+            # Admission compares a producer-credited author by the name
+            # before the suffix, but the record keeps the stored credit: a
+            # candidate naming only that name states the stored value and
+            # preserves it, so no write strips the suffix (#1880).
+            proposal_value = _value(
+                destination, tuple(cast("tuple[str, ...]", target.value))
+            )
+            respelled = True
         if (
             destination is TargetDestination.LANGUAGE
             and type(proposal_value.value) is str
@@ -5528,8 +6430,9 @@ def _alternatives(
         else:
             assessment = ProposalAssessment.FILLS_EMPTY
         entries.append((proposal_value, assessment, values, respelled))
-    # A respelled preservation states a value another group may already hold;
-    # equal values are one alternative carrying both groups' evidence.
+    # A respelled or reordered preservation states a value another group may
+    # already hold; equal values are one alternative carrying both groups'
+    # evidence.
     respelled_keys = {
         _entry_key(value, values)
         for value, _, values, respelled in entries
@@ -6268,6 +7171,7 @@ def _eligible_provider_description(
 def _ordinary_description_values(
     report: MetadataReport,
     observations: list[_Observed],
+    level: LevelEvidence | None = None,
 ) -> tuple[ProposalValue, ...]:
     references = {
         reference for observed in observations for reference in observed.references
@@ -6275,12 +7179,18 @@ def _ordinary_description_values(
     return tuple(
         _value(TargetDestination.DESCRIPTION, claim.value)
         for provider in field_evidence_providers(report)
-        for candidate in provider.candidates
+        for candidate in _level_candidates(
+            provider, TargetDestination.DESCRIPTION, level
+        )
         for claim in candidate.claims
         if claim.reference in references
         and claim.value is not None
         and ordinary_provider_description_source_is_safe(claim, candidate)
-        and provider_candidate_represents_target_work(report, provider, candidate)
+        and (
+            provider_candidate_represents_target_work(report, provider, candidate)
+            if level is None
+            else level.represents(provider, candidate)
+        )
     )
 
 
@@ -6849,8 +7759,10 @@ def _proposal_data(
     resolved_policy_id: str,
     bibliographic_combinations: tuple[BibliographicCombination, ...],
     media_kind: str,
+    derived_epoch: int,
 ) -> dict[str, object]:
     return {
+        **({"derived_epoch": derived_epoch} if derived_epoch > 0 else {}),
         "media_kind": media_kind,
         "policy_version": POLICY_VERSION,
         "resolved_policy_id": resolved_policy_id,
@@ -6870,18 +7782,22 @@ def _proposal_data(
 
 
 def _proposal_from_data(raw: object) -> ProposalSet:
-    root = _object(
-        raw,
-        {
-            "media_kind",
-            "policy_version",
-            "resolved_policy_id",
-            "relationships",
-            "report",
-            "results",
-            "schema_version",
-        },
-    )
+    keys = {
+        "media_kind",
+        "policy_version",
+        "resolved_policy_id",
+        "relationships",
+        "report",
+        "results",
+        "schema_version",
+    }
+    # An epoch is named only above 0: a document naming 0 is not canonical.
+    epoch = raw.get("derived_epoch", 0) if type(raw) is dict else 0
+    if type(raw) is dict and "derived_epoch" in raw:
+        keys.add("derived_epoch")
+        if type(epoch) is not int or epoch < 1:
+            raise ProposalValueError("proposal document is invalid")
+    root = _object(raw, keys)
     report = _object(
         root["report"],
         {"report_id", "target_fingerprint"},
@@ -6904,6 +7820,7 @@ def _proposal_from_data(raw: object) -> ProposalSet:
         resolved_policy_id=root["resolved_policy_id"],
         bibliographic_combinations=combinations,
         media_kind=root["media_kind"],
+        derived_epoch=epoch,
     )
     if (
         root["schema_version"] != proposal_set.schema_version
@@ -6974,6 +7891,14 @@ def _result_from_data(raw: object) -> ProposalResult:
         tuple(_strings(value["reasons"])),
         tuple(TargetDestination(item) for item in _strings(value["dependencies"])),
     )
+
+
+def proposal_alternative_from_data(raw: object) -> ProposalAlternative:
+    """Read one stored alternative, as a level offer row holds it (#1355)."""
+    try:
+        return _alternative_from_data(raw)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ProposalValueError("proposal alternative is invalid") from error
 
 
 def _alternative_from_data(raw: object) -> ProposalAlternative:
@@ -7066,6 +7991,18 @@ def _projection(value: object, maximum: int) -> str:
 
 __all__ = [
     "BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA",
+    "admitted_source_records",
+    "LEVEL_READ_DESTINATIONS",
+    "LevelEvidence",
+    "LevelAdmissionRecord",
+    "LevelIdentityInputs",
+    "candidate_title_and_creator_evidence",
+    "level_contradiction",
+    "level_identity_inputs",
+    "provider_candidate_bound_identifiers",
+    "provider_candidate_level_admission",
+    "level_evidence",
+    "proposal_alternative_from_data",
     "DECORATION_EQUIVALENCE_DECORATED_CONSENSUS_REASON",
     "DECORATION_EQUIVALENCE_PROVIDER_DISSENT_REASON",
     "DECORATION_EQUIVALENT_TITLE_REASONS",
@@ -7107,3 +8044,88 @@ __all__ = [
     "work_route_cover_offered",
     "work_route_cover_sources",
 ]
+
+
+def owner_link_reached(
+    report: MetadataReport, provider: ProviderObservation, candidate: ProviderCandidate
+) -> str | None:
+    """Whether a record reached the report only through the owner's link.
+
+    `owner_link_admission` names the records only the link's lanes kept: the
+    link lane, the anchored WORK lane and the ASIN lanes it fed. A record
+    another lane kept is reached through the link too when that lane's own
+    admission, or the record's work representation, holds against the
+    anchor but not against the target's own title and creators (#1477, S26).
+    Such evidence is shadow-first: it reaches review, never an automatic
+    decision or an identifier proposal.
+    """
+    admission = owner_link_admission(report, provider.provider, candidate.identity)
+    if admission is not None:
+        return admission
+    facts = report.owner_link
+    if facts is None or not facts.stands or facts.anchor is None:
+        return None
+    target = target_work_identity_context(report.target)
+    if target == facts.anchor:
+        return None
+    if _asin_admission_needs_anchor(report, provider, candidate, target):
+        return "owner_link_anchor"
+    if provider_candidate_represents_target_work(
+        report, provider, candidate
+    ) and not provider_candidate_represents_target_work(
+        report, provider, candidate, context=target
+    ):
+        return "owner_link_anchor"
+    return None
+
+
+def _asin_admission_needs_anchor(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    candidate: ProviderCandidate,
+    target: tuple[str, tuple[str, ...]] | None,
+) -> bool:
+    """Whether every lane that kept a recording kept it only on the anchor."""
+    holders = tuple(
+        (lane, member)
+        for lane in provider.lanes
+        for member in lane.candidates
+        if member.edition_identity == candidate.identity
+    )
+    if not holders or any(
+        lane.kind is not ProviderQueryKind.ASIN or member.admission_basis is None
+        for lane, member in holders
+    ):
+        return False
+    link_claim = cast("OwnerLinkFacts", report.owner_link).lookup.claim
+    return not any(
+        asin_lane_admission_basis_replays(
+            cast("str", member.admission_basis),
+            lane,
+            candidate,
+            target=report.target,
+            local_claims=report.local_claims,
+            audio=report.audio,
+            providers=report.providers,
+            companion=report.companion,
+            library_languages=report.library_languages,
+            work=target,
+            owner_link_asin=(
+                link_claim.canonical
+                if link_claim is not None
+                and link_claim.kind is ClaimKind.ASIN
+                and link_claim.reference in lane.input_references
+                else None
+            ),
+        )
+        for lane, member in holders
+    )
+
+
+def owner_link_records(report: MetadataReport) -> bool:
+    """Whether any record the report holds reached it only through its link."""
+    return report.owner_link is not None and any(
+        owner_link_reached(report, provider, candidate) is not None
+        for provider in report.providers
+        for candidate in provider.candidates
+    )

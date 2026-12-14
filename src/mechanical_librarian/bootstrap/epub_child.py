@@ -16,6 +16,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import cast
 
+from mechanical_librarian.adapters.child_confinement import confine_interpreter
 from mechanical_librarian.adapters.evidence_extractors import (
     epub_opening as opening_parser,
 )
@@ -454,14 +455,6 @@ def _selected_cover(
         return {"state": "invalid_declaration"}, None
 
 
-def _inspect_opening(
-    request: EpubPackageRequest,
-    package_request: EpubPackageRequest,
-    limits: EpubOpeningLimits,
-) -> EpubOpeningReport:
-    return _inspect_bundle(request, package_request, limits)[1]
-
-
 def _inspect_bundle(
     request: EpubPackageRequest,
     package_request: EpubPackageRequest,
@@ -588,18 +581,6 @@ def _inspection(
     )
 
 
-def _rear_facts(
-    request: EpubPackageRequest,
-    package_report: EpubPackageReport,
-    opening_report: EpubOpeningReport,
-    archive: zipfile.ZipFile,
-    selection: opening_parser._OpeningSelection,
-) -> tuple[EpubInspectionFact, ...]:
-    return _adapter_rear_facts(
-        request, package_report, opening_report, archive, selection
-    )
-
-
 def _snapshot_source(descriptor: int, maximum: int) -> bytes:
     information = os.fstat(descriptor)
     if (
@@ -630,6 +611,9 @@ def main(argv: list[str] | None = None) -> int:
     limits = EpubOpeningLimits()
     sys.dont_write_bytecode = True
     try:
+        # First, while this is the only thread: Landlock binds the calling
+        # thread and the threads it starts later, never one already running.
+        confine_interpreter()
         _install_parent_guard(control_descriptor, done, expected_parent)
         _apply_limits()
         signal.signal(signal.SIGXCPU, lambda *_arguments: os._exit(71))

@@ -20,6 +20,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from mechanical_librarian.adapters.providers.response_reuse import (
+    ProviderResponseReuse,
+)
 from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
@@ -30,11 +33,16 @@ from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
     ProviderClocks,
     ProviderResponseFacts,
+    SchemaRejections,
+    observed_result,
+    owner_search_page,
     provider_bounds,
     provider_client_lifetime,
+    run_owner_search,
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     HTML_VISIBLE_TEXT_VERSION,
+    formatted_claim,
     projected_description,
 )
 from mechanical_librarian.application.metadata_report import (
@@ -43,21 +51,19 @@ from mechanical_librarian.application.metadata_report import (
     MetadataDiscoveryPlan,
     MetadataLookup,
     ProviderCoverDescriptor,
-    ProviderFailureSnapshot,
     ProviderLaneResult,
     ProviderResult,
     QualifiedLaneObservation,
     WorkLadderFacts,
     alternative_work_lane_permitted,
+    asin_fallback_lane,
+    asin_fallback_permitted,
     corroborated_rule_permitted,
     merge_provider_cover_descriptors,
     observe_work_ladder,
     provider_discovery_lane_order,
     provider_observation,
     qualify_provider_lane,
-)
-from mechanical_librarian.application.provider_evidence import (
-    ProviderOperationalEvidence,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
     local_claim_runtime_seconds,
@@ -75,16 +81,8 @@ from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
 )
-from mechanical_librarian.domain.failure_diagnostics import (
-    MAX_DIAGNOSTIC_COUNT,
-    FailureCategory,
-    FailureComponent,
-    FailureDiagnostic,
-    FailureStage,
-)
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
-    MAX_PROVIDER_EVIDENCE,
     MAX_SCALAR_CHARACTERS,
     ClaimKind,
     ClaimScope,
@@ -98,11 +96,19 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderQueryKind,
     ProviderStatus,
     canonical_asin,
+    canonical_provider_evidence,
     claim_scope,
     comparison_links,
     finalize_candidate_comparisons,
     normalize_date_value,
     validate_observed_title,
+)
+from mechanical_librarian.domain.owner_link import (
+    OWNER_SEARCH_REQUEST_LIMIT,
+    OwnerSearchAnswer,
+    OwnerSearchCover,
+    OwnerSearchQuery,
+    OwnerSearchRecord,
 )
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
@@ -183,7 +189,7 @@ AUDIBLE_COVER_HOSTS: frozenset[str] = frozenset({"m.media-amazon.com"})
 _MAX_COVER_URL_CHARACTERS = 2048
 
 
-class AudibleCatalogMetadataProvider:
+class AudibleCatalogMetadataProvider(SchemaRejections):
     """Observe Audible catalog products without treating them as works."""
 
     def __init__(
@@ -195,6 +201,7 @@ class AudibleCatalogMetadataProvider:
         *,
         marketplaces: tuple[str, ...] = ("us",),
         pacer: ProviderRequestPacer | None = None,
+        responses: ProviderResponseReuse | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
@@ -230,6 +237,7 @@ class AudibleCatalogMetadataProvider:
             _DiscoveryRequestLedger("audible_catalog", "catalog-1.0"),
             pacer=pacer,
             clocks=ProviderClocks(clock, wall_clock, sleep, jitter),
+            responses=responses,
         )
         self._called = False
         self._schema_rejections = 0
@@ -273,32 +281,12 @@ class AudibleCatalogMetadataProvider:
         *,
         deadline: float | None = None,
     ) -> ProviderResult:
-        failure: BaseException | None = None
-        try:
-            observation = self._observe(plan, deadline=deadline)
-        except BaseException as error:
-            failure = error
-        try:
-            snapshot = ProviderFailureSnapshot(
-                self._cover_descriptors,
-                ProviderOperationalEvidence(
-                    self._session.accessed_at,
-                    self._session.attempt_records,
-                    self._session.incomplete_causes,
-                ),
-            )
-        except BaseException:
-            if failure is not None:
-                raise failure from None
-            raise
-        if failure is not None:
-            snapshot.raise_from(failure)
-        return ProviderResult(
-            observation,
-            snapshot.cover_descriptors,
-            snapshot.evidence,
-            tuple(self._work_ladders),
+        result = observed_result(
+            lambda: self._observe(plan, deadline=deadline),
+            self._session,
+            lambda: self._cover_descriptors,
         )
+        return replace(result, work_ladders=tuple(self._work_ladders))
 
     def _observe(
         self,
@@ -311,6 +299,11 @@ class AudibleCatalogMetadataProvider:
         Only a plan is accepted.  An ASIN lane's identity lives on the lane and
         `MetadataLookup` carries no ASIN, so a lookup-shaped call could not name
         the product it was asking about.
+
+        The title-and-author fallback beside an item's own ASIN (#1879) is
+        registered only once `asin_fallback_permitted` opens it: until then it
+        is not planned work, so an item whose own product is kept spends,
+        retries and accounts exactly as it did before the fallback existed.
         """
         self._schema_rejections = 0
         if self._called:
@@ -330,10 +323,11 @@ class AudibleCatalogMetadataProvider:
                 authority="audible_catalog",
             )
         ledger = _DiscoveryRequestLedger("audible_catalog", "catalog-1.0")
+        fallback = tuple(lane for lane in plan.lanes if asin_fallback_lane(plan, lane))
         for lane in plan.lanes:
             if lane.kind is ProviderQueryKind.ASIN and lane.canonical_asin is not None:
                 ledger.register_detail(lane.canonical_asin)
-            else:
+            elif lane not in fallback:
                 ledger.register(
                     kind=lane.kind.value,
                     matched_family=lane.matched_family,
@@ -356,6 +350,20 @@ class AudibleCatalogMetadataProvider:
         ) = None
         with provider_client_lifetime(self._client):
             for lane in provider_discovery_lane_order(plan):
+                if lane in fallback:
+                    if not asin_fallback_permitted(plan, results):
+                        continue
+                    # Every fallback lane is registered once the gate opens, so
+                    # the alternative keeps its retry reserve as in a plain plan.
+                    for pending in fallback:
+                        ledger.register(
+                            kind=pending.kind.value,
+                            matched_family=pending.matched_family,
+                            title=pending.title,
+                            authors=pending.authors,
+                            projection=_RESPONSE_GROUPS,
+                        )
+                    fallback = ()
                 if lane.title_basis is not None and not alternative_work_lane_permitted(
                     plan,
                     next(
@@ -641,29 +649,72 @@ class AudibleCatalogMetadataProvider:
             dispatch_lineage=WorkDispatchLineage.from_query(query),
         )
 
+    def owner_search(
+        self, query: OwnerSearchQuery, *, deadline: float
+    ) -> OwnerSearchAnswer:
+        """One owner search at the owner's chosen marketplace (#1477 S8).
+
+        A title search asks one catalog page of eleven products by the owner's
+        own title and author words; an ASIN search is one product lookup. A
+        product that does not project is dropped and counted, and an ASIN the
+        marketplace does not carry is an answer with no cards.
+        """
+        session = self._session.owner_search(
+            _DiscoveryRequestLedger("audible_catalog", "catalog-1.0")
+        )
+
+        def project(product: object) -> OwnerSearchRecord | None:
+            if type(product) is not dict:
+                return None
+            candidate = _candidate(
+                self._name,
+                product,
+                (),
+                marketplace=query.marketplace or "",
+                schema_rejections=lambda _count: None,
+            )
+            cover, _ = _cover_url(product.get("product_images"))
+            return OwnerSearchRecord(
+                candidate,
+                candidate.identity.removeprefix("audible-product-"),
+                cover=None if cover is None else OwnerSearchCover(cover),
+            )
+
+        def search() -> OwnerSearchAnswer:
+            url = AUDIBLE_CATALOG_URLS[query.marketplace or ""]
+            if query.lane == "asin":
+                try:
+                    payload = self._request(
+                        f"{url}/{query.asin}",
+                        {"response_groups": _RESPONSE_GROUPS},
+                        deadline=deadline,
+                        session=session,
+                    )
+                except ProviderFailure as error:
+                    if error.status is ProviderStatus.NO_MATCH:
+                        return OwnerSearchAnswer()
+                    raise
+                return owner_search_page(
+                    [_lookup_product(payload, lambda _count: None)], project
+                )
+            payload = self._request(
+                url,
+                {
+                    "author": " ".join(query.authors),
+                    "num_results": str(OWNER_SEARCH_REQUEST_LIMIT),
+                    "response_groups": _RESPONSE_GROUPS,
+                    "title": query.title or "",
+                },
+                deadline=deadline,
+                session=session,
+            )
+            return owner_search_page(payload.get("products", []), project)
+
+        return run_owner_search(session, search)
+
     def _cover_wait(self, deadline: float | None = None) -> bool:
         """Pace a cover fetch on the same shared start pacer the API uses."""
         return True if self._pacer is None else self._pacer.wait(deadline)
-
-    def _reject_schema_members(self, count: int = 1) -> None:
-        if count <= 0:
-            return
-        self._schema_rejections = min(
-            MAX_DIAGNOSTIC_COUNT,
-            self._schema_rejections + count,
-        )
-
-    def _schema_diagnostics(self) -> tuple[FailureDiagnostic, ...]:
-        if not self._schema_rejections:
-            return ()
-        return (
-            FailureDiagnostic(
-                FailureCategory.SCHEMA_CONSTRUCTION,
-                FailureComponent.PROVIDER,
-                FailureStage.SCHEMA,
-                count=self._schema_rejections,
-            ),
-        )
 
     def _result(
         self,
@@ -693,8 +744,9 @@ class AudibleCatalogMetadataProvider:
         deadline: float | None,
         query_retry: bool = False,
         maximum_bytes: int | None = None,
+        session: BoundedProviderSession | None = None,
     ) -> dict[str, Any]:
-        return self._session.request_json(
+        return (session or self._session).request_json(
             url,
             params=params,
             headers={
@@ -845,6 +897,7 @@ def _lane_result(
         exhausted_dispatch=qualified.exhausted_dispatch,
         recording_lookup_hints=qualified.recording_lookup_hints,
         admission_bases=qualified.admission_bases,
+        identity_refused_candidates=qualified.identity_refused_candidates,
     )
 
 
@@ -865,6 +918,8 @@ def _lane_lookup(
         lane.authors if lane.kind is ProviderQueryKind.WORK else (),
         audio=plan.audio,
         companion=plan.companion,
+        owner_link=plan.owner_link,
+        owner_link_stands=plan.owner_link_stands,
         companion_linked_asins=plan.companion_linked_asins,
         work_title=plan.work_title,
         work_authors=plan.work_authors,
@@ -1028,10 +1083,11 @@ def _candidate(
     for series, sequence in _series(product.get("series"), schema_rejections):
         add(ClaimKind.SERIES, series)
         add(ClaimKind.SERIES_SEQUENCE, sequence)
-    description, description_transformed = projected_description(
+    description, description_transformed, formatted = projected_description(
         product.get("short_description"), product.get("publisher_summary")
     )
     add(ClaimKind.DESCRIPTION, description)
+    claims[-1] = formatted_claim(claims[-1], description, formatted)
     add(ClaimKind.LANGUAGE, product.get("language"))
     add(ClaimKind.PUBLISHER, product.get("publisher_name"))
     add(ClaimKind.PUBLICATION_DATE, product.get("release_date"))
@@ -1067,44 +1123,11 @@ def _candidate(
             identity,
             _UNRESOLVED_WORK,
             tuple(claims),
-            _canonical_evidence(evidence),
+            canonical_provider_evidence(evidence),
         ),
         local_claims,
         provider,
     )
-
-
-def _canonical_evidence(
-    evidence: list[ProviderEvidence],
-) -> tuple[ProviderEvidence, ...]:
-    """Order one candidate's evidence exactly as the report document requires.
-
-    Source ordinals are allocated before canonical ordering so a repeated
-    provider value stays independently attributable to this candidate.
-    """
-    ordered = tuple(
-        sorted(
-            (
-                replace(value, source_ordinal=index)
-                for index, value in enumerate(evidence)
-            ),
-            key=lambda value: (
-                value.scope.value,
-                value.kind.value,
-                value.value,
-                value.role or "",
-                "" if value.date_event is None else value.date_event.value,
-                "" if value.date_precision is None else value.date_precision.value,
-                value.date_normalized or "",
-                value.taxonomy_type or "",
-                "" if value.date_confidence is None else value.date_confidence.value,
-                value.source_ordinal,
-            ),
-        )
-    )
-    if len(ordered) > MAX_PROVIDER_EVIDENCE:
-        raise ValueError("provider rich evidence exceeds its bound")
-    return ordered
 
 
 def _names(

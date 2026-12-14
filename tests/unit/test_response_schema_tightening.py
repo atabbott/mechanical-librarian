@@ -18,7 +18,6 @@ from typing import Annotated, Any, get_args, get_type_hints
 import pytest
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from mechanical_librarian.adapters.reviewers import codex_device_auth
 from mechanical_librarian.application import (
     contained_reviewer_contract,
     cover_identity,
@@ -28,8 +27,8 @@ from mechanical_librarian.application.field_effects import (
     CapabilityObservation,
     TargetServiceUnavailable,
 )
+from mechanical_librarian.application.review_pipeline import DISCOVERY_FAILURE_CODES
 from mechanical_librarian.application.reviewer_access import (
-    CodexDescriptionDisclosure,
     OpenRouterRecommendation,
     ReviewerAccessView,
     ReviewerEngineStatus,
@@ -42,10 +41,12 @@ from mechanical_librarian.domain import (
     human_decision,
     review_case,
     shadow_outcome,
+    value_flags,
 )
 from mechanical_librarian.domain.audio_inspection import AudioEvidenceSurface
 from mechanical_librarian.domain.cover_evidence import CoverSourceKind
 from mechanical_librarian.domain.field_effect import SUPPORTED_DESTINATIONS
+from mechanical_librarian.domain.human_decision import HUMAN_DECISION_EVENT_SCHEMA
 from mechanical_librarian.domain.metadata_report import (
     CLAIM_BASES,
     SUPPORTED_FILE_FORMATS,
@@ -133,7 +134,7 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         ("S06", "_ActivityPrepared", f"/properties/{name}", "minimum", 0)
         for name in ("automatic", "human", "total")
     ),
-    ("S07", "_ActivityExample", "/properties/destination", "enum", TARGETS),
+    ("S07", "_WritePlanGroup", "/properties/destination", "enum", TARGETS),
     ("S08", "_ActivityWaiting", "/properties/destination", "enum", TARGETS),
     (
         "S09",
@@ -176,6 +177,8 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         ("S16", "_ReviewCounts", f"/properties/{name}", "minimum", 0)
         for name in (
             "all",
+            "flagged",
+            "new",
             "needs_attention",
             "no_attention_needed",
             "not_matched",
@@ -224,7 +227,7 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         "_AttentionResponse",
         "/properties/schema_version",
         "const",
-        "review-attention-v1",
+        review_web.REVIEW_ATTENTION_SCHEMA,
     ),
     ("S31", "_AttentionResponse", "/properties/total", "minimum", 0),
     ("S32", "_AttentionItem", "/properties/destination", "enum", TARGETS),
@@ -293,6 +296,8 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         "_ProviderOutcome",
         "/properties/lane_kind",
         "enum",
+        # An owner-link lane reaches the wire with the link's own screens
+        # (#1477), so every query kind does.
         _values(ProviderQueryKind),
     ),
     (
@@ -397,9 +402,11 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         ("S70", "_CoverCandidate", "/properties/deterministic_rank_key/anyOf/0", key, 7)
         for key in ("minItems", "maxItems")
     ),
+    ("S71", "_CoverCandidate", "/properties/ordinal", "minimum", 0),
+    # A retained original the decoder refused has no size (#1362).
     *(
-        ("S71", "_CoverCandidate", f"/properties/{name}", "minimum", 0)
-        for name in ("height", "ordinal", "width")
+        ("S71", "_CoverCandidate", f"/properties/{name}/anyOf/0", "minimum", 0)
+        for name in ("height", "width")
     ),
     ("S72", "_CoverIdentity", "/properties/outcome", "enum", cover_identity._OUTCOMES),
     ("S73", "_PreparationProgress", "/properties/state", "enum", SCAN_STATES),
@@ -408,27 +415,6 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         for name in ("checked", "total", "ready", "blocked", "recorded", "not_matched")
     ),
     ("S75", "_PreparationActiveBook", "/properties/stage", "maxLength", 64),
-    (
-        "S76",
-        "_CodexDeviceAuthResponse",
-        "/properties/verification_url/anyOf/0",
-        "const",
-        codex_device_auth._DEVICE_URL,
-    ),
-    (
-        "S77",
-        "_CodexDeviceAuthResponse",
-        "/properties/user_code/anyOf/0",
-        "pattern",
-        codex_device_auth._CODE.pattern,
-    ),
-    (
-        "S78",
-        "_CodexDeviceAuthResponse",
-        "/properties/expires_in_seconds/anyOf/0",
-        "const",
-        900,
-    ),
     # E, pinned: the acknowledgement already bounds its sequences.
     (
         "S79",
@@ -438,21 +424,6 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         8,
     ),
     # Application views (#1671), built per read and never stored.
-    ("S81", "CodexDescriptionDisclosure", "/properties/model", "minLength", 1),
-    (
-        "S82",
-        "CodexDescriptionDisclosure",
-        "/properties/profile_sha256",
-        "pattern",
-        "^[0-9a-f]{64}$",
-    ),
-    (
-        "S83",
-        "ReviewerEngineStatus",
-        "/properties/host_headroom_bytes/anyOf/0",
-        "minimum",
-        0,
-    ),
     (
         "S84",
         "ReviewerEngineStatus",
@@ -497,6 +468,67 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         "enum",
         _strings(review_web.AutomaticWithheldCondition),
     ),
+    # Library progress: a field Attention lists, and only one it lists (#1335).
+    ("S90", "_LibraryProgressField", "/properties/destination", "enum", TARGETS),
+    ("S91", "_LibraryProgressField", "/properties/need_you", "minimum", 1),
+    ("S92", "_LibraryProgressResponse", "/properties/fields", "maxItems", 16),
+    ("S93", "_LibraryProgressResponse", "/properties/libraries", "maxItems", 256),
+    # An owner pin's state and a work's pinned fields (#1346).
+    (
+        "S94",
+        "_FieldPin",
+        "/properties/state",
+        "enum",
+        ("in_force", "waiting", "changed"),
+    ),
+    ("S95", "_LibraryWork", "/properties/pinned_count", "minimum", 0),
+    # Looks wrong: a closed rule list over three fields, at most nine (#1334).
+    (
+        "S96",
+        "_LibraryValueFlag",
+        "/properties/rule",
+        "enum",
+        set(value_flags.VALUE_FLAG_RULES),
+    ),
+    (
+        "S97",
+        "_LibraryValueFlag",
+        "/properties/destination",
+        "enum",
+        {"title", "authors", "narrators"},
+    ),
+    ("S98", "_LibraryWork", "/properties/value_flags", "maxItems", 9),
+    *(
+        ("S99", "_LibraryListing", f"/properties/{name}", keyword, bound)
+        for name in ("packages", "reports", "works")
+        for keyword, bound in (("minimum", 0), ("maximum", 9_007_199_254_740_991))
+    ),
+    # A description's formatted copy fits the description bound (#1995).
+    *(
+        ("S100", component, pointer, "maxLength", 16_384)
+        for component, pointer in (
+            ("_TargetField", "/properties/formatted/anyOf/0"),
+            ("_ReviewField", "/properties/proposed_formatted/items/anyOf/0"),
+            ("_DescriptionAdviceResponse", "/properties/formatted/anyOf/0"),
+            ("_SelectedDescriptionAdvice", "/properties/formatted/anyOf/0"),
+        )
+    ),
+    # Why a library's discovery stopped is the pipeline's closed list (#2013).
+    (
+        "S101",
+        "_PreparationProgress",
+        "/properties/discovery_failure/anyOf/0",
+        "enum",
+        DISCOVERY_FAILURE_CODES,
+    ),
+    # When a paused unavailable connection is checked again by itself (#2186).
+    (
+        "S102",
+        "_PreparationConnection",
+        "/properties/next_check_at/anyOf/0",
+        "minimum",
+        0,
+    ),
 )
 
 
@@ -528,16 +560,17 @@ def test_the_cover_unavailable_reasons_are_the_two_resource_limits() -> None:
     # stale model is refused as profile_contract_mismatch, never reported.
     contract = contained_reviewer_contract
     assert COVER_UNAVAILABLE == {
-        f"profile contract requires memory_bytes={contract.COVER_MEMORY_BYTES}",
-        f"profile contract requires process_limit={contract.COVER_PROCESS_LIMIT}",
+        "profile contract requires memory_bytes=1073741824",
+        "profile contract requires process_limit=32",
     }
-    stale_model = f"profile contract requires model={contract.COVER_MODEL}"
+    stale_model = "profile contract requires model=gpt-5.6-sol"
     assert not contract.is_cover_profile_contract_reason(stale_model)
     assert all(map(contract.is_cover_profile_contract_reason, COVER_UNAVAILABLE))
 
 
 def test_the_shared_reviewer_model_stays_untightened() -> None:
-    # X43: the codex and openrouter slots need different model grammars.
+    # X43: the model stays untightened; matching it to OpenRouter's grammar is
+    # later work.
     assert "pattern" not in _at("ReviewerEngineStatus", "/properties/model/anyOf/0")
 
 
@@ -595,7 +628,7 @@ REFUSALS: tuple[tuple[type[BaseModel], str, object, str], ...] = (
     (app._ActivityCapability, "state", "partial", "literal_error"),
     (app._ActivitySuspension, "reason", "recovery", "literal_error"),
     (app._ActivityPrepared, "total", -1, "greater_than_equal"),
-    (app._ActivityExample, "destination", "publication_date", "literal_error"),
+    (app._WritePlanGroup, "destination", "publication_date", "literal_error"),
     (app._ActivityWaiting, "destination", "x", "literal_error"),
     (app._ActivityEvent, "event_type", "all", "literal_error"),
     (app._ActivityResponse, "counts", {"verified": -1}, "greater_than_equal"),
@@ -612,7 +645,15 @@ REFUSALS: tuple[tuple[type[BaseModel], str, object, str], ...] = (
         "value_error",
     ),
     (app._LibraryResponse, "lens", "unmatched", "literal_error"),
+    (app._LibraryValueFlag, "rule", "title_in_capitals", "literal_error"),
+    (app._LibraryValueFlag, "destination", "subtitle", "literal_error"),
     (app._ReviewCounts, "all", -1, "greater_than_equal"),
+    (app._ReviewCounts, "new", -1, "greater_than_equal"),
+    (app._LibraryListing, "works", -1, "greater_than_equal"),
+    (app._LibraryListing, "works", 2**53, "less_than_equal"),
+    (app._LibraryListing, "works", True, "int_type"),
+    (app._LibraryProgressField, "destination", "shelf", "literal_error"),
+    (app._LibraryProgressField, "need_you", 0, "greater_than_equal"),
     (app._LibraryWork, "media_kind", "ebook", "literal_error"),
     (app._PreparationFailure, "stage", "reading", "literal_error"),
     (app._TargetField, "state", "absent", "literal_error"),
@@ -620,7 +661,7 @@ REFUSALS: tuple[tuple[type[BaseModel], str, object, str], ...] = (
     (app._ReportEmbeddedCover, "surface", "apic", "literal_error"),
     (app._ReportEvidence, "basis", "filename", "literal_error"),
     (app._ReportDetailResponse, "media_kind", "ebook", "literal_error"),
-    (app._AttentionResponse, "schema_version", "review-attention-v2", "literal_error"),
+    (app._AttentionResponse, "schema_version", "review-attention-v3", "literal_error"),
     (app._AttentionItem, "work_attention_count", -1, "greater_than_equal"),
     (app._ReviewField, "decision_actions", ["accept"], "too_long"),
     (app._ReviewField, "classification_cause", "queued", "literal_error"),
@@ -668,16 +709,8 @@ REFUSALS: tuple[tuple[type[BaseModel], str, object, str], ...] = (
     (app._CoverCandidate, "deterministic_rank_key", [1, 2], "too_short"),
     (app._CoverIdentity, "outcome", "match", "literal_error"),
     (app._PreparationProgress, "state", "paused", "literal_error"),
+    (app._PreparationProgress, "discovery_failure", "transient", "literal_error"),
     (app._PreparationActiveBook, "stage", "s" * 65, "string_too_long"),
-    (app._CodexDeviceAuthResponse, "user_code", "ABC-1234", "string_pattern_mismatch"),
-    (CodexDescriptionDisclosure, "model", "", "string_too_short"),
-    (
-        CodexDescriptionDisclosure,
-        "profile_sha256",
-        "A" * 64,
-        "string_pattern_mismatch",
-    ),
-    (ReviewerEngineStatus, "host_headroom_bytes", -1, "greater_than_equal"),
     (ReviewerEngineStatus, "tier", "trial", "literal_error"),
     (
         ReviewerAccessView,
@@ -704,3 +737,114 @@ def test_each_owner_refuses_a_value_outside_its_keyword(
         )
     first = refused.value.errors()[0]
     assert (first["type"], first["loc"][0]) == (error, field)
+
+
+def test_only_a_description_carries_a_formatted_copy() -> None:
+    from mechanical_librarian.interfaces.web.app import _TargetField
+
+    described = {"destination": "description", "state": "value", "value": "Words."}
+    assert _TargetField.model_validate(described | {"formatted": "<p>Words.</p>"})
+    with pytest.raises(ValidationError):
+        _TargetField.model_validate(
+            described | {"destination": "title", "formatted": "<p>Words.</p>"}
+        )
+
+
+def _history_decision(**overrides: object) -> dict[str, object]:
+    item: dict[str, object] = {
+        "actor": "owner",
+        "application": "apply",
+        "decision_id": "decision",
+        "destination": "description",
+        "event_id": "event",
+        "kind": "human_decision_recorded",
+        "kept_from": None,
+        "occurred_at": 1,
+        "outcome": "accept",
+        "previous_value": {"kind": "text", "value": "Before."},
+        "review_case_id": "case",
+        "schema_version": HUMAN_DECISION_EVENT_SCHEMA,
+        "selected_value": {"kind": "text", "value": "Words."},
+    }
+    return item | overrides
+
+
+def test_history_carries_a_copy_only_beside_a_description_value() -> None:
+    """History's copies are optional, set only on a description item beside
+    the value they belong to (#2003)."""
+    from mechanical_librarian.interfaces.web.app import (
+        _HistoryAutomaticItem,
+        _HistoryDecisionItem,
+        _HistoryDescriptionItem,
+    )
+
+    # A hand-built item with no copy keys stays valid.
+    assert (
+        _HistoryDecisionItem.model_validate(_history_decision()).selected_formatted
+        is None
+    )
+    copies = {
+        "previous_formatted": "<p>Before.</p>",
+        "selected_formatted": "<p>Words.</p>",
+    }
+    assert _HistoryDecisionItem.model_validate(_history_decision(**copies))
+    for refused in (
+        _history_decision(destination="title", **copies),
+        _history_decision(previous_value=None, previous_formatted="<p>Before.</p>"),
+        _history_decision(
+            selected_value={"kind": "empty", "value": None},
+            selected_formatted="<p>Words.</p>",
+        ),
+        _history_decision(selected_formatted="x" * 16_385),
+    ):
+        with pytest.raises(ValidationError):
+            _HistoryDecisionItem.model_validate(refused)
+    automatic = {
+        key: _history_decision()[key]
+        for key in (
+            "decision_id",
+            "destination",
+            "occurred_at",
+            "previous_value",
+            "review_case_id",
+            "selected_value",
+        )
+    } | {
+        "kind": "automatic_decision_recorded",
+        "origin": "automatic_policy",
+        "outcome": "candidate",
+        "schema_version": "automatic-decision-history-event-v1",
+    }
+    assert _HistoryAutomaticItem.model_validate(automatic | copies)
+    with pytest.raises(ValidationError):
+        _HistoryAutomaticItem.model_validate(
+            automatic | copies | {"destination": "title"}
+        )
+    assert {"formatted", "visible_text"} <= set(_HistoryDescriptionItem.model_fields)
+    assert not _HistoryDescriptionItem.model_fields["formatted"].is_required()
+
+
+def test_activity_carries_a_bounded_copy_only_on_a_description() -> None:
+    from mechanical_librarian.interfaces.web.app import (
+        _ActivityEvent,
+        _ActivityEvidence,
+    )
+
+    event = {
+        "destination": "description",
+        "library": "books",
+        "origin": "human",
+        "state": "verified",
+        "work_id": "work",
+        "evidence": [
+            {"label": "New value", "value": "Words.", "formatted": "<p>Words.</p>"}
+        ],
+    }
+    assert _ActivityEvent.model_validate(event)
+    assert _ActivityEvidence.model_validate({"label": "New value", "value": "Words."})
+    with pytest.raises(ValidationError):
+        _ActivityEvent.model_validate(event | {"destination": "title"})
+    with pytest.raises(ValidationError):
+        _ActivityEvidence.model_validate(
+            {"label": "New value", "value": "Words.", "formatted": "x" * 513}
+        )

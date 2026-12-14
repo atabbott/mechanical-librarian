@@ -11,6 +11,9 @@ from typing import cast, get_protocol_members, get_type_hints
 
 import pytest
 
+from mechanical_librarian.application import (
+    review_application as review_application_module,
+)
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
@@ -37,14 +40,26 @@ from mechanical_librarian.application.review_pipeline import (
     PipelineProgress,
     ReviewPipelineError,
     ReviewPreparationSupervisor,
+    TargetConnectionCondition,
     pipeline_scan_id,
 )
-from mechanical_librarian.application.review_web import ReviewWebError
+from mechanical_librarian.application.review_web import (
+    REVIEW_ATTENTION_SCHEMA,
+    REVIEW_CASE_DETAIL_SCHEMA,
+    REVIEW_LIBRARY_SCHEMA,
+    RecordHumanDecision,
+    ReviewWebError,
+)
+from mechanical_librarian.domain.description_advice import DescriptionAdviceBinding
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
-from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
+from mechanical_librarian.domain.owner_settings import (
+    OWNER_SETTINGS_SCHEMA,
+    OwnerSettingsDocument,
+)
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.web import create_review_app
+from mechanical_librarian.interfaces.web.app import _PreparationResponse
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakeReviewRepository
 
@@ -140,7 +155,7 @@ def test_named_case_operation_returns_bounded_view(
 
     assert view.review_case_id == repository.case.review_case_id
     assert view.current
-    assert view.to_data()["schema_version"] == "review-case-detail-v7"
+    assert view.to_data()["schema_version"] == REVIEW_CASE_DETAIL_SCHEMA
 
 
 def test_named_browse_operations_return_bounded_views(
@@ -149,9 +164,9 @@ def test_named_browse_operations_return_bounded_views(
     library = application.library(lens="all", search=None, limit=20, cursor=None)
     attention = application.attention(search=None, limit=20, cursor=None)
 
-    assert library.schema_version == "review-library-v5"
+    assert library.schema_version == REVIEW_LIBRARY_SCHEMA
     assert library.counts["all"] == 1
-    assert attention.schema_version == "review-attention-v1"
+    assert attention.schema_version == REVIEW_ATTENTION_SCHEMA
     assert attention.total == 1
 
 
@@ -160,7 +175,7 @@ def test_settings_commit_updates_live_cover_policy_inside_the_application_gate(
 ) -> None:
     document = OwnerSettingsDocument.model_validate(
         {
-            "schema_version": "owner-settings-v4",
+            "schema_version": OWNER_SETTINGS_SCHEMA,
             "revision": 2,
             "connections": [{"name": "primary", "endpoint": "https://example.invalid"}],
             "libraries": [
@@ -183,6 +198,9 @@ def test_settings_commit_updates_live_cover_policy_inside_the_application_gate(
         def read(self):
             return SimpleNamespace(document=document)
 
+        def read_document(self):
+            return document
+
         def write(
             self,
             _document,
@@ -201,7 +219,7 @@ def test_settings_commit_updates_live_cover_policy_inside_the_application_gate(
             self.policy: CoverPolicy | None = None
 
         @contextmanager
-        def policy_update(self, policy: CoverPolicy):
+        def policy_update(self, policy: CoverPolicy, _level: object):
             assert application._gate._is_owned()
             self.policy = policy
             yield
@@ -230,12 +248,85 @@ def test_settings_commit_updates_live_cover_policy_inside_the_application_gate(
     assert covers.policy == CoverPolicy(True, True, True)
 
 
+def test_a_save_of_only_switching_binds_the_same_cover_policy(
+    repository: FakeReviewRepository,
+) -> None:
+    """Switching is not part of the cover policy, so saving only it gives
+    the live binding the policy it already had: no comparison is prepared
+    again (#1372 PR 5, K3; dry proof b)."""
+    base: dict[str, object] = {
+        "schema_version": OWNER_SETTINGS_SCHEMA,
+        "revision": 2,
+        "connections": [{"name": "primary", "endpoint": "https://example.invalid"}],
+        "libraries": [
+            {
+                "name": "books",
+                "connection": "primary",
+                "library_id": "library",
+                "media_kind": "ebook",
+            }
+        ],
+    }
+    documents = [
+        OwnerSettingsDocument.model_validate(
+            {**base, "cover_preferences": {"taste_switching": switching}}
+        )
+        for switching in ("suggest_only", "automatic")
+    ]
+    saved: list[object] = []
+
+    class Settings:
+        def read(self):
+            return SimpleNamespace(document=documents[0])
+
+        def read_document(self):
+            return documents[0]
+
+        def write(
+            self, document, _revision, _secrets, live_update=None, *, accepted_at=0
+        ):
+            with live_update or nullcontext():
+                saved.append(document)
+                return SimpleNamespace(document=document)
+
+    bound: list[CoverPolicy] = []
+
+    class Covers:
+        @contextmanager
+        def policy_update(self, policy: CoverPolicy, _level: object):
+            bound.append(policy)
+            yield
+
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda _: True,
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        settings=OwnerSettingsOperations(cast("OwnerSettingsRepository", Settings())),
+        cover_considerations=cast("CoverConsiderationService", Covers()),
+    )
+    for document in documents:
+        application.write_owner_settings(document, 1, ())
+
+    assert saved == documents
+    assert bound[0] == bound[1] == CoverPolicy()
+    assert bound[0].reference == bound[1].reference
+
+
 def test_live_cover_binding_fault_is_a_fixed_settings_failure(
     repository: FakeReviewRepository,
 ) -> None:
     document = OwnerSettingsDocument.model_validate(
         {
-            "schema_version": "owner-settings-v4",
+            "schema_version": OWNER_SETTINGS_SCHEMA,
             "revision": 2,
             "connections": [{"name": "primary", "endpoint": "https://example.invalid"}],
             "libraries": [
@@ -253,6 +344,9 @@ def test_live_cover_binding_fault_is_a_fixed_settings_failure(
         def read(self):
             return SimpleNamespace(document=document)
 
+        def read_document(self):
+            return document
+
         def write(
             self,
             _document,
@@ -268,7 +362,7 @@ def test_live_cover_binding_fault_is_a_fixed_settings_failure(
 
     class Covers:
         @contextmanager
-        def policy_update(self, _policy: CoverPolicy):
+        def policy_update(self, _policy: CoverPolicy, _level: object):
             raise RuntimeError("synthetic binding fault")
             yield
 
@@ -580,9 +674,11 @@ def test_shutdown_closes_activity_projection_after_another_lane_fails(
     assert closed == ["activity-reader"]
 
 
-def test_published_preparation_work_wakes_the_guarded_scheduler(
+def test_published_preparation_work_notices_its_case_to_the_guarded_scheduler(
     repository: FakeReviewRepository,
 ) -> None:
+    """A published work costs the worker a read of its case, not a walk (#2115)."""
+
     class Preparation:
         recovery_required = False
         recovery_incidents = ()
@@ -593,6 +689,7 @@ def test_published_preparation_work_wakes_the_guarded_scheduler(
     class FieldApplication(ContinuousGuardedApplication):
         def __init__(self) -> None:
             self.wakes = 0
+            self.notices: list[str | None] = []
 
         def attach_timing(self, _timing) -> None:
             return None
@@ -605,6 +702,9 @@ def test_published_preparation_work_wakes_the_guarded_scheduler(
 
         def wake(self) -> None:
             self.wakes += 1
+
+        def case_changed(self, review_case_id: str | None) -> None:
+            self.notices.append(review_case_id)
 
     preparation = Preparation()
     field_application = FieldApplication()
@@ -626,9 +726,174 @@ def test_published_preparation_work_wakes_the_guarded_scheduler(
     )
 
     preparation.announce("preparation", None)
-    assert field_application.wakes == 0
+    assert field_application.notices == []
     preparation.announce("library", "review_case")
-    assert field_application.wakes == 1
+    assert field_application.notices == ["review_case"]
+    # A change named for no case is left to the worker's unsolicited walk.
+    preparation.announce("library", None)
+    assert field_application.notices == ["review_case", None]
+    assert field_application.wakes == 0
+
+
+def test_recording_or_preparing_a_case_notices_only_that_case(
+    repository: FakeReviewRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision, a description choice and a cover consideration each send
+    the worker their case once they commit, and never restart its walk (#2115)."""
+
+    class FieldApplication(ContinuousGuardedApplication):
+        def __init__(self) -> None:
+            self.wakes = 0
+            self.notices: list[str | None] = []
+
+        def attach_timing(self, _timing) -> None:
+            return None
+
+        def attach_serialization(self, _serialize) -> None:
+            return None
+
+        def attach_updates(self, _announce) -> None:
+            return None
+
+        def wake(self) -> None:
+            self.wakes += 1
+
+        def case_changed(self, review_case_id: str | None) -> None:
+            self.notices.append(review_case_id)
+
+    class Decisions:
+        def run(self, review_case_id: str, **_request: object) -> dict[str, object]:
+            return {"review_case_id": review_case_id}
+
+        def select_description(
+            self, review_case_id: str, *_selection: object
+        ) -> dict[str, object]:
+            return {"review_case_id": review_case_id}
+
+    field_application = FieldApplication()
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        field_application=field_application,
+    )
+    application._decisions = cast("RecordHumanDecision", Decisions())
+    monkeypatch.setattr(
+        review_application_module,
+        "prepare_cover_consideration",
+        lambda *_arguments, **_options: {"prepared": True},
+    )
+
+    application.record_decision(
+        "case-recorded",
+        proposal_id="proposal",
+        target_fingerprint="a" * 64,
+        destination="title",
+        actor="owner",
+        outcome="accept",
+        selected_value=None,
+        idempotency_key="recorded",
+    )
+    application.select_description_advice(
+        "case-described",
+        "candidate",
+        cast("DescriptionAdviceBinding", object()),
+        "described",
+    )
+    assert application.prepare_cover_consideration("case-covered") == {"prepared": True}
+
+    assert field_application.notices == [
+        "case-recorded",
+        "case-described",
+        "case-covered",
+    ]
+    assert field_application.wakes == 0
+
+
+@pytest.mark.parametrize("aligns", (True, False))
+def test_admission_aligns_book_matching_before_any_lane_opens(
+    repository: FakeReviewRepository, aligns: bool
+) -> None:
+    """Every case follows the configured level before owner writes (#1355).
+
+    The Activity projector is admitted last, and not at all when alignment
+    fails, so its first read never holds the database across it (#2122).
+    """
+    events: list[object] = []
+    failure = RuntimeError("synthetic alignment failure")
+
+    def align(aligned_at: int) -> None:
+        events.append(("align", aligned_at))
+        if not aligns:
+            raise failure
+
+    class Preparation:
+        recovery_required = False
+        recovery_incidents = ()
+
+        def attach_updates(self, _announce) -> None:
+            return None
+
+        def admit(self) -> None:
+            events.append("preparation")
+
+    class FieldApplication(ContinuousGuardedApplication):
+        def __init__(self) -> None:
+            return None
+
+        def attach_timing(self, _timing) -> None:
+            return None
+
+        def attach_serialization(self, _serialize) -> None:
+            return None
+
+        def attach_updates(self, _announce) -> None:
+            return None
+
+        def admit(self) -> None:
+            events.append("field_application")
+
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        preparation=cast("ReviewPreparationSupervisor", Preparation()),
+        field_application=FieldApplication(),
+        align_book_matching=align,
+        admit_activity_projection=lambda: events.append("activity_projection"),
+    )
+
+    if aligns:
+        application.admit()
+        assert events == [
+            ("align", _NOW),
+            "field_application",
+            "preparation",
+            "activity_projection",
+        ]
+    else:
+        with pytest.raises(RuntimeError) as raised:
+            application.admit()
+        assert raised.value is failure
+        assert events == [("align", _NOW)]
 
 
 def test_confirming_automatic_wakes_the_guarded_scheduler_once(
@@ -754,6 +1019,24 @@ def test_first_boot_presentation_survives_first_ready_until_terminal_measurement
     view = application.preparation()
     assert view.first_boot_complete is True
     assert view.first_boot_works == 7
+    assert view.actionable is True
+
+    # #2013: books with no file in Audiobookshelf leave the scan `completed`
+    # so it keeps polling, and they still mark that the owner is needed.
+    preparation.progress = PipelineProgress(
+        pipeline_scan_id("primary", "Books", first_boot=True),
+        "primary",
+        "Books",
+        "completed",
+        7,
+        7,
+        5,
+        2,
+        0,
+        0,
+        False,
+    )
+    assert application.preparation().actionable is True
 
     preparation.progress = PipelineProgress(
         pipeline_scan_id("primary", "Books"),
@@ -768,7 +1051,68 @@ def test_first_boot_presentation_survives_first_ready_until_terminal_measurement
         0,
         False,
     )
-    assert application.preparation().first_boot is False
+    view = application.preparation()
+    assert view.first_boot is False
+    assert view.actionable is False
+
+
+def test_preparation_view_says_when_a_connection_is_checked_again(
+    repository: FakeReviewRepository,
+) -> None:
+    conditions = (
+        TargetConnectionCondition("primary", "unavailable", "paused", 3, 2, 100),
+        TargetConnectionCondition("secondary", "tls", "paused", 1, 1, 100),
+        TargetConnectionCondition("third", "unavailable", "checking", 2, 1, 100),
+        TargetConnectionCondition("fourth", "unavailable", "recovered", 2, 0, 100),
+    )
+    # The supervisor's schedule, which says nothing for any but the first.
+    schedule = {"primary": 400}
+
+    class Preparation:
+        recovery_required = False
+        recovery_incidents = ()
+        libraries = ()
+        paused = False
+
+        def attach_updates(self, announce: object) -> None:
+            return None
+
+        def status(self):
+            return ((), self.paused)
+
+        def connection_conditions(self):
+            return conditions
+
+        def next_connection_check_at(self, condition):
+            return schedule.get(condition.connection)
+
+    preparation = Preparation()
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        preparation=cast("ReviewPreparationSupervisor", preparation),
+    )
+
+    def next_checks() -> list[object]:
+        data = application.preparation().to_data()
+        _PreparationResponse.model_validate(data)
+        connections = cast("list[dict[str, object]]", data["connections"])
+        return [item["next_check_at"] for item in connections]
+
+    assert next_checks() == [400, None, None, None]
+    # The owner's pause stops automatic checks, so no time is due.
+    preparation.paused = True
+    assert next_checks() == [None] * 4
 
 
 def test_first_boot_status_length_mismatch_keeps_typed_persistence_error(
@@ -943,7 +1287,7 @@ def test_attached_reviewer_selection_returns_success_and_supported_invalidations
     from mechanical_librarian.application.reviewer_access import (
         ReviewerAccessOperations,
     )
-    from tests.support.description_advice import _prepared
+    from tests.support.description_advice import DESCRIPTION_MODEL, _prepared
 
     captured: list[ReviewerAccessOperations] = []
     persisted, _store, binding, _candidate, _deterministic = _prepared(
@@ -977,12 +1321,15 @@ def test_attached_reviewer_selection_returns_success_and_supported_invalidations
         assert removed.description_mapping is None
         assert removed.mapping is None
         assert access.read().revision == removed.revision
-        selected = access.select_codex(
-            expected_revision=removed.revision, task="description_rewrite"
+        selected = access.configure_openrouter(
+            expected_revision=removed.revision,
+            api_key="",
+            model=DESCRIPTION_MODEL,
+            task="description_rewrite",
         )
         assert selected.revision == removed.revision + 1
         assert selected.description_mapping is not None
-        assert selected.description_mapping.engine == "codex"
+        assert selected.description_mapping.engine == "openrouter"
         assert selected.mapping is None
         assert access.read().description_mapping == selected.description_mapping
         assert persisted._connection.execute(
@@ -1047,10 +1394,92 @@ def test_reviewer_change_publishes_when_preparation_refuses(
         application.updates.release(subscription)
 
 
+def test_library_progress_follows_settings_order_and_names(repository):
+    """Configured libraries in Settings order, then the rest alphabetically (#1335)."""
+    from mechanical_librarian.domain.metadata_report import (
+        MetadataReport,
+        TargetFacts,
+    )
+
+    for library in ("zeta", "alpha"):
+        source = _report(title=f"{library} work", actionable=False)
+        repository.browse_without_cases.append(
+            MetadataReport.create(
+                target=TargetFacts(
+                    source.target.connection,
+                    library,
+                    f"{library}-item",
+                    source.target.fields,
+                ),
+                file=source.file,
+                local_claims=source.local_claims,
+                local_reasons=source.local_reasons,
+                providers=source.providers,
+            )
+        )
+    document = OwnerSettingsDocument.model_validate(
+        {
+            "schema_version": OWNER_SETTINGS_SCHEMA,
+            "revision": 1,
+            "connections": [{"name": "primary", "endpoint": "https://example.invalid"}],
+            "libraries": [
+                {
+                    "name": name,
+                    "connection": "primary",
+                    "library_id": name,
+                    "media_kind": "ebook",
+                    **({"display_name": label} if label else {}),
+                }
+                for name, label in (
+                    ("ebooks", "Reading Room"),
+                    ("empty", None),
+                    ("zeta", "Last Shelf"),
+                )
+            ],
+        }
+    )
+
+    class Settings:
+        def read(self):
+            return SimpleNamespace(document=document)
+
+        def read_document(self):
+            return document
+
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda _: True,
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        settings=OwnerSettingsOperations(cast("OwnerSettingsRepository", Settings())),
+    )
+    progress = application.library_progress()
+    libraries = cast("list[dict[str, object]]", progress["libraries"])
+    # A configured library with no works has no row; `alpha`, which no
+    # setting names, follows every configured one.
+    assert [(row["library"], row["library_display_name"]) for row in libraries] == [
+        ("ebooks", "Reading Room"),
+        ("zeta", "Last Shelf"),
+        ("alpha", "alpha"),
+    ]
+    assert (
+        progress["totals"]
+        == application.library(lens="all", search=None, limit=20, cursor=None).counts
+    )
+
+
 def test_library_display_rename_preserves_case_and_target_identity(repository):
     document = OwnerSettingsDocument.model_validate(
         {
-            "schema_version": "owner-settings-v4",
+            "schema_version": OWNER_SETTINGS_SCHEMA,
             "revision": 1,
             "connections": [{"name": "primary", "endpoint": "https://example.invalid"}],
             "libraries": [
@@ -1068,9 +1497,9 @@ def test_library_display_rename_preserves_case_and_target_identity(repository):
     class Settings:
         reads = 0
 
-        def read(self):
+        def read_document(self):
             self.reads += 1
-            return SimpleNamespace(document=document)
+            return document
 
     settings = Settings()
     application = compose_review_application(
@@ -1316,11 +1745,6 @@ def test_preparation_dependencies_outlive_all_accepted_reads(
     )
     app._close_activity_projection = tracked("activity", app._close_activity_projection)
     monkeypatch.setattr(
-        fixture.reviewer_access,
-        "close",
-        tracked("reviewer", fixture.reviewer_access.close),
-    )
-    monkeypatch.setattr(
         fixture.repository, "close", tracked("owner", fixture.repository.close)
     )
     if lane_failure:
@@ -1406,7 +1830,7 @@ def test_preparation_dependencies_outlive_all_accepted_reads(
         app._field_application = None
         monkeypatch.setattr(preparation, "wait_for_drain", original_wait)
         app.stop()
-        assert closed == ["activity", "recovery", "observation", "reviewer", "owner"]
+        assert closed == ["activity", "recovery", "observation", "owner"]
         assert not preparation._observation_open
         assert preparation._pipeline._observation_repository is None
         assert admission._closed
@@ -1425,3 +1849,88 @@ def test_preparation_dependencies_outlive_all_accepted_reads(
         fixture.close()
         if successor is not None:
             successor.close()
+
+
+def test_opening_a_work_parses_each_document_once_per_text(tmp_path, monkeypatch):
+    """Detail reads each stored text once; a repeat read parses none (#2115).
+
+    What remains on a repeat read is outside the store: the two direct case
+    builds, each with the proposal parse inside it, and the cover
+    consideration's own report checks.
+    """
+    import traceback
+    from collections import Counter
+
+    from mechanical_librarian.adapters.persistence import activity_documents
+    from mechanical_librarian.domain.metadata_report import MetadataReport
+    from mechanical_librarian.domain.proposal_set import ProposalSet
+    from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+    from tests.support.owner_responsiveness import OwnerResponsivenessFixture
+
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    fixture = OwnerResponsivenessFixture(root, 3, mixed=True)
+    try:
+        fixture.repository.enter_shadow_preview(1, ())
+        for index, case in enumerate(fixture.cases):
+            fixture.repository.persist_shadow_outcome(case.review_case_id, index + 2)
+        # Start cold: the fixture's own reads already filled the store.
+        cold = activity_documents.ActivityDocuments()
+        for aggregate in (
+            fixture.repository._review_cases,
+            fixture.repository._review_projections,
+            fixture.repository._field_effect_activity,
+        ):
+            aggregate._documents = cold
+        owner = threading.get_ident()
+        parsed: Counter[tuple[str, object]] = Counter()
+        covers = ("cover_consideration_documents.py", "cover_consideration.py")
+
+        def counting(name, original):
+            def counted(*args, **kwargs):
+                if threading.get_ident() == owner:
+                    text = args[0] if args and type(args[0]) is str else None
+                    if any(
+                        frame.filename.endswith(covers)
+                        for frame in traceback.extract_stack()
+                    ):
+                        name_seen = name + " for a cover consideration"
+                    else:
+                        name_seen = name
+                    parsed[(name_seen, text)] += 1
+                return original(*args, **kwargs)
+
+            return counted
+
+        for kind in (MetadataReport, ReviewCase, ProposalSet, ShadowOutcomeSet):
+            monkeypatch.setattr(
+                kind, "from_json", counting(kind.__name__, kind.from_json)
+            )
+        monkeypatch.setattr(
+            ReviewCase,
+            "create_from_data",
+            counting("create_from_data", ReviewCase.create_from_data),
+        )
+        monkeypatch.setattr(
+            activity_documents,
+            "evaluate_report",
+            counting("evaluate", activity_documents.evaluate_report),
+        )
+        review_case_id = fixture.cases[0].review_case_id
+        first = fixture.application.case_detail(review_case_id).to_data()
+        for label in ("MetadataReport", "ReviewCase", "ShadowOutcomeSet", "evaluate"):
+            counts = [count for (name, _), count in parsed.items() if name == label]
+            # This fixture's detail reads no outcome set without a policy.
+            assert set(counts) == ({1} if label != "ShadowOutcomeSet" else set()), label
+        assert sum(n for (name, _), n in parsed.items() if name == "evaluate") == 1
+        parsed.clear()
+        assert fixture.application.case_detail(review_case_id).to_data() == first
+        totals: Counter[str] = Counter()
+        for (name, _), count in parsed.items():
+            totals[name] += count
+        for label in ("MetadataReport", "ReviewCase", "ShadowOutcomeSet", "evaluate"):
+            assert totals[label] == 0, label
+        assert totals["create_from_data"] > 0
+        assert totals["ProposalSet"] == totals["create_from_data"]
+    finally:
+        fixture.close()

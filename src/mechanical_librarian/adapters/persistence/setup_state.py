@@ -7,9 +7,12 @@ import re
 import sqlite3
 from _thread import RLock
 from collections.abc import Callable
-from typing import Literal, TypeVar
+from typing import Literal, TypeVar, get_args
 
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence.owner_field_answers import (
+    SETUP_OWNER_ANSWER_ORDINAL_ROW,
+)
 from mechanical_librarian.adapters.persistence.owner_settings import (
     _load_owner_settings_authority,
     _settings_view,
@@ -22,11 +25,18 @@ from mechanical_librarian.adapters.persistence.schema import (
     _SETUP_POLICY_STATE_ROW,
     _SETUP_POLICY_TRANSITION_ROW,
     _SETUP_REVIEW_CONTROL_ROW,
+    _SETUP_REVIEW_OWNER_CONTROL_ROW,
+    setup_ledger_meta_row,
 )
 from mechanical_librarian.adapters.persistence.transactions import ConnectionScoped
 from mechanical_librarian.domain.owner_settings import OwnerSettingsError, SettingsView
-from mechanical_librarian.domain.reviewer_access import ReviewerAccessDocument
+from mechanical_librarian.domain.reviewer_access import (
+    REVIEWER_ACCESS_SCHEMA,
+    ReviewerAccessDocument,
+    ReviewerTask,
+)
 from mechanical_librarian.domain.setup_state import (
+    SETUP_STATE_SCHEMA,
     SetupClaimTokenError,
     SetupStateDocument,
     SetupStateError,
@@ -35,6 +45,7 @@ from mechanical_librarian.domain.setup_state import (
 from mechanical_librarian.domain.validation import credential
 
 _T = TypeVar("_T")
+_REVIEWER_TASKS: tuple[ReviewerTask, ...] = get_args(ReviewerTask)
 _UNCLAIMED_VERIFIER_DIGEST = "0" * 64
 _SETUP_ROW_TABLES = frozenset(
     {
@@ -44,11 +55,18 @@ _SETUP_ROW_TABLES = frozenset(
         "automatic_safety_state",
         "browse_fact_identity",
         "field_effect_control",
+        "ledger_meta",
+        "owner_answer_ordinal",
         "owner_setting_secrets",
         "owner_settings",
         "reviewer_access",
         "reviewer_access_secrets",
         "review_preparation_control",
+        "review_preparation_owner_control",
+        # A regeneration's audit and what it set aside, which a setup store
+        # regenerated on start holds (#2155): audit, not authority.
+        "derived_regenerations",
+        "regeneration_set_aside",
     }
 )
 
@@ -64,7 +82,7 @@ class SetupStateStore(ConnectionScoped):
     def initialize(self, claim_token_digest: str) -> SetupStateDocument:
         """Create the verifier-free exact-current setup predecessor."""
         document = SetupStateDocument(
-            schema_version="setup-state-v4",
+            schema_version=SETUP_STATE_SCHEMA,
             revision=1,
             # This closed member has no verifier, claim-code, or authentication
             # meaning; it binds only the exact empty-volume predecessor. The
@@ -271,14 +289,17 @@ class SetupStateStore(ConnectionScoped):
             ).fetchone()
             if row is None:
                 reviewer = ReviewerAccessDocument(
-                    schema_version="reviewer-access-v3", revision=1
+                    schema_version=REVIEWER_ACCESS_SCHEMA, revision=1
                 )
             else:
                 reviewer = ReviewerAccessDocument.model_validate_json(row[1])
                 if reviewer.revision != row[0]:
                     raise SetupStateError("setup state is unavailable")
+            # Setup's AI step points the four tasks at one service; any task
+            # with a selection, on any engine, finishes it as configured.
             if reviewer.revision != reviewer_revision or (
-                outcome == "configured" and reviewer.cover_observation is None
+                outcome == "configured"
+                and all(getattr(reviewer, task) is None for task in _REVIEWER_TASKS)
             ):
                 raise SetupStateError("setup state is stale")
             if (
@@ -295,11 +316,15 @@ class SetupStateStore(ConnectionScoped):
             ):
                 raise SetupStateError("setup state is stale")
             if outcome == "skipped":
+                # Skipping turns off all four tasks; saved keys stay.
                 cleared = reviewer.model_copy(
                     update={
                         "revision": reviewer.revision + 1,
-                        "cover_observation": None,
+                        **dict.fromkeys(_REVIEWER_TASKS),
                         "cover_metadata": None,
+                        "description_metadata": None,
+                        "taste_metadata": None,
+                        "judge_metadata": None,
                     }
                 )
                 if row is None:
@@ -614,7 +639,7 @@ class SetupStateStore(ConnectionScoped):
         tables = {
             name
             for (name,) in self._connection.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'"
             )
         }
         for table in tables - _SETUP_ROW_TABLES:
@@ -644,14 +669,39 @@ class SetupStateStore(ConnectionScoped):
         ).fetchall() != [_SETUP_FIELD_EFFECT_CONTROL_ROW]:
             return False
         if "browse_fact_identity" in tables and self._connection.execute(
-            "SELECT singleton,unicode_version FROM browse_fact_identity"
+            "SELECT singleton,unicode_version,value_flag_rules FROM browse_fact_identity"
         ).fetchall() != [_SETUP_BROWSE_FACT_IDENTITY_ROW]:
             return False
         if "review_preparation_control" in tables and self._connection.execute(
-            "SELECT singleton,paused,claim_sequence,first_boot_acknowledged,last_library,circuit_failures,"
+            "SELECT singleton,claim_sequence,last_library,circuit_failures,"
             "circuit_open_until,updated_at FROM review_preparation_control"
         ).fetchall() != [_SETUP_REVIEW_CONTROL_ROW]:
             return False
+        if "owner_answer_ordinal" in tables and self._connection.execute(
+            "SELECT singleton,ordinal FROM owner_answer_ordinal"
+        ).fetchall() != [SETUP_OWNER_ANSWER_ORDINAL_ROW]:
+            return False
+        if "review_preparation_owner_control" in tables and self._connection.execute(
+            "SELECT singleton,paused,first_boot_acknowledged "
+            "FROM review_preparation_owner_control"
+        ).fetchall() != [_SETUP_REVIEW_OWNER_CONTROL_ROW]:
+            return False
+        # The seeded ledger record, at the epoch its regenerations reached:
+        # each regeneration advances it by one and appends one audit row.
+        if "ledger_meta" in tables:
+            singleton, version, _epoch, derived, digest = setup_ledger_meta_row()
+            regenerations = (
+                self._connection.execute(
+                    "SELECT COUNT(*) FROM derived_regenerations"
+                ).fetchone()[0]
+                if "derived_regenerations" in tables
+                else 0
+            )
+            if self._connection.execute(
+                "SELECT singleton,ledger_format_version,derived_epoch,derived_version,"
+                "derived_schema_digest FROM ledger_meta"
+            ).fetchall() != [(singleton, version, regenerations, derived, digest)]:
+                return False
         return True
 
 

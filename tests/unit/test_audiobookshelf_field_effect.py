@@ -1,16 +1,24 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import patch
 
 import httpx
 import pytest
-from scripts.qualify_audiobookshelf_field_effect import DESCRIPTION_LANDINGS
+from scripts.qualify_audiobookshelf_field_effect import (
+    DESCRIPTION_LANDINGS,
+    FORMATTED_DESCRIPTION_LANDINGS,
+)
 
+from mechanical_librarian.adapters.cover_artifacts import (
+    CoverDecodeRejected,
+    decode_cover,
+)
 from mechanical_librarian.adapters.field_effect_fakes import (
     FakeBackupReadiness,
     FakeCapabilityObserver,
@@ -21,8 +29,13 @@ from mechanical_librarian.adapters.library_services.audiobookshelf_field_effect 
     AudiobookshelfFieldEffectCapabilities,
     AudiobookshelfFieldEffectTarget,
 )
+from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.private_recovery import PrivateCoverRecoveryStore
+from mechanical_librarian.adapters.retained_covers import (
+    ContentAddressedOriginals,
+    RetainedCoverStore,
+)
 from mechanical_librarian.application.field_effects import (
     GuardedFieldApplication,
     TargetServiceUnavailable,
@@ -30,9 +43,11 @@ from mechanical_librarian.application.field_effects import (
 from mechanical_librarian.domain.field_effect import (
     EffectAuthority,
     EffectConsent,
+    FieldEffectError,
     FieldEffectOperation,
     FieldEffectPlan,
     field_value_version,
+    project_decision_value,
 )
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
@@ -63,6 +78,7 @@ def _plan(
     desired_value: object,
     target_version: str | None = None,
     envelope_identity: str = "a" * 64,
+    desired_form: str | None = None,
 ) -> FieldEffectPlan:
     authority = EffectAuthority(
         "human_decision_" + "a" * 64,
@@ -99,6 +115,7 @@ def _plan(
         consent=consent,
         capability_digest="e" * 64,
         created_at=1,
+        desired_form=desired_form,
     )
 
 
@@ -330,6 +347,167 @@ def test_empty_collections_and_service_series_shape_are_normalized(
     assert case.target.read(_plan("series", None, desired["series"])).value == [
         {"name": "Old", "sequence": "2.5"}
     ]
+
+
+def test_a_plan_admits_an_empty_desired_value_only_for_an_owner_clear() -> None:
+    plan = _plan("subtitle", "Old subtitle", None)
+    raw = plan.to_data()
+    # The empty desired value is present and null, never a missing key.
+    assert "desired_value" in raw and raw["desired_value"] is None
+    assert FieldEffectPlan.from_data(raw) == plan
+    assert project_decision_value("genres", {"kind": "empty", "value": None}) is None
+    for destination in ("title", "authors", "isbn", "series"):
+        with pytest.raises(FieldEffectError):
+            project_decision_value(destination, {"kind": "empty", "value": None})
+        with pytest.raises(FieldEffectError, match="invalid_value"):
+            _plan(destination, None, None)
+    with pytest.raises(FieldEffectError):
+        project_decision_value("subtitle", {"kind": "empty", "value": ""})
+    automatic = EffectAuthority(
+        "automatic_decision_" + "a" * 64,
+        "review_case_" + "b" * 64,
+        "c" * 64,
+        "persisted_review_case",
+        "automatic_policy",
+        "candidate",
+        "policy",
+        "f" * 64,
+    )
+    with pytest.raises(FieldEffectError, match="invalid_value"):
+        FieldEffectPlan.create(
+            **{
+                **{
+                    key: getattr(plan, key)
+                    for key in (
+                        "connection",
+                        "library",
+                        "work_id",
+                        "destination",
+                        "pre_value",
+                        "desired_value",
+                        "target_fingerprint",
+                        "target_version",
+                        "dependency_digests",
+                        "consent",
+                        "capability_digest",
+                        "created_at",
+                    )
+                },
+                "authority": automatic,
+            }
+        )
+
+
+# Probe D2 (#1523): the payload that empties each clearable field on every
+# pinned Audiobookshelf, and the form the service reads it back in.
+_CLEARS: tuple[tuple[str, object, object, object], ...] = (
+    ("subtitle", "Old subtitle", None, None),
+    ("publisher", "Old Press", None, None),
+    ("genres", ["Old genre"], [], []),
+    ("narrators", ["Old Reader"], [], []),
+)
+
+
+@pytest.mark.parametrize(
+    ("destination", "held", "payload", "stored"),
+    _CLEARS,
+    ids=("subtitle", "publisher", "genres", "narrators"),
+)
+def test_a_clear_sends_the_one_payload_that_empties_its_field(
+    case: _Case,
+    destination: str,
+    held: object,
+    payload: object,
+    stored: object,
+) -> None:
+    case.detail["media"]["metadata"][destination] = held
+    plan = _plan(destination, held, None)
+    assert plan.desired_value is None
+    assert case.target.apply(plan).outcome == "accepted"
+    patch = next(request for request in case.requests if request.method == "PATCH")
+    assert json.loads(patch.content) == {"metadata": {destination: payload}}
+    assert case.detail["media"]["metadata"][destination] == stored
+    after = case.target.read(plan)
+    assert (after.value, after.version) == (
+        None,
+        field_value_version(destination, None),
+    )
+    assert after.matches(plan, desired=True, check_version=True)
+
+
+@pytest.mark.parametrize(
+    "form",
+    ("null", "empty-string", "absent", "empty-list"),
+    ids=("null", "empty-string", "absent", "empty-list"),
+)
+@pytest.mark.parametrize(
+    "destination",
+    ("title", "subtitle", "publisher", "authors", "genres", "narrators", "tags"),
+    ids=("title", "subtitle", "publisher", "authors", "genres", "narrators", "tags"),
+)
+def test_every_empty_form_reads_as_no_value(
+    case: _Case, destination: str, form: str
+) -> None:
+    media = cast("dict[str, Any]", case.detail["media"])
+    holder = cast(
+        "dict[str, object]", media if destination == "tags" else media["metadata"]
+    )
+    if destination == "tags":
+        media["metadata"].pop("tags", None)
+    holder.pop(destination, None)
+    if form != "absent":
+        holder[destination] = {"null": None, "empty-string": "", "empty-list": []}[form]
+    observed = case.target.read(
+        _plan(
+            destination,
+            None,
+            ["New"]
+            if destination in {"authors", "genres", "narrators", "tags"}
+            else "New",
+        )
+    )
+    assert (observed.value, observed.version) == (
+        None,
+        field_value_version(destination, None),
+    )
+
+
+@pytest.mark.parametrize(
+    ("destination", "wrong"),
+    (
+        ("subtitle", []),
+        ("publisher", []),
+        ("genres", None),
+        ("genres", ""),
+        ("narrators", None),
+        ("narrators", ""),
+    ),
+    ids=(
+        "subtitle-list",
+        "publisher-list",
+        "genres-null",
+        "genres-empty-string",
+        "narrators-null",
+        "narrators-empty-string",
+    ),
+)
+def test_a_wrong_empty_form_is_ignored_and_only_the_read_back_shows_it(
+    case: _Case, destination: str, wrong: object
+) -> None:
+    held: object = ["Old"] if destination in {"genres", "narrators"} else "Old"
+    case.detail["media"]["metadata"][destination] = held
+    with patch(
+        "mechanical_librarian.adapters.library_services."
+        "audiobookshelf_field_effect._media_payload",
+        lambda name, value: {"metadata": {name: wrong}},
+    ):
+        plan = _plan(destination, held, None)
+        assert case.target.apply(plan).outcome == "accepted"
+    # The service answered 200 and kept the value: the read-back is what
+    # tells, so the guarded path never verifies such a write.
+    after = case.target.read(plan)
+    assert after.value == held
+    assert not after.matches(plan, desired=True, check_version=True)
 
 
 def test_immediate_prewrite_destination_or_version_drift_refuses_patch(
@@ -996,13 +1174,16 @@ def _guarded(case: _Case, name: str):
     return service, repository
 
 
-def _description_plan(case: _Case, repository, desired: str) -> FieldEffectPlan:
+def _description_plan(
+    case: _Case, repository, desired: str, form: str | None = None
+) -> FieldEffectPlan:
     case.detail["media"]["metadata"]["description"] = "Earlier description."
     plan = _plan(
         "description",
         "Earlier description.",
         desired,
         envelope_identity=repository.field_effect_consent_envelope_identity("books"),
+        desired_form=form,
     )
     repository.record_field_effect(FieldEffectOperation(plan, updated_at=1))
     return plan
@@ -1037,6 +1218,161 @@ def test_a_description_resolves_as_the_service_stored_it(
         ("verified", None) if outcome == "verified" else ("stale", "third_value")
     )
     assert [request.method for request in case.requests].count("PATCH") == 1
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    ("name", "visible", "copy", "stored", "outcome"),
+    FORMATTED_DESCRIPTION_LANDINGS,
+    ids=[row[0] for row in FORMATTED_DESCRIPTION_LANDINGS],
+)
+def test_a_formatted_landing_resolves_as_the_service_stored_it(
+    case: _Case, name: str, visible: str, copy: str, stored: str, outcome: str
+) -> None:
+    # Each formatted copy the qualifier writes, against the form every pinned
+    # service keeps for it: the copy is sent, and the visible text is compared.
+    sent: list[str] = []
+
+    def keep(value: str) -> str:
+        sent.append(value)
+        return stored
+
+    case.stored_description = keep
+    service, repository = _guarded(case, name)
+    plan = _description_plan(case, repository, visible, copy)
+    applied = service.apply(plan.plan_id)
+    if applied.state == "reconciling":
+        applied = service.reconcile(plan.plan_id)
+    assert sent == [copy]
+    assert case.detail["media"]["metadata"]["description"] == stored
+    assert (applied.state, applied.failure) == (
+        ("verified", None) if outcome == "verified" else ("stale", "third_value")
+    )
+    assert [request.method for request in case.requests].count("PATCH") == 1
+    repository.close()
+
+
+_FORMATTED = (
+    "<p>A <b>bold</b> one.</p><p>Two &amp; three</p><ul><li>a</li><li>b</li></ul>"
+)
+_PLAIN = "A bold one. • Two & three • a • b"
+
+
+@pytest.mark.parametrize(
+    ("stored", "outcome"),
+    (
+        (_FORMATTED, ("verified", None)),
+        # The service may store a break or a paragraph boundary its own way.
+        (_FORMATTED.replace("</p><p>", "<br />"), ("verified", None)),
+        # A copy that lost its list shows other words: a third value.
+        ("<p>A <b>bold</b> one.</p><p>Two &amp; three</p>", ("stale", "third_value")),
+    ),
+    ids=("as_sent", "break", "list_dropped"),
+)
+def test_a_formatted_description_is_written_as_its_copy(
+    case: _Case, stored: str, outcome: tuple[str, str | None]
+) -> None:
+    # The body is the copy; every comparison reads the visible text (#1995).
+    case.stored_description = lambda _sent: stored
+    service, repository = _guarded(case, "formatted-" + str(len(stored)))
+    plan = _description_plan(case, repository, _PLAIN, _FORMATTED)
+    applied = service.apply(plan.plan_id)
+    if applied.state == "reconciling":
+        applied = service.reconcile(plan.plan_id)
+    assert [
+        json.loads(request.content)
+        for request in case.requests
+        if request.method == "PATCH"
+    ] == [{"metadata": {"description": _FORMATTED}}]
+    assert (applied.state, applied.failure) == outcome
+    repository.close()
+
+
+def test_a_description_plan_carries_its_form_in_its_identity() -> None:
+    # The copy a description writes is part of the plan it was consented as
+    # (#1995); the visible text stays the plan's value.
+    plain = _plan("description", "Earlier description.", _PLAIN)
+    formatted = _plan(
+        "description", "Earlier description.", _PLAIN, desired_form=_FORMATTED
+    )
+    assert plain.to_data()["desired_form"] is None
+    assert formatted.to_data()["desired_form"] == _FORMATTED
+    assert formatted.desired_value == _PLAIN
+    assert formatted.plan_id != plain.plan_id
+    assert FieldEffectPlan.from_data(formatted.to_data()) == formatted
+    assert FieldEffectPlan.from_data(plain.to_data()) == plain
+    assert "desired_form" not in _plan("title", "Before", "After").to_data()
+    missing = formatted.to_data()
+    missing.pop("desired_form")
+    for invalid in (
+        lambda: _plan("title", "Before", "After", desired_form="<p>After</p>"),
+        lambda: _plan(
+            "description", "Earlier.", _PLAIN, desired_form='<p class="x">A</p>'
+        ),
+        lambda: _plan("description", "Earlier.", _PLAIN, desired_form="no tags"),
+        # Another description's copy, or a badly nested one, is refused when
+        # the plan is built or read.
+        lambda: _plan(
+            "description", "Earlier.", _PLAIN, desired_form="<p>Other <b>words</b>.</p>"
+        ),
+        lambda: _plan(
+            "description",
+            "Earlier.",
+            _PLAIN,
+            desired_form="<p>A <strong>bold</strong> one.<p>Two &amp; three</p></p>"
+            "<ul><li>a</li><li>b</li></ul>",
+        ),
+        lambda: FieldEffectPlan.from_data(missing),
+    ):
+        with pytest.raises(FieldEffectError):
+            invalid()
+
+
+def test_a_formatted_copy_counts_toward_the_plan_bound() -> None:
+    # A plan holds three description values (ADR-0107): a long non-ASCII
+    # description fits as text alone, and with its copy reaches the bound.
+    long = "\u20ac" * 10_000
+    _plan("description", "Earlier description.", long)
+    with pytest.raises(FieldEffectError) as refused:
+        _plan(
+            "description",
+            "Earlier description.",
+            long,
+            desired_form="<p>" + long + "</p>",
+        )
+    assert refused.value.code == "plan_too_large"
+
+
+@pytest.mark.parametrize(
+    "form",
+    (
+        # The right words, nested as a copy nests, but not Mechanical
+        # Librarian's own serialisation. (A plan never holds another
+        # description's copy or a badly nested one: either is refused when the
+        # plan is built.)
+        "<p>A  <b>bold</b> one.</p><p>Two &amp; three</p><ul><li>a</li><li>b</li></ul>",
+        "<p>A <b>bold</b> one.</p><p>Two &#38; three</p><ul><li>a</li><li>b</li></ul>",
+    ),
+    ids=("not_canonical", "reference"),
+)
+def test_a_form_that_is_not_its_text_s_copy_is_never_sent(
+    case: _Case, form: str
+) -> None:
+    # The write seam checks the copy again: a failure sends nothing, suspends
+    # nothing, and says the change was not sent (#1995, A5).
+    from mechanical_librarian.domain.readable_activity import failure_reason
+
+    service, repository = _guarded(case, "tampered-" + str(len(form)))
+    plan = _description_plan(case, repository, _PLAIN, form)
+    refused = service.apply(plan.plan_id)
+    assert (refused.state, refused.failure) == ("stale", "not_sent")
+    assert [request.method for request in case.requests].count("PATCH") == 0
+    assert case.detail["media"]["metadata"]["description"] == "Earlier description."
+    assert (
+        repository.field_effect_capability_suspension(plan.connection, "description")
+        is None
+    )
+    assert failure_reason("not_sent") == "This change was not sent to Audiobookshelf"
     repository.close()
 
 
@@ -1148,3 +1484,24 @@ def test_a_description_read_is_bounded_before_it_is_rendered(
         stored if read == "stored" else "x" * (MAX_DESCRIPTION_CHARACTERS - 7)
     )
     assert observed.version == field_value_version("description", observed.value)
+
+
+def test_an_original_the_decoder_refuses_is_put_back_from_the_retained_store(
+    case: _Case,
+) -> None:
+    """Only signature-valid bytes reach the decoder, so the upload sniff
+    accepts an original the decoder refused (#1362, S11)."""
+    with pytest.raises(CoverDecodeRejected):
+        decode_cover(_PNG)
+    digest = hashlib.sha256(_PNG).hexdigest()
+    root = Path(case.directory.name) / "retained"
+    RetainedCoverStore(root).keep(digest, _PNG)
+    # The artifact store holds no copy: the original is in the retained store.
+    case.target._artifacts = ContentAddressedOriginals(
+        CoverArtifactStore(Path(case.directory.name) / "empty"), root
+    )
+    plan = _plan("cover", None, "cover_" + digest)
+
+    assert case.target.apply(plan).outcome == "accepted"
+    assert case.cover_bytes == _PNG
+    assert case.target.read(plan).value == "cover_" + digest

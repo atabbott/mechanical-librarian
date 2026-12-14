@@ -10,19 +10,29 @@ const ledgerStateLabels: Readonly<Record<string, string>> = {
   ...writeStateLabels,
   accept: 'Accepted',
   keep_current: 'Kept current',
+  // A keep that went back on the case's own write (#1523).
+  went_back: 'Went back',
   reject: 'Rejected',
   owner_entered: 'Entered by you',
   withdraw: 'Recorded',
   completed: 'Completed',
   unavailable: 'Unavailable',
+  // A book link the owner made, changed or withdrew (#1477).
+  linked: 'Linked',
+  link_changed: 'Link changed',
+  link_withdrawn: 'Link withdrawn',
+  // An identifiers file import (#1478); its withdrawal reads `Recorded`.
+  imported: 'Imported',
 }
 // A change stopped only by a lost connection is still waiting to be prepared
 // again, so it reads as waiting rather than as a stopped stale (#1402). One
 // that closed because the item changed says so, without claiming nothing was
-// written: an earlier attempt may have landed (#1542).
+// written: an earlier attempt may have landed (#1542). A cover chosen under
+// another Book matching level closes saying that (#1355).
 const staleLabels: Readonly<Record<string, string>> = {
   connection: 'Waiting to retry',
   target_changed: 'Closed because the item changed',
+  matching_changed: 'Closed because Book matching changed',
 }
 export const stateLabel = (
   state: string,
@@ -63,13 +73,43 @@ export const categoryLabel: Record<ActivityCategory, string> = {
 export type ActivityNote = NonNullable<ActivityEventView['note']>
 export const noteLabel: Record<ActivityNote, string> = {
   asked_again: 'Asked again',
+  asked_again_choices: 'Asked again',
+  asked_again_matching: 'Asked again',
+  asked_again_matching_written: 'Asked again',
+  asked_again_resume: 'Asked again',
+  asked_again_retired: 'Asked again',
+  asked_again_value: 'Asked again',
+  asked_again_withdrawn: 'Asked again',
+  held: 'Held by you',
   held_back: 'Held back',
+  waiting_for_check: 'Waiting for check',
 }
+// The record's answer the work's current case asks again says why (#2039):
+// each reason has its sentence; `asked_again` is any other reason.
 export const noteSentence: Record<ActivityNote, string> = {
-  asked_again:
-    'This choice was made before the book came back for review, so the field asks you again.',
+  asked_again: 'This choice no longer counts, so the field asks you again.',
+  asked_again_choices: 'The choices changed after this choice, so the field asks you again.',
+  asked_again_value:
+    'The value in Audiobookshelf changed after this choice, so the field asks you again.',
+  asked_again_withdrawn:
+    'You withdrew a later choice, so this one came back and the field asks you again.',
+  asked_again_resume: 'Resume automatic handling did not finish, so the field asks you again.',
+  asked_again_retired:
+    'This choice was not written before the upgrade, so the field asks you again.',
+  asked_again_matching:
+    'Book matching changed what this field offers, so this choice no longer counts and the field is asking you again.',
+  // The server names a choice it had already written and verified (#1355).
+  asked_again_matching_written:
+    'Book matching changed what this field offers, so this choice no longer counts and the field is asking you again. Audiobookshelf keeps the value already written.',
+  held: 'Your earlier decision holds this field, so this is not written until you choose Resume automatic handling.',
   held_back: 'Automatic is off, so this is not written until you turn it on again.',
+  waiting_for_check:
+    'Book matching changed, so this change waits until this work is checked again.',
 }
+// Details' sentence for a row's note. The row is the decision's own event, so
+// its state is the decision's outcome; whether the choice was written and
+// verified comes from the server as its own note (#1355).
+export const noteDetail = (note: ActivityNote) => noteSentence[note]
 // A ledger day heading; each row under it states only its time.
 export const dayHeading = (value: number | null) =>
   value === null ? 'Date not recorded' : formatDay(value)

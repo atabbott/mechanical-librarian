@@ -15,12 +15,17 @@ import type {
   CaseDetailView,
   CoverTab,
   DecisionAcknowledgementView,
+  DuplicatesMatch,
+  LibraryProgressView,
   LibraryView,
+  OwnerLinkView,
   PolicyStateView,
   PreparationView,
   ReviewHttp,
+  WritePlanView,
   PreviewPostureView,
   PreviewSampleView,
+  TasteProfileView,
 } from '../src/api/http'
 import { mapActivity, mapCaseDetail, mapEvidence, mapHistory } from '../src/api/http'
 import { responseDecoders } from '../src/generated/review-decoders'
@@ -74,8 +79,9 @@ export const recordedAcknowledgement = (
 
 export const library: LibraryView = {
   lens: 'all',
+  listing: { packages: 0, reports: 0, works: 0 },
   page: 1,
-  counts: { attention: 1, all: 1, clear: 0, notMatched: 0, failed: 0 },
+  counts: { attention: 1, all: 1, clear: 0, notMatched: 0, failed: 0, flagged: 0, new: 0 },
   works: [
     {
       id: 'case-1',
@@ -87,13 +93,32 @@ export const library: LibraryView = {
       library: 'Books',
       mediaKind: 'epub',
       attentionCount: 1,
+      pinnedCount: 0,
       attention: 'needs_attention',
       detailUrl: '/review/case-1',
       detailKind: 'case' as const,
       preparation: null,
       preparationOutcomes: [],
+      valueFlags: [],
+      // Find this book is not offered unless a test says so, as `unofferedLinkView` (#1477).
+      findOffered: false,
+      link: null,
     },
   ],
+}
+
+// Library progress over the same one work as `library` (#1335).
+export const libraryProgress: LibraryProgressView = {
+  totals: library.counts,
+  libraries: [
+    {
+      connection: 'primary',
+      library: 'books',
+      libraryDisplayName: 'Books',
+      counts: library.counts,
+    },
+  ],
+  fields: [{ destination: 'title', needYou: 1 }],
 }
 
 export const detail: CaseDetailView = {
@@ -102,6 +127,8 @@ export const detail: CaseDetailView = {
   audiobookReviewScope: null,
   id: 'case-1',
   current: true,
+  checking: false,
+  checkGivenUp: false,
   target: {
     connection: 'local',
     library: 'Books',
@@ -129,12 +156,15 @@ export const detail: CaseDetailView = {
       manualHold: false,
       manualReturnRequested: false,
       manualReturnFailed: false,
+      resumeFailed: false,
+      askedAgain: null,
       currentValue: 'Old title',
       currentRaw: 'Old title',
       proposedValues: [{ kind: 'text', value: 'New title' }],
       choiceContexts: [],
       proposalId: 'proposal-1',
       targetFingerprint: 'fingerprint-1',
+      offerDigest: 'offer-digest',
       humanDecision: null,
       automaticDecision: null,
       automaticWithheldReason: null,
@@ -143,6 +173,8 @@ export const detail: CaseDetailView = {
       provenance: [],
       preservationOnly: false,
       corroborationSources: [],
+      pin: null,
+      pinControl: null,
     },
   ],
 }
@@ -169,7 +201,7 @@ export const activity = (
 ): ActivityView => {
   const { events = [], ...rest } = value
   return {
-    schema_version: 'continuous-field-activity-v3',
+    schema_version: 'continuous-field-activity-v6',
     backup_ready: null,
     owner_action_required: 0,
     paused: false,
@@ -218,6 +250,7 @@ export const activity = (
         change: 'Not set \u2192 9780060512750',
         change_detail: 'Set ISBN from Not set to 9780060512750',
         field_label: 'ISBN',
+        identifier_import_id: null,
         policy_changes: [],
         evidence: [
           { label: 'Previous value', value: 'Not set' },
@@ -276,18 +309,35 @@ export const inertAudiobookQualification: PolicyStateView['audiobook_qualificati
   },
 ]
 
+// The write plan a readiness check finds: one owner-chosen group per field
+// with prepared changes, its count only, so its total is those counts (#1336).
+export const writePlan = (data: ActivityView): WritePlanView => {
+  const groups = data.capabilities.flatMap((library) =>
+    library.destinations
+      .filter((destination) => destination.prepared > 0)
+      .map((destination) => ({
+        library: library.library,
+        destination: destination.destination,
+        kind: 'human' as const,
+        count: destination.prepared,
+        rows: [],
+      })),
+  )
+  return { total: groups.reduce((sum, group) => sum + group.count, 0), groups }
+}
+
 export const permissionReadiness = (data: ActivityView, backupReady: boolean | null = true) => ({
   backup_ready: backupReady,
   configured_libraries: data.configured_libraries,
   capabilities: data.capabilities,
   prepared: data.prepared,
-  example: data.example,
+  plan: writePlan(data),
 })
 
 // An idle preparation view with every field the decoder requires. A case
 // spreads it and states only the fields it reads.
 export const idlePreparation: PreparationView = {
-  schema_version: 'review-preparation-v2',
+  schema_version: 'review-preparation-v3',
   recovery_required: false,
   active: false,
   actionable: false,
@@ -303,7 +353,55 @@ export const idlePreparation: PreparationView = {
 // How the fake's `previewPolicy` and `activatePolicy` reach `policyCommand`
 // (below): by path, outside the typed union, for tests only.
 type ScriptedPolicyCommand = (path: string, body?: unknown) => Promise<never>
+// Covers → Taste profile before any build: configured, nothing chosen yet.
+export const tasteProfile: TasteProfileView = {
+  schema_version: 'review-taste-profile-v5',
+  configured: true,
+  chosen: 0,
+  since_upgrade: false,
+  required: 25,
+  daily_limit: 8,
+  build: null,
+  profile: null,
+  versions: [],
+  judge: { configured: false, daily_limit: 5000, stopped: null, retry_after: null, failed: 0 },
+  confirmed: { confirmed: 0, suggested: 0 },
+  automatic_available: false,
+}
+// Find this book is not offered unless a test says so (#1477).
+export const unofferedLinkView: OwnerLinkView = {
+  offered: false,
+  sources: [],
+  prefill: { title: null, authors: [], isbn: null, asin: null },
+  link: null,
+  schema_version: 'owner-link-view-v3',
+}
 export const createHttp = (): ReviewHttp => ({
+  getOwnerLinkView: vi.fn(async () => unofferedLinkView),
+  searchOwnerLink: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  chooseOwnerLink: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  withdrawOwnerLink: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  previewIdentifiers: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  getIdentifierPreviewStatus: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  importIdentifiers: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  getIdentifierImport: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  withdrawIdentifierImport: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
   getReportDetail: vi.fn(async () => {
     throw new Error('not configured')
   }),
@@ -320,10 +418,10 @@ export const createHttp = (): ReviewHttp => ({
   refreshOpenRouter: vi.fn(async () => {
     throw new Error('not configured')
   }),
-  describeContainedDescription: vi.fn(async () => {
-    throw new Error('unavailable')
-  }),
   testDescriptionModel: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  testTasteModel: vi.fn(async () => {
     throw new Error('not configured')
   }),
   configureOpenRouter: vi.fn(async () => {
@@ -332,37 +430,52 @@ export const createHttp = (): ReviewHttp => ({
   clearOpenRouter: vi.fn(async () => {
     throw new Error('not configured')
   }),
+  getReviewerLabAccess: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  configureLab: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
+  clearLab: vi.fn(async () => {
+    throw new Error('not configured')
+  }),
   selectReviewer: vi.fn(async () => {
     throw new Error('not configured')
   }),
-  startCodexDevice: vi.fn(async () => {
-    throw new Error('not configured')
-  }),
-  getCodexDevice: vi.fn(async () => {
-    throw new Error('not configured')
-  }),
-  recheckCodex: vi.fn(async () => ({
-    state: 'usable' as const,
-    failure: null,
-    verification_url: null,
-    user_code: null,
-    expires_in_seconds: null,
-  })),
-  cancelCodexDevice: vi.fn(async () => {
-    throw new Error('not configured')
-  }),
-  clearCodex: vi.fn(async () => {
-    throw new Error('not configured')
-  }),
   getLibrary: vi.fn(async () => library),
+  getLibraryProgress: vi.fn(async () => libraryProgress),
   getAttention: vi.fn(async () => ({ total: 0, items: [] })),
   getCovers: vi.fn(async (view: CoverTab) => ({
     counts: { decide: 0, kept: 0, switched: 0, all: 0 },
     items: [],
     next_cursor: null,
-    schema_version: 'review-covers-v1' as const,
+    schema_version: 'review-covers-v3' as const,
     view,
   })),
+  getDuplicates: vi.fn(async (match: DuplicatesMatch) => ({
+    schema_version: 'review-duplicates-v1' as const,
+    match,
+    groups: [],
+    pairs: [],
+    resolved: [],
+    left_out: 0,
+  })),
+  getCoverCalibration: vi.fn(async () => ({
+    items: [],
+    schema_version: 'review-cover-calibration-v3' as const,
+  })),
+  getTasteProfile: vi.fn(async () => tasteProfile),
+  getTastePreview: vi.fn(async () => ({
+    schema_version: 'review-taste-preview-v1' as const,
+    version: 1,
+    checked: 0,
+    found: [],
+    state: 'done' as const,
+    rerun: false,
+  })),
+  retryTasteBuild: vi.fn(async () => tasteProfile),
+  retryTasteJudge: vi.fn(async () => tasteProfile),
+  editTasteRule: vi.fn(async () => tasteProfile),
   getCaseDetail: vi.fn(async () => detail),
   getCaseSuccessor: vi.fn(async () => null),
   getEvidence: vi.fn(async () => ({ items: [], missingLineageCount: 0, sourceLedger: [] })),
@@ -373,6 +486,13 @@ export const createHttp = (): ReviewHttp => ({
   getPreparation: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   preparationAction: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   dismissPreparation: vi.fn(async (): Promise<PreparationView> => idlePreparation),
+  getUpgradeNotice: vi.fn(async () => ({
+    schema_version: 'upgrade-notice-v2' as const,
+    notice: null,
+  })),
+  dismissUpgradeNotice: vi.fn(async () => undefined),
+  getRestorePoint: vi.fn(async () => ({ revision: null })),
+  deleteRestorePoint: vi.fn(async () => undefined),
   retryProviderRecovery: vi.fn(async () => {
     throw new Error('not configured')
   }),
@@ -381,7 +501,7 @@ export const createHttp = (): ReviewHttp => ({
       { ...detail, id: caseId },
       {
         invalidation_sequences: [],
-        schema_version: 'review-decision-v1',
+        schema_version: 'human-decision-ack-v2' as const,
         actor: 'owner',
         application: 'apply' as const,
         application_reason: null,
@@ -401,10 +521,9 @@ export const createHttp = (): ReviewHttp => ({
   }),
   returnToAutomatic: vi.fn(async () => undefined),
   getPolicyState: vi.fn(async (): Promise<PolicyStateView> => ({
-    schema_version: 'metadata-policy-notebook-v1',
+    schema_version: 'metadata-policy-notebook-v2',
     policy_id: 'policy-1',
     profile: {
-      schema_version: 'metadata-policy-profile-v3',
       name: 'Default',
       options: {},
       destinations: {},
@@ -424,7 +543,7 @@ export const createHttp = (): ReviewHttp => ({
     category_suspensions: {},
   })),
   getPreviewSample: vi.fn(async (): Promise<PreviewSampleView> => ({
-    schema_version: 'preview-outcome-sample-v1',
+    schema_version: 'preview-outcome-sample-v2',
     authority: 'none',
     items: [],
     next_cursor: null,
@@ -443,20 +562,18 @@ export const createHttp = (): ReviewHttp => ({
     return (this.policyCommand as ScriptedPolicyCommand)('activate', request)
   },
   getActivity: vi.fn(async () => activity()),
-  getActivityPermissionReadiness: vi.fn(async () => {
-    const data = activity()
-    return {
-      backup_ready: true,
-      configured_libraries: data.configured_libraries,
-      capabilities: data.capabilities,
-      prepared: data.prepared,
-      example: data.example,
-    }
-  }),
+  getActivityPermissionReadiness: vi.fn(async () => permissionReadiness(activity())),
+  downloadActivityWritePlan: vi.fn<ReviewHttp['downloadActivityWritePlan']>(async () => ({
+    blob: new Blob(['"Library"\r\n'], { type: 'text/csv;charset=utf-8' }),
+    filename: 'mechanical-librarian-write-plan.csv',
+  })),
   getActivityConsent: vi.fn(async () => consentOf(activity())),
   getActivityTransitions: vi.fn(async () => ({ events: [], has_more: false })),
   activityCommand: vi.fn(async () => undefined),
   logout: vi.fn(async () => undefined),
+  changePassword: vi.fn(async () => undefined),
+  logoutOthers: vi.fn(async () => undefined),
+  recordLibraryVisit: vi.fn(async () => undefined),
 })
 
 /**
@@ -506,6 +623,26 @@ export const createLiveStream = (): LiveUpdateStream & {
 export const wholeText = (text: string) => (_: string, element: Element | null) =>
   element?.textContent.replace(/\s+/gu, ' ') === text &&
   ![...element.children].some((child) => child.textContent.replace(/\s+/gu, ' ') === text)
+/**
+ * Loads the lazily imported route modules, as a file's `beforeAll`.
+ *
+ * Routes load on first render, as in the browser. Without this, a file's first
+ * test pays their first import and transform inside its own find timeout, which
+ * a runner shared with other test files can exceed (the Library search caret
+ * test failed that way while the route was still loading).
+ */
+export const loadRouteModules = async () => {
+  await Promise.all([
+    import('../src/routes/LibraryPage'),
+    import('../src/routes/CoversView'),
+    import('../src/routes/DuplicatesView'),
+    import('../src/routes/DetailPage'),
+    import('../src/routes/PolicyPage'),
+    import('../src/routes/ActivityPage'),
+    import('../src/routes/SettingsPage'),
+  ])
+}
+
 export const renderRoute = (entry: string, http = createHttp(), updates?: LiveUpdateStream) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const router = createApplicationRouter(

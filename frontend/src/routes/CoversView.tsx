@@ -1,44 +1,72 @@
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
+import type { UseQueryResult } from '@tanstack/react-query'
 import { Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { ReactNode, RefObject } from 'react'
 
-import { ApiError, refusalCopy, uncertainWriteOutcome } from '../api/http'
+import { ApiError } from '../api/http'
 import type {
   CoverTab,
+  CoversTab,
   CoversView as CoversPage,
   CoverWorkView,
   DecisionCommand,
+  TasteProfileView as TasteProfileRead,
 } from '../api/http'
-import { useCoverPrepareFailure } from '../coverChoices'
+import {
+  bookSearch,
+  byline,
+  coverCommand,
+  coverField,
+  failureOf,
+  retainedCandidate,
+  staleCopy,
+  submitCover,
+} from '../coverDecision'
+import type { Failure, Outcome } from '../coverDecision'
+import { tasteQuery } from '../coverPicks'
 import { formatClock } from '../dates'
-import { submitDecisionCase } from '../decisionEcho'
-import type { ChoiceProgress, ReviewField } from '../fieldDecision'
-import { mediaKindLabels } from '../labels'
+import type { ReviewField } from '../fieldDecision'
+import { coverFaultCodes, coverFaultLabel, coverReasonLine } from '../labels'
 import {
   invalidateForegroundQueries,
   queryWorkClass,
   useRequiredQuery as useQuery,
 } from '../queryWork'
-import { ownerRefusalCopy, requestKey } from '../reviewDecisionController'
 import { routeFailureCopy } from '../routeFailure'
 import { detailQuery, libraryRoute, usePreparation, useReviewContext } from '../router'
+import { Dropdown } from '../components/Dropdown'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { StatusPill } from '../components/StatusPill'
-import { LibraryCoverChoices } from './FieldDecisionCover'
+import { CoverCalibration } from './CoverCalibration'
+import type { CalibrationEnd } from './CoverCalibration'
+import { CoverComparison } from './CoverComparison'
+import { CalibrationStart, CoversWalkthrough } from './CoversIntro'
+import TasteProfileView from './TasteProfileView'
+import { TasteRuleGroups } from './TasteRuleGroups'
 
 // Library's Covers view (#1633, #1363): every book's cover, grouped by what it
 // asks of the owner. Each choice is one gesture through the book's own
 // decision command; nothing here acts on more than one book.
 
+// A cover the owner chose that is not yet written is their choice, not a kept
+// cover; it is listed only under All (#1866).
 const groupLabels = {
   proposal: 'Switch suggested',
   choice: 'Choose',
+  chosen: 'Your choice',
   kept: 'Kept',
   auto: 'Switched',
   none: 'One cover',
 } satisfies Record<CoverWorkView['group'], string>
-const groupOrder: readonly CoverWorkView['group'][] = ['proposal', 'choice', 'kept', 'auto', 'none']
+const groupOrder: readonly CoverWorkView['group'][] = [
+  'proposal',
+  'choice',
+  'chosen',
+  'kept',
+  'auto',
+  'none',
+]
 const tabLabels = {
   decide: 'To decide',
   kept: 'Kept',
@@ -52,18 +80,28 @@ const emptyCopy = {
   // All holds every work under review, so it is empty only when Works is.
   all: 'No works yet.',
 } satisfies Record<CoverTab, string>
-const staleCopy = "This book's covers changed since the page loaded. Nothing was changed."
-const lostCopy = 'No answer came back. Check whether the cover was changed before choosing again.'
-const question = 'Which cover should this book use?'
 // The width at and below which an open book replaces the list.
 const compactQuery = '(max-width: 1024px)'
 const wide = () =>
   typeof window.matchMedia === 'function' && !window.matchMedia(compactQuery).matches
 
-const byline = (work: CoverWorkView) =>
-  [work.authors.join(', '), mediaKindLabels[work.media_kind]].filter(Boolean).join(' · ')
 const size = (cover: { width: number; height: number }) =>
   `${String(cover.width)} × ${String(cover.height)} px`
+const audiobook = (work: CoverWorkView) => ['m4b', 'm4a', 'mp3', 'audio'].includes(work.media_kind)
+/** The measured rule's reason a row carries: its switch, its suggestion or its hold. */
+const rowFault = (work: CoverWorkView) =>
+  work.group === 'auto'
+    ? (work.switched?.reason ?? null)
+    : (work.suggestion?.reason ?? work.hold?.reason ?? null)
+function FaultPill({ work, className }: { work: CoverWorkView; className?: string }) {
+  const fault = rowFault(work)
+  const label = fault === null ? null : coverFaultLabel(fault, audiobook(work))
+  return label === null ? null : (
+    <StatusPill tone="notice" {...(className ? { className } : {})}>
+      {label}
+    </StatusPill>
+  )
+}
 const dayMonth = (seconds: number) =>
   new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(
     new Date(seconds * 1000),
@@ -82,11 +120,9 @@ const switchedLead = (seconds: number, now: Date) => {
       ? `Switched automatically, yesterday at ${clock}.`
       : `Switched automatically, ${dayMonth(seconds)}, ${clock}.`
 }
-const bookSearch = (reviewCaseId: string) => ({ lens: 'all' as const, preview: reviewCaseId })
 const focusLater = (find: () => HTMLElement | null | undefined) =>
   requestAnimationFrame(() => find()?.focus({ preventScroll: false }))
 
-type Outcome = 'switched' | 'kept' | 'changed' | 'put_back' | 'skipped'
 const outcomeCopy = (outcome: Outcome, title: string) =>
   ({
     switched: `Switched ${title}.`,
@@ -108,71 +144,6 @@ const putBackPending = new Set(['planned', 'claimed', 'applying', 'reconciling',
 /** A Put back whose write found the cover changed in Audiobookshelf first. */
 const putBackRefused = (work: CoverWorkView) =>
   work.switched?.put_back?.state === 'stale' && work.switched.put_back.failure === 'target_changed'
-/** The original an automatic switch replaced, while it can still be put back (#1363). */
-const retainedCandidate = (field: ReviewField | undefined) =>
-  field?.coverConsideration?.candidates.find(
-    (candidate) => candidate.candidateKind === 'retained' && candidate.selectable,
-  )
-type Failure = { kind: 'stale' } | { kind: 'message'; text: string }
-const failureOf = (error: unknown, field: ReviewField | undefined): Failure =>
-  error instanceof ApiError && error.code === 'stale'
-    ? { kind: 'stale' }
-    : uncertainWriteOutcome(error)
-      ? { kind: 'message', text: lostCopy }
-      : { kind: 'message', text: ownerRefusalCopy(error, field) ?? refusalCopy(error, lostCopy) }
-
-// The book's own decision command, exactly as its page sends it.
-const coverCommand = (
-  field: ReviewField,
-  outcome: 'accept' | 'keep_current',
-  selectedValue: NonNullable<DecisionCommand['selectedValue']> | null,
-): DecisionCommand => ({
-  destination: 'cover',
-  outcome,
-  proposalId: field.proposalId,
-  selectedValue,
-  targetFingerprint: field.targetFingerprint,
-  idempotencyKey: requestKey(),
-  ...(field.coverConsideration
-    ? {
-        considerationId: field.coverConsideration.id,
-        coverConfirmation: {
-          expected_selection_id: field.currentCoverSelectionId ?? null,
-          confirm_unverified_match:
-            outcome === 'accept' &&
-            field.coverConsideration.candidates.some(
-              (candidate) =>
-                candidate.artifactId === selectedValue?.value &&
-                candidate.matchState === 'match_not_confirmed',
-            ),
-        },
-      }
-    : {}),
-})
-const coverField = (fields: readonly ReviewField[] | undefined) =>
-  fields?.find((field) => field.destination === 'cover')
-/**
- * Send the book's decision and adopt the case its acknowledgement confirms
- * into the exact case read, as the book's own page does, so a later choice
- * answers the selection this one made. With no confirmed case the read is
- * renewed instead of trusted.
- */
-const submitCover = async (
-  http: ReturnType<typeof useReviewContext>['http'],
-  queryClient: ReturnType<typeof useReviewContext>['queryClient'],
-  reviewCaseId: string,
-  command: DecisionCommand,
-) => {
-  const { confirmed } = await submitDecisionCase(queryClient, reviewCaseId, () =>
-    http.recordDecision(reviewCaseId, command),
-  )
-  if (!confirmed)
-    void invalidateForegroundQueries(queryClient, {
-      queryKey: ['review-case', reviewCaseId],
-      exact: true,
-    })
-}
-
 /**
  * A cover preview, or the state in its place: "No cover" for an empty cover
  * field, "Image unavailable" for one the library holds but could not be read
@@ -183,11 +154,14 @@ function CoverImage({
   cover,
   unreadable,
   alt = '',
+  missingAlt = alt,
   quiet = false,
 }: {
   cover: { url: string } | null
   unreadable: boolean
   alt?: string
+  /** The frame's name when no preview shows: what is missing, not the image. */
+  missingAlt?: string
   /** Too small to hold the words: the frame alone, the state read beside it. */
   quiet?: boolean
 }) {
@@ -206,7 +180,7 @@ function CoverImage({
     )
   const state = cover || unreadable ? 'Image unavailable' : 'No cover'
   return alt ? (
-    <span className="covers-image-missing" role="img" aria-label={alt}>
+    <span className="covers-image-missing" role="img" aria-label={missingAlt}>
       {state}
     </span>
   ) : (
@@ -223,149 +197,149 @@ function CoverStateText({ work }: { work: CoverWorkView }) {
   return <span className="sr-only">{work.unreadable_cover ? 'Image unavailable' : 'No cover'}</span>
 }
 
-function CoverComparison({
+const reasonLine = (work: CoverWorkView) =>
+  work.switched?.reason
+    ? coverReasonLine(work.switched.reason, {
+        audiobook: audiobook(work),
+        before: work.switched.before,
+        after: work.cover,
+        language: work.switched.language,
+        filled: work.switched.filled,
+      })
+    : null
+/** A switched row's Before and Now frames, with the arrow between them. */
+function SwitchedFrames({
   work,
-  onRecorded,
-  onReplaced,
-  onSkip,
-  onBack,
+  switched,
 }: {
   work: CoverWorkView
-  onRecorded: (outcome: Outcome) => void
-  /** The book's case was replaced; the view follows it to its successor. */
-  onReplaced: (reviewCaseId: string) => void
-  onSkip?: () => void
-  onBack?: () => void
+  switched: NonNullable<CoverWorkView['switched']>
 }) {
-  const { http, queryClient } = useReviewContext()
-  const detail = useQuery(detailQuery(http, work.review_case_id))
-  const field = coverField(detail.data?.fields)
-  const prepareFailure = useCoverPrepareFailure(work.review_case_id)
-  const [progress, setProgress] = useState<ChoiceProgress>(null)
-  const [failure, setFailure] = useState<Failure | null>(null)
-  const [evidence, setEvidence] = useState<ReadonlySet<string>>(new Set())
-  const heading = useRef<HTMLHeadingElement>(null)
-  const reloadButton = useRef<HTMLButtonElement>(null)
-  useEffect(() => heading.current?.focus(), [work.review_case_id])
-  useEffect(() => {
-    if (failure?.kind === 'stale') reloadButton.current?.focus()
-  }, [failure])
-  // Reload keeps this book: a rescan that replaced its case is followed to
-  // the successor, otherwise the same case is read again.
-  const reload = async () => {
-    setFailure(null)
-    setProgress(null)
-    const successor = await http.getCaseSuccessor(work.review_case_id).catch(() => null)
-    void invalidateForegroundQueries(queryClient, { queryKey: ['covers'] })
-    if (successor && successor !== work.review_case_id) {
-      onReplaced(successor)
-      return
-    }
-    await invalidateForegroundQueries(queryClient, {
-      queryKey: ['review-case', work.review_case_id],
-    })
-    heading.current?.focus()
-  }
-  const choose = (
-    outcome: DecisionCommand['outcome'],
-    value?: DecisionCommand['selectedValue'],
-  ) => {
-    if (!field || (outcome !== 'accept' && outcome !== 'keep_current')) return
-    const command = coverCommand(field, outcome, value ?? null)
-    setFailure(null)
-    setProgress({ command, phase: 'recording' })
-    submitCover(http, queryClient, work.review_case_id, command).then(
-      () => {
-        setProgress({ command, phase: 'confirmed' })
-        onRecorded(
-          outcome === 'keep_current'
-            ? 'kept'
-            : value?.value !== undefined && value.value === retainedCandidate(field)?.artifactId
-              ? 'put_back'
-              : work.group === 'auto'
-                ? 'changed'
-                : 'switched',
-        )
-      },
-      (error: unknown) => {
-        const next = failureOf(error, field)
-        // A refused stale choice leaves nothing marked as chosen.
-        setProgress(next.kind === 'stale' ? null : { command, phase: 'failed' })
-        setFailure(next)
-      },
-    )
-  }
-  const count = field?.coverConsideration?.candidates.length ?? 0
   return (
-    <section className="covers-comparison" aria-labelledby={`covers-book-${work.review_case_id}`}>
-      {onBack ? (
-        <button className="covers-back" type="button" onClick={onBack}>
-          Back to books
-        </button>
-      ) : null}
-      <header>
-        <h2 id={`covers-book-${work.review_case_id}`} ref={heading} tabIndex={-1}>
-          <Link to="/library" search={bookSearch(work.review_case_id)}>
-            {work.title}
-          </Link>
-        </h2>
-        <p>{byline(work)}</p>
-        {count ? <small>{count === 1 ? '1 cover' : `${String(count)} covers`}</small> : null}
-      </header>
-      {failure?.kind === 'stale' ? (
-        <div className="covers-failure" role="alert">
-          <p>{staleCopy}</p>
-          <button ref={reloadButton} type="button" onClick={() => void reload()}>
-            Reload
-          </button>
-        </div>
-      ) : failure ? (
-        <p className="covers-failure" role="alert">
-          {failure.text}
-        </p>
-      ) : null}
-      {detail.isPending ? (
-        <p role="status">Loading covers…</p>
-      ) : field ? (
-        <LibraryCoverChoices
-          reviewCaseId={work.review_case_id}
-          mediaKind={work.media_kind}
-          field={field}
-          disabled={progress?.phase === 'recording'}
-          progress={progress}
-          expandedEvidence={evidence}
-          revealEvidence={(key) =>
-            setEvidence((current) => {
-              const next = new Set(current)
-              if (!next.delete(key)) next.add(key)
-              return next
-            })
+    <>
+      <figure>
+        {switched.filled ? (
+          // A fill replaced nothing: its caption says so, once.
+          <span className="covers-image-missing" aria-hidden="true" />
+        ) : (
+          // A replacement always had a cover; with no preview to show, it is
+          // unavailable, never "No cover".
+          <CoverImage
+            cover={switched.before}
+            unreadable
+            alt="Previous cover"
+            missingAlt="Previous cover unavailable"
+          />
+        )}
+        <figcaption>
+          Before
+          {switched.before ? <small>{size(switched.before)}</small> : null}
+          {switched.filled ? <small>No cover</small> : null}
+        </figcaption>
+      </figure>
+      <span className="covers-arrow" aria-hidden="true">
+        →
+      </span>
+      <figure>
+        <CoverImage
+          cover={work.cover}
+          unreadable={work.unreadable_cover}
+          alt="Cover now"
+          missingAlt={
+            work.cover || work.unreadable_cover ? 'Current cover unavailable' : 'No cover'
           }
-          choose={choose}
-          prepareFailure={prepareFailure}
-          question={question}
-          {...(work.group === 'auto'
-            ? { currentLabel: 'Current cover · changed automatically' }
-            : {})}
-          coversLink={false}
         />
-      ) : detail.isError ? (
-        <div className="covers-failure" role="alert">
-          <p>{routeFailureCopy(detail.error).message}</p>
-          <button type="button" onClick={() => void reload()}>
-            Reload
-          </button>
-        </div>
-      ) : null}
-      {onSkip ? (
-        <button className="covers-skip" type="button" onClick={onSkip}>
-          Skip for now
-        </button>
-      ) : null}
-    </section>
+        <figcaption>
+          Now
+          {work.cover ? <small>{size(work.cover)}</small> : null}
+        </figcaption>
+      </figure>
+    </>
   )
 }
-
+/** Why a switched row's last action did not record, or why nothing was put back. */
+function SwitchedFailure({
+  failure,
+  refused,
+  onReload,
+}: {
+  failure: Failure | null
+  refused: boolean
+  onReload: () => void
+}) {
+  return failure?.kind === 'stale' ? (
+    <div className="covers-failure" role="alert">
+      <p>{staleCopy}</p>
+      <button type="button" onClick={onReload}>
+        Reload
+      </button>
+    </div>
+  ) : failure ? (
+    <p className="covers-failure" role="alert">
+      {failure.text}
+    </p>
+  ) : refused ? (
+    // Announced once if it arrives with a live update while the row is open.
+    <p className="covers-failure" role="status">
+      {putBackRefusedCopy}
+    </p>
+  ) : null
+}
+/** A switched row's outcome and Change, or its Put back, Keep and Others. */
+function SwitchedActions({
+  work,
+  titleId,
+  shown,
+  offerPutBack,
+  busy,
+  open,
+  change,
+  onPutBack,
+  onKeep,
+  onOpen,
+}: {
+  work: CoverWorkView
+  titleId: string
+  shown: Outcome | undefined
+  offerPutBack: boolean
+  busy: boolean
+  open: boolean
+  change: RefObject<HTMLButtonElement | null>
+  onPutBack: () => void
+  onKeep: () => void
+  onOpen: () => void
+}) {
+  return (
+    <div className="covers-switched-actions">
+      {shown ? (
+        <>
+          <StatusPill tone="accent">{donePills[shown]}</StatusPill>
+          {work.choosable ? (
+            <button ref={change} type="button" aria-describedby={titleId} onClick={onOpen}>
+              Change
+            </button>
+          ) : null}
+        </>
+      ) : work.choosable ? (
+        <>
+          {/* Offered only while the book's comparison has the original: before
+              the book is prepared again after its switch, it cannot be chosen. */}
+          {offerPutBack ? (
+            <button type="button" aria-describedby={titleId} disabled={busy} onClick={onPutBack}>
+              Put back
+            </button>
+          ) : null}
+          <button type="button" aria-describedby={titleId} disabled={busy} onClick={onKeep}>
+            Keep
+          </button>
+          <button type="button" aria-describedby={titleId} aria-expanded={open} onClick={onOpen}>
+            Others
+          </button>
+        </>
+      ) : null}
+    </div>
+  )
+}
 function SwitchedRow({
   work,
   index,
@@ -404,11 +378,13 @@ function SwitchedRow({
   // so the row offers Keep and Others again and says why.
   const refused = putBackRefused(work)
   const shown = done ?? (putBack && putBackPending.has(putBack.state) ? 'put_back' : undefined)
-  // Keep is the book's keep-current command; its case is read first so the
-  // command carries the exact proposal and selection it answers. The command
-  // admits keep-current only beside another cover, so a switch with no other
-  // choice offers no Keep (human_decision.decision_actions).
-  const keep = async () => {
+  // Keep and Put back read the book's case first, so the command carries the
+  // exact proposal and selection it answers; a case with nothing to send is
+  // stale.
+  const recordFromCase = async (
+    command: (field: ReviewField | undefined) => DecisionCommand | null,
+    outcome: Outcome,
+  ) => {
     setFailure(null)
     setKeeping(true)
     let field: ReviewField | undefined
@@ -418,74 +394,43 @@ function SwitchedRow({
         staleTime: 0,
       })
       field = coverField(detail.fields)
-      if (!field) throw new ApiError(409, 'stale')
-      await submitCover(
-        http,
-        queryClient,
-        work.review_case_id,
-        coverCommand(field, 'keep_current', null),
-      )
-      onRecorded('kept')
+      const next = command(field)
+      if (!next) throw new ApiError(409, 'stale')
+      await submitCover(http, queryClient, work.review_case_id, next)
+      onRecorded(outcome)
     } catch (error) {
       setFailure(failureOf(error, field))
     } finally {
       setKeeping(false)
     }
   }
-  // Put back is the book's accept of the original the switch replaced, read
-  // from its case as Keep is; an original no longer offered is stale.
-  const putBackOriginal = async () => {
-    setFailure(null)
-    setKeeping(true)
-    let field: ReviewField | undefined
-    try {
-      const detail = await queryClient.query({
-        ...detailQuery(http, work.review_case_id),
-        staleTime: 0,
-      })
-      field = coverField(detail.fields)
+  // Keep is the book's keep-current command. The command admits keep-current
+  // only beside another cover, so a switch with no other choice offers no
+  // Keep (human_decision.decision_actions).
+  const keep = () =>
+    recordFromCase((field) => (field ? coverCommand(field, 'keep_current', null) : null), 'kept')
+  // Put back is the book's accept of the original the switch replaced; an
+  // original no longer offered is stale.
+  const putBackOriginal = () =>
+    recordFromCase((field) => {
       const original = retainedCandidate(field)
-      if (!field || !original) throw new ApiError(409, 'stale')
-      await submitCover(
-        http,
-        queryClient,
-        work.review_case_id,
-        coverCommand(field, 'accept', { kind: 'cover', value: original.artifactId }),
-      )
-      onRecorded('put_back')
-    } catch (error) {
-      setFailure(failureOf(error, field))
-    } finally {
-      setKeeping(false)
-    }
+      return field && original
+        ? coverCommand(field, 'accept', { kind: 'cover', value: original.artifactId })
+        : null
+    }, 'put_back')
+  const reload = () => {
+    setFailure(null)
+    void http
+      .getCaseSuccessor(work.review_case_id)
+      .catch(() => null)
+      .then((successor) => {
+        void invalidateForegroundQueries(queryClient, { queryKey: ['covers'] })
+        if (successor && successor !== work.review_case_id) onReplaced(successor)
+      })
   }
   return (
     <li className="covers-switched-row">
-      <figure>
-        {switched.filled ? (
-          // A fill replaced nothing: its caption says so, once.
-          <span className="covers-image-missing" aria-hidden="true" />
-        ) : (
-          // A replacement always had a cover; with no preview to show, it is
-          // unavailable, never "No cover".
-          <CoverImage cover={switched.before} unreadable alt="Previous cover" />
-        )}
-        <figcaption>
-          Before
-          {switched.before ? <small>{size(switched.before)}</small> : null}
-          {switched.filled ? <small>No cover</small> : null}
-        </figcaption>
-      </figure>
-      <span className="covers-arrow" aria-hidden="true">
-        →
-      </span>
-      <figure>
-        <CoverImage cover={work.cover} unreadable={work.unreadable_cover} alt="Cover now" />
-        <figcaption>
-          Now
-          {work.cover ? <small>{size(work.cover)}</small> : null}
-        </figcaption>
-      </figure>
+      <SwitchedFrames work={work} switched={switched} />
       <div className="covers-switched-text">
         <h3 id={titleId}>
           <Link to="/library" search={bookSearch(work.review_case_id)} data-cover-index={index}>
@@ -494,74 +439,35 @@ function SwitchedRow({
         </h3>
         <p>{byline(work)}</p>
         <p>{switchedLead(switched.at, new Date())}</p>
-        {failure?.kind === 'stale' ? (
-          <div className="covers-failure" role="alert">
-            <p>{staleCopy}</p>
-            <button
-              type="button"
-              onClick={() => {
-                setFailure(null)
-                void http
-                  .getCaseSuccessor(work.review_case_id)
-                  .catch(() => null)
-                  .then((successor) => {
-                    void invalidateForegroundQueries(queryClient, { queryKey: ['covers'] })
-                    if (successor && successor !== work.review_case_id) onReplaced(successor)
-                  })
-              }}
-            >
-              Reload
-            </button>
-          </div>
-        ) : failure ? (
-          <p className="covers-failure" role="alert">
-            {failure.text}
-          </p>
-        ) : refused && !done ? (
-          // Announced once if it arrives with a live update while the row is open.
-          <p className="covers-failure" role="status">
-            {putBackRefusedCopy}
-          </p>
+        {switched.taste ? (
+          <p>{`Taste profile version\u00a0${String(switched.taste.version)}`}</p>
         ) : null}
-      </div>
-      <div className="covers-switched-actions">
-        {shown ? (
+        {switched.reason ? (
           <>
-            <StatusPill tone="accent">{donePills[shown]}</StatusPill>
-            {work.choosable ? (
-              <button ref={change} type="button" aria-describedby={titleId} onClick={onOpen}>
-                Change
-              </button>
-            ) : null}
-          </>
-        ) : work.choosable ? (
-          <>
-            {/* Offered only while the book's comparison has the original: before
-                the book is prepared again after its switch, it cannot be chosen. */}
-            {!switched.put_back_offered || refused ? null : (
-              <button
-                type="button"
-                aria-describedby={titleId}
-                disabled={keeping}
-                onClick={() => void putBackOriginal()}
-              >
-                Put back
-              </button>
-            )}
-            <button
-              type="button"
-              aria-describedby={titleId}
-              disabled={keeping}
-              onClick={() => void keep()}
-            >
-              Keep
-            </button>
-            <button type="button" aria-describedby={titleId} aria-expanded={open} onClick={onOpen}>
-              Others
-            </button>
+            <FaultPill work={work} />
+            {/* A taste switch that cures a fault keeps its pill but drops the
+                reason line while Others is open, so its covers start no
+                lower than a measured row's (#1372 PR 5). */}
+            {reasonLine(work) && !(switched.taste && open) ? <p>{reasonLine(work)}</p> : null}
           </>
         ) : null}
+        {/* While Others is open the rules give way, so its covers start
+            where a measured row's do (#1372 PR 5, D2). */}
+        {switched.taste && !open ? <TasteRuleGroups rules={switched.taste.rules} /> : null}
+        <SwitchedFailure failure={failure} refused={refused && !done} onReload={reload} />
       </div>
+      <SwitchedActions
+        work={work}
+        titleId={titleId}
+        shown={shown}
+        offerPutBack={switched.put_back_offered && !refused}
+        busy={keeping}
+        open={open}
+        change={change}
+        onPutBack={() => void putBackOriginal()}
+        onKeep={() => void keep()}
+        onOpen={onOpen}
+      />
       {open ? (
         <div className="covers-row-comparison">
           <CoverComparison work={work} onRecorded={onRecorded} onReplaced={onReplaced} />
@@ -597,19 +503,27 @@ function QueueItem({
         <span>
           <strong>{work.title}</strong>
           <small>{byline(work)}</small>
-          <CoverStateText work={work} />
+          {/* The 48 px frame is too small for the words, so the state is read here. */}
+          {work.cover ? null : (
+            <small>{work.unreadable_cover ? 'Image unavailable' : 'No cover'}</small>
+          )}
         </span>
-        <StatusPill
-          tone={
-            done
-              ? 'accent'
-              : work.group === 'proposal' || work.group === 'choice'
-                ? 'notice'
-                : 'neutral'
-          }
-        >
-          {done ? 'Reviewed' : groupLabels[work.group]}
-        </StatusPill>
+        {/* On a phone the two pills share one row under the title. */}
+        <span className="covers-queue-pills">
+          <StatusPill
+            tone={
+              done
+                ? 'accent'
+                : work.group === 'proposal' || work.group === 'choice'
+                  ? 'notice'
+                  : 'neutral'
+            }
+          >
+            {done ? 'Reviewed' : groupLabels[work.group]}
+          </StatusPill>
+          {/* Its own row under the title and status, so a long hold stays on one line. */}
+          {done ? null : <FaultPill work={work} className="covers-queue-hold" />}
+        </span>
       </button>
     </li>
   )
@@ -731,15 +645,93 @@ const withRetained = (listed: CoverWorkView[], retained: readonly Retained[]) =>
   return merged
 }
 
-export default function CoversView() {
+// Brings a tab fully into its sideways row, with room for its focus ring
+// (3 px with a 3 px offset), except where the row's own ends prevent it.
+const tabRingRoom = 6
+function revealTab(row: HTMLElement, tab: Element) {
+  if (row.scrollWidth <= row.clientWidth || tab === row) return
+  const bounds = row.getBoundingClientRect()
+  const box = tab.getBoundingClientRect()
+  if (box.left - tabRingRoom < bounds.left) row.scrollLeft -= bounds.left - box.left + tabRingRoom
+  else if (box.right + tabRingRoom > bounds.right)
+    row.scrollLeft += box.right + tabRingRoom - bounds.right
+}
+
+/** The row of Covers tabs with each tab's count, and Taste profile. */
+function CoverTabs({
+  tab,
+  taste,
+  counts,
+  onChange,
+}: {
+  tab: CoverTab
+  taste: boolean
+  counts: CoversPage['counts'] | undefined
+  onChange: (next: CoversTab) => void
+}) {
+  // On a phone the tabs are one row that scrolls sideways; the selected tab
+  // is brought into that row's view without scrolling the page. The router
+  // restores the row's old scroll position once a navigation has rendered,
+  // after this view's effects, so the selected tab is brought back after it.
+  const tabsRef = useRef<HTMLElement>(null)
+  const revealSelectedTab = () => {
+    const row = tabsRef.current
+    const selectedTab = row?.querySelector('[aria-pressed="true"]')
+    if (row && selectedTab) revealTab(row, selectedTab)
+  }
+  // The tabs move when their counts change width: from "…" while a tab is
+  // not read yet to a number, or a count gaining or losing a digit. The
+  // selected tab is brought back whenever the shown counts change.
+  const shownCounts = (Object.keys(tabLabels) as CoverTab[])
+    .map((value) => (counts ? String(counts[value]) : '…'))
+    .join(' ')
+  useEffect(revealSelectedTab, [tab, taste, shownCounts])
+  const router = useRouter()
+  useEffect(() => router.subscribe('onRendered', revealSelectedTab), [router])
+  return (
+    <nav
+      ref={tabsRef}
+      className="covers-tabs"
+      aria-label="Cover views"
+      // Chromium scrolls a focused tab into the row only when it is fully
+      // hidden, so a partly hidden tab reached with Tab is brought in here.
+      onFocus={(event) => revealTab(event.currentTarget, event.target)}
+    >
+      {(Object.keys(tabLabels) as CoverTab[]).map((value) => (
+        <button
+          key={value}
+          type="button"
+          aria-pressed={!taste && value === tab}
+          onClick={() => {
+            if (taste || value !== tab) onChange(value)
+          }}
+        >
+          {tabLabels[value]} <strong>{counts ? String(counts[value]) : '…'}</strong>
+        </button>
+      ))}
+      <button
+        type="button"
+        aria-pressed={taste}
+        onClick={() => {
+          if (!taste) onChange('taste')
+        }}
+      >
+        Taste profile
+      </button>
+    </nav>
+  )
+}
+
+/**
+ * One tab's books: its pages, its counts read again after each decision, the
+ * open book, and the decided books kept where they were.
+ */
+function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: string | null) => void) {
   const search = libraryRoute.useSearch()
   const navigate = useNavigate({ from: '/library' })
+  const router = useRouter()
   const { http } = useReviewContext()
   const queryClient = useQueryClient()
-  const tab: CoverTab = search.tab ?? 'decide'
-  // As Works says it: only a confirmed snapshot with no library names the
-  // way to fill the list.
-  const noLibraryConnected = usePreparation().data?.libraries.length === 0
   const pages = useInfiniteQuery({
     queryKey: ['covers', tab] as const,
     queryFn: (context) =>
@@ -754,7 +746,6 @@ export default function CoversView() {
     staleTime: 15_000,
     retry: false,
   })
-  const [notice, setNotice] = useState<string | null>(null)
   const [done, setDone] = useState<Readonly<Record<string, Outcome>>>({})
   // Counts are read again after each decision, else the newest page's
   // count. The rows on screen stay as they were, with the decided ones
@@ -768,15 +759,21 @@ export default function CoversView() {
   // A decided book stays where it was when the list is read again, after a
   // library update or a full resync, even once its tab no longer holds it.
   const [retained, setRetained] = useState<readonly Retained[]>([])
-  const works = withRetained(
-    pages.data?.pages.flatMap((page) => page.items) ?? [],
-    retained.filter((row) => row.tab === tab),
-  )
+  // The open book is held the same way: a re-read that moves it out of the
+  // tab, as a suggestion arriving moves a book from Kept to To decide, leaves
+  // it open and where it was until the owner moves on (#1372 PR 4b).
+  const [held, setHeld] = useState<(Retained & { listed: boolean }) | null>(null)
+  const selectedId = search.cover
+  const keep =
+    held !== null && held.tab === tab && held.work.review_case_id === selectedId ? held : null
+  const works = withRetained(pages.data?.pages.flatMap((page) => page.items) ?? [], [
+    ...retained.filter((row) => row.tab === tab),
+    ...(keep?.listed ? [keep] : []),
+  ])
   const counts =
     (liveCounts?.tab === tab && liveCounts.pageAt === pages.dataUpdatedAt
       ? liveCounts.counts
       : undefined) ?? pages.data?.pages.at(-1)?.counts
-  const selectedId = search.cover
   const listed = works.find((work) => work.review_case_id === selectedId)
   // A linked book past the loaded pages is read on its own.
   const linked = useQuery({
@@ -787,7 +784,20 @@ export default function CoversView() {
     staleTime: 15_000,
     retry: false,
   })
-  const selected = listed ?? (linked.isSuccess ? linked.data.items[0] : undefined)
+  const selected = listed ?? (linked.isSuccess ? linked.data.items[0] : undefined) ?? keep?.work
+  if (
+    selected !== undefined &&
+    selected.review_case_id === selectedId &&
+    (held?.work !== selected || held.tab !== tab)
+  ) {
+    const at = works.indexOf(selected)
+    setHeld({
+      tab,
+      work: selected,
+      after: at > 0 ? (works[at - 1]?.review_case_id ?? null) : null,
+      listed: at >= 0,
+    })
+  }
   const select = (id: string | undefined, replace = false) =>
     void navigate({
       replace,
@@ -812,19 +822,6 @@ export default function CoversView() {
         !works.some((work) => work.review_case_id === id && putBackRefused(work)),
     ),
   )
-  const firstOpen = ordered.find((work) => marked[work.review_case_id] === undefined)
-  // A selection the tab no longer holds is dropped, so a phone never shows
-  // neither the list nor a book.
-  useEffect(() => {
-    if (selectedId && !listed && linked.isSuccess && linked.data.items.length === 0)
-      select(undefined, true)
-  })
-  // On a wide screen To decide and Kept open their first undecided book
-  // beside the list, so the first tap already chooses.
-  useEffect(() => {
-    if (!selectedId && (tab === 'decide' || tab === 'kept') && firstOpen && wide())
-      select(firstOpen.review_case_id, true)
-  })
   // Each decision asks for the counts again. Only the newest read is shown:
   // a newer request cancels the answer of an older one, and a later read of
   // the first page replaces it.
@@ -851,9 +848,8 @@ export default function CoversView() {
   // An acknowledgement can arrive after the owner has opened another book
   // or tab: the outcome is still recorded, but only the book still open
   // moves on, so a slow answer never takes over the comparison in use.
-  const router = useRouter()
   const stillShown = (work: CoverWorkView) => {
-    const current = router.state.location.search as { tab?: CoverTab; cover?: string }
+    const current = router.state.location.search as { tab?: CoversTab; cover?: string }
     return (current.tab ?? 'decide') === tab && current.cover === work.review_case_id
   }
   // After a choice or a skip the next book opens, so one tap moves on.
@@ -884,10 +880,26 @@ export default function CoversView() {
     setNotice(null)
     select(reviewCaseId, true)
   }
-  const changeTab = (next: CoverTab) => {
-    setNotice(null)
-    void navigate({ search: { lens: 'all', view: 'covers', tab: next } })
-  }
+  const firstOpen = ordered.find((work) => marked[work.review_case_id] === undefined)
+  // A selection the tab no longer holds is dropped, so a phone never shows
+  // neither the list nor a book.
+  useEffect(() => {
+    if (
+      inList &&
+      selectedId &&
+      !listed &&
+      !keep &&
+      linked.isSuccess &&
+      linked.data.items.length === 0
+    )
+      select(undefined, true)
+  })
+  // On a wide screen To decide and Kept open their first undecided book
+  // beside the list, so the first tap already chooses.
+  useEffect(() => {
+    if (inList && !selectedId && (tab === 'decide' || tab === 'kept') && firstOpen && wide())
+      select(firstOpen.review_case_id, true)
+  })
   const showMore = () => {
     const first = works.length
     void pages
@@ -898,14 +910,250 @@ export default function CoversView() {
         ),
       )
   }
-  const comparison = (work: CoverWorkView, queue: boolean) => (
+  return {
+    pages,
+    works,
+    counts,
+    selectedId,
+    listed,
+    linked,
+    selected,
+    select,
+    ordered,
+    marked,
+    advance,
+    replaced,
+    showMore,
+  }
+}
+
+/** To decide and Kept: the list beside the open book, with an entry at its top. */
+function CoverQueue({
+  ordered,
+  works,
+  selected,
+  marked,
+  select,
+  entry,
+  comparison,
+}: {
+  ordered: readonly CoverWorkView[]
+  works: readonly CoverWorkView[]
+  selected: CoverWorkView | undefined
+  marked: Readonly<Record<string, Outcome>>
+  select: (id: string) => void
+  entry: ReactNode
+  comparison: (work: CoverWorkView) => ReactNode
+}) {
+  return (
+    <div className="covers-queue">
+      <div className="covers-queue-list">
+        {entry}
+        {groupOrder
+          .filter((group) => ordered.some((work) => work.group === group))
+          .map((group) => {
+            const members = ordered.filter((work) => work.group === group)
+            return (
+              <section key={group} aria-label={groupLabels[group]}>
+                <h2>
+                  {groupLabels[group]} <span>{String(members.length)}</span>
+                </h2>
+                <ul>
+                  {members.map((work) => (
+                    <QueueItem
+                      key={work.review_case_id}
+                      work={work}
+                      index={works.indexOf(work)}
+                      selected={work.review_case_id === selected?.review_case_id}
+                      done={marked[work.review_case_id] !== undefined}
+                      onSelect={() => select(work.review_case_id)}
+                    />
+                  ))}
+                </ul>
+              </section>
+            )
+          })}
+      </div>
+      {selected ? comparison(selected) : null}
+    </div>
+  )
+}
+
+/** Switched's rows, which the owner can show by the reason they were switched. */
+function SwitchedList({
+  works,
+  marked,
+  selectedId,
+  select,
+  advance,
+  replaced,
+}: {
+  works: readonly CoverWorkView[]
+  marked: Readonly<Record<string, Outcome>>
+  selectedId: string | undefined
+  select: (id: string | undefined) => void
+  advance: (work: CoverWorkView, outcome: Outcome) => void
+  replaced: (reviewCaseId: string) => void
+}) {
+  // Switched rows by the taste profile version or the measured rule that
+  // switched them; fills only under All (#1363 Q14, #1372 PR 5 E1). Component
+  // state, not a URL parameter.
+  const [show, setShow] = useState('all')
+  const versions = [
+    ...new Set(
+      works.flatMap((work) =>
+        work.group === 'auto' && work.switched?.taste ? [work.switched.taste.version] : [],
+      ),
+    ),
+  ]
+    .sort((left, right) => right - left)
+    .map((version) => ({
+      value: `taste-${String(version)}`,
+      label: `Taste profile version\u00a0${String(version)}`,
+    }))
+  const faults = coverFaultCodes.flatMap((code) => {
+    const first = works.find((work) => work.group === 'auto' && work.switched?.reason === code)
+    const label = first ? coverFaultLabel(code, audiobook(first)) : null
+    return label === null ? [] : [{ value: code, label }]
+  })
+  const options = [...versions, ...faults]
+  const shown = options.some((option) => option.value === show) ? show : 'all'
+  const matches = (work: CoverWorkView) =>
+    shown === 'all' ||
+    (shown.startsWith('taste-')
+      ? `taste-${String(work.switched?.taste?.version)}` === shown
+      : work.switched?.reason === shown)
+  return (
+    <>
+      {options.length ? (
+        <div className="covers-show">
+          <span aria-hidden="true">Show</span>
+          <Dropdown
+            ariaLabel="Show"
+            compact
+            value={shown}
+            options={[{ value: 'all', label: 'All' }, ...options]}
+            onChange={setShow}
+          />
+        </div>
+      ) : null}
+      <ul className="covers-switched">
+        {works.filter(matches).map((work, index) => (
+          <SwitchedRow
+            key={work.review_case_id}
+            work={work}
+            index={index}
+            done={marked[work.review_case_id]}
+            open={selectedId === work.review_case_id}
+            onOpen={() =>
+              select(selectedId === work.review_case_id ? undefined : work.review_case_id)
+            }
+            onRecorded={(outcome) => advance(work, outcome)}
+            onReplaced={replaced}
+          />
+        ))}
+      </ul>
+    </>
+  )
+}
+
+/** Whether To decide offers picks: a taste model, no profile, fewer than 25 picks. */
+const picksDue = (taste: TasteProfileRead) =>
+  taste.configured && taste.profile === null && taste.chosen < taste.required
+
+/** Covers' picks in the tabs' place, once the taste read says where the owner is. */
+function CoverPicks({
+  taste,
+  onEnd,
+}: {
+  taste: UseQueryResult<TasteProfileRead>
+  onEnd: (end: CalibrationEnd) => void
+}) {
+  const navigate = useNavigate({ from: '/library' })
+  // Picks open only as Start offers them (S9): a typed or kept link while no
+  // taste model is set up, a profile exists or 25 picks count goes back to
+  // To decide. Judged on the first read only, so the 25th pick still ends here.
+  const [admitted, setAdmitted] = useState<boolean | null>(null)
+  if (admitted === null && taste.data) setAdmitted(picksDue(taste.data))
+  useEffect(() => {
+    if (admitted === false)
+      void navigate({ replace: true, search: { lens: 'all', view: 'covers', tab: 'decide' } })
+  }, [admitted, navigate])
+  return admitted === false ? null : taste.data ? (
+    <CoverCalibration
+      taste={taste.data}
+      // Only a read that answered counts: a failed one keeps the old count.
+      tasteReadAt={taste.dataUpdatedAt}
+      countFailure={taste.errorUpdatedAt > taste.dataUpdatedAt ? taste.error : null}
+      onRecount={() => void taste.refetch()}
+      onEnd={onEnd}
+    />
+  ) : taste.isError ? (
+    <div className="covers-failure" role="alert">
+      <p>{routeFailureCopy(taste.error).message}</p>
+      <button type="button" onClick={() => void taste.refetch()}>
+        Reload
+      </button>
+    </div>
+  ) : (
+    <p role="status">Loading covers…</p>
+  )
+}
+
+export default function CoversView() {
+  const search = libraryRoute.useSearch()
+  const navigate = useNavigate({ from: '/library' })
+  const { http } = useReviewContext()
+  // Taste profile and picks have no page of books; To decide's page keeps the
+  // counts.
+  const taste = search.tab === 'taste'
+  const picks = search.tab === 'picks'
+  const tab: CoverTab =
+    search.tab === undefined || search.tab === 'taste' || search.tab === 'picks'
+      ? 'decide'
+      : search.tab
+  const inList = !taste && !picks
+  // As Works says it: only a confirmed snapshot with no library names the
+  // way to fill the list.
+  const noLibraryConnected = usePreparation().data?.libraries.length === 0
+  const [notice, setNotice] = useState<string | null>(null)
+  const queue = useCoverQueue(tab, inList, setNotice)
+  const { pages, works, selectedId, listed, linked, selected, select, ordered, marked } = queue
+  // While no taste profile exists, To decide offers 25 picks (#1372 S9).
+  const tasteRead = useQuery(tasteQuery(http))
+  const profileDue = tasteRead.data !== undefined && picksDue(tasteRead.data)
+  const offerPicks = inList && tab === 'decide' && profileDue
+  const startRef = useRef<HTMLButtonElement>(null)
+  // After picks end on To decide, focus stays on Start rather than the book
+  // that opens beside the list; the next book the owner opens takes it.
+  const [holdFocus, setHoldFocus] = useState(false)
+  const [focusBuild, setFocusBuild] = useState(false)
+  const changeTab = (next: CoversTab) => {
+    setNotice(null)
+    setHoldFocus(false)
+    setFocusBuild(false)
+    void navigate({ search: { lens: 'all', view: 'covers', tab: next } })
+  }
+  const endPicks = (end: CalibrationEnd) => {
+    if (end.kind === 'done') {
+      setFocusBuild(true)
+      void navigate({ replace: true, search: { lens: 'all', view: 'covers', tab: 'taste' } })
+      return
+    }
+    setNotice(end.text)
+    setHoldFocus(true)
+    void navigate({ replace: true, search: { lens: 'all', view: 'covers', tab: 'decide' } })
+    focusLater(() => startRef.current)
+  }
+  const comparison = (work: CoverWorkView, inQueue: boolean) => (
     <CoverComparison
       key={work.review_case_id}
       work={work}
-      onRecorded={(outcome) => advance(work, outcome)}
-      onReplaced={replaced}
-      {...(queue
-        ? { onSkip: () => advance(work, 'skipped'), onBack: () => select(undefined) }
+      onRecorded={(outcome) => queue.advance(work, outcome)}
+      onReplaced={queue.replaced}
+      focusTitle={!holdFocus}
+      {...(inQueue
+        ? { onSkip: () => queue.advance(work, 'skipped'), onBack: () => select(undefined) }
         : {})}
     />
   )
@@ -928,33 +1176,37 @@ export default function CoversView() {
       {comparison(work, false)}
     </div>
   )
+  const entry = offerPicks ? (
+    <CalibrationStart startRef={startRef} onStart={() => changeTab('picks')} />
+  ) : null
   return (
-    <div className={`covers-page${selected ? ' has-selection' : ''}`}>
-      <LibraryViewSwitch view="covers" />
-      <header className="library-header covers-header">
-        <h1 data-route-focus tabIndex={-1}>
-          Covers
-        </h1>
+    <div className={`covers-page${selected && inList ? ' has-selection' : ''}`}>
+      <header className="library-header">
+        <div className="library-title">
+          <h1 data-route-focus tabIndex={-1}>
+            Library
+          </h1>
+          <LibraryViewSwitch view="covers" />
+        </div>
       </header>
-      <nav className="covers-tabs" aria-label="Cover views">
-        {(Object.keys(tabLabels) as CoverTab[]).map((value) => (
-          <button
-            key={value}
-            type="button"
-            aria-pressed={value === tab}
-            onClick={() => {
-              if (value !== tab) changeTab(value)
-            }}
-          >
-            {tabLabels[value]} <strong>{counts ? String(counts[value]) : '…'}</strong>
-          </button>
-        ))}
-      </nav>
+      {picks ? (
+        <CoverPicks taste={tasteRead} onEnd={endPicks} />
+      ) : (
+        <CoverTabs tab={tab} taste={taste} counts={queue.counts} onChange={changeTab} />
+      )}
+      {taste ? (
+        <TasteProfileView onStart={() => changeTab('picks')} focusBuild={focusBuild} />
+      ) : null}
+      {offerPicks ? (
+        <CoversWalkthrough startRef={startRef} onStart={() => changeTab('picks')} />
+      ) : null}
       <p className="covers-notice" role="status">
         {notice}
       </p>
-      {selected && !listed && tab !== 'decide' && tab !== 'kept' ? closable(selected) : null}
-      {selectedId && !listed && linked.isError ? (
+      {selected && !listed && inList && tab !== 'decide' && tab !== 'kept'
+        ? closable(selected)
+        : null}
+      {inList && selectedId && !listed && linked.isError ? (
         <div className="covers-failure" role="alert">
           <p>{routeFailureCopy(linked.error).message}</p>
           <button type="button" onClick={() => void linked.refetch()}>
@@ -962,7 +1214,7 @@ export default function CoversView() {
           </button>
         </div>
       ) : null}
-      <div className="covers-list">
+      <div className="covers-list" hidden={!inList}>
         {pages.isPending ? (
           <p role="status">Loading covers…</p>
         ) : pages.isError ? (
@@ -973,36 +1225,31 @@ export default function CoversView() {
             </button>
           </div>
         ) : works.length === 0 ? (
-          <p className="covers-empty">
-            {tab === 'all' && noLibraryConnected ? (
-              <>
-                No works yet. Add a library in{' '}
-                <Link to="/settings" search={{ group: 'libraries' }}>
-                  Settings
-                </Link>
-                .
-              </>
-            ) : (
-              emptyCopy[tab]
-            )}
-          </p>
+          <>
+            {entry}
+            <p className="covers-empty">
+              {tab === 'all' && noLibraryConnected ? (
+                <>
+                  No works yet. Add a library in{' '}
+                  <Link to="/settings" search={{ group: 'libraries' }}>
+                    Settings
+                  </Link>
+                  .
+                </>
+              ) : (
+                emptyCopy[tab]
+              )}
+            </p>
+          </>
         ) : tab === 'switched' ? (
-          <ul className="covers-switched">
-            {works.map((work, index) => (
-              <SwitchedRow
-                key={work.review_case_id}
-                work={work}
-                index={index}
-                done={marked[work.review_case_id]}
-                open={selectedId === work.review_case_id}
-                onOpen={() =>
-                  select(selectedId === work.review_case_id ? undefined : work.review_case_id)
-                }
-                onRecorded={(outcome) => advance(work, outcome)}
-                onReplaced={replaced}
-              />
-            ))}
-          </ul>
+          <SwitchedList
+            works={works}
+            marked={marked}
+            selectedId={selectedId}
+            select={select}
+            advance={queue.advance}
+            replaced={queue.replaced}
+          />
         ) : tab === 'all' ? (
           <CoverWall
             works={works}
@@ -1012,43 +1259,26 @@ export default function CoversView() {
             panel={closable}
           />
         ) : (
-          <div className="covers-queue">
-            <div className="covers-queue-list">
-              {groupOrder
-                .filter((group) => ordered.some((work) => work.group === group))
-                .map((group) => {
-                  const members = ordered.filter((work) => work.group === group)
-                  return (
-                    <section key={group} aria-label={groupLabels[group]}>
-                      <h2>
-                        {groupLabels[group]} <span>{String(members.length)}</span>
-                      </h2>
-                      <ul>
-                        {members.map((work) => (
-                          <QueueItem
-                            key={work.review_case_id}
-                            work={work}
-                            index={works.indexOf(work)}
-                            selected={work.review_case_id === selected?.review_case_id}
-                            done={marked[work.review_case_id] !== undefined}
-                            onSelect={() => select(work.review_case_id)}
-                          />
-                        ))}
-                      </ul>
-                    </section>
-                  )
-                })}
-            </div>
-            {selected ? comparison(selected, true) : null}
-          </div>
+          <CoverQueue
+            ordered={ordered}
+            works={works}
+            selected={selected}
+            marked={marked}
+            select={(id) => {
+              setHoldFocus(false)
+              select(id)
+            }}
+            entry={entry}
+            comparison={(work) => comparison(work, true)}
+          />
         )}
       </div>
-      {pages.hasNextPage ? (
+      {inList && pages.hasNextPage ? (
         <button
           className="covers-more"
           type="button"
           disabled={pages.isFetchingNextPage}
-          onClick={showMore}
+          onClick={queue.showMore}
         >
           Show more covers
         </button>

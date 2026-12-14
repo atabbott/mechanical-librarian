@@ -44,6 +44,9 @@ class PreparationTrigger(StrEnum):
     LIBRARY_ADDED = "library_added"
     TITLE_RECOVERY = "title_recovery"
     AUTOMATIC_CONFIRMED = "automatic_confirmed"
+    MATCHING_CHANGED = "matching_changed"
+    # An owner linked, changed or withdrew a work's book link (#1477).
+    BOOK_LINKED = "book_linked"
 
 
 TERMINAL_PREPARATION_STATES = frozenset(
@@ -52,15 +55,6 @@ TERMINAL_PREPARATION_STATES = frozenset(
         PreparationRunState.COMPLETED_WITH_FAILURES,
         PreparationRunState.DISMISSED,
     }
-)
-
-PREPARATION_PASSAGE_FIELDS = (
-    "read",
-    "searches_finished",
-    "compared",
-    "checked",
-    "ready",
-    "failed",
 )
 
 

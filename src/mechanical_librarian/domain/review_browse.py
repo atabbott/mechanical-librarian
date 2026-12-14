@@ -36,6 +36,7 @@ from mechanical_librarian.domain.metadata_report import (
     REPORT_SCHEMA,
     FileFacts,
     MetadataReport,
+    OwnerLinkFacts,
     ProviderQueryKind,
     ProviderStatus,
     TargetDestination,
@@ -46,6 +47,8 @@ from mechanical_librarian.domain.metadata_report import (
     _provider_lane_dispatch_from_data,
     _request_accounting,
     companion_isbn_lane,
+    owner_link_facts_from_data,
+    owner_link_lanes,
     provider_supplies_field_evidence,
     report_content_address,
 )
@@ -61,7 +64,12 @@ from mechanical_librarian.domain.review_case import (
     REVIEW_CASE_SCHEMA,
     proposal_manual_requirements,
 )
-from mechanical_librarian.domain.validation import closed_document, literal
+from mechanical_librarian.domain.validation import (
+    bounded_integer,
+    closed_document,
+    literal,
+)
+from mechanical_librarian.domain.value_flags import report_source_titles
 
 
 class ReviewBrowseValueError(ValueError):
@@ -70,6 +78,7 @@ class ReviewBrowseValueError(ValueError):
 
 _REPORT = closed_document(
     "audio",
+    "carried_records",
     "companion",
     "comparison_version",
     "covers",
@@ -78,6 +87,7 @@ _REPORT = closed_document(
     "identifier_evidence",
     "library_languages",
     "local",
+    "owner_link",
     "providers",
     "report_id",
     "target",
@@ -95,15 +105,28 @@ _CASE = closed_document(
     "proposal_document",
     schema_version=literal(REVIEW_CASE_SCHEMA),
 )
-_PROPOSAL = closed_document(
+_PROPOSAL_FIELDS = (
     "media_kind",
     "policy_version",
     "relationships",
     "report",
     "resolved_policy_id",
     "results",
-    schema_version=literal(PROPOSAL_SCHEMA),
 )
+# A set addressed over a later derived epoch names it; epoch 0 is omitted and
+# an explicit 0 refused, as the proposal document itself rules (ADR-0108).
+_PROPOSAL_AT_EPOCH_0 = closed_document(
+    *_PROPOSAL_FIELDS, schema_version=literal(PROPOSAL_SCHEMA)
+)
+_PROPOSAL_AT_LATER_EPOCH = closed_document(
+    *_PROPOSAL_FIELDS,
+    schema_version=literal(PROPOSAL_SCHEMA),
+    derived_epoch=bounded_integer(1),
+)
+
+
+def _valid_proposal(value: object) -> bool:
+    return _PROPOSAL_AT_EPOCH_0(value) or _PROPOSAL_AT_LATER_EPOCH(value)
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -207,6 +230,13 @@ class ProviderLaneFacts:
     # A cover-only authority's lane on an audio report: iTunes, asked for a
     # cover alone, so it neither matches nor limits the work (#1779).
     cover_only: bool = False
+    # A WORK lane asked with the owner link's anchor, the linked record's
+    # title and creators, in place of the work's own (#1477).
+    anchored: bool = False
+    # What the report's owner link read found, on each lane the link was
+    # read through (a `link` lane, or an identifier lane asked with the
+    # link's claim); None on every other lane (#1477).
+    link_outcome: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,6 +266,9 @@ class LibraryReportFacts:
     # against holding none, so a page can say "Image unavailable" rather than
     # "No cover" (#1633).
     cover_unreadable: bool = False
+    # The title every provider candidate states, which the row's value flags
+    # read beside the target (#1334, D8).
+    source_titles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,10 +283,25 @@ class CaseBrowseFacts:
     proposals: tuple[dict[str, object], ...]
 
 
+def _anchors(facts: OwnerLinkFacts | None) -> bool:
+    """Whether a report's WORK lanes were asked with its owner link's anchor.
+
+    The report's own replay refuses a WORK lane any other plan asked while
+    the link stands, so every WORK lane is the anchored one (#1477).
+    """
+    return facts is not None and facts.stands
+
+
 def provider_lane_facts(report: MetadataReport) -> tuple[ProviderLaneFacts, ...]:
     """State a parsed report's provider lanes in the browse vocabulary."""
     companion = companion_isbn_lane(report.companion)
     companion_identity = None if companion is None else companion.identity
+    facts = report.owner_link
+    anchors = _anchors(facts)
+    link_lanes = {
+        (provider.provider, lane.identity)
+        for provider, lane in owner_link_lanes(report)
+    }
     return tuple(
         ProviderLaneFacts(
             provider.authority,
@@ -270,6 +318,14 @@ def provider_lane_facts(report: MetadataReport) -> tuple[ProviderLaneFacts, ...]
             ),
             identity is not None and identity == companion_identity,
             not provider_supplies_field_evidence(report, provider),
+            anchored=anchors
+            and identity is not None
+            and kind is ProviderQueryKind.WORK,
+            link_outcome=(
+                facts.outcome
+                if facts is not None and (provider.provider, identity) in link_lanes
+                else None
+            ),
         )
         for provider in report.providers
         for kind, status, dispatch, diagnostics, identity in (
@@ -313,8 +369,9 @@ def library_report_facts(report: dict[str, object]) -> LibraryReportFacts:
     are then reconstructed by their own canonical readers, and each provider lane's
     authority, kinds, statuses, dispatch outcome and request count are checked
     against the enums and bounds the canonical provider reader applies to them.
-    Its candidates and evidence are not read, and of its diagnostics only
-    whether one names an adapter fault.
+    Of its candidates only the title claims are read, for the value flags;
+    its evidence is not read, and of its diagnostics only whether one names
+    an adapter fault.
     """
     try:
         identity = {key: value for key, value in report.items() if key != "report_id"}
@@ -332,6 +389,10 @@ def library_report_facts(report: dict[str, object]) -> LibraryReportFacts:
             raise ValueError
         companion = companion_isbn_lane(_companion_from_data(report["companion"]))
         companion_identity = None if companion is None else companion.identity
+        link = owner_link_facts_from_data(report["owner_link"])
+        anchors = _anchors(link)
+        link_claim = None if link is None else link.lookup.claim
+        link_reference = None if link_claim is None else link_claim.reference
         # `provider_supplies_field_evidence` over the stored report: a
         # validated report states `audio` as an object or null.
         audio = report["audio"] is not None
@@ -362,13 +423,21 @@ def library_report_facts(report: dict[str, object]) -> LibraryReportFacts:
                     ),
                     companion_identity is not None
                     and lane["identity"] == companion_identity,
+                    anchors and lane["kind"] == ProviderQueryKind.WORK.value,
+                    # `owner_link_lanes` over the stored lane (#1477).
+                    link is not None
+                    and (
+                        lane["kind"] == ProviderQueryKind.LINK.value
+                        or (
+                            link_reference is not None
+                            and type(lane["input_references"]) is list
+                            and link_reference in lane["input_references"]
+                        )
+                    ),
                 )
                 for lane in provider["lanes"]
             ]
-            if any(
-                lane_kind not in PROVIDER_LANE_KINDS
-                for lane_kind, _, _, _, _, _ in pairs
-            ):
+            if any(lane_kind not in PROVIDER_LANE_KINDS for lane_kind, *_ in pairs):
                 raise ValueError
             lanes.extend(
                 ProviderLaneFacts(
@@ -381,14 +450,29 @@ def library_report_facts(report: dict[str, object]) -> LibraryReportFacts:
                     refused,
                     companion_lane,
                     cover_only,
+                    anchored=anchored,
+                    link_outcome=(
+                        cast("OwnerLinkFacts", link).outcome if link_lane else None
+                    ),
                 )
-                for value, state, dispatch, fault, refused, companion_lane in pairs
+                for (
+                    value,
+                    state,
+                    dispatch,
+                    fault,
+                    refused,
+                    companion_lane,
+                    anchored,
+                    link_lane,
+                ) in pairs
                 or [
                     (
                         kind,
                         status,
                         None,
                         _adapter_faulted(provider["diagnostics"]),
+                        False,
+                        False,
                         False,
                         False,
                     )
@@ -433,6 +517,7 @@ def library_report_facts(report: dict[str, object]) -> LibraryReportFacts:
                 }
                 for field in target.fields
             ),
+            report_source_titles(providers),
         )
     except (KeyError, TypeError, ValueError) as error:
         raise ReviewBrowseValueError("review browse report is invalid") from error
@@ -468,7 +553,7 @@ def case_browse_facts(case: dict[str, object], review_case_id: str) -> CaseBrows
             raise ValueError
         proposal = _object(cast(str, case["proposal_document"]), MAX_PROPOSAL_BYTES)
         if (
-            not _PROPOSAL(proposal)
+            not _valid_proposal(proposal)
             or case["disposition"] != "undecided"
             or case["proposal_set_id"] != proposal_set_content_address(proposal)
             or proposal["report"]

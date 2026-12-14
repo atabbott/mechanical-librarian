@@ -12,6 +12,18 @@ from mechanical_librarian.adapters.persistence.metadata_reports import open_repo
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceCandidate,
 )
+from tests.support.description_advice import qualify_description_advice
+from tests.support.owner_field_record import (
+    hold_token,
+    record_recomputes,  # noqa: F401
+    resume,
+)
+
+
+@pytest.fixture(autouse=True)
+def _qualified_adviser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These proofs admit automatic advice, so a record names their adviser."""
+    qualify_description_advice(monkeypatch)
 
 
 def test_attempt_persisted_before_dispatch_and_success_rebinds_without_call(
@@ -53,7 +65,7 @@ def test_attempt_persisted_before_dispatch_and_success_rebinds_without_call(
         original.model,
         15,
         lambda: store.binding_is_current(binding),
-    ) == (attempt[0], candidate)
+    ) == (attempt[0], candidate, False)
     with sqlite3.connect(path) as observer:
         assert observer.execute(
             "SELECT count(*) FROM description_advice_attempts"
@@ -215,7 +227,7 @@ def test_coalesced_retry_is_consumed_and_terminal_continuation_does_not_retry(
         17,
         lambda: store.binding_is_current(fresh),
     )
-    assert reused == ((attempt[0], candidate) if candidate is not None else None)
+    assert reused == ((attempt[0], candidate, False) if candidate is not None else None)
     assert store.read(fresh.review_case_id)["current"] is True
     assert (store.read(fresh.review_case_id)["candidate"] is not None) is (
         candidate is not None
@@ -513,7 +525,19 @@ def test_disabled_task_cancellation_preserves_reselection_intent(tmp_path, resel
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceService,
     )
-    from tests.support.description_advice import _prepared
+    from tests.support.description_advice import (
+        DESCRIPTION_KEY,
+        DESCRIPTION_MODEL,
+        _prepared,
+    )
+
+    def reselect_adviser():
+        access.configure_openrouter(
+            expected_revision=3,
+            api_key=DESCRIPTION_KEY,
+            model=DESCRIPTION_MODEL,
+            task="description_rewrite",
+        )
 
     captured = []
     repository, store, binding, _, _ = _prepared(
@@ -528,7 +552,7 @@ def test_disabled_task_cancellation_preserves_reselection_intent(tmp_path, resel
     with pytest.raises(ValueError, match="retry unavailable"):
         store.request_retry(binding.review_case_id, 21)
     if reselect == "before":
-        access.select_codex(expected_revision=3, task="description_rewrite")
+        reselect_adviser()
     service = DescriptionAdviceService(
         store, access, store.current_settings, lambda: 22
     )
@@ -540,7 +564,7 @@ def test_disabled_task_cancellation_preserves_reselection_intent(tmp_path, resel
         "SELECT count(*) FROM description_preparation_pending"
     ).fetchone() == ((1,) if reselect == "before" else (0,))
     if reselect == "after":
-        access.select_codex(expected_revision=3, task="description_rewrite")
+        reselect_adviser()
         assert repository._connection.execute(
             "SELECT count(*) FROM description_preparation_pending"
         ).fetchone() == (1,)
@@ -552,7 +576,19 @@ def test_configured_unavailable_identity_keeps_pending_intent(tmp_path, monkeypa
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceService,
     )
-    from tests.support.description_advice import _prepared
+    from tests.support.description_advice import (
+        DESCRIPTION_KEY,
+        DESCRIPTION_MODEL,
+        _prepared,
+    )
+
+    def reselect_adviser():
+        access.configure_openrouter(
+            expected_revision=3,
+            api_key=DESCRIPTION_KEY,
+            model=DESCRIPTION_MODEL,
+            task="description_rewrite",
+        )
 
     captured = []
     repository, store, binding, _, _ = _prepared(
@@ -701,15 +737,15 @@ def test_a_successor_carrying_the_owners_hold_admits_its_description_held(
     )
     owner = store.admit(original.candidate_id, binding, "human", "e" * 64, 11)
     assert (
-        repository.field_effect_manual_hold_token(binding.review_case_id, "description")
+        hold_token(repository, binding.review_case_id, "description")
         == owner.decision_id
     )
     report, fresh = _publish_successor(repository, binding)
     successor = fresh.review_case_id
-    assert (
-        repository.field_effect_manual_hold_token(successor, "description")
-        == owner.decision_id
-    )
+    assert hold_token(repository, successor, "description") == owner.decision_id
+    # Preparation projects the successor, which is where Resume is offered
+    # from: the field is Automatic on it (ADR-0108).
+    repository.persist_shadow_outcome(successor, 12)
     candidate = DescriptionAdviceService(
         store, access[0], store.current_settings, lambda: 12
     ).prepare(report, fresh, lambda: store.binding_is_current(fresh))
@@ -778,9 +814,7 @@ def test_a_successor_carrying_the_owners_hold_admits_its_description_held(
         "SELECT count(*) FROM field_effects WHERE decision_id=?",
         (decision.decision_id,),
     ).fetchone() == (0,)
-    assert repository.clear_field_effect_manual_hold(
-        successor, "description", 18, owner.decision_id
-    )
+    assert resume(repository, successor, "description", 18)
     documents, counts = pending()
     assert len(documents) == 1
     assert [(row["origin"], row["count"]) for row in counts] == [("automatic", 1)]
@@ -789,3 +823,452 @@ def test_a_successor_carrying_the_owners_hold_admits_its_description_held(
         "value": "Authored synthetic description.",
     }
     repository.close()
+
+
+def test_a_matching_check_reuses_description_advice_and_makes_no_model_request(
+    tmp_path,
+):
+    """Description advice does not depend on Book matching, so a matching
+    check's projection reuses what exists and never asks the model, even
+    for a request with no earlier attempt or with a pending retry (#1355)."""
+    from mechanical_librarian.application.description_advice import (
+        DescriptionAdviceService,
+    )
+    from mechanical_librarian.domain.description_advice import (
+        DescriptionAdviceSettings,
+        description_digest,
+    )
+    from tests.support.description_advice import _prepared
+
+    captured = []
+    repository, store, binding, original, _ = _prepared(
+        tmp_path,
+        pipeline_probe=lambda _repository, report, _decision, access, calls: (
+            captured.append((report, access, calls))
+        ),
+    )
+    report, access, calls = captured[0]
+
+    def refuse():
+        raise AssertionError("model request during a matching check")
+
+    access.dispatch_description_rewrite = refuse
+
+    def attempts() -> int:
+        return repository._connection.execute(
+            "SELECT count(*) FROM description_advice_attempts"
+        ).fetchone()[0]
+
+    before = attempts()
+    service = DescriptionAdviceService(
+        store, access, store.current_settings, lambda: 20
+    )
+    current = lambda: store.binding_is_current(binding)  # noqa: E731
+    # An earlier candidate is reused, even with a retry pending.
+    store.request_retry(binding.review_case_id, 19)
+    reused = service.prepare(report, binding, current, reuse_only=True)
+    assert reused is not None and reused.candidate_id == original.candidate_id
+    assert store.pending_retry(binding.review_case_id)
+    # A request with no earlier attempt starts none.
+    settings = DescriptionAdviceSettings(remove_marketing=False)
+    store.bind_settings(settings)
+    fresh = binding.model_copy(
+        update={"preferences_digest": description_digest(settings.model_dump())}
+    )
+    assert (
+        service.prepare(
+            report, fresh, lambda: store.binding_is_current(fresh), reuse_only=True
+        )
+        is None
+    )
+    assert attempts() == before
+    assert len(calls) == 1
+    repository.close()
+
+
+def test_an_owner_answer_without_an_authored_description_holds_later_advice(
+    tmp_path,
+):
+    """ADR-0085 Amendment 1: an owner's answer on the description holds the
+    field even where the case has no automatic or authored description, so a
+    later reading's automatic advice is recorded but never written until
+    Resume. Before the amendment the answer set no hold, and the later
+    reading's advice was admitted and written over the owner's choice."""
+    from mechanical_librarian.adapters.field_effect_authority import (
+        PersistedFieldEffectAuthority,
+    )
+    from mechanical_librarian.application.description_advice import (
+        DescriptionAdviceService,
+    )
+    from mechanical_librarian.domain.field_effect import FieldEffectError
+    from mechanical_librarian.domain.human_decision import HumanDecision
+    from mechanical_librarian.domain.review_case import ReviewCase
+    from tests.support.description_advice import _prepared
+
+    access = []
+    repository, store, binding, _, _ = _prepared(
+        tmp_path,
+        automatic_policy=("cover_order", "fixed_source_order"),
+        pipeline_probe=lambda *values: access.append(values[3]),
+    )
+    case = ReviewCase.create_from_data(
+        json.loads(repository.get_review_case(binding.review_case_id))["case"]
+    )
+    proposal = next(
+        value for value in case.proposals if value["destination"] == "description"
+    )
+    owner = HumanDecision.create(
+        case,
+        proposal_id=str(proposal["proposal_id"]),
+        target_fingerprint=case.target_fingerprint,
+        destination="description",
+        actor="owner",
+        outcome="keep_current",
+        selected_value=None,
+        idempotency_key="owner-keeps-description",
+        occurred_at=11,
+    )
+    repository.record_human_decision(owner)
+    assert repository._connection.execute(
+        "SELECT count(*) FROM current_description_decisions"
+    ).fetchone() == (0,)
+    assert (
+        hold_token(repository, binding.review_case_id, "description")
+        == owner.decision_id
+    )
+    report, fresh = _publish_successor(repository, binding)
+    assert (
+        hold_token(repository, fresh.review_case_id, "description") == owner.decision_id
+    )
+    candidate = DescriptionAdviceService(
+        store, access[0], store.current_settings, lambda: 12
+    ).prepare(report, fresh, lambda: store.binding_is_current(fresh))
+    assert candidate is not None
+    decision = store.admit(
+        candidate.candidate_id, fresh, "automatic_policy", "a" * 64, 15
+    )
+    with pytest.raises(FieldEffectError):
+        PersistedFieldEffectAuthority(repository).resolve(decision)
+    assert decision.to_json() not in repository.pending_field_effect_decision_documents(
+        32
+    )
+    repository.close()
+
+
+def test_a_pinned_description_admits_no_automatic_advice(tmp_path):
+    """ADR-0085 Amendment 2 (#1346, AC8 and AC15): a pin the record keeps for
+    the work keeps automatic advice out of the description on a later case,
+    while the owner's own advice choice is still admitted and ends the pin.
+    An answer without a pin refuses no automatic admission (the test above),
+    so only the pin can refuse it."""
+    from mechanical_librarian.application.description_advice import (
+        DescriptionAdviceService,
+    )
+    from mechanical_librarian.domain.human_decision import HumanDecision
+    from mechanical_librarian.domain.review_case import ReviewCase
+    from tests.support.description_advice import _prepared
+
+    access = []
+    repository, store, binding, _, _ = _prepared(
+        tmp_path,
+        automatic_policy=("cover_order", "fixed_source_order"),
+        pipeline_probe=lambda *values: access.append(values[3]),
+    )
+    case = ReviewCase.create_from_data(
+        json.loads(repository.get_review_case(binding.review_case_id))["case"]
+    )
+    proposal = next(
+        value for value in case.proposals if value["destination"] == "description"
+    )
+    pin = HumanDecision.create(
+        case,
+        proposal_id=str(proposal["proposal_id"]),
+        target_fingerprint=case.target_fingerprint,
+        destination="description",
+        actor="owner",
+        outcome="pin",
+        selected_value=None,
+        idempotency_key="owner-pins-description",
+        occurred_at=11,
+    )
+    repository.record_human_decision(pin)
+    report, fresh = _publish_successor(repository, binding)
+
+    def hold() -> dict[str, object]:
+        """The record's description answer for the work, and its pin."""
+        answer, pinned = repository._connection.execute(
+            "SELECT answer_id,pin_fingerprint FROM owner_field_answers "
+            "WHERE destination='description'"
+        ).fetchone()
+        return {"decision_id": answer, "pin": pinned}
+
+    assert hold()["decision_id"] == pin.decision_id
+    assert hold()["pin"] is not None
+    candidate = DescriptionAdviceService(
+        store, access[0], store.current_settings, lambda: 12
+    ).prepare(report, fresh, lambda: store.binding_is_current(fresh))
+    assert candidate is not None
+    with pytest.raises(ValueError, match="automatic admission unavailable"):
+        store.admit(candidate.candidate_id, fresh, "automatic_policy", "a" * 64, 15)
+    assert repository._connection.execute(
+        "SELECT (SELECT count(*) FROM owner_authored_descriptions WHERE review_case_id=?)"
+        "+(SELECT count(*) FROM automatic_description_decisions WHERE review_case_id=?)",
+        (fresh.review_case_id,) * 2,
+    ).fetchone() == (0,)
+    owner = store.admit(candidate.candidate_id, fresh, "human", "b" * 64, 16)
+    assert owner.origin == "human"
+    assert (hold()["decision_id"], hold()["pin"]) == (owner.decision_id, None)
+    repository.close()
+
+
+@pytest.mark.parametrize("beneath", ["keep_current", "nothing", "nothing_repeated"])
+def test_a_pin_never_reopens_a_description_choice(tmp_path, monkeypatch, beneath):
+    """ADR-0085 Amendment 2 (#1346, K-D11): where the owner's advice choice
+    stands on the description, alone or over an earlier answer, a pin is
+    refused. Accepting it would drop the advice choice, so the chosen text
+    would never be written, and would make an earlier answer the field's
+    decision again. The same holds on a description every source repeats
+    (#1912)."""
+    from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+    from mechanical_librarian.domain.human_decision import (
+        HumanDecision,
+        HumanDecisionError,
+    )
+    from mechanical_librarian.domain.review_case import ReviewCase
+    from tests.support.description_advice import (
+        _prepared,
+        _preserved_description_report,
+    )
+
+    qualify_description_advice(monkeypatch)
+    repository, store, binding, original, _ = _prepared(
+        tmp_path,
+        report_override=_preserved_description_report()
+        if beneath == "nothing_repeated"
+        else None,
+    )
+    connection = repository._connection
+    case = ReviewCase.create_from_data(
+        json.loads(repository.get_review_case(binding.review_case_id))["case"]
+    )
+    proposal = next(
+        value for value in case.proposals if value["destination"] == "description"
+    )
+
+    def owner(outcome: str, at: int) -> HumanDecision:
+        return HumanDecision.create(
+            case,
+            proposal_id=str(proposal["proposal_id"]),
+            target_fingerprint=case.target_fingerprint,
+            destination="description",
+            actor="owner",
+            outcome=outcome,
+            selected_value=None,
+            idempotency_key=f"owner-{outcome.replace('_', '-')}-description",
+            occurred_at=at,
+        )
+
+    def state() -> tuple[object, ...]:
+        return (
+            connection.execute(
+                "SELECT review_case_id,decision_id FROM current_description_decisions"
+            ).fetchall(),
+            connection.execute(
+                "SELECT decision_id FROM human_decisions ORDER BY ordinal"
+            ).fetchall(),
+            connection.execute("SELECT * FROM owner_field_answers").fetchall(),
+            repository.pending_field_effect_decision_documents(32),
+        )
+
+    if beneath == "keep_current":
+        repository.record_human_decision(owner("keep_current", 11))
+    chosen = store.admit(original.candidate_id, binding, "human", "e" * 64, 12)
+    before = state()
+    assert before[0] == [(binding.review_case_id, chosen.decision_id)]
+    # The advice choice is the description's pending write.
+    assert chosen.to_json() in repository.pending_field_effect_decision_documents(32)
+    assert (
+        hold_token(repository, binding.review_case_id, "description")
+        == chosen.decision_id
+    )
+    with pytest.raises(HumanDecisionError) as refused:
+        repository.record_human_decision(owner("pin", 13))
+    assert refused.value.code == "pin_change_waiting"
+    assert state() == before
+    description = next(
+        field
+        for field in InspectCurrentReviewCase(repository).run(binding.review_case_id)[
+            "fields"
+        ]
+        if field["destination"] == "description"
+    )
+    assert description["pin_control"] == {"pin": "change_waiting", "unpin": False}
+    repository.close()
+
+
+def test_a_report_with_nothing_to_advise_removes_its_pending_request(tmp_path):
+    """A report with no provider description for its work can never be
+    advised, so its pending request goes instead of waiting for good (#2062)."""
+    from mechanical_librarian.application.description_advice import (
+        DescriptionAdviceService,
+    )
+    from tests.support.description_advice import _prepared
+    from tests.unit.test_level_proposal_sets import _refused, _report, _synopsis
+
+    captured = []
+    repository, store, binding, _, _ = _prepared(
+        tmp_path,
+        pipeline_probe=lambda _repository, report, _decision, access, calls: (
+            captured.append((report, access, calls))
+        ),
+    )
+    report, access, calls = captured[0]
+    store.request_retry(binding.review_case_id, 20)
+    service = DescriptionAdviceService(
+        store, access, store.current_settings, lambda: 21
+    )
+    # Its only description is a refused answer's, so nothing can be advised.
+    unadvisable = _report(_refused(_synopsis()))
+    assert service.prepare(unadvisable, binding, lambda: True) is None
+    assert repository._connection.execute(
+        "SELECT count(*) FROM description_preparation_pending"
+    ).fetchone() == (0,)
+    assert len(calls) == 1
+    repository.close()
+
+
+def _store_description(repository, selection: object) -> None:
+    """Save a description selection directly, prices off."""
+    from mechanical_librarian.adapters.persistence.documents import _canonical_json
+    from mechanical_librarian.domain.reviewer_access import ReviewerAccessDocument
+
+    revision, document = repository._connection.execute(
+        "SELECT revision,document FROM reviewer_access WHERE singleton=1"
+    ).fetchone()
+    stored = ReviewerAccessDocument.model_validate_json(document).model_copy(
+        update={
+            "revision": revision + 1,
+            "description_rewrite": selection,
+            "description_metadata": None,
+        }
+    )
+    ReviewerAccessDocument.model_validate(stored.model_dump())
+    repository._connection.execute(
+        "UPDATE reviewer_access SET revision=?,document=? WHERE singleton=1",
+        (stored.revision, _canonical_json(stored.model_dump())),
+    )
+
+
+def _pending(repository) -> int:
+    return repository._connection.execute(
+        "SELECT count(*) FROM description_preparation_pending"
+    ).fetchone()[0]
+
+
+def _revision(repository) -> int:
+    return repository._connection.execute(
+        "SELECT revision FROM reviewer_access WHERE singleton=1"
+    ).fetchone()[0]
+
+
+def test_a_lab_description_is_configured_and_an_off_one_is_not(tmp_path):
+    """A lab description selection asks for description work like an
+    OpenRouter one: another task's write asks, a retry is accepted and
+    pending work stays. With the task off, the same calls ask for nothing,
+    refuse the retry and consume what was pending (ADR-0109 s2)."""
+    from mechanical_librarian.adapters.persistence.description_advice import (
+        request_description_preparation,
+    )
+    from mechanical_librarian.domain.reviewer_access import OpenAITaskSelection
+    from tests.support.description_advice import _prepared
+
+    captured = []
+    repository, store, binding, _, _ = _prepared(
+        tmp_path,
+        pipeline_probe=lambda _repository, _report, _decision, access, _calls: (
+            captured.append(access)
+        ),
+    )
+    access = captured[0]
+    case_id = binding.review_case_id
+
+    _store_description(
+        repository, OpenAITaskSelection(engine="openai", family="gpt_luna")
+    )
+    repository._connection.execute("DELETE FROM description_preparation_pending")
+    access.select_none(expected_revision=_revision(repository))
+    assert _pending(repository) >= 1
+    store.request_retry(case_id, 20)
+    store.consume_pending_if_unconfigured(case_id)
+    assert _pending(repository) >= 1
+
+    _store_description(repository, None)
+    # Another task's write asks for no description work.
+    repository._connection.execute("DELETE FROM description_preparation_pending")
+    access.select_none(expected_revision=_revision(repository))
+    assert _pending(repository) == 0
+    # A retry that could never run is refused.
+    with pytest.raises(ValueError, match="retry unavailable"):
+        store.request_retry(case_id, 21)
+    assert _pending(repository) == 0
+    # Pending work left from before is consumed.
+    request_description_preparation(repository._connection, 22, review_case_id=case_id)
+    assert _pending(repository) == 1
+    store.consume_pending_if_unconfigured(case_id)
+    assert _pending(repository) == 0
+    repository.close()
+
+
+def test_an_owner_choice_records_its_question(tmp_path):
+    """The owner's choice records the question it answers (ADR-0108, step
+    5): the advice request it was advised for and the description the case
+    read. The record holds the same halves, and the check asks the same
+    question of the case."""
+    from mechanical_librarian.domain.decision_question import DecisionQuestion
+    from mechanical_librarian.domain.human_decision import case_target_part
+    from mechanical_librarian.domain.review_case import ReviewCase
+    from tests.support.description_advice import _prepared
+
+    repository, store, binding, candidate, _ = _prepared(tmp_path, automatic=False)
+    decision = store.admit(candidate.candidate_id, binding, "human", "a" * 64, 11)
+    (document,) = repository._connection.execute(
+        "SELECT document FROM review_cases WHERE review_case_id=?",
+        (binding.review_case_id,),
+    ).fetchone()
+    target = case_target_part(ReviewCase.from_json(document), "description")
+    question = (candidate.request_digest, target, None)
+    assert (
+        repository._connection.execute(
+            "SELECT offer_digest,seen_target_digest,carried_from "
+            "FROM owner_authored_description_questions WHERE decision_id=?",
+            (decision.decision_id,),
+        ).fetchone()
+        == question
+    )
+    assert (
+        repository._connection.execute(
+            "SELECT offer_digest,seen_target_digest FROM owner_field_answers "
+            "WHERE answer_id=?",
+            (decision.decision_id,),
+        ).fetchone()
+        == question[:2]
+    )
+    # The check asks the same question of this case, and the field offers
+    # the owner a choice.
+    assert store.carry_question(ReviewCase.from_json(document)) == (
+        DecisionQuestion(candidate.request_digest, target),
+        True,
+    )
+
+
+def test_a_recording_admission_refusal_asks_no_description_question():
+    """An audiobook whose recording is not admitted has no advice request,
+    so a chosen description has no question to be carried against."""
+    from mechanical_librarian.adapters.persistence.description_advice import (
+        description_request_digest,
+    )
+    from mechanical_librarian.domain.description_advice import DescriptionPreferences
+    from tests.support.audiobook_synopsis import synopsis_report
+
+    with pytest.raises(ValueError, match="recording admission"):
+        description_request_digest(synopsis_report(), DescriptionPreferences())

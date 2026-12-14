@@ -21,7 +21,7 @@ import httpx
 import pytest
 
 import mechanical_librarian.bootstrap.composition as composition
-from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence import owner_field_answers
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -50,7 +50,10 @@ from mechanical_librarian.adapters.persistence.schema import (
 from mechanical_librarian.adapters.persistence.transactions import TransactionScope
 from mechanical_librarian.application.catalogue import (
     CatalogueEntry,
+    CatalogueError,
+    CatalogueLibraryError,
     CatalogueReader,
+    CatalogueStaleError,
     TargetConnectionError,
 )
 from mechanical_librarian.application.configuration import (
@@ -63,9 +66,11 @@ from mechanical_librarian.application.configuration import (
 from mechanical_librarian.application.metadata_report import (
     AudioItemInspectionError,
     CredentialError,
+    DerivedIndexUpdateRequired,
     ItemInspectionError,
     MetadataReportError,
     ReportRepository,
+    ReportStorageError,
     TargetNotFoundError,
     UnsupportedMediaError,
 )
@@ -94,7 +99,9 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPipelineRepository,
     ReviewPreparationPipeline,
     ReviewPreparationSupervisor,
+    TargetConnectionCondition,
     audio_inspection_failure_code,
+    pipeline_scan_id,
 )
 from mechanical_librarian.application.review_pipeline_stages import ReviewPipelineStages
 from mechanical_librarian.application.review_web import BrowseReviewLibrary
@@ -109,7 +116,6 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     default_target_fields,
 )
-from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
 from mechanical_librarian.domain.preparation_presentation import (
     PreparationRunState,
     PreparationTrigger,
@@ -118,10 +124,13 @@ from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_repor
 from mechanical_librarian.domain.provider_recovery import MAX_TIMESTAMP
 from mechanical_librarian.domain.review_browse import browse_report
 from tests.support.metadata_report_doubles import single_track_audio_facts
+from tests.support.preparation_pipeline import PRODUCER as _PRODUCER
+from tests.support.preparation_pipeline import entry as _entry
+from tests.support.preparation_pipeline import (
+    install_settings_authority as _install_settings_authority,
+)
 from tests.support.report_schema_version import CURRENT_REPORT_SCHEMA
 from tests.support.review_cases import _report, record_terminal_work
-
-_PRODUCER = "f" * 64
 
 
 class _ReviewText(str):
@@ -134,43 +143,6 @@ class _ReviewInteger(int):
 
 class _UnsizedFingerprint:
     pass
-
-
-def _install_settings_authority(repository: object) -> None:
-    document = OwnerSettingsDocument.model_validate(
-        {
-            "schema_version": "owner-settings-v4",
-            "revision": 1,
-            "connections": [
-                {"name": "primary", "endpoint": "https://library.example.invalid"}
-            ],
-            "libraries": [
-                {
-                    "name": name,
-                    "connection": "primary",
-                    "library_id": library_id,
-                    "media_kind": "ebook",
-                }
-                for name, library_id in (
-                    ("fiction", "lib-1"),
-                    ("history", "lib-2"),
-                    ("poetry", "lib-3"),
-                )
-            ],
-        }
-    )
-    repository._connection.execute(
-        "INSERT INTO owner_settings VALUES(1,?,?)",
-        (document.revision, _canonical_json(document.model_dump())),
-    )
-    repository._connection.executemany(
-        "INSERT INTO owner_setting_secrets VALUES(?,?)",
-        (
-            ("connection.primary.key", "synthetic-target-secret"),
-            ("owner.password.verifier", "$argon2id$synthetic"),
-        ),
-    )
-    repository._connection.commit()
 
 
 def _proposal_stages(
@@ -212,8 +184,18 @@ def _proposal_stages(
             "internal_failure",
         ),
         (ItemInspectionError(), "unknown"),
+        (ReportStorageError(busy=True), "transient"),
+        (ReportStorageError(busy=False), "persistence"),
     ),
-    ids=("unsupported", "unreadable", "parser-refused", "internal", "unknown"),
+    ids=(
+        "unsupported",
+        "unreadable",
+        "parser-refused",
+        "internal",
+        "unknown",
+        "report-store-busy",
+        "report-store-failed",
+    ),
 )
 def test_extraction_stage_projects_only_declared_failure_boundaries(
     failure: Exception, code: str
@@ -929,9 +911,7 @@ def test_successor_discovery_retains_terminal_presentation_work(
     ).fetchone()
     assert before_sequence is not None
     if outcome == "failed":
-        with patch.object(
-            repository, "_has_pending_field_effect_manual_return", return_value=True
-        ):
+        with patch.object(repository, "has_open_resume_for_scan", return_value=True):
             assert repository.claim_review_pipeline_action(105) is None
     else:
         assert repository.claim_review_pipeline_action(105) is None
@@ -2644,6 +2624,7 @@ def test_recovery_rolls_back_corrupt_completion_authority_and_releases_writer(
     repository._connection.commit()
     tables = (
         "review_preparation_control",
+        "review_preparation_owner_control",
         "review_preparation_scans",
         "review_preparation_work",
         "review_preparation_connection_conditions",
@@ -3352,6 +3333,7 @@ def test_library_addition_drain_rolls_back_keyboard_interrupt_exactly(
         repository.set_review_pipeline_paused(False, 103)
     tables = (
         "review_preparation_control",
+        "review_preparation_owner_control",
         "review_preparation_scans",
         "review_preparation_work",
         "review_preparation_presentation",
@@ -3612,16 +3594,30 @@ def test_resume_requests_pending_description_scan_during_first_preparation(
     history = repository._connection.execute(
         "SELECT * FROM review_preparation_scans WHERE library_name='history'"
     ).fetchall()
+    first_fiction_sql = "SELECT * FROM review_preparation_scans WHERE scan_id=?"
+    first_fiction_id = pipeline_scan_id("primary", "fiction", first_boot=True)
+    first_fiction = repository._connection.execute(
+        first_fiction_sql, (first_fiction_id,)
+    ).fetchall()
+    assert len(first_fiction) == 1
 
     with patch(_PENDING_DESCRIPTION_LIBRARIES, return_value=(("primary", "fiction"),)):
         repository.resume_review_pipeline(libraries, 103)
 
     assert not repository.review_pipeline_paused()
+    # The scan is the library's ordinary one; the first-boot row stays as it
+    # ended (#1816).
     assert repository._connection.execute(
-        "SELECT state,requested_at FROM review_preparation_scans "
+        "SELECT scan_id,state,requested_at FROM review_preparation_scans "
         "WHERE connection_name='primary' AND library_name='fiction' "
         "ORDER BY requested_at DESC,scan_id DESC LIMIT 1"
-    ).fetchone() == ("queued", 103)
+    ).fetchone() == (pipeline_scan_id("primary", "fiction"), "queued", 103)
+    assert (
+        repository._connection.execute(
+            first_fiction_sql, (first_fiction_id,)
+        ).fetchall()
+        == first_fiction
+    )
     assert (
         repository._connection.execute(
             "SELECT * FROM review_preparation_scans WHERE library_name='history'"
@@ -4749,6 +4745,7 @@ def test_f32_transaction_scopes_rollback_baseexceptions_at_commit_boundary(
     operation = _f32_transaction_operation(repository, scope)
     tables = (
         "review_preparation_control",
+        "review_preparation_owner_control",
         "review_preparation_scans",
         "review_preparation_work",
         "review_preparation_connection_conditions",
@@ -7144,10 +7141,12 @@ def test_due_promotion_skips_a_large_delayed_prefix_with_bounded_vm_steps(
     assert thousand_steps <= ten_steps + 80
 
 
-def test_former_updated_time_claim_index_requires_a_clean_rebuild(
+def test_former_updated_time_claim_index_asks_for_regenerate_derived(
     application_path: Path,
 ) -> None:
-    """#826: the exact-current schema rejects the predecessor without rewriting it."""
+    """#826: the exact-current schema rejects the predecessor without rewriting
+    it. Only a plain index differs, so startup names `regenerate-derived`,
+    which updates it in place (#2149)."""
 
     repository = open_repository(application_path)
     repository.close()
@@ -7161,9 +7160,7 @@ def test_former_updated_time_claim_index_requires_a_clean_rebuild(
     connection.close()
     before = application_path.read_bytes()
 
-    with pytest.raises(
-        MetadataReportError, match="database is unavailable or incompatible"
-    ):
+    with pytest.raises(DerivedIndexUpdateRequired):
         open_repository(application_path, create=False)
 
     assert application_path.read_bytes() == before
@@ -7697,7 +7694,7 @@ def test_failed_discovery_preserves_the_requested_successor(
 
     with patch.object(
         repository,
-        "_has_pending_field_effect_manual_return",
+        "has_open_resume_for_scan",
         return_value=True,
     ):
         repository.fail_review_pipeline_action(discovery, "failed", False, 13)
@@ -7729,7 +7726,7 @@ def test_failed_processing_preserves_the_requested_successor(
 
     with patch.object(
         repository,
-        "_has_pending_field_effect_manual_return",
+        "has_open_resume_for_scan",
         return_value=True,
     ):
         assert repository.claim_review_pipeline_action(16) is None
@@ -7739,6 +7736,98 @@ def test_failed_processing_preserves_the_requested_successor(
     successor = repository.claim_review_pipeline_action(17)
     assert successor is not None
     assert successor.stage == "discovery"
+    repository.close()
+
+
+def _open_resume_on(repository: SQLiteMetadataReportRepository, scan_id: str) -> None:
+    """An open Resume request on the scan, as the hold Resume site writes it."""
+    connection = repository._connection
+    with connection:
+        owner_field_answers._append_event(
+            connection,
+            ("primary", "fiction", "item-1", "title"),
+            "resume_requested",
+            request_id=None,
+            scan_id=scan_id,
+            answer_id=None,
+            at=1,
+        )
+
+
+def _failed_resumes(
+    repository: SQLiteMetadataReportRepository,
+) -> list[tuple[str, int]]:
+    return repository._connection.execute(
+        "SELECT scan_id,occurred_at FROM owner_field_events "
+        "WHERE kind='resume_failed' ORDER BY rowid"
+    ).fetchall()
+
+
+@pytest.mark.parametrize("successor", (False, True), ids=("fails", "requeued"))
+def test_a_failed_discovery_fails_the_open_resumes_on_its_scan(
+    application_path: Path, successor: bool
+) -> None:
+    """A scan that ends with failures writes `resume_failed` for each open
+    Resume on it in the same transaction; one queued again instead does not
+    (ADR-0108). The seam resolves through the repository at call time."""
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    _open_resume_on(repository, discovery.scan_id)
+    if successor:
+        repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 12)
+    with patch.object(
+        repository,
+        "has_open_resume_for_scan",
+        return_value=True,
+    ):
+        repository.fail_review_pipeline_action(discovery, "failed", False, 13)
+    assert _failed_resumes(repository) == (
+        [] if successor else [(discovery.scan_id, 13)]
+    )
+    repository.close()
+
+
+@pytest.mark.parametrize("ending", ("failed", "stale", "requeued"))
+def test_a_scan_settled_with_failures_fails_the_open_resumes_on_it(
+    application_path: Path, ending: str
+) -> None:
+    successor = ending == "requeued"
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    repository.complete_review_discovery(
+        discovery, 1, "a" * 64, (_entry("item-1", "1" * 64),), 12
+    )
+    work = repository.claim_review_pipeline_action(13)
+    assert work is not None
+    _open_resume_on(repository, discovery.scan_id)
+    if successor:
+        repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 14)
+    if ending == "stale":
+        with repository._connection:
+            repository._connection.execute(
+                "UPDATE review_preparation_work SET state='stale',"
+                "failure_code='stale',updated_at=15 WHERE work_id=?",
+                (work.action_id,),
+            )
+    else:
+        repository.fail_review_pipeline_action(work, "failed", False, 15)
+    with patch.object(
+        repository,
+        "has_open_resume_for_scan",
+        return_value=True,
+    ):
+        assert repository.claim_review_pipeline_action(16) is None
+    assert repository._connection.execute(
+        "SELECT state FROM review_preparation_scans WHERE scan_id=?",
+        (discovery.scan_id,),
+    ).fetchone() == ("queued" if successor else "completed_with_failures",)
+    assert _failed_resumes(repository) == (
+        [] if successor else [(discovery.scan_id, 16)]
+    )
     repository.close()
 
 
@@ -7788,7 +7877,9 @@ def test_failed_rediscovery_cannot_claim_queued_children(
     rediscovery = repository.claim_review_pipeline_action(13)
     assert rediscovery is not None
     assert rediscovery.stage == "discovery"
-    repository.fail_review_pipeline_action(rediscovery, "transient", True, 14)
+    repository.fail_review_pipeline_action(
+        rediscovery, "catalogue_unavailable", True, 14
+    )
 
     assert repository.claim_review_pipeline_action(15) is None
     progress = repository.review_pipeline_progress("primary", "fiction")
@@ -7798,7 +7889,10 @@ def test_failed_rediscovery_cannot_claim_queued_children(
     repository.close()
 
     assert progress is not None
-    assert progress.state == "completed_with_failures"
+    assert (progress.state, progress.discovery_failure) == (
+        "completed_with_failures",
+        "catalogue_unavailable",
+    )
     assert child == ("queued",)
 
 
@@ -8047,6 +8141,7 @@ def test_terminal_recovery_reconciliation_rolls_back_with_its_owner(
     repository._connection.commit()
     tables = (
         "review_preparation_control",
+        "review_preparation_owner_control",
         "review_preparation_scans",
         "review_preparation_work",
         "review_preparation_presentation",
@@ -8812,7 +8907,7 @@ def test_manual_return_successor_discards_failed_scan_absence_candidates(
 
     with patch.object(
         repository,
-        "_has_pending_field_effect_manual_return",
+        "has_open_resume_for_scan",
         return_value=True,
     ):
         assert repository.claim_review_pipeline_action(16) is None
@@ -9777,28 +9872,12 @@ def test_report_publication_rolls_back_f32_callback_baseexception(
     repository.close()
 
 
-def _entry(item_id: str, file_identity: str) -> CatalogueEntry:
-    return CatalogueEntry(
-        "primary",
-        "fiction",
-        "lib-1",
-        item_id,
-        1,
-        "Synthetic work",
-        ("Example Author",),
-        True,
-        False,
-        "singular-supported",
-        file_identity,
-        f"/{item_id}.epub",
-        "epub",
-        "books",
-    )
-
-
 class _ConcurrentRepository:
     def bind_review_pipeline_owner(self, owner, publication_guard=None) -> None:
         self.owner = owner
+
+    def bind_review_pipeline_cover_policy(self, reference) -> None:
+        return None
 
     def __init__(self, actions: list[PipelineAction]) -> None:
         self.actions = actions
@@ -9868,14 +9947,61 @@ class _ScheduledPipeline:
         ("primary", "non-fiction", "lib-2"),
     )
 
+    draining = False
+
     def __init__(self) -> None:
         self.progresses: dict[tuple[str, str], PipelineProgress] = {}
         self.requests: list[tuple[str, str]] = []
         self.is_paused = False
         self.status_calls = 0
+        self.conditions: dict[str, TargetConnectionCondition] = {}
+        # Each check's scripted outcome: a code it pauses with, None to
+        # recover, or an exception it raises; "unavailable" once exhausted.
+        self.check_results: list[str | Exception | None] = []
+        self.checks: list[str] = []
+        self.now: Callable[[], int] = lambda: 0
 
     def paused(self):
         return self.is_paused
+
+    def connection_conditions(self):
+        return tuple(self.conditions.values())
+
+    def check_connection(
+        self,
+        connection,
+        *,
+        expected_epoch=None,
+        expected_updated_at=None,
+        finished=None,
+    ):
+        """The owner's begin, probe and finish, applied to the stored condition."""
+        self.checks.append(connection)
+        condition = self.conditions.get(connection)
+        if condition is None or condition.state != "paused":
+            return False
+        if expected_epoch is not None and (
+            condition.epoch != expected_epoch
+            or condition.code != "unavailable"
+            or condition.updated_at != expected_updated_at
+        ):
+            return False
+        result = self.check_results.pop(0) if self.check_results else "unavailable"
+        if isinstance(result, Exception):
+            raise result
+        self.conditions[connection] = replace(
+            condition,
+            code=condition.code if result is None else result,
+            state="recovered" if result is None else "paused",
+            epoch=condition.epoch + 1,
+            updated_at=self.now(),
+        )
+        if finished is not None:
+            finished(result)
+        return True
+
+    def settle_unfinished_checks(self, finished):
+        pass
 
     def progress(self, connection, library):
         return self.progresses.get((connection, library))
@@ -10792,6 +10918,316 @@ def test_lane_zero_rechecks_due_deadline_between_bounded_work_batches() -> None:
     assert pipeline.requests == [("primary", "fiction"), ("primary", "non-fiction")]
 
 
+def _held_connection(
+    clock: list[int], code: str = "unavailable", updated_at: int = 100
+) -> tuple[_ScheduledPipeline, ReviewPreparationSupervisor]:
+    pipeline = _ScheduledPipeline()
+    pipeline.now = lambda: clock[0]
+    pipeline.conditions["primary"] = TargetConnectionCondition(
+        "primary", code, "paused", 1, 2, updated_at
+    )
+    return pipeline, ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
+
+
+def test_unavailable_connection_is_checked_again_on_its_schedule() -> None:
+    clock = [159]
+    pipeline, supervisor = _held_connection(clock)
+    supervisor._check_connection_due()
+    assert pipeline.checks == []
+    # Each automatic check finishes at once, so the next wait counts from it.
+    for due, wait in ((160, 300), (460, 900), (1360, 3600), (4960, 3600)):
+        assert (
+            supervisor.next_connection_check_at(pipeline.conditions["primary"]) == due
+        )
+        clock[0] = due - 1
+        supervisor._check_connection_due()
+        clock[0] = due
+        supervisor._check_connection_due()
+        supervisor._check_connection_due()
+        assert pipeline.conditions["primary"].updated_at == due
+        assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == (
+            due + wait
+        )
+    assert pipeline.checks == ["primary"] * 4
+    assert supervisor._connection_checks == {"primary": 4}
+
+
+def test_automatic_check_gives_way_to_an_owner_check_in_flight() -> None:
+    clock = [160]
+    pipeline, supervisor = _held_connection(clock)
+    pipeline.check_connection = lambda connection, **_: False  # type: ignore[method-assign]
+    supervisor._check_connection_due()
+    assert supervisor._connection_checks == {"primary": 0}
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == 160
+
+
+def test_automatic_check_keeps_a_recovery_that_dropped_the_count() -> None:
+    clock = [460]
+    pipeline, supervisor = _held_connection(clock)
+    supervisor._connection_checks["primary"] = 1
+
+    def recovered_first(connection: str, **_: object) -> bool:
+        # The owner's check recovers the connection between the pass's
+        # count and its begin, which then declines.
+        supervisor._connection_check_finished(connection, None)
+        return False
+
+    pipeline.check_connection = recovered_first  # type: ignore[method-assign]
+    supervisor._check_connection_due()
+    assert supervisor._connection_checks == {}
+
+
+def test_owner_check_moves_the_wait_without_resetting_the_count() -> None:
+    clock = [160]
+    pipeline, supervisor = _held_connection(clock)
+    supervisor._check_connection_due()
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == 460
+    # The owner's check runs at once, between automatic checks, and fails.
+    clock[0] = 300
+    assert supervisor.check_connection("primary")
+    assert pipeline.checks == ["primary", "primary"]
+    assert supervisor._connection_checks == {"primary": 1}
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == 600
+    clock[0] = 599
+    supervisor._check_connection_due()
+    assert len(pipeline.checks) == 2
+    clock[0] = 600
+    supervisor._check_connection_due()
+    assert len(pipeline.checks) == 3
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == 1500
+
+
+@pytest.mark.parametrize("code", ["tls", "authentication", "authorization"])
+def test_refused_connection_codes_are_never_checked_automatically(code: str) -> None:
+    clock = [100]
+    pipeline, supervisor = _held_connection(clock, code)
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) is None
+    for clock[0] in range(100, 100_000, 600):
+        supervisor._check_connection_due()
+    assert pipeline.checks == []
+
+
+def test_automatic_check_that_finds_a_refusal_stops_checking() -> None:
+    clock = [160]
+    pipeline, supervisor = _held_connection(clock)
+    pipeline.check_results = ["authentication"]
+    supervisor._check_connection_due()
+    assert pipeline.conditions["primary"].code == "authentication"
+    for clock[0] in range(161, 36_000, 60):
+        supervisor._check_connection_due()
+    assert pipeline.checks == ["primary"]
+    assert supervisor._connection_checks == {}
+
+
+@pytest.mark.parametrize(
+    "gate", ["owner_paused", "recovery_required", "draining", "stopped", "dormant"]
+)
+def test_automatic_connection_check_waits_while_preparation_cannot_run(
+    gate: str,
+) -> None:
+    clock = [10_000]
+    pipeline, supervisor = _held_connection(clock)
+    if gate == "owner_paused":
+        pipeline.is_paused = True
+    elif gate == "recovery_required":
+        pipeline.recovery_required = True
+    elif gate == "draining":
+        pipeline.draining = True
+    elif gate == "stopped":
+        supervisor._stop.set()
+    else:
+        supervisor._dormant_start = True
+    supervisor._check_connection_due()
+    assert pipeline.checks == []
+    assert supervisor._connection_checks == {}
+    # The owner's pause needs a database read, so the view applies it itself.
+    assert (
+        supervisor.next_connection_check_at(pipeline.conditions["primary"]) is None
+    ) == (gate != "owner_paused")
+
+
+def test_next_connection_check_at_follows_the_schedule() -> None:
+    clock = [100]
+    pipeline, supervisor = _held_connection(clock)
+    held = pipeline.conditions["primary"]
+    assert supervisor.next_connection_check_at(held) == 160
+    for other in (
+        replace(held, state="checking"),
+        replace(held, state="recovered"),
+        replace(held, code="tls"),
+    ):
+        assert supervisor.next_connection_check_at(other) is None
+    supervisor._connection_checks["primary"] = 2
+    assert supervisor.next_connection_check_at(held) == 1000
+    supervisor._connection_checks["primary"] = 9
+    assert supervisor.next_connection_check_at(held) == 3700
+
+
+def test_recovered_connection_starts_its_schedule_again() -> None:
+    clock = [160]
+    pipeline, supervisor = _held_connection(clock)
+    pipeline.check_results = ["unavailable", None]
+    supervisor._check_connection_due()
+    clock[0] = 460
+    supervisor._check_connection_due()
+    assert pipeline.conditions["primary"].state == "recovered"
+    # The recovery drops the count at once, not only at the next pass.
+    assert supervisor._connection_checks == {}
+    clock[0] = 1000
+    supervisor._check_connection_due()
+    assert supervisor._connection_checks == {}
+    # A new outage is first checked a minute after it began.
+    pipeline.conditions["primary"] = replace(
+        pipeline.conditions["primary"], state="paused", updated_at=1000
+    )
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == 1060
+
+
+def test_contained_automatic_check_failure_backs_off_without_stopping() -> None:
+    clock = [160]
+    pipeline, supervisor = _held_connection(clock)
+    pipeline.check_results = [ReviewPipelineError("persistence")]
+    supervisor._check_connection_due()
+    assert pipeline.recovery_required is False
+    assert supervisor._connection_checks == {"primary": 1}
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == 400
+    clock[0] = 399
+    supervisor._check_connection_due()
+    assert pipeline.checks == ["primary"]
+    clock[0] = 400
+    supervisor._check_connection_due()
+    assert pipeline.checks == ["primary", "primary"]
+
+
+def test_lane_zero_runs_a_due_connection_check() -> None:
+    clock = [160]
+    pipeline, supervisor = _held_connection(clock)
+    check = pipeline.check_connection
+    batches = [0]
+
+    def checked(connection: str, **kwargs: object) -> bool:
+        changed = check(connection, **kwargs)
+        supervisor._stop.set()
+        return changed
+
+    def run_next(maximum_actions: int = 64) -> bool:
+        batches[0] += 1
+        if batches[0] > 3:
+            supervisor._stop.set()
+        return False
+
+    pipeline.check_connection = checked  # type: ignore[method-assign]
+    pipeline.run_next = run_next
+    supervisor._wake.set()
+    supervisor._run(0)
+    assert pipeline.checks == ["primary"]
+    assert batches[0] == 1
+    assert pipeline.recovery_required is False
+
+
+def _held_repository(application_path: Path, checked_at: int) -> None:
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 1)
+    action = repository.claim_review_pipeline_action(2)
+    assert action is not None
+    repository.defer_for_target_connection(action, "unavailable", 3)
+    if checked_at:
+        # A check that a restart cut off.
+        assert repository.begin_target_connection_check("primary", checked_at)
+    repository.close()
+
+
+def _connection_pipeline(
+    application_path: Path,
+    clock: list[int],
+    probe: Callable[[str], None],
+    factory: Callable[[], ReviewPipelineRepository] | None = None,
+) -> ReviewPreparationPipeline:
+    return ReviewPreparationPipeline(
+        repository_factory=factory or (lambda: open_repository(application_path)),
+        libraries=(("primary", "fiction", "lib-1", _PRODUCER),),
+        discover=lambda *_: (_ for _ in ()).throw(AssertionError),
+        extract=lambda *_: (_ for _ in ()).throw(AssertionError),
+        providers=lambda *_: (),
+        propose=lambda *_: "",
+        admit=lambda *_: ("", None),
+        project=lambda *_: True,
+        check_connection=probe,
+        clock=lambda: clock[0],
+    )
+
+
+def test_automatic_check_after_restart_is_due_a_minute_after_the_abandoned_check(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 100)
+    clock = [150]
+    probes: list[str] = []
+    pipeline = _connection_pipeline(application_path, clock, probes.append)
+    pipeline.recover()
+    condition = pipeline.connection_conditions()[0]
+    assert (condition.state, condition.updated_at) == ("paused", 100)
+    supervisor = ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
+    clock[0] = 159
+    supervisor._check_connection_due()
+    assert probes == []
+    clock[0] = 160
+    supervisor._check_connection_due()
+    assert probes == ["primary"]
+    assert pipeline.connection_conditions()[0].state == "recovered"
+
+
+def test_automatic_probe_holds_no_repository_or_schedule_lock(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [63]
+    live: list[ReviewPipelineRepository] = []
+    seen: list[str] = []
+    # Observed inside the probe and asserted after it: the pipeline records
+    # any probe exception as ``unavailable``, so an assertion there could not
+    # fail the test.
+    held: list[tuple[int, bool]] = []
+
+    def factory() -> ReviewPipelineRepository:
+        repository = open_repository(application_path)
+        live.append(repository)
+        close = repository.close
+
+        def tracked() -> None:
+            live.remove(repository)
+            close()
+
+        repository.close = tracked  # type: ignore[method-assign]
+        return repository
+
+    def probe(connection: str) -> None:
+        acquired = supervisor._schedule_lock.acquire(blocking=False)
+        if acquired:
+            supervisor._schedule_lock.release()
+        held.append((len(live), acquired))
+        observer = open_repository(application_path)
+        try:
+            seen.append(observer.target_connection_conditions()[0].state)
+        finally:
+            observer.close()
+        raise TargetConnectionError("unavailable")
+
+    pipeline = _connection_pipeline(application_path, clock, probe, factory)
+    supervisor = ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
+    supervisor._check_connection_due()
+    assert held == [(0, True)]
+    assert seen == ["checking"]
+    condition = pipeline.connection_conditions()[0]
+    assert (condition.state, condition.code, condition.updated_at) == (
+        "paused",
+        "unavailable",
+        63,
+    )
+    assert supervisor.next_connection_check_at(condition) == 363
+    assert live == []
+
+
 def test_lane_zero_wakes_recovery_with_the_supervisor_clock() -> None:
     clock = [41]
     pipeline = _ScheduledPipeline()
@@ -10808,6 +11244,71 @@ def test_lane_zero_wakes_recovery_with_the_supervisor_clock() -> None:
     supervisor._wake.set()
     supervisor._run(0)
     assert [41] == woken
+
+
+@pytest.mark.parametrize(
+    ("states", "announced"),
+    (
+        pytest.param(("idle", "idle", "idle"), 0, id="idle"),
+        pytest.param(("target_held",) * 3, 0, id="target-held"),
+        pytest.param(("idle", "waiting", "idle"), 1, id="one-waiting-run"),
+        pytest.param(("fanout", "recovered", "dormant"), 3, id="every-change"),
+    ),
+)
+def test_lane_zero_announces_preparation_when_a_recovery_run_changes_state(
+    states: tuple[str, ...], announced: int
+) -> None:
+    from mechanical_librarian.application.provider_recovery_runner import RecoveryRun
+
+    pipeline = _ScheduledPipeline()
+    runs = iter(states)
+    wakes = 0
+    topics: list[tuple[str, str | None]] = []
+    supervisor = ReviewPreparationSupervisor(
+        pipeline,
+        clock=lambda: 41,
+        recovery_wake=lambda _now: RecoveryRun(next(runs)),
+    )
+    supervisor._announce = lambda topic, subject: topics.append((topic, subject))
+
+    def run_next(maximum_actions: int = 64) -> bool:
+        nonlocal wakes
+        wakes += 1
+        if wakes == len(states):
+            supervisor._stop.set()
+        else:
+            supervisor._wake.set()
+        return False
+
+    pipeline.run_next = run_next
+    supervisor._wake.set()
+    supervisor._run(0)
+    assert len(states) == wakes
+    assert [("preparation", None)] * announced == topics
+
+
+@pytest.mark.parametrize(
+    ("run", "announced"),
+    (
+        pytest.param("waiting", 1, id="a-retry-that-waits-again"),
+        pytest.param("idle", 0, id="nothing-due"),
+        pytest.param(None, 0, id="a-double-without-a-run"),
+    ),
+)
+def test_explicit_recovery_announces_preparation_only_for_a_changed_run(
+    run: str | None, announced: int
+) -> None:
+    from mechanical_librarian.application.provider_recovery_runner import RecoveryRun
+
+    topics: list[str] = []
+    supervisor = ReviewPreparationSupervisor(
+        _ScheduledPipeline(),
+        clock=lambda: 41,
+        recovery_wake=lambda _now: None if run is None else RecoveryRun(run),
+    )
+    supervisor._announce = lambda topic, _subject: topics.append(topic)
+    supervisor.recover_provider_once()
+    assert ["preparation"] * announced == topics
 
 
 def test_lane_zero_contains_recovery_store_failure_and_continues() -> None:
@@ -12698,6 +13199,257 @@ def test_unknown_failure_combined_limits_and_final_encoded_boundary(capsys):
     ]
 
 
+def _storage_action() -> PipelineAction:
+    return PipelineAction(
+        "work",
+        "scan",
+        "extraction",
+        1,
+        "primary",
+        "fiction",
+        "lib",
+        _PRODUCER,
+        catalogue_generation=1,
+        catalogue_fingerprint="a" * 64,
+        item_id="item",
+        file_identity="file",
+        source_revision=1,
+        source_fingerprint="b" * 64,
+    )
+
+
+def _sqlite_failure(code: object, message: str = "SQL_PRIVATE") -> sqlite3.Error:
+    error = sqlite3.OperationalError(message)
+    error.sqlite_errorcode = code  # type: ignore[assignment]  # reason: the projection must refuse any value a chain carries
+    return error
+
+
+def test_sqlite_error_code_allow_list_covers_every_runtime_error_constant() -> None:
+    from mechanical_librarian.application.review_pipeline import _SQLITE_ERROR_CODES
+
+    # SQLite's 28 documented primary error result names, in code order; the
+    # module also exposes authorizer constants in the same numeric range.
+    primaries = (
+        "ERROR INTERNAL PERM ABORT BUSY LOCKED NOMEM READONLY INTERRUPT IOERR "
+        "CORRUPT NOTFOUND FULL CANTOPEN PROTOCOL EMPTY SCHEMA TOOBIG CONSTRAINT "
+        "MISMATCH MISUSE NOLFS AUTH FORMAT RANGE NOTADB NOTICE WARNING"
+    ).split()
+    assert [getattr(sqlite3, f"SQLITE_{name}") for name in primaries] == list(
+        range(1, 29)
+    )
+    runtime = {
+        name: getattr(sqlite3, name)
+        for name in dir(sqlite3)
+        if any(
+            name == f"SQLITE_{primary}" or name.startswith(f"SQLITE_{primary}_")
+            for primary in primaries
+        )
+    }
+    assert {
+        name: code for name, code in runtime.items() if code not in _SQLITE_ERROR_CODES
+    } == {}
+    assert all(
+        type(code) is int and 1 <= code & 0xFF <= 28 for code in _SQLITE_ERROR_CODES
+    )
+    assert 8714 in _SQLITE_ERROR_CODES  # SQLITE_IOERR_IN_PAGE
+
+
+@pytest.mark.parametrize(
+    ("codes", "expected"),
+    (
+        ((sqlite3.SQLITE_IOERR_SHORT_READ,), 522),
+        ((None, sqlite3.SQLITE_BUSY), sqlite3.SQLITE_BUSY),
+        ((True,), None),
+        (("5",), None),
+        ((5.0,), None),
+        ((99_999,), None),
+        ((0,), None),
+        ((), None),
+    ),
+    ids=(
+        "extended",
+        "inner-cause",
+        "bool",
+        "string",
+        "float",
+        "unlisted",
+        "ok",
+        "no-sqlite",
+    ),
+)
+def test_unknown_failure_carries_only_an_allow_listed_sqlite_code(
+    capsys: pytest.CaptureFixture[str], codes: tuple[object, ...], expected: int | None
+) -> None:
+    from mechanical_librarian.application.review_pipeline import _log_unknown_failure
+
+    error: BaseException = MetadataReportError("PRIVATE_OUTER")
+    outer = error
+    for code in codes:
+        inner = (
+            RuntimeError("PRIVATE_INNER")
+            if code is None
+            else _sqlite_failure(code, "SQL_PRIVATE_SENTINEL")
+        )
+        outer.__cause__ = inner
+        outer = inner
+    _log_unknown_failure(cast(Exception, error), "extraction", _storage_action())
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "PRIVATE" not in output.err
+    payload = json.loads(output.err)
+    assert payload["sqlite_error_code"] == expected
+    assert type(payload["sqlite_error_code"]) in {int, type(None)}
+
+
+def test_unknown_failure_survives_a_raising_sqlite_code_attribute(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from mechanical_librarian.application.review_pipeline import _log_unknown_failure
+
+    class Hostile(sqlite3.OperationalError):
+        @property
+        def sqlite_errorcode(self) -> int:  # type: ignore[override]  # reason: a hostile attribute must not stop the line
+            raise RuntimeError("PRIVATE")
+
+    error = MetadataReportError("report publication failed")
+    error.__cause__ = Hostile("SQL_PRIVATE")
+    _log_unknown_failure(error, "extraction", _storage_action())
+    output = capsys.readouterr().err
+    assert "PRIVATE" not in output
+    assert json.loads(output)["sqlite_error_code"] is None
+    # The chain walk stays bounded at four exceptions, like the identities.
+    chain = [_sqlite_failure(None) for _ in range(4)] + [_sqlite_failure(5)]
+    for left, right in zip(chain[:-1], chain[1:], strict=True):
+        left.__cause__ = right
+    _log_unknown_failure(cast(Exception, chain[0]), "extraction", _storage_action())
+    assert json.loads(capsys.readouterr().err)["sqlite_error_code"] is None
+
+
+def test_storage_failure_event_is_value_free_and_never_raises(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import mechanical_librarian.application.review_pipeline as module
+
+    action = _storage_action()
+    failure = ReportStorageError(busy=True)
+    failure.__cause__ = _sqlite_failure(sqlite3.SQLITE_BUSY, "SQL_PRIVATE_SENTINEL")
+    module._log_storage_failure(action, "transient", "reports", failure)
+    output = capsys.readouterr()
+    assert output.out == "" and "PRIVATE" not in output.err
+    assert json.loads(output.err) == {
+        "attempt": 1,
+        "code": "transient",
+        "event": "preparation_storage_failure",
+        "level": "warning",
+        "recovery_attempt": 0,
+        # A transient settlement rewrites the row to attempt 0 and the next
+        # recovery attempt; the reference names that settled identity.
+        "reference": module.preparation_failure_reference(
+            "work", "extraction", 0, 1, "transient"
+        ),
+        "sqlite_error_code": 5,
+        "store": "reports",
+    }
+
+    class BrokenStream:
+        def write(self, _text: str) -> None:
+            raise OSError("SINK_PRIVATE")
+
+    with patch.object(module.sys, "stderr", BrokenStream()):
+        module._log_storage_failure(action, "persistence", "catalogue", failure)
+    module._log_storage_failure(
+        cast(PipelineAction, object()), "persistence", "catalogue", failure
+    )
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(
+    ("site", "failure", "code"),
+    (
+        ("open", "busy", "transient"),
+        ("open", "stale", "stale"),
+        ("open", "failed", "persistence"),
+        ("read", "busy", "transient"),
+        ("read", "stale", "stale"),
+        ("read", "failed", "persistence"),
+    ),
+    ids=(
+        "open-busy",
+        "open-stale",
+        "open-failed",
+        "read-busy",
+        "read-stale",
+        "read-failed",
+    ),
+)
+def test_extraction_eligibility_maps_catalogue_storage_failures(
+    capsys: pytest.CaptureFixture[str], site: str, failure: str, code: str
+) -> None:
+    from mechanical_librarian.application.catalogue import (
+        CatalogueBusyError,
+        CatalogueError,
+        CatalogueStaleError,
+    )
+
+    error = {
+        "busy": CatalogueBusyError("catalogue database is busy"),
+        "stale": CatalogueStaleError("catalogue requires refresh"),
+        "failed": CatalogueError("catalogue database is unavailable"),
+    }[failure]
+    closed: list[bool] = []
+
+    class Catalogue:
+        def latest_entry(self, *_arguments: object) -> None:
+            raise error
+
+        def close(self) -> None:
+            closed.append(True)
+
+    def catalogue(create: bool) -> Catalogue:
+        assert create is False
+        if site == "open":
+            raise error
+        return Catalogue()
+
+    def unreachable(*_arguments: object, **_keywords: object) -> None:
+        raise AssertionError
+
+    stages = ReviewPipelineStages(
+        configuration=ApplicationConfiguration((), (), (), ()),
+        catalogue=cast("Callable[[bool], Any]", catalogue),
+        catalogue_reader=cast("CatalogueReader", unreachable),
+        probe_connection=unreachable,
+        connections=frozenset(),
+        repository_factory=unreachable,
+        recover_artifacts=unreachable,
+        generate_report=unreachable,
+        create_proposal_set=unreachable,
+        admit_review_case=unreachable,
+        cover_considerations=unreachable,
+        recovery_observer=cast("ProviderFailureObserver", unreachable),
+        drain_outbox=unreachable,
+        discovery_lock=threading.Lock(),
+        clock=lambda: 7,
+    )
+    with pytest.raises(ReviewPipelineError) as raised:
+        stages.extract(
+            cast("ReviewPipelineRepository", object()), _storage_action(), False
+        )
+    assert raised.value.code == code
+    assert raised.value.__cause__ is error
+    assert closed == ([] if site == "open" else [True])
+    err = capsys.readouterr().err
+    if failure == "stale":
+        assert err == ""
+    else:
+        record = json.loads(err)
+        assert (record["event"], record["store"], record["code"]) == (
+            "preparation_storage_failure",
+            "catalogue",
+            code,
+        )
+
+
 @pytest.mark.parametrize("timeout", (False, True))
 def test_supervisor_wait_for_drain_retains_borrowed_dependencies(timeout: bool) -> None:
     pipeline = _LifecyclePipeline(hold_run=timeout)
@@ -12726,6 +13478,7 @@ def test_supervisor_wait_for_drain_retains_borrowed_dependencies(timeout: bool) 
 
 def test_work_only_advice_stage_never_calls_secondary_preparation(tmp_path):
     from contextlib import closing
+    from types import SimpleNamespace
 
     from tests.support.audiobook_synopsis import synopsis_report
 
@@ -12733,6 +13486,7 @@ def test_work_only_advice_stage_never_calls_secondary_preparation(tmp_path):
     with closing(open_repository(tmp_path / "work.sqlite")) as repository:
         repository.publish(report, lambda: True)
         stages = _proposal_stages(lambda *_: pytest.fail("proposal dispatch"))
+        case = "review_case_" + "a" * 64
         action = PipelineAction(
             "action-1",
             "scan-1",
@@ -12749,7 +13503,9 @@ def test_work_only_advice_stage_never_calls_secondary_preparation(tmp_path):
             0,
             report_id=report.report_id,
             source_fingerprint="c" * 64,
+            review_case_id=case,
         )
+        discarded: list[str] = []
         with (
             patch.object(
                 stages, "prepare_cover", side_effect=AssertionError("cover dispatch")
@@ -12759,13 +13515,83 @@ def test_work_only_advice_stage_never_calls_secondary_preparation(tmp_path):
                 "_prepare_description",
                 side_effect=AssertionError("description dispatch"),
             ),
+            patch.object(
+                repository,
+                "description_advice_store",
+                return_value=SimpleNamespace(discard_pending=discarded.append),
+            ),
         ):
             stages.prepare_advice(repository, action)
+        # Nothing could serve its description request, so it goes (#2062).
+        assert discarded == [case]
+
+
+def test_staged_description_of_an_unadmitted_recording_removes_its_request() -> None:
+    """A recording without an admitted identity is never advised, so its
+    description request goes instead of waiting for good (#2062)."""
+    from types import SimpleNamespace
+
+    from mechanical_librarian.application.configuration import (
+        ReviewWebConfiguration,
+    )
+    from mechanical_librarian.application.description_advice import (
+        prepare_staged_description,
+    )
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessOperations,
+    )
+    from tests.support.audiobook_synopsis import synopsis_report
+
+    report = synopsis_report()
+    case = "review_case_" + "a" * 64
+    discarded: list[str] = []
+    repository = cast(
+        "ReviewPipelineRepository",
+        SimpleNamespace(
+            get=lambda _report_id: report.to_json(),
+            description_advice_store=lambda: SimpleNamespace(
+                discard_pending=discarded.append
+            ),
+        ),
+    )
+    action = PipelineAction(
+        "action-1",
+        "scan-1",
+        "projection",
+        1,
+        "primary",
+        "audio",
+        "library-id",
+        _PRODUCER,
+        1,
+        "a" * 64,
+        "item-1",
+        "b" * 64,
+        0,
+        report_id=report.report_id,
+        source_fingerprint="c" * 64,
+        review_case_id=case,
+    )
+    prepare_staged_description(
+        repository,
+        action,
+        reviewer_access=cast(
+            ReviewerAccessOperations,
+            SimpleNamespace(
+                current_description_rewrite_identity=lambda: pytest.fail(
+                    "description identity read"
+                )
+            ),
+        ),
+        review=cast(ReviewWebConfiguration, object()),
+    )
+    assert discarded == [case]
 
 
 def test_work_route_advice_prepares_its_cover_and_never_a_description(tmp_path):
     """A work route that offers a cover prepares it; description stays shut (#1642)."""
     from contextlib import closing
+    from types import SimpleNamespace
 
     from mechanical_librarian.domain.proposal_set import work_route_cover_offered
     from tests.support.hardcover_work_route import (
@@ -12794,8 +13620,10 @@ def test_work_route_advice_prepares_its_cover_and_never_a_description(tmp_path):
             0,
             report_id=report.report_id,
             source_fingerprint="c" * 64,
+            review_case_id="review_case_" + "a" * 64,
         )
         covers: list[PipelineAction] = []
+        discarded: list[str] = []
         with (
             patch.object(
                 stages,
@@ -12807,6 +13635,1073 @@ def test_work_route_advice_prepares_its_cover_and_never_a_description(tmp_path):
                 "_prepare_description",
                 side_effect=AssertionError("description dispatch"),
             ),
+            patch.object(
+                repository,
+                "description_advice_store",
+                return_value=SimpleNamespace(discard_pending=discarded.append),
+            ),
         ):
             stages.prepare_advice(repository, action)
         assert covers == [action]
+        assert discarded == [action.review_case_id]
+
+
+@pytest.mark.parametrize(
+    ("stored", "reuse_only"),
+    (("identifier", True), ("title_and_creator", False), (None, False)),
+    ids=("matching_check", "same_level", "no_comparison"),
+)
+def test_a_matching_check_projection_starts_no_description_attempt(
+    stored: str | None, reuse_only: bool
+) -> None:
+    """A projection that finds the cover comparison made under another Book
+    matching level is a matching check: description advice may only reuse an
+    earlier attempt, so the check makes no model request (#1355)."""
+    from types import SimpleNamespace
+
+    from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+
+    stages = _proposal_stages(lambda *_: pytest.fail("proposal dispatch"))
+    stages._configuration = cast(
+        "ApplicationConfiguration",
+        SimpleNamespace(
+            review=SimpleNamespace(work_identity=WorkIdentityLevel.TITLE_AND_CREATOR)
+        ),
+    )
+    repository = cast(
+        "ReviewPipelineRepository",
+        SimpleNamespace(
+            current_cover_consideration_level=lambda _case: stored,
+            review_case_kept=lambda _case: False,
+        ),
+    )
+    action = PipelineAction(
+        "action-1",
+        "scan-1",
+        "projection",
+        1,
+        "primary",
+        "books",
+        "library-id",
+        _PRODUCER,
+        1,
+        "a" * 64,
+        "item-1",
+        "b" * 64,
+        0,
+        source_fingerprint="c" * 64,
+        review_case_id="review_case_" + "a" * 64,
+    )
+    calls: list[dict[str, object]] = []
+    order: list[str] = []
+    with (
+        patch.object(
+            stages, "prepare_cover", side_effect=lambda *_: order.append("cover")
+        ),
+        patch.object(
+            stages,
+            "_prepare_description",
+            side_effect=lambda _repository, _action, **values: calls.append(values),
+        ),
+    ):
+        stages.prepare_advice(repository, action)
+    assert calls == [{"reuse_only": reuse_only}]
+    assert order == ["cover"]
+
+
+@pytest.mark.parametrize("kept", (True, False), ids=("kept", "actionable"))
+def test_a_kept_case_prepares_no_cover_or_description(kept: bool) -> None:
+    """A case kept only for a recent write has nothing to decide, so it makes
+    no cover comparison or description request; an actionable case still
+    does (#1523, R1)."""
+    from types import SimpleNamespace
+
+    from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
+
+    stages = _proposal_stages(lambda *_: pytest.fail("proposal dispatch"))
+    stages._configuration = cast(
+        "ApplicationConfiguration",
+        SimpleNamespace(
+            review=SimpleNamespace(work_identity=WorkIdentityLevel.TITLE_AND_CREATOR)
+        ),
+    )
+    case = "review_case_" + "a" * 64
+    asked: list[str] = []
+
+    def review_case_kept(value: str) -> bool:
+        asked.append(value)
+        return kept
+
+    discarded: list[str] = []
+    repository = cast(
+        "ReviewPipelineRepository",
+        SimpleNamespace(
+            current_cover_consideration_level=lambda _case: None,
+            review_case_kept=review_case_kept,
+            description_advice_store=lambda: SimpleNamespace(
+                discard_pending=discarded.append
+            ),
+        ),
+    )
+    action = PipelineAction(
+        "action-1",
+        "scan-1",
+        "projection",
+        1,
+        "primary",
+        "books",
+        "library-id",
+        _PRODUCER,
+        1,
+        "a" * 64,
+        "item-1",
+        "b" * 64,
+        0,
+        source_fingerprint="c" * 64,
+        review_case_id=case,
+    )
+    order: list[str] = []
+    with (
+        patch.object(
+            stages, "prepare_cover", side_effect=lambda *_: order.append("cover")
+        ),
+        patch.object(
+            stages,
+            "_prepare_description",
+            side_effect=lambda *_args, **_values: order.append("description"),
+        ),
+    ):
+        stages.prepare_advice(repository, action)
+    assert asked == [case]
+    assert order == ([] if kept else ["cover", "description"])
+    # A kept case's description request has nothing to serve it (#2062).
+    assert discarded == ([case] if kept else [])
+
+
+def test_admission_is_given_the_scan_time() -> None:
+    """Only the pipeline passes the time that keeps a written work's case
+    (#1523, S8)."""
+    calls: list[tuple[object, ...]] = []
+    stages = _proposal_stages(lambda *_: pytest.fail("proposal dispatch"))
+
+    def admit(*values: object) -> str:
+        calls.append(values)
+        return (
+            '{"review_case_id":null,"schema_version":"review-admission-v1",'
+            '"status":"no_case"}'
+        )
+
+    stages._admit_review_case = admit
+    repository = cast("ReviewPipelineRepository", object())
+    assert stages.admit(repository, "proposal_set_" + "1" * 64) == ("no_case", None)
+    assert calls == [("proposal_set_" + "1" * 64, repository, 7)]
+
+
+def _lane_run(supervisor: ReviewPreparationSupervisor, lane: int, wakes: int) -> int:
+    """Run one lane for `wakes` wakes; returns how many times work was run."""
+    runs = 0
+    pipeline = supervisor._pipeline
+
+    def run_next(maximum_actions: int = 64) -> bool:
+        nonlocal runs
+        runs += 1
+        if runs == wakes:
+            supervisor._stop.set()
+        else:
+            supervisor._wake.set()
+        return False
+
+    pipeline.run_next = run_next  # type: ignore[method-assign]
+    supervisor._wake.set()
+    supervisor._run(lane)
+    return runs
+
+
+def test_lane_one_carries_the_background_wake_with_the_supervisor_clock() -> None:
+    """The taste profile build runs on lane 1, never lane 0 (#1372 Q7)."""
+    woken: list[int] = []
+    supervisor = ReviewPreparationSupervisor(
+        _ScheduledPipeline(),
+        clock=lambda: 41,
+        background_wake=lambda now, _changed: woken.append(now),
+    )
+    assert _lane_run(supervisor, 1, 2) == 2
+    assert woken == [41, 41]
+    lane_zero: list[int] = []
+    other = ReviewPreparationSupervisor(
+        _ScheduledPipeline(),
+        clock=lambda: 41,
+        background_wake=lambda now, _changed: lane_zero.append(now),
+    )
+    _lane_run(other, 0, 1)
+    assert lane_zero == []
+
+
+def test_lane_one_announces_a_library_notice_each_time_the_work_says_it_changed() -> (
+    None
+):
+    """#1372: the taste build says when Covers → Taste profile should read
+    again (a build starting and ending); a wake that changed nothing says
+    nothing, and a notice sent before the work raised still goes out."""
+    calls = iter([0, 2, 1])
+    announced: list[tuple[str, str | None]] = []
+
+    class _Pipeline(_ScheduledPipeline):
+        def attach_updates(self, announce: object) -> None:
+            return None
+
+    def background(_now: int, changed: Callable[[], object]) -> None:
+        count = next(calls)
+        for _ in range(count):
+            changed()
+        if count == 1:
+            raise RuntimeError("synthetic build failure")
+
+    supervisor = ReviewPreparationSupervisor(
+        _Pipeline(), clock=lambda: 41, background_wake=background
+    )
+    supervisor.attach_updates(lambda topic, subject: announced.append((topic, subject)))
+    assert _lane_run(supervisor, 1, 3) == 3
+    assert announced == [("library", None)] * 3
+
+
+def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None:
+    """#1372 PR 4 (J6): each lane 1 wake runs the taste build's wake, then at
+    most one judgement when no build ran, and preparation still advances."""
+    from mechanical_librarian.application.cover_taste_judge import (
+        CoverTasteBackground,
+    )
+
+    calls: list[str] = []
+
+    class _Lane:
+        def __init__(self, name: str, ran: bool) -> None:
+            self.name, self.ran = name, ran
+
+        def wake(self, now: int, _changed: object = None) -> bool:
+            calls.append(f"{self.name}@{now}")
+            return self.ran
+
+    background = CoverTasteBackground(
+        _Lane("build", False),
+        _Lane("judge", True),
+        _Lane("switch", False),
+    )
+    supervisor = ReviewPreparationSupervisor(
+        _ScheduledPipeline(), clock=lambda: 41, background_wake=background.wake
+    )
+    assert _lane_run(supervisor, 1, 3) == 3
+    assert calls == ["build@41", "switch@41", "judge@41"] * 3
+
+
+def test_lane_one_contains_a_background_failure_and_continues() -> None:
+    wakes: list[int] = []
+
+    def background(now: int, _changed: Callable[[], object]) -> None:
+        wakes.append(now)
+        raise RuntimeError("synthetic build failure")
+
+    supervisor = ReviewPreparationSupervisor(
+        _ScheduledPipeline(), clock=lambda: 41, background_wake=background
+    )
+    assert _lane_run(supervisor, 1, 3) == 3
+    assert wakes == [41, 41, 41]
+
+
+def test_a_stopped_supervisor_never_wakes_background_work() -> None:
+    woken: list[int] = []
+    supervisor = ReviewPreparationSupervisor(
+        _ScheduledPipeline(),
+        clock=lambda: 41,
+        background_wake=lambda now, _changed: woken.append(now),
+    )
+    supervisor._stop.set()
+    supervisor._wake.set()
+    supervisor._run(1)
+    assert woken == []
+
+
+def test_projection_reconciles_the_case_level_before_its_shadow_outcome() -> None:
+    """Each projection, a matching check's included, first reconciles the case
+    to the configured Book matching level from stored data (#1355, S10): an
+    admission that replays its recorded answer reconciles nothing."""
+    events: list[tuple[object, ...]] = []
+
+    class Repository:
+        def reconcile_case_level(self, case_id: str, at: int) -> str:
+            events.append(("reconcile", case_id, at))
+            return "reconciled"
+
+        def persist_shadow_outcome(
+            self, case_id: str, at: int, **keywords: object
+        ) -> str:
+            events.append(("persist", case_id, at, tuple(keywords)))
+            return "complete"
+
+    stages = _proposal_stages(lambda *_arguments: "unused")
+    repository = cast("ReviewPipelineRepository", Repository())
+    assert stages.project(repository, "case-0") == "complete"
+    action = PipelineAction(
+        "action-1",
+        "scan-1",
+        "projection",
+        1,
+        "primary",
+        "ebooks",
+        "library-id",
+        _PRODUCER,
+        1,
+        "a" * 64,
+        "item-1",
+        "b" * 64,
+        0,
+        source_fingerprint="c" * 64,
+        report_id="report-1",
+        proposal_set_id="proposal-1",
+        review_case_id="case-1",
+    )
+    assert stages.project(repository, action) == "complete"
+    assert events == [
+        ("reconcile", "case-0", 7),
+        ("persist", "case-0", 7, ()),
+        ("reconcile", "case-1", 7),
+        ("persist", "case-1", 7, ("staged_action",)),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("state", "settled", "announced"),
+    (
+        pytest.param("target_held", False, 0, id="held-before-anything-settled"),
+        pytest.param("target_held", True, 1, id="held-after-members-settled"),
+        pytest.param("idle", False, 0, id="nothing-due"),
+        pytest.param("waiting", False, 1, id="a-state-change-without-members"),
+    ),
+)
+def test_a_run_announces_preparation_when_it_settled_a_member(
+    state: str, settled: bool, announced: int
+) -> None:
+    """Members settled before a target hold -- stale, failed or completed --
+    change the waiting count, so that hold refreshes preparation; a hold that
+    settled nothing, like an idle run, stays silent (#1494)."""
+    from mechanical_librarian.application.provider_recovery_runner import RecoveryRun
+
+    topics: list[str] = []
+    supervisor = ReviewPreparationSupervisor(
+        _ScheduledPipeline(),
+        clock=lambda: 41,
+        recovery_wake=lambda _now: RecoveryRun(state, settled=settled),
+    )
+    supervisor._announce = lambda topic, _subject: topics.append(topic)
+    supervisor.recover_provider_once()
+    assert ["preparation"] * announced == topics
+
+
+def _unread(item_id: str, code: str, title: str = "Unread work") -> CatalogueEntry:
+    return CatalogueEntry(
+        "primary",
+        "fiction",
+        "lib-1",
+        item_id,
+        1,
+        title,
+        (),
+        False,
+        False,
+        "needs-attention",
+        unread=code,
+    )
+
+
+def test_unread_items_become_named_works_that_could_not_finish(
+    application_path: Path,
+) -> None:
+    """#2013: an item the service could not give is a named, failed work."""
+    from mechanical_librarian.adapters.persistence.catalogue import open_catalogue
+
+    entries = (
+        _entry("readable-1", "1" * 64),
+        _entry("readable-2", "2" * 64),
+        _entry("readable-3", "3" * 64),
+        _unread("missing", "no_media", "Missing work"),
+        _unread("unreadable", "unreadable", "Unreadable work"),
+        _unread("oversized", "oversized", "Oversized work"),
+        _unread("changed", "changed", "Changed work"),
+    )
+    catalogue_path = application_path.parent / "catalogue" / "catalogue.sqlite"
+    catalogue_path.parent.mkdir(mode=0o700)
+    catalogue = open_catalogue(catalogue_path, create=True)
+    catalogue.acquire_refresh()
+    generation = catalogue.publish("a" * 64, entries)
+    catalogue.close()
+    repository = open_repository(application_path)
+    repository.bind_library_catalogue(catalogue_path, "a" * 64)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    repository.complete_review_discovery(discovery, generation, "a" * 64, entries, 12)
+    progress = repository.review_pipeline_progress("primary", "fiction")
+    works = repository._connection.execute(
+        "SELECT item_id,stage,state,failure_code,file_identity "
+        "FROM review_preparation_work ORDER BY item_id"
+    ).fetchall()
+    scan = repository._connection.execute(
+        "SELECT rescan_requested,refresh_count,discovery_failure "
+        "FROM review_preparation_scans"
+    ).fetchone()
+    absences = repository._connection.execute(
+        "SELECT COUNT(*) FROM review_preparation_absences"
+    ).fetchone()
+    browse = BrowseReviewLibrary(repository)
+    page = browse.library(lens="preparation_failed", search=None, limit=50, cursor=None)
+    repository.close()
+
+    assert progress is not None
+    assert (progress.total, progress.discovery_failure) == (7, None)
+    assert [row[:4] for row in works] == [
+        ("changed", "extraction", "stale", "stale"),
+        ("missing", "extraction", "failed", "item_no_media"),
+        ("oversized", "extraction", "failed", "item_oversized"),
+        ("readable-1", "extraction", "queued", None),
+        ("readable-2", "extraction", "queued", None),
+        ("readable-3", "extraction", "queued", None),
+        ("unreadable", "extraction", "failed", "item_unreadable"),
+    ]
+    sentinel = hashlib.sha256(
+        b"review-unread-item-v1\0primary\0fiction\0missing"
+    ).hexdigest()
+    assert works[1][4] == sentinel
+    assert scan == (1, 1, None)
+    assert absences == (0,)
+    rows = {
+        cast(str, item["title"]): cast("dict[str, object]", item["preparation"])
+        for item in cast("list[dict[str, object]]", page["items"])
+    }
+    assert {title: row["status"] for title, row in rows.items()} == {
+        "Missing work": "item_no_media",
+        "Unreadable work": "item_unreadable",
+        "Oversized work": "item_oversized",
+    }
+    assert (rows["Missing work"]["reason"], rows["Missing work"]["recovery"]) == (
+        "Audiobookshelf has no audio or ebook file for this book.",
+        "Add its file in Audiobookshelf, then scan this library again.",
+    )
+
+
+def test_a_book_with_no_file_keeps_its_case_and_its_library_polling(
+    application_path: Path,
+) -> None:
+    """An item Audiobookshelf has no file for is present, not absent, and it
+    does not end its library with failures (#2013, A2); reading it again once
+    it is readable replaces the failed work."""
+    repository = open_repository(application_path)
+    report = _report()
+    repository.publish(report, lambda: True)
+    proposal = evaluate_report(report)
+    repository.publish_proposal(proposal)
+    admitted = json.loads(repository.admit_review_case(proposal))
+    library = report.target.library
+    repository.request_review_scan("primary", library, "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    missing = replace(_unread(report.target.item, "no_media"), library=library)
+    repository.complete_review_discovery(discovery, 1, "c" * 64, (missing,), 12)
+    assert repository.claim_review_pipeline_action(13) is None
+    settled = repository.review_pipeline_progress("primary", library)
+    pointer = repository._connection.execute(
+        "SELECT review_case_id,outcome FROM current_review_case_lineages"
+    ).fetchone()
+    assert settled is not None
+    assert (settled.state, settled.blocked) == ("completed", 1)
+    assert pointer == (admitted["review_case_id"], "admitted")
+
+    repository.request_review_scan("primary", library, "lib-1", _PRODUCER, 20)
+    rediscovery = repository.claim_review_pipeline_action(21)
+    assert rediscovery is not None
+    readable = replace(
+        _entry(report.target.item, report.file.identity), library=library
+    )
+    repository.complete_review_discovery(rediscovery, 2, "c" * 64, (readable,), 22)
+    work = repository._connection.execute(
+        "SELECT state,failure_code,file_identity FROM review_preparation_work"
+    ).fetchall()
+    repository.close()
+    assert work == [("queued", None, report.file.identity)]
+
+
+@pytest.mark.parametrize("code", ("unreadable", "oversized"))
+def test_an_item_read_failure_still_ends_its_library_with_failures(
+    application_path: Path, code: str
+) -> None:
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    repository.complete_review_discovery(
+        discovery, 1, "a" * 64, (_unread("item", code),), 12
+    )
+    assert repository.claim_review_pipeline_action(13) is None
+    progress = repository.review_pipeline_progress("primary", "fiction")
+    repository.close()
+    assert progress is not None
+    assert (progress.state, progress.discovery_failure) == (
+        "completed_with_failures",
+        None,
+    )
+
+
+def test_the_discovery_failure_vocabulary_is_the_ddl_allow_list() -> None:
+    from mechanical_librarian.adapters.persistence.schema import _REVIEW_SCANS_SQL
+    from mechanical_librarian.application.review_pipeline import (
+        DISCOVERY_FAILURE_CODES,
+    )
+
+    allow_list = re.search(r"discovery_failure IN \(([^)]+)\)", _REVIEW_SCANS_SQL)
+    assert allow_list is not None
+    assert DISCOVERY_FAILURE_CODES == tuple(
+        value.strip().strip("'") for value in allow_list.group(1).split(",")
+    )
+
+
+class _LibraryFailingReader:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def read_library(self, *_arguments: object) -> tuple[CatalogueEntry, ...]:
+        raise self.error
+
+
+def _discovery_pipeline(
+    directory: Path, application_path: Path, reader: object
+) -> ReviewPreparationPipeline:
+    from mechanical_librarian.adapters.persistence.catalogue import open_catalogue
+
+    def unreachable(*_arguments: object, **_keywords: object) -> Any:
+        raise AssertionError
+
+    library = LibraryConfiguration("fiction", "primary", "lib-1", "book", None, ())
+    stages = ReviewPipelineStages(
+        configuration=ApplicationConfiguration(
+            (TargetConnectionConfiguration("primary", "https://abs.invalid", "/t"),),
+            (library,),
+            (),
+            (),
+        ),
+        catalogue=lambda create: open_catalogue(
+            directory / "catalogue.sqlite", create=create
+        ),
+        catalogue_reader=cast("CatalogueReader", reader),
+        probe_connection=unreachable,
+        connections=frozenset({"primary"}),
+        repository_factory=lambda: open_repository(application_path),
+        recover_artifacts=unreachable,
+        generate_report=unreachable,
+        create_proposal_set=unreachable,
+        admit_review_case=unreachable,
+        cover_considerations=unreachable,
+        recovery_observer=cast(ProviderFailureObserver, object()),
+        drain_outbox=unreachable,
+        discovery_lock=threading.Lock(),
+        clock=lambda: 1,
+    )
+    return ReviewPreparationPipeline(
+        repository_factory=lambda: open_repository(application_path),
+        libraries=(("primary", "fiction", "lib-1", _PRODUCER),),
+        discover=stages.discover,
+        extract=unreachable,
+        providers=unreachable,
+        propose=unreachable,
+        admit=unreachable,
+        project=unreachable,
+        clock=lambda: 2,
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    (
+        *(
+            (CatalogueLibraryError(code), code)
+            for code in (
+                "library_unavailable",
+                "library_too_large",
+                "response_too_large",
+                "response_unreadable",
+            )
+        ),
+        (CatalogueError("catalogue store is busy"), "catalogue_unavailable"),
+        (CatalogueStaleError("stale"), "catalogue_unavailable"),
+    ),
+)
+def test_a_library_that_cannot_be_read_stores_and_shows_why(
+    application_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+    code: str,
+) -> None:
+    """#2013: a whole-library failure keeps its reason, shows it and logs it."""
+    pipeline = _discovery_pipeline(
+        application_path.parent, application_path, _LibraryFailingReader(error)
+    )
+    pipeline.request("primary", "fiction")
+    capsys.readouterr()
+    assert pipeline.run_next()
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    repository = open_repository(application_path)
+    progress = repository.review_pipeline_progress("primary", "fiction")
+    (status,), _paused = repository.review_pipeline_status((("primary", "fiction"),))
+    repository.close()
+    assert progress is not None and status is not None
+    assert (progress.state, progress.total) == ("completed_with_failures", 0)
+    assert progress.discovery_failure == status.discovery_failure == code
+    assert events == [
+        {
+            "code": code,
+            "event": "preparation_discovery_failed",
+            "level": "warning",
+        }
+    ]
+
+
+def test_a_stored_discovery_reason_is_cleared_when_the_library_is_scanned_again(
+    application_path: Path,
+) -> None:
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    repository.fail_review_pipeline_action(discovery, "response_unreadable", True, 12)
+    failed = repository.review_pipeline_progress("primary", "fiction")
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 13)
+    requeued = repository.review_pipeline_progress("primary", "fiction")
+    repository.close()
+    assert failed is not None and requeued is not None
+    assert (failed.state, failed.discovery_failure) == (
+        "completed_with_failures",
+        "response_unreadable",
+    )
+    assert (requeued.state, requeued.discovery_failure) == ("queued", None)
+
+
+def test_an_unlisted_discovery_code_is_stored_as_unknown_and_the_check_is_closed(
+    application_path: Path,
+) -> None:
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    repository.fail_review_pipeline_action(discovery, "transient", True, 12)
+    stored = repository._connection.execute(
+        "SELECT discovery_failure FROM review_preparation_scans"
+    ).fetchone()
+    with pytest.raises(sqlite3.IntegrityError):
+        repository._connection.execute(
+            "UPDATE review_preparation_scans SET state='completed'"
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        repository._connection.execute(
+            "UPDATE review_preparation_scans SET discovery_failure='transient'"
+        )
+    repository.close()
+    assert stored == ("unknown",)
+
+
+def test_a_retried_failed_stage_clears_the_stored_discovery_reason(
+    application_path: Path,
+) -> None:
+    """A retried stage queues a scan whose discovery failed for a fresh
+    discovery (#2023), which carries no reason unless it fails again."""
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    repository.complete_review_discovery(
+        discovery, 1, "a" * 64, (_entry("item", "9" * 64),), 12
+    )
+    work = repository.claim_review_pipeline_action(13)
+    assert work is not None
+    repository.fail_review_pipeline_action(work, "provider", False, 14)
+    assert repository.claim_review_pipeline_action(15) is None
+    # A later failed discovery of the same scan records why it stopped.
+    repository._connection.execute(
+        "UPDATE review_preparation_scans SET discovery_failure='unknown'"
+    )
+    from mechanical_librarian.adapters.persistence.review_preparation import (
+        _retry_failed_stage,
+    )
+
+    _retry_failed_stage(repository._connection, work.action_id, 16)
+    repository._connection.commit()
+    scan = repository._connection.execute(
+        "SELECT state,discovery_failure FROM review_preparation_scans"
+    ).fetchone()
+    repository.close()
+    assert scan == ("queued", None)
+
+
+def test_unread_item_event_counts_each_reason_without_values(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from mechanical_librarian.application.review_pipeline import _log_unread_items
+
+    action = PipelineAction(
+        "review_scan_" + "a" * 64,
+        "review_scan_" + "a" * 64,
+        "discovery",
+        1,
+        "primary",
+        "fiction",
+        "lib-1",
+        _PRODUCER,
+    )
+    entries = (
+        _entry("readable", "1" * 64),
+        *(_unread(f"missing-{index}", "no_media") for index in range(3)),
+        _unread("changed", "changed"),
+        replace(_unread("elsewhere", "unreadable"), library="other"),
+    )
+    _log_unread_items(action, entries)
+    line = capsys.readouterr().err
+    assert line == (
+        '{"changed":1,"event":"preparation_items_unread","level":"warning",'
+        '"no_media":3,"oversized":0,"unreadable":0}\n'
+    )
+    _log_unread_items(action, (_entry("readable", "1" * 64),))
+    assert capsys.readouterr().err == ""
+    # Configured names are owner text, not a closed vocabulary, so no
+    # event carries one, whatever its shape.
+    _log_unread_items(
+        replace(action, library="medical-library"),
+        (replace(_unread("missing", "no_media"), library="medical-library"),),
+    )
+    assert "medical-library" not in capsys.readouterr().err
+
+
+def test_discovery_events_swallow_a_failing_sink() -> None:
+    from mechanical_librarian.application.review_pipeline import (
+        _log_discovery_failure,
+        _log_unread_items,
+    )
+
+    action = PipelineAction(
+        "review_scan_" + "a" * 64,
+        "review_scan_" + "a" * 64,
+        "discovery",
+        1,
+        "primary",
+        "fiction",
+        "lib-1",
+        _PRODUCER,
+    )
+    with patch.object(sys, "stderr") as stderr:
+        stderr.write.side_effect = OSError("closed")
+        _log_discovery_failure(action, "response_unreadable")
+        _log_unread_items(action, (_unread("missing", "no_media"),))
+    assert stderr.write.call_count == 2
+
+
+def test_discovery_failure_event_names_only_closed_values(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from mechanical_librarian.application.review_pipeline import (
+        _log_discovery_failure,
+    )
+
+    action = PipelineAction(
+        "review_scan_" + "a" * 64,
+        "review_scan_" + "a" * 64,
+        "discovery",
+        1,
+        "Primary Connection",
+        "fiction",
+        "lib-1",
+        _PRODUCER,
+    )
+    _log_discovery_failure(action, "something else")
+    assert capsys.readouterr().err == (
+        '{"code":"unknown","event":"preparation_discovery_failed","level":"warning"}\n'
+    )
+
+
+def test_owner_recovery_starts_the_next_outage_at_one_minute(
+    application_path: Path,
+) -> None:
+    # A recovery drops the count at once, so an outage that follows before the
+    # next automatic pass is not held to the old count's wait (#2186).
+    _held_repository(application_path, 0)
+    clock = [400]
+    pipeline = _connection_pipeline(application_path, clock, lambda _: None)
+    supervisor = ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
+    supervisor._connection_checks["primary"] = 2
+    assert supervisor.check_connection("primary")
+    assert pipeline.connection_conditions()[0].state == "recovered"
+    assert "primary" not in supervisor._connection_checks
+    repository = open_repository(application_path)
+    repository.hold_target_connection("primary", "unavailable", 401)
+    repository.close()
+    condition = pipeline.connection_conditions()[0]
+    assert supervisor.next_connection_check_at(condition) == 461
+
+
+def test_automatic_check_leaves_a_condition_changed_since_it_chose_it(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    probes: list[str] = []
+    pipeline = _connection_pipeline(application_path, clock, probes.append)
+    chosen = pipeline.connection_conditions()[0]
+    repository = open_repository(application_path)
+    # An owner check found a refused key after the automatic pass chose it.
+    begun = repository.begin_target_connection_check("primary", 90)
+    assert begun is not None
+    repository.finish_target_connection_check(
+        "primary", begun.epoch, "authentication", 95
+    )
+    repository.close()
+    assert not pipeline.check_connection("primary", expected_epoch=chosen.epoch)
+    assert probes == []
+    condition = pipeline.connection_conditions()[0]
+    assert (condition.state, condition.code) == ("paused", "authentication")
+    # The owner can still check it.
+    assert pipeline.check_connection("primary")
+    assert probes == ["primary"]
+
+
+def test_a_check_whose_finish_failed_is_saved_at_the_next_pass(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    opened = [0]
+    probes: list[str] = []
+
+    def factory() -> ReviewPipelineRepository:
+        opened[0] += 1
+        if opened[0] == 2:
+            raise sqlite3.OperationalError("disk I/O error")
+        return open_repository(application_path)
+
+    pipeline = _connection_pipeline(application_path, clock, probes.append, factory)
+    supervisor = ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
+    supervisor._connection_checks["primary"] = 3
+    with pytest.raises(ReviewPipelineError, match="persistence"):
+        supervisor.check_connection("primary")
+    assert pipeline.connection_conditions()[0].state == "checking"
+    supervisor._check_connection_due()
+    condition = pipeline.connection_conditions()[0]
+    assert condition.state == "recovered"
+    assert probes == ["primary"]
+    assert "primary" not in supervisor._connection_checks
+
+
+def test_an_older_unsaved_finish_keeps_a_later_one_pending(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    opened: list[int] = []
+
+    def factory() -> ReviewPipelineRepository:
+        if opened:
+            opened[0] += 1
+            if opened[0] == 2:
+                raise sqlite3.OperationalError("disk I/O error")
+        return open_repository(application_path)
+
+    pipeline = _connection_pipeline(application_path, clock, lambda _: None, factory)
+    # A later claim's unsaved outcome is already waiting for the next pass.
+    pipeline._unfinished_checks["primary"] = (99, None)
+    opened.append(0)
+    with pytest.raises(ReviewPipelineError, match="persistence"):
+        pipeline.check_connection("primary")
+    assert pipeline._unfinished_checks == {"primary": (99, None)}
+
+
+def test_automatic_check_sends_nothing_once_paused_or_draining(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    probes: list[str] = []
+    pipeline = _connection_pipeline(application_path, clock, probes.append)
+    epoch = pipeline.connection_conditions()[0].epoch
+    # The owner's pause lands between the pass's read and its begin.
+    repository = open_repository(application_path)
+    repository.set_review_pipeline_paused(True, 99)
+    repository.close()
+    assert not pipeline.check_connection("primary", expected_epoch=epoch)
+    assert probes == []
+    repository = open_repository(application_path)
+    repository.set_review_pipeline_paused(False, 100)
+    repository.close()
+    # A drain that begins with the check sends nothing either.
+    pipeline.begin_drain()
+    assert not pipeline.check_connection("primary", expected_epoch=epoch)
+    pipeline.resume_claiming()
+    begin = pipeline._open_repository
+
+    def draining_after_begin() -> ReviewPipelineRepository:
+        opened = begin()
+        pipeline._draining.set()
+        return opened
+
+    pipeline._open_repository = draining_after_begin  # type: ignore[method-assign]
+    assert pipeline.check_connection("primary", expected_epoch=epoch)
+    assert probes == []
+    condition = pipeline.connection_conditions()[0]
+    assert (condition.state, condition.code) == ("paused", "unavailable")
+
+
+def test_automatic_check_needs_both_the_chosen_epoch_and_code(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    probes: list[str] = []
+    pipeline = _connection_pipeline(application_path, clock, probes.append)
+    chosen = pipeline.connection_conditions()[0]
+    # A hold changes only the code; the epoch stays.
+    repository = open_repository(application_path)
+    repository.hold_target_connection("primary", "authorization", 90)
+    repository.close()
+    changed = pipeline.connection_conditions()[0]
+    assert (changed.epoch, changed.code) == (chosen.epoch, "authorization")
+    assert not pipeline.check_connection("primary", expected_epoch=chosen.epoch)
+    repository = open_repository(application_path)
+    repository.hold_target_connection("primary", "unavailable", 91)
+    # A failed owner check moves only the epoch; the code stays.
+    begun = repository.begin_target_connection_check("primary", 92)
+    assert begun is not None
+    repository.finish_target_connection_check("primary", begun.epoch, "unavailable", 93)
+    repository.close()
+    assert pipeline.connection_conditions()[0].code == "unavailable"
+    assert not pipeline.check_connection("primary", expected_epoch=chosen.epoch)
+    assert probes == []
+
+
+def test_automatic_check_waits_for_a_fresh_failure_it_did_not_choose(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    probes: list[str] = []
+    pipeline = _connection_pipeline(application_path, clock, probes.append)
+    chosen = pipeline.connection_conditions()[0]
+    # Another lane records a fresh outage: the time moves, the epoch stays.
+    repository = open_repository(application_path)
+    repository.hold_target_connection("primary", "unavailable", 90)
+    repository.close()
+    fresh = pipeline.connection_conditions()[0]
+    assert (fresh.epoch, fresh.code, fresh.updated_at) == (
+        chosen.epoch,
+        "unavailable",
+        90,
+    )
+    assert not pipeline.check_connection(
+        "primary",
+        expected_epoch=chosen.epoch,
+        expected_updated_at=chosen.updated_at,
+    )
+    assert probes == []
+    assert pipeline.check_connection(
+        "primary", expected_epoch=fresh.epoch, expected_updated_at=90
+    )
+    assert probes == ["primary"]
+
+
+class _ReleaseFails:
+    """A repository whose release fails after its call has committed."""
+
+    def __init__(self, repository: ReviewPipelineRepository) -> None:
+        self._repository = repository
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._repository, name)
+
+    def close(self) -> None:
+        self._repository.close()
+        raise OSError("private binding cleanup failed")
+
+
+def test_a_claim_whose_release_failed_is_put_back_unprobed(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    # Opens counted from the check, so a foreground read that opens its own
+    # repository (the shipped SQLite tier does) is never the one that fails.
+    opened: list[int] = []
+    probes: list[str] = []
+
+    def factory() -> ReviewPipelineRepository:
+        repository = open_repository(application_path)
+        if opened:
+            opened[0] += 1
+            if opened[0] == 1:
+                return _ReleaseFails(repository)  # type: ignore[return-value]
+        return repository
+
+    pipeline = _connection_pipeline(application_path, clock, probes.append, factory)
+    before = pipeline.connection_conditions()[0]
+    opened.append(0)
+    with pytest.raises(ReviewPipelineError, match="persistence"):
+        pipeline.check_connection("primary")
+    assert probes == []
+    condition = pipeline.connection_conditions()[0]
+    assert (condition.state, condition.code) == ("paused", "unavailable")
+    assert condition.epoch == before.epoch + 1
+    assert pipeline._unfinished_checks == {}
+    # Neither the owner nor the next automatic pass finds it stranded.
+    assert pipeline.check_connection("primary")
+    assert probes == ["primary"]
+
+
+def test_a_saved_finish_whose_release_failed_is_still_heard(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    opened: list[int] = []
+    announced: list[str] = []
+
+    def factory() -> ReviewPipelineRepository:
+        repository = open_repository(application_path)
+        if opened:
+            # The check's begin is the first open, its finish the second.
+            opened[0] += 1
+            if opened[0] == 2:
+                return _ReleaseFails(repository)  # type: ignore[return-value]
+        return repository
+
+    pipeline = _connection_pipeline(application_path, clock, lambda _: None, factory)
+    pipeline.attach_updates(lambda topic, _: announced.append(topic))
+    supervisor = ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
+    supervisor._connection_checks["primary"] = 2
+    opened.append(0)
+    with pytest.raises(ReviewPipelineError, match="persistence"):
+        supervisor.check_connection("primary")
+    assert pipeline.connection_conditions()[0].state == "recovered"
+    assert "primary" not in supervisor._connection_checks
+    assert announced == ["preparation"]
+    assert pipeline._unfinished_checks == {}
+
+
+def test_a_finish_that_changes_nothing_keeps_the_count(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    finished: list[str | None] = []
+    pipeline = _connection_pipeline(application_path, clock, lambda _: None)
+
+    def restart_during_probe(connection: str) -> None:
+        # A successor's recovery returns the check to paused under it.
+        repository = open_repository(application_path)
+        repository.hold_target_connection("primary", "unavailable", 101)
+        repository.close()
+
+    pipeline._check_connection = restart_during_probe
+    assert pipeline.check_connection("primary", finished=finished.append)
+    assert finished == []
+    assert pipeline.connection_conditions()[0].state == "paused"

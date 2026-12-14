@@ -15,6 +15,7 @@ import { DecodeFailure, matchOperation, responseDecoders } from '../src/generate
 import descriptionAdviceActivityFixture from './descriptionAdviceActivityFixture.json'
 import descriptionAdviceFixture from './descriptionAdviceFixture.json'
 import descriptionAdvicePreservationFixture from './descriptionAdvicePreservationFixture.json'
+import descriptionAdviceRepeatedFixture from './descriptionAdviceRepeatedFixture.json'
 import identifierEvidenceFixture from './identifierEvidenceFixture.json'
 import * as settingsFixtures from './settingsFixtures'
 import {
@@ -152,15 +153,16 @@ const deletion = (id: string, from: Case, pointer: string) =>
 
 // ---- Accept rows: captures with a browser mapper -----------------------------
 
-const [codexCleared, openRouterCleared, openRouterRefresh] = [
-  'delete-reviewer-access-codex',
+const [openRouterCleared, openRouterRefresh] = [
   'delete-reviewer-access-openrouter',
   'post-reviewer-access-openrouter-refresh',
   'put-reviewer-access-openrouter',
   'put-reviewer-access-selection',
-].map((name) => server('ReviewerAccess', name)) as [Case, Case, Case]
-const codexDevice = server('ReviewerAccess', 'post-reviewer-access-codex-device')
+].map((name) => server('ReviewerAccess', name)) as [Case, Case]
 const modelTest = server('ReviewerAccess', 'post-reviewer-access-description-model-test')
+server('ReviewerAccess', 'get-reviewer-access-labs')
+server('ReviewerAccess', 'put-reviewer-access-anthropic')
+server('ReviewerAccess', 'delete-reviewer-access-anthropic')
 const attentionCapture = server('Attention', 'get-attention')
 const policyState = server('Policy', 'get-metadata-policy-state')
 for (const name of [
@@ -191,6 +193,13 @@ const preserved = accepted(
   'capture:descriptionAdvicePreservationFixture',
   get(casePath(descriptionAdvicePreservationFixture.review_case_id)),
   () => descriptionAdvicePreservationFixture,
+)
+accepted(
+  'server',
+  'CaseDetail',
+  'capture:descriptionAdviceRepeatedFixture',
+  get(casePath(descriptionAdviceRepeatedFixture.review_case_id)),
+  () => descriptionAdviceRepeatedFixture,
 )
 const { detail: identifierDetail, evidence: identifierEvidence } = identifierEvidenceFixture
 const identifierCase = identifierDetail.review_case_id
@@ -255,17 +264,6 @@ builder('Settings', 'settings.file', SETTINGS, () => settingsFixtures.view('file
 
 // ---- Accept rows: presence and tolerance variants (inline, Q11) --------------
 
-const issued = variant(
-  'codex-device.issued',
-  codexDevice,
-  replacing('/device', {
-    state: 'issued',
-    verification_url: 'https://auth.openai.com/codex/device',
-    user_code: 'ABCD-EFGH',
-    expires_in_seconds: 900,
-    failure: null,
-  }),
-)
 const describedByOpenRouter = variant('refresh.description-openrouter', openRouterRefresh, (doc) =>
   replacing('/description_mapping', {
     engine: 'openrouter',
@@ -296,10 +294,17 @@ const throttleEntry = {
   deferred: 214,
   next_retry_at: 1_800_000_000,
   remedy: 'add_api_key',
+  notice_at: 1_800_086_400,
+  untried: false,
 }
 const throttled = builder('Preparation', 'preparation.throttling', PREPARATION, () =>
   preparation({
-    provider_throttling: { generation: 3, retry: 'available', entries: [throttleEntry] },
+    provider_throttling: {
+      generation: 3,
+      retry: 'available',
+      entries: [throttleEntry],
+      answered: [{ library: 'Synthetic ebooks', adapter: 'google_books' }],
+    },
   }),
 )
 const lapsed = builder('Activity', 'activity.lapsed', ACTIVITY, () =>
@@ -321,11 +326,36 @@ const consentState = builder(
   get('/api/v1/activity/consent-state'),
   projection('backup_ready', 'capabilities', 'configured_libraries', 'lapsed_consents', 'waiting'),
 )
+// The readiness check carries the write plan in place of Activity's example (#1336).
 const permissionReadiness = builder(
   'Activity',
   'activity.permission-readiness',
   get('/api/v1/activity/permission-readiness'),
-  projection('backup_ready', 'capabilities', 'configured_libraries', 'example', 'prepared'),
+  () => ({
+    ...projection('backup_ready', 'capabilities', 'configured_libraries', 'prepared')(),
+    plan: {
+      total: 3,
+      groups: [
+        {
+          library: 'Fiction',
+          destination: 'title',
+          kind: 'human',
+          count: 2,
+          rows: [
+            {
+              work: 'Real Tigers',
+              authors: 'Mick Herron',
+              current: 'Not set',
+              new: 'Real Tigers',
+              reason: 'You chose this value',
+              sources: ['Hardcover'],
+            },
+          ],
+        },
+        { library: 'Fiction', destination: 'cover', kind: 'automatic', count: 1, rows: [] },
+      ],
+    },
+  }),
 )
 // A recording basis requires the recording scope (`mapAudiobookReviewScope`).
 const recordingBasis = builder('Library', 'reportDetail.recording-basis', REPORT, () =>
@@ -384,41 +414,40 @@ const libraryWithWork = builder('Library', 'library.work', LIBRARY, () =>
 // http.ts; their cases stay, and both sides must still reject (stage-3 Q6).
 const PRESENCE_SITES: readonly (readonly [string, Family, string, Case, string])[] = [
   [
-    'ReviewApiClient.startCodexDevice:1517',
+    'reviewerStatus:2020',
     'ReviewerAccess',
-    '_CodexDeviceStartResponse',
-    issued,
-    '',
+    'ReviewerEngineStatus',
+    openRouterCleared,
+    '/openrouter',
   ],
-  ['reviewerStatus:2020', 'ReviewerAccess', 'ReviewerEngineStatus', codexCleared, '/codex'],
   ['mapDescriptionMetadata:2067', 'ReviewerAccess', 'DescriptionModelMetadata', modelTest, ''],
   [
     'mapCostEvidence:2111',
     'ReviewerAccess',
-    'ReviewerCostEvidence',
-    codexCleared,
+    'ReviewerCostView',
+    openRouterCleared,
     '/cost_evidence',
   ],
   [
     'mapCostEvidence:2123',
     'ReviewerAccess',
     'MeasuredRun',
-    codexCleared,
+    openRouterCleared,
     '/cost_evidence/models/0/measured_run',
   ],
   [
     'mapCostEvidence:2130',
     'ReviewerAccess',
     'ReviewerCostEstimate',
-    codexCleared,
+    openRouterCleared,
     '/cost_evidence/models/0',
   ],
-  ['mapReviewerAccess:2179', 'ReviewerAccess', 'ReviewerAccessView', codexCleared, ''],
+  ['mapReviewerAccess:2179', 'ReviewerAccess', 'ReviewerAccessView', openRouterCleared, ''],
   [
     'mapReviewerAccess:2207',
     'ReviewerAccess',
     'OpenRouterRecommendation',
-    codexCleared,
+    openRouterCleared,
     '/candidates/0',
   ],
   [
@@ -436,20 +465,12 @@ const PRESENCE_SITES: readonly (readonly [string, Family, string, Case, string])
     '/cover_metadata',
   ],
   [
-    'mapReviewerAccess:2279',
-    'ReviewerAccess',
-    'CodexTaskSelection',
-    openRouterCleared,
-    '/description_mapping',
-  ],
-  [
     'mapReviewerAccess:2281',
     'ReviewerAccess',
     'OpenRouterTaskSelection',
     describedByOpenRouter,
     '/description_mapping',
   ],
-  ['mapCodexDevice:2292', 'ReviewerAccess', '_CodexDeviceAuthResponse', issued, '/device'],
   [
     'mapSettings:2389',
     'Settings',
@@ -641,6 +662,7 @@ const coveredWork = builder('Library', 'library.cover-and-failure', LIBRARY, () 
         },
         preparation: {
           attempt: 1,
+          check_given_up: false,
           diagnostic_reference: 'diagnostic-1',
           media_health: [],
           provider: 'none',
@@ -882,30 +904,6 @@ const CROSS_FIELD: readonly (readonly [string, Case, string, unknown, string, st
     'reject:invalid_preparation_passage_total',
   ],
   [
-    'check:reviewerStatus.codex-reason',
-    codexCleared,
-    '/codex/reason',
-    'profile_not_provisioned',
-    'reviewerStatus http.ts:2193-2199: the codex state fixes which reasons it may carry; cross-field',
-    'reject:mutation_outcome_unknown:invariant@invalid_reviewer_access_response',
-  ],
-  [
-    'check:reviewerStatus.codex-model-presence',
-    codexCleared,
-    '/codex/model',
-    null,
-    'reviewerStatus http.ts:2191: the codex model is null exactly when not_provisioned; cross-field',
-    'reject:mutation_outcome_unknown:invariant@invalid_reviewer_access_response',
-  ],
-  [
-    'check:reviewerStatus.codex-model',
-    codexCleared,
-    '/codex/model',
-    'provider/model',
-    'reviewerStatus http.ts:2191 (codexModel :2184): a codex model matches ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$; ReviewerEngineStatus.model is shared with the openrouter statuses, whose provider/model values are valid, so only a codex-specific status type could carry this pattern',
-    'reject:mutation_outcome_unknown:invariant@invalid_reviewer_access_response',
-  ],
-  [
     'check:mapReviewerAccess.cover-model',
     openRouterRefresh,
     '/cover_metadata/model',
@@ -1107,11 +1105,6 @@ for (const [id, from, pointer, value] of CROSS_FIELD)
 // ---- Expected divergences ----------------------------------------------------
 
 const EXPECTED: Readonly<Record<string, Expected>> = {
-  'capture:post-reviewer-access-codex-device': {
-    class: 'mapper_cross_field',
-    check:
-      'mapCodexDevice http.ts:2283-2289: issued and waiting require verification_url, user_code and expires_in_seconds 900, every other state requires all three null. The capture is the bare waiting of the test double _Auth.start(); #1652 makes it realistic and removes this row.',
-  },
   ...Object.fromEntries(
     CROSS_FIELD.map(([id, , , , check, result]): [string, Expected] => [
       id,
@@ -1151,6 +1144,7 @@ const decision: DecisionCommand = {
   outcome: 'accept',
   proposalId: 'p',
   targetFingerprint: 't',
+  offerDigest: 'offer-digest',
   idempotencyKey: 'k',
 }
 type Binding = NonNullable<DecisionCommand['authoredDescription']>['binding']
@@ -1178,8 +1172,10 @@ const RUNNERS: Readonly<Record<string, (c: Case) => unknown>> = {
   'DELETE /api/v1/reviewer-access/openrouter': (c) => client(c).clearOpenRouter(1),
   'POST /api/v1/reviewer-access/openrouter/refresh': (c) => client(c).refreshOpenRouter(),
   'PUT /api/v1/reviewer-access/selection': (c) => client(c).selectReviewer(null, 1),
-  'DELETE /api/v1/reviewer-access/codex': (c) => client(c).clearCodex(1),
-  'POST /api/v1/reviewer-access/codex/device': (c) => client(c).startCodexDevice(1),
+  'GET /api/v1/reviewer-access/labs': (c) => client(c).getReviewerLabAccess(),
+  'PUT /api/v1/reviewer-access/anthropic': (c) =>
+    client(c).configureLab('anthropic', { expected_revision: 1, api_key: '' }),
+  'DELETE /api/v1/reviewer-access/anthropic': (c) => client(c).clearLab('anthropic', 1),
   'POST /api/v1/reviewer-access/description-model/test': (c) =>
     client(c).testDescriptionModel({ expected_revision: 1, api_key: '', model: 'example/text' }),
   'GET /api/v1/attention': (c) => client(c).getAttention({}),

@@ -10,6 +10,7 @@ module drives a real server and a real browser to find out (#641).
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tempfile
@@ -20,8 +21,11 @@ from pathlib import Path
 from typing import Any
 
 from argon2 import PasswordHasher
-from playwright.sync_api import Page, Request, Response, expect, sync_playwright
+from playwright.sync_api import Page, Request, Response, Route, expect, sync_playwright
 
+from mechanical_librarian.application.review_application import (
+    REVIEW_PREPARATION_SCHEMA,
+)
 from tests.browser.test_review_browser import (
     _PASSWORD,
     _POLICY_CLIPPED,
@@ -372,6 +376,81 @@ def test_a_change_in_one_tab_reaches_another_without_a_reload() -> None:
                 assert len(documents) == documents_before
 
 
+def test_a_fresh_tab_reads_its_open_work_and_its_library_page_once() -> None:
+    """The shell names the position it was served at and the first subscribe
+    presents it, so the first connect is not a resync that reads every surface
+    again (#2117). The stream is held until the page has read, as a busy server
+    answers it, which is when a resync would read both again."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        os.chmod(root, 0o700)
+        hash_path = root / "owner.hash"
+        hash_path.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
+        os.chmod(hash_path, 0o600)
+        certificate, key = _certificate(root)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(
+                ignore_https_errors=True,
+                viewport={"width": 1440, "height": 900},
+            )
+            page = context.new_page()
+            with (
+                closing(ReservedPort()) as reserved_port,
+                _server(
+                    database=root / "review.sqlite3",
+                    hash_path=hash_path,
+                    certificate=certificate,
+                    key=key,
+                    port=reserved_port,
+                ) as (origin, case_id),
+                _closing_context(context),
+            ):
+                _login(page, origin)
+                page.get_by_role("heading", name="Works", exact=True).wait_for()
+                page.close()
+
+                fresh = context.new_page()
+                reads: dict[str, list[str]] = {"detail": [], "library": []}
+                streams: list[str] = []
+                held: list[Route] = []
+                fresh.route("**/api/v1/updates*", lambda route: held.append(route))
+
+                def record(request: Request) -> None:
+                    path = request.url.split("?", 1)[0].removeprefix(origin)
+                    if path == "/api/v1/library":
+                        reads["library"].append(request.url)
+                    elif path == f"/api/v1/review-cases/{case_id}":
+                        reads["detail"].append(request.url)
+                    elif path == "/api/v1/updates":
+                        streams.append(request.url)
+
+                fresh.on("request", record)
+                fresh.goto(f"{origin}/library?lens=all&preview={case_id}&field=title")
+                fresh.get_by_role(
+                    "radio", name="Choose current value:", exact=False
+                ).first.wait_for()
+                assert _wait_until(fresh, lambda: bool(held))
+                held[0].continue_()
+                assert _wait_until(fresh, lambda: bool(streams))
+                # Past the bridge's 120 ms coalescing and a read it would cause.
+                fresh.wait_for_timeout(1_500)
+
+                assert len(streams) == 1
+                assert re.search(r"\?after=[0-9a-f]{16}-[0-9]+$", streams[0]), streams
+                assert {surface: len(urls) for surface, urls in reads.items()} == {
+                    "detail": 1,
+                    "library": 1,
+                }, reads
+                assert (
+                    fresh.evaluate(
+                        "() => document.body.hasAttribute('data-live-position')"
+                    )
+                    is False
+                )
+            browser.close()
+
+
 # `libraryRefreshMilliseconds` in frontend/src/liveInvalidation.ts (#1224).
 _LIBRARY_REFRESH_SECONDS = 1.5
 
@@ -648,7 +727,7 @@ def test_the_write_surfaces_reflow_rather_than_depend_on_how_wide_their_text_ren
                 # which is exactly the shape that fits on one platform's fonts
                 # and overruns on another's.
                 page.route(
-                    "**/api/v1/updates",
+                    "**/api/v1/updates*",
                     lambda route: route.fulfill(status=503, body=""),
                 )
                 page.reload()
@@ -761,7 +840,7 @@ def test_the_write_surfaces_reflow_rather_than_depend_on_how_wide_their_text_ren
                     "**/api/v1/review-preparation",
                     lambda route: route.fulfill(
                         json={
-                            "schema_version": "review-preparation-v2",
+                            "schema_version": REVIEW_PREPARATION_SCHEMA,
                             "recovery_required": False,
                             "active": True,
                             "actionable": False,
@@ -779,6 +858,7 @@ def test_the_write_surfaces_reflow_rather_than_depend_on_how_wide_their_text_ren
                                     "state": "paused",
                                     "affected": 2,
                                     "updated_at": 1,
+                                    "next_check_at": None,
                                 }
                             ],
                         }
@@ -1135,3 +1215,113 @@ def _costs_the_masthead_no_width(page: Page) -> None:
         f"the degraded notice widens the masthead: {with_notice} with it, "
         f"{_masthead_overflow(page)} without"
     )
+
+
+def test_the_write_plan_downloads_as_a_saved_file_without_granting_anything() -> None:
+    """Both files save from the real page under its strict CSP (#1336).
+
+    The page fetches the file and saves it through a blob URL and an
+    `<a download>`; the page's Content-Security-Policy must allow that, and
+    reading or saving the plan sends no consent.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        os.chmod(root, 0o700)
+        hash_path = root / "owner.hash"
+        hash_path.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
+        os.chmod(hash_path, 0o600)
+        certificate, key = _certificate(root)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(
+                ignore_https_errors=True,
+                accept_downloads=True,
+                viewport={"width": 1440, "height": 900},
+            )
+            page = context.new_page()
+            grants: list[str] = []
+            refusals: list[str] = []
+            page.on(
+                "request",
+                lambda request: (
+                    grants.append(request.url)
+                    if request.method == "POST"
+                    and request.url.split("?", 1)[0].endswith(
+                        "/api/v1/activity/consent"
+                    )
+                    else None
+                ),
+            )
+            page.on(
+                "console",
+                lambda message: (
+                    refusals.append(message.text)
+                    if "Content Security Policy" in message.text
+                    else None
+                ),
+            )
+            with (
+                closing(ReservedPort()) as reserved_port,
+                _server(
+                    database=root / "review.sqlite3",
+                    hash_path=hash_path,
+                    certificate=certificate,
+                    key=key,
+                    port=reserved_port,
+                ) as (origin, _case_id),
+                _closing_context(context),
+            ):
+                _login(page, origin)
+                page.goto(f"{origin}/activity")
+                page.get_by_role("heading", name="Activity", exact=True).wait_for()
+                page.get_by_role("button", name="Review write permissions").click()
+                page.get_by_text("Backup checked.", exact=True).wait_for()
+                review = page.locator("#activity-consent")
+                expect(
+                    review.get_by_text(re.compile(r"prepared so far"))
+                ).to_be_visible()
+                policy = page.evaluate(
+                    "async () => (await fetch(location.href)).headers"
+                    ".get('content-security-policy')"
+                )
+                assert policy and "default-src" in policy
+
+                saved: dict[str, bytes] = {}
+                for name, filename in (
+                    ("Download CSV", "mechanical-librarian-write-plan.csv"),
+                    ("Download JSON", "mechanical-librarian-write-plan.json"),
+                ):
+                    with page.expect_download() as started:
+                        review.get_by_role("button", name=name).click()
+                    download = started.value
+                    assert download.failure() is None
+                    assert download.suggested_filename == filename
+                    path = download.path()
+                    saved[filename] = Path(path).read_bytes()
+                    # The file's own status line, empty (and so hidden) once saved.
+                    expect(
+                        review.locator(".activity-write-plan-status [role='status']")
+                    ).to_have_text("")
+
+                csv_lines = saved["mechanical-librarian-write-plan.csv"].split(b"\r\n")
+                assert csv_lines[0] == (
+                    b'\xef\xbb\xbf"Library","Work","Authors","Field","Chosen by",'
+                    b'"Current value","New value","Reason","Sources"'
+                )
+                # A cell a spreadsheet would read as a formula reads as text.
+                assert b'"\'=Before"' in csv_lines[1]
+                document = json.loads(saved["mechanical-librarian-write-plan.json"])
+                assert set(document) == {
+                    "changed",
+                    "changes",
+                    "listed",
+                    "made_at",
+                    "total",
+                    "truncated",
+                    "unreadable",
+                }
+                assert document["changes"][0]["current_value"] == "=Before"
+                assert refusals == []
+                # Reading and saving the plan grants nothing.
+                assert grants == []
+                expect(review.get_by_role("checkbox").first).not_to_be_checked()

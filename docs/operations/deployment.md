@@ -2,8 +2,11 @@
 
 Mechanical Librarian runs as one non-root container built from this
 repository's `Dockerfile` and `compose.yaml`. It has one named `/data` volume,
-one web port, a read-only root filesystem and no other services. There is no
-published image: you build it from source.
+one web port, a read-only root filesystem and no other services. Besides the
+library's own state, the volume holds up to 8 GiB of downloaded covers kept for
+reuse. The file keeps its largest size when covers are removed, so it can
+stay near that bound; a test of repeated downloads measured it about 2% over
+the covers it held. There is no published image: you build it from source.
 
 This guide takes you from a clone to a running, claimed install. Settings
 fields are defined in the [configuration reference](../reference/configuration.md);
@@ -15,9 +18,6 @@ the threat model is in [security](../architecture/security.md).
   checks use `start_interval`, which needs those versions.
 - An Audiobookshelf server and an API key for it.
 - Your ebook and audiobook folders, readable on the Docker host.
-- For the optional contained Codex reviewer only: a Docker engine that
-  supports seccomp and unprivileged user namespaces, and at least 1 GiB of
-  free memory when a review runs. Everything else works without it.
 
 ## Install
 
@@ -58,7 +58,9 @@ application state.
 In store mode (the default) the deployment supplies only
 `review-bootstrap.json`, a closed `review-bootstrap-v2` document. It holds the
 canonical origin, optional TLS file paths, trusted proxy addresses, read-only
-mount mappings and an optional reviewer profile path. It never holds an owner
+mount mappings, and may still carry a reviewer profile path from an earlier
+build, which [has no effect](../reference/configuration.md#retired-reviewer-profile).
+It never holds an owner
 credential: you create the password in the browser. The fields are listed in
 [configuration: store mode](../reference/configuration.md#store-mode).
 
@@ -152,15 +154,31 @@ that says to open the published address and which forwarding headers the proxy
 must send.
 
 Allow the container outbound access only to your Audiobookshelf server, the
-metadata providers you enable and, if used, OpenRouter or the Codex service.
+metadata providers you enable and, if used, OpenRouter.
 Open Library covers also need `archive.org` and `*.us.archive.org`, which
 serve its older covers. What each client contacts is in
 [security](../architecture/security.md#credentials-and-egress).
 
+### Host name and sign-in limits
+
+Give the service a host name of its own rather than a port on a host name
+another web app uses. Browsers send a cookie to every port on a host name, so
+if the service ran at `nas.local:8080` beside Audiobookshelf at
+`nas.local:13378`, Audiobookshelf could receive the service's session cookie.
+
+Sign-in allows five attempts per client address in any five minutes. The
+address is the one the container sees. If Docker's port publishing hands every
+connection the same gateway address, as its userland proxy and rootless Docker
+can, all browsers share one allowance, and someone guessing passwords locks you
+out for up to five minutes at a time. A reverse proxy listed in
+`trusted_proxy_ips` keeps clients apart through `X-Forwarded-For`.
+
 ## First-run setup
 
-An empty `/data` volume starts guided setup. Until setup finishes, the service
-serves only health checks and the setup pages.
+An empty `/data` volume starts guided setup, as does one that holds only
+[answers and covers kept across a clean rebuild](upgrades.md#keeping-earlier-answers).
+Until setup finishes, the service serves only health checks and the setup
+pages.
 
 **Claim token.** Every start that finds setup unclaimed creates a new setup
 claim token and revokes the previous one. It is printed once in the container
@@ -176,21 +194,34 @@ If you lose it, restart the container and use the new one. While setup is
 unclaimed, protect the container log as you would the volume. The design is in
 [ADR-0086](../architecture/decisions/0086-deployment-held-setup-claim-token.md).
 
-**Steps.** The wizard has seven steps:
+**Steps.** The wizard has six steps, and a seventh only when it needs it:
 
-1. **Create owner access.** Enter the claim token and choose a password of at
+1. **Create your password.** Enter the claim token and choose a password of at
    least 12 characters. Claiming deletes the token file; resuming setup later
    needs only the password.
 2. **Connect Audiobookshelf.** The server URL and API key are stored only after
-   a test request succeeds.
-3. **Choose metadata providers.** Optional.
-4. **Choose libraries.**
-5. **Check read-only mounts.** Compares each library's folders with the
-   bootstrap mappings.
-6. **Choose reviewer.** Optional; see [optional reviewers](#optional-reviewers).
-7. **Kick off preparation.** Saves the complete settings, closes the setup
-   pages, switches to the normal workspace on the same address and starts
-   preparing the library.
+   a test request succeeds. Over plain `http://`, setup warns when the address
+   is outside your private network, because the key would be sent unencrypted.
+3. **Choose libraries.** Every book library starts ticked under its
+   Audiobookshelf name. On Continue, setup checks each library's folders,
+   using the paths Audiobookshelf reports, against the read-only
+   [media mounts](#media-mounts).
+4. **Find library folders.** Shown only when a folder is not found. It lists
+   only those libraries, says why, and checks again after you add the mount.
+5. **Choose metadata sources.** The sources that suit your libraries start
+   ticked. Hardcover and Google Books each need an API key while they are on;
+   untick any source you do not want.
+6. **AI advice (optional).** Paste one key from Anthropic, OpenAI or
+   OpenRouter. Setup tells the service by the key's prefix (`sk-ant-`,
+   `sk-or-`, then any other `sk-` for OpenAI), checks the key and points cover
+   review, description advice, the taste profile and suggestions at that
+   service: Claude Sonnet, GPT Luna, or on OpenRouter GPT-6 Luna with Claude
+   Sonnet 5.5 for the taste profile. Advice preparation then starts for all
+   four tasks after Start. Skip for now leaves all four off. See
+   [optional reviewers](#optional-reviewers).
+7. **Start.** Saves the complete settings, closes the setup pages, switches to
+   the normal workspace on the same address, starts preparing the library and
+   opens Library, signed in.
 
 Interrupted setup resumes at the next start. After kickoff, change settings on
 the Settings page.
@@ -203,7 +234,7 @@ Activity. Until then the product only reads and proposes. See
 
 If `/data/config.json` exists, it is the complete settings authority and the
 bootstrap and settings store are not read. This is the case even if the file is
-invalid. The file is the `config-v9` document described in the
+invalid. The file is the `config-v14` document described in the
 [configuration reference](../reference/configuration.md#file-mode). Every
 secret, password-hash and TLS file it names must be an owner-only regular file,
 mounted read-only into the container at the path the configuration uses.
@@ -214,11 +245,17 @@ to change them.
 ## Starting, stopping and restarting
 
 **Startup refuses rather than repairs.** The container starts only from an
-empty volume, a resumable setup, or exact-current stores with complete
-settings. It stops without changing anything if it finds a schema mismatch,
-missing or incomplete settings, a volume owned by another user, an invalid
-configuration or bootstrap file, or a permission failure. It never falls back,
-imports, migrates or repairs. What to do after a refusal is in
+empty volume (kept answers and covers aside), a resumable setup, or
+exact-current stores with complete settings. It stops without changing anything if it finds a
+schema mismatch, missing or incomplete settings, a volume owned by another
+user, an invalid configuration or bootstrap file, or a permission failure. It
+never falls back, imports or repairs. The one exception is an upgrade that
+needs an index update, a regeneration or a ledger migration: the container
+runs it before the server starts, as `regenerate-derived` does. When an
+upgrade cannot go ahead, it stays up and shows the
+[waiting page](upgrades.md#the-waiting-page) instead of exiting; a database
+that needs a clean rebuild, or whose ledger was altered, still stops it with
+one line of guidance. What to do after a refusal is in
 [upgrades](upgrades.md).
 
 **Crash recovery.** After a crash the container can recover one interrupted
@@ -229,7 +266,11 @@ startup. Do not delete journal or alias files by hand. The procedure is in
 
 **Readiness.** The service reports ready only after the stores open and
 Activity's history has been loaded into memory, so a large history adds
-startup time. Restart resumes in-flight work from its last durable checkpoint.
+startup time. Each start first checks the database's integrity, which adds
+time on a large library. A regeneration or a migration on start answers
+nothing at the address until it finishes. While the waiting page shows, `/health/ready`
+answers `503 upgrade_waiting` and the container reports unhealthy. Restart
+resumes in-flight work from its last durable checkpoint.
 
 **Graceful stop.** `review.graceful_shutdown_seconds` (default 30, maximum
 300) bounds both phases of shutdown: first HTTP requests drain, then
@@ -249,9 +290,23 @@ described in [observability](observability.md).
 
 A sign-in creates a persistent session cookie with a fixed absolute lifetime of
 up to 30 days, the default. Set a shorter `review.session_lifetime_seconds` if
-you need one. Sessions survive restarts until you sign out or they expire, and
-are kept in `/data/private/review-sessions.sqlite`. A remembered session is a
-bearer credential: do not use it on an untrusted device or network.
+you need one. Sessions survive restarts until you sign out, they expire, the
+owner password changes or another browser signs them out, and are kept in
+`/data/private/review-sessions.sqlite`. A remembered session is a bearer
+credential: do not use it on an untrusted device or network.
+
+Settings → Access and diagnostics → Sign out other browsers ends every session
+except the browser you use, in store mode and file mode. It does not change
+the password: after a password was exposed, change it instead
+([changing the owner password](#changing-the-owner-password)).
+
+## Changing the owner password
+
+In store mode, open Settings → Access and diagnostics and use Owner password.
+It needs the current password. The browser you change it from stays signed
+in, and every other browser is signed out. In file mode, write a new verifier
+to the hash file as under [Forgotten owner password](#forgotten-owner-password),
+then restart the container; the restart signs every browser out.
 
 ## Forgotten owner password
 
@@ -271,10 +326,11 @@ The sign-in page links here.
 
   The restart signs every browser out.
 - **Store mode** (password created in guided setup): the verifier is in
-  `/data/application.sqlite3` and nothing replaces it. Restore a
-  [backup](backups-and-recovery.md) of the volume taken while you knew the
-  password, or start again from an empty volume and repeat setup. Starting
-  again discards the review history, decisions and settings on that volume.
+  `/data/application.sqlite3`, and Settings changes it only with the current
+  password. Restore a [backup](backups-and-recovery.md) of the volume taken
+  while you knew the password, or start again from an empty volume and repeat
+  setup. Starting again discards the review history, decisions and settings
+  on that volume.
 
 ## Live updates
 
@@ -286,6 +342,11 @@ and at most 32 live-update streams. Each stream:
 - ends after at most 10 minutes, after which the browser reconnects;
 - is refused with `503` (`capacity`) when 32 streams are already open.
 
+A page names the stream position it was served at, so its first connect
+replays only what changed since, or asks for a full re-read when that position
+is gone. The browser's own reconnect resumes from the last frame it saw; a
+stream reopened after a refusal presents the page's position again.
+
 A proxy that buffers or times out idle responses turns live pages into polling
 ones; the pages say so. Freshness suffers but correctness does not. Shutdown
 ends every open stream inside the graceful-shutdown deadline.
@@ -294,44 +355,8 @@ ends every open stream inside the graceful-shutdown deadline.
 
 `compose.yaml` sets `mem_limit` and `memswap_limit` to 2 GiB and `pids_limit`
 to 128. These are ceilings, not reservations; the reasoning is recorded beside
-each setting in `compose.yaml`. The Codex reviewer still refuses to start a run
-unless 1 GiB is free inside both the host and the container limit.
-
-## Contained Codex reviewer
-
-The image includes a checksummed Codex CLI, its paired Bubblewrap sandbox and a
-generated profile at `/opt/mechanical-librarian/reviewer/profile.json`. They are
-read-only image content, not downloads or mounts. Store mode uses that profile
-unless the bootstrap names another; an explicit path never falls back. The
-contract and paths are in the
-[contained reviewer profile](../reference/configuration.md#contained-reviewer-profile)
-reference, and the sandbox is described in
-[security](../architecture/security.md#contained-codex-reviewer) and
-[ADR-0081](../architecture/decisions/0081-image-owned-reviewer-provisioning.md).
-
-The supported Compose file sets what the sandbox needs. Keep these if you
-write your own:
-
-- `init: true` (or `--init` with `docker run`), so short-lived sandbox
-  processes are reaped;
-- `seccomp=./config/seccomp/contained-reviewer.json`, which keeps Docker's
-  default profile and admits only Bubblewrap's namespace setup;
-- `cap_drop: ALL`, `no-new-privileges:true` and `read_only: true`.
-
-Never replace the profile with `seccomp=unconfined` or add `SYS_ADMIN`. If the
-engine refuses user namespaces, Codex is unavailable and everything else keeps
-working.
-
-On start the entrypoint creates only the private `/data/reviewer`,
-`/data/reviewer/auth` and `/data/reviewer/jobs` directories, and refuses unsafe
-existing entries rather than repairing them. A missing, unsafe or mismatched
-profile shows as not provisioned with its remedy: restore the image profile or
-correct the explicit path, then restart. The browser can never supply
-executable paths or limits.
-
-The image keeps Codex's Apache-2.0 licence, Bubblewrap's LGPL-2.0-or-later
-notice and the full Bubblewrap source archive under
-`/opt/mechanical-librarian/reviewer/`.
+each setting in `compose.yaml`. Compose leaves Docker's default seccomp and
+AppArmor profiles in place.
 
 ## Optional reviewers
 
@@ -339,32 +364,55 @@ Reviewers are advisory. They never select or write anything themselves, and
 never receive library credentials
 ([AI trust boundary](../architecture/ai-boundary.md)).
 
-**Cover review.** Choose a reviewer in setup or Settings → Reviewer: the
-contained Codex reviewer, or an OpenRouter model. Setup and Settings recommend
-GPT-6 Luna (`openai/gpt-6-luna`) and accept any other model ID. OpenRouter
+**Keys and tasks.** Settings → Reviewer lists Services, one write-only key
+each for Anthropic, OpenAI and OpenRouter, checked before it is saved;
+removing one first names the tasks it turns off. Under Tasks, each task takes
+one model: off, a Claude or GPT family with its pinned model and prices, or an
+OpenRouter model.
+
+**Cover review.** Choose a model in setup or Settings → Reviewer, or none.
+OpenRouter recommends GPT-6 Luna (`openai/gpt-6-luna`) and accepts any other
+model ID. OpenRouter
 cover requests deny provider data collection but allow retention; read the
 provider's data policy before enabling it. A failed observation stays visible
 and needs an explicit retry. Changing the reviewer invalidates current advice
 but keeps its history.
 
+**Upgrading from a build with Codex.** Earlier builds could also run a
+contained Codex reviewer. A task you had given to Codex is off until you choose
+an OpenRouter model for it in Settings → Reviewer; advice and history Codex
+wrote stay readable. The image no longer creates or uses `/data/reviewer`, so
+you may delete it, and a bootstrap's `cover_reviewer_profile_file` is accepted
+but has no effect.
+
 **Description advice.** Configure this after setup:
 
 1. Open Policy → Curation → Description advice. Review the three cleanup
    choices (all on by default) and press **Save description preferences**.
-   Automatic application is off by default and has its own switch. Saving a
+   Automatic application is off by default and has its own switch; it only
+   suggests until a release shows, from your decisions, that the adviser is
+   right often enough
+   ([description advice qualification](description-advice-qualification.md)).
+   Saving a
    policy draft does not save these preferences. In file mode, set the
    `review.description_*` fields instead.
-2. In Settings → Reviewer, test the description model and its prices, then
-   select it. One saved OpenRouter key can serve different cover and
-   description models. Selecting a model starts advice preparation; it does not
-   turn on automatic application.
-3. In Library, choose between the current, provider and **Advised · Authored
-   content** descriptions. History records advice, selection and application.
-   Stale advice stays visible but cannot be selected. Failed work needs an
-   explicit retry and never spends again on its own.
+2. In Settings → Reviewer, choose the Description adviser's model: a Claude or
+   GPT family, or an OpenRouter model whose prices you test before selecting
+   it. One saved key serves every task on its service. Selecting a model starts
+   advice preparation; it does not turn on automatic application.
+3. In Library, a work's description offers the current value, each source's
+   description and the **Description adviser**'s text. History records advice,
+   selection and application. Stale advice stays visible but cannot be
+   selected. Failed work needs an explicit retry and never spends again on its
+   own.
 
 Field limits and request contents are in
 [description advice](../reference/configuration.md#description-advice).
+
+**Book matching.** Book matching is in Policy, under Curation. It saves on its
+own, apart from the policy draft. In file mode, set `review.work_identity`
+instead. The values are in
+[book matching](../reference/configuration.md#book-matching).
 
 ## Writes to Audiobookshelf
 
@@ -380,8 +428,13 @@ Recovery of interrupted writes is in
 
 ## Commands in the image
 
-The container's entrypoint, `mechanical-librarian-container`, prepares `/data`
-and starts the review server. The image also installs the
+The container's entrypoint, `mechanical-librarian-container`, prepares `/data`,
+runs the index update, regeneration or ledger migration an upgrade needs, and
+starts the review server, or the [waiting page](upgrades.md#the-waiting-page)
+when an upgrade cannot go ahead. Given `regenerate-derived`, with or without
+`--retire-pending`, it runs that offline command on the stopped volume
+instead ([upgrades](upgrades.md#reading-the-report-first)); any other
+argument exits 2 with a usage line before anything is opened. The image also installs the
 `mechanical-librarian` command with these subcommands, which use the same
 configuration and data paths:
 

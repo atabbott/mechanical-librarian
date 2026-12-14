@@ -9,6 +9,7 @@ import pytest
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
+from mechanical_librarian.adapters.persistence.schema import _register_casefold
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.proposal_sets import (
     GetProposalSet,
@@ -323,8 +324,13 @@ def test_actual_v32_baseline_table_refuses_before_rows_without_mutation(
     # description's restore flag v58 added (#1424), in the field-result
     # source v60 added (#1316), in the comparison version v61 moved
     # (#1307), in the library languages v62 added (#1315), in the companion
-    # section v63 added (#1319) and in the EPUB cover recovery (#1357).
+    # section v63 added (#1319), in the EPUB cover recovery (#1357), in
+    # the owner-link facts v82 added (#1477), in the description's
+    # formatted copy v83 added (#1995) and in the carried records v86 added
+    # (#1353).
     produced = report.to_data()
+    produced.pop("owner_link")
+    produced.pop("carried_records")
     produced.pop("library_languages")
     produced.pop("companion")
     produced["local"].pop("cover_recovery")
@@ -332,6 +338,7 @@ def test_actual_v32_baseline_table_refuses_before_rows_without_mutation(
     produced["comparison_version"] = "closed-title-creator-publication-work-identity-v5"
     for field in produced["target"]["fields"]:
         field.pop("restorable", None)
+        field.pop("formatted", None)
     for result in produced["field_results"]:
         result["sources"] = [
             source
@@ -356,6 +363,8 @@ def test_actual_v32_baseline_table_refuses_before_rows_without_mutation(
         )
         connection.execute("PRAGMA writable_schema=OFF")
     with sqlite3.connect(path) as connection:
+        # A writer of an Attention input reads the record's pins (ADR-0108).
+        _register_casefold(connection)
         if populated:
             document = capsule["proposal_document"]
             proposal = json.loads(document)

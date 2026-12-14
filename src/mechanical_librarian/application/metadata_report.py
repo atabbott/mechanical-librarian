@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from enum import StrEnum
-from typing import Never, Protocol, cast
+from typing import TYPE_CHECKING, Never, Protocol, cast
 
 from mechanical_librarian.application.catalogue import TargetConnectionError
 from mechanical_librarian.application.configuration import (
@@ -37,7 +37,9 @@ from mechanical_librarian.application.provider_evidence import (
     ProviderOperationalEvidence,
 )
 from mechanical_librarian.domain.audio_inspection import (
+    AudioChapterComposition,
     AudioInspectionField,
+    AudioInspectionOutcome,
     AudioObservation,
     AudioObservationKind,
     AudioSidecarDigest,
@@ -59,6 +61,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     hardcover_edition_leads,
     local_claim_runtime_seconds,
     recording_lookup_hints,
+    recording_unmatched,
     runtime_agreement,
     runtime_corroborated_candidate,
     runtime_short_of_stated,
@@ -104,12 +107,15 @@ from mechanical_librarian.domain.metadata_report import (
     MAX_AUDIO_EDITIONS,
     MAX_AUDIO_TRACKS,
     MAX_CANDIDATES,
+    MAX_IDENTITY_REFUSED_PER_LANE,
     MAX_PROVIDER_DISCOVERY_QUERIES,
     MAX_RECORDING_LOOKUP_HINTS,
+    MAX_REPORT_BYTES,
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
     RECORDING_ADMISSION_BASES,
     TARGET_ADMISSION_BASIS,
     AudioFacts,
+    CarriedRecord,
     ClaimKind,
     ClaimScope,
     CompanionEbook,
@@ -134,6 +140,7 @@ from mechanical_librarian.domain.metadata_report import (
     PublicationDateRelation,
     RecordingCorroboration,
     RecordingLookupHint,
+    ReportSizeError,
     ReportValueError,
     TargetDestination,
     TargetFacts,
@@ -144,6 +151,7 @@ from mechanical_librarian.domain.metadata_report import (
     audio_set_identity,
     candidate_asins,
     canonical_asin,
+    canonical_json,
     companion_discovery_title,
     companion_isbn_books,
     companion_isbn_claims,
@@ -169,10 +177,19 @@ from mechanical_librarian.domain.metadata_report import (
     recording_variant_conflict,
     starvation_backed,
     surviving_discovery_titles,
+    target_performance_claims,
+    target_work_identity_context,
     validate_provider_access_time,
     work_discovery_lane_payloads,
     work_ladder_diagnostics,
 )
+from mechanical_librarian.domain.owner_link import (
+    OwnerLink,
+    OwnerLinkLookup,
+    link_record_identity,
+    owner_link_anchors,
+)
+from mechanical_librarian.domain.proposal_set import admitted_source_records
 from mechanical_librarian.domain.validation import (
     nonempty_text,
     optional,
@@ -183,13 +200,98 @@ from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkQuery,
     WorkTitleTransformationLineage,
+    comparison_author,
     replay_provider_work_identity_admission,
     work_query_ladder,
 )
 
+if TYPE_CHECKING:
+    from mechanical_librarian.application.owner_link_preparation import (
+        OwnerLinkPhase,
+    )
+
 
 class MetadataReportError(RuntimeError):
     """A value-free operational failure at the command boundary."""
+
+
+class PersistedStateRefusal(MetadataReportError):
+    """Startup refuses a database another build made, with the owner's guidance.
+
+    The one family a startup refusal raises (ADR-0108): first-boot detection
+    passes it through unchanged and the container prints its message. It is a
+    ``MetadataReportError``, so every open path that re-raises those carries it
+    as it is.
+    """
+
+
+class LedgerRebuildRequired(PersistedStateRefusal):
+    """The ledger is another format, or the database has no ledger record."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This database is from a build this one cannot read, so it needs a "
+            "clean rebuild. Upgrades has the steps."
+        )
+
+
+class LedgerFromNewerBuild(PersistedStateRefusal):
+    """The ledger is a later format than this build's: a newer build
+    upgraded the database, so going back means that build or its restore
+    point, never a clean rebuild (#2152)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This database was upgraded by a newer build. Start that build "
+            "again, or put back the restore point. Upgrades has the steps."
+        )
+
+
+# The command the refusal names; the upgrade waiting page sets it as code.
+REGENERATE_DERIVED_COMMAND = (
+    "docker compose run --rm mechanical-librarian regenerate-derived"
+)
+
+
+class DerivedRegenerationRequired(PersistedStateRefusal):
+    """The ledger is this build's; what preparation made is another build's."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This database was prepared by another build. Stop the container, "
+            f"run {REGENERATE_DERIVED_COMMAND}, "
+            "then start it again. Upgrades has the steps."
+        )
+
+
+class DerivedIndexUpdateRequired(DerivedRegenerationRequired):
+    """Only plain indexes on derived tables differ from this build's.
+
+    ``regenerate-derived`` updates them in place, so startup names that
+    command, in the same words as for another build's derived partition, and
+    changes nothing (#2149).
+    """
+
+
+class LedgerMigrationRequired(DerivedRegenerationRequired):
+    """The ledger is an earlier format this build's migrations reach.
+
+    ``regenerate-derived`` migrates it, so startup names that command, in
+    the same words as for another build's derived partition.
+    """
+
+
+class ReportStorageError(MetadataReportError):
+    """The report store could not publish; ``busy`` says it may succeed later.
+
+    ``busy`` is true only for SQLite busy or locked contention after the
+    publication's transaction was proven released, so nothing was written and
+    the work can be retried. Every other storage failure is lasting (#2024).
+    """
+
+    def __init__(self, *, busy: bool) -> None:
+        super().__init__("report publication failed")
+        self.busy = busy
 
 
 class ReportNotFoundError(MetadataReportError):
@@ -372,11 +474,35 @@ class MetadataLookup:
     # companion ISBN names, counted against the file (#1468). An identifier
     # lane admits such a product's work as it admits an alternative title's.
     companion_linked_asins: tuple[str, ...] = ()
+    # The item's owner link (#1477): a key lookup reads it on a `link` lane,
+    # and an identifier link's ISBN or ASIN is a lane input like a companion
+    # claim, never a local claim.
+    owner_link: OwnerLinkLookup | None = None
+    # Whether the item's owner link stands (#1477, ADR-0104): an identifier
+    # lane then admits by no title route of the item's own, its alternative
+    # discovery titles or its companion EPUB's, only by the anchor's work.
+    owner_link_stands: bool = False
+    # The record a `record` lane reads by its key (#1353, ADR-0111); set on
+    # that lane's lookup alone.
+    carried_record: CarriedRecord | None = None
 
     @property
     def query_claims(self) -> tuple[LocalClaim, ...]:
         """The claims an identifier query may read: the companion's ISBN only
-        on the companion's own ISBN lane."""
+        on the companion's own ISBN lane, the owner link's identifier only on
+        its own lane."""
+        link = None if self.owner_link is None else self.owner_link.claim
+        if link is not None and (
+            (
+                self.kind is ProviderQueryKind.ISBN
+                and self.matched_family == link.canonical
+            )
+            or (
+                self.kind is ProviderQueryKind.ASIN
+                and self.requested_asin == link.canonical
+            )
+        ):
+            return (*self.local_claims, link)
         lane = companion_isbn_lane(self.companion)
         if (
             self.kind is ProviderQueryKind.ISBN
@@ -429,10 +555,30 @@ class MetadataLookup:
             or canonical_asin(self.requested_asin) != self.requested_asin
         ):
             raise MetadataReportError("provider lookup is invalid")
+        if (
+            (
+                self.owner_link is not None
+                and type(self.owner_link) is not OwnerLinkLookup
+            )
+            or (type(self.owner_link_stands) is not bool)
+            or (
+                self.kind is ProviderQueryKind.LINK
+                and (self.owner_link is None or self.owner_link.claim is not None)
+            )
+            or (self.kind is ProviderQueryKind.RECORD)
+            != (self.carried_record is not None)
+            or (
+                self.carried_record is not None
+                and type(self.carried_record) is not CarriedRecord
+            )
+        ):
+            raise MetadataReportError("provider lookup is invalid")
         if self.kind is ProviderQueryKind.ISBN:
             if self.title is not None or self.authors:
                 raise MetadataReportError("provider lookup is invalid")
-        elif self.kind is ProviderQueryKind.WORK:
+        elif self.kind in {ProviderQueryKind.WORK, ProviderQueryKind.RECORD}:
+            # A record lane is admitted against the target's exact title and
+            # creators, as a WORK lane is asked with them (#1353).
             if self.title is None or not self.authors:
                 raise MetadataReportError("provider lookup is invalid")
             normalize_title(self.title)
@@ -482,6 +628,8 @@ class MetadataDiscoveryLane:
                 ProviderQueryKind.ISBN,
                 ProviderQueryKind.WORK,
                 ProviderQueryKind.ASIN,
+                ProviderQueryKind.LINK,
+                ProviderQueryKind.RECORD,
             }
             or type(self.input_references) is not tuple
             or tuple(sorted(set(self.input_references))) != self.input_references
@@ -519,6 +667,29 @@ class MetadataDiscoveryLane:
                 or self.title is not None
                 or self.authors
                 or not self.input_references
+            ):
+                raise MetadataReportError("provider discovery lane is invalid")
+        elif self.kind is ProviderQueryKind.LINK:
+            # A key lookup is asked with the owner's link alone (#1477).
+            if (
+                self.input_references
+                or self.matched_family is not None
+                or self.canonical_isbns
+                or self.title is not None
+                or self.authors
+                or self.canonical_asin is not None
+            ):
+                raise MetadataReportError("provider discovery lane is invalid")
+        elif self.kind is ProviderQueryKind.RECORD:
+            # A carried record is read by its key alone and admitted against
+            # the target's exact title and creators (#1353).
+            if (
+                self.input_references
+                or self.matched_family is not None
+                or self.canonical_isbns
+                or self.title is None
+                or not self.authors
+                or self.canonical_asin is not None
             ):
                 raise MetadataReportError("provider discovery lane is invalid")
         elif (
@@ -568,9 +739,32 @@ class MetadataDiscoveryPlan:
     # See `MetadataLookup`: the companion EPUB and the ASINs its book links.
     companion: CompanionEbook | None = None
     companion_linked_asins: tuple[str, ...] = ()
+    # See `MetadataLookup`: the item's owner link (#1477).
+    owner_link: OwnerLinkLookup | None = None
+    owner_link_stands: bool = False
+    # See `MetadataLookup`: the record one binding's `record` lane reads, on
+    # that binding's plan alone (`record_lookup_plan`, #1353).
+    carried_record: CarriedRecord | None = None
 
     def __post_init__(self) -> None:
         _validate_recording_context(self.audio, self.work_title, self.work_authors)
+        if type(self.owner_link_stands) is not bool:
+            raise MetadataReportError("provider discovery plan is invalid")
+        records = tuple(
+            lane for lane in self.lanes if lane.kind is ProviderQueryKind.RECORD
+        )
+        if (
+            self.carried_record is not None
+            and type(self.carried_record) is not CarriedRecord
+        ) or (
+            records
+            and (
+                len(records) != 1
+                or self.carried_record is None
+                or records[0].identity != self.carried_record.lane_identity
+            )
+        ):
+            raise MetadataReportError("provider discovery plan is invalid")
         if (
             self.companion is not None
             and (type(self.companion) is not CompanionEbook or self.audio is None)
@@ -597,7 +791,7 @@ class MetadataDiscoveryPlan:
             or any(type(value) is not LocalClaim for value in self.local_claims)
             or type(self.lanes) is not tuple
             or any(type(value) is not MetadataDiscoveryLane for value in self.lanes)
-            or len(self.lanes) > MAX_ISBN_DISCOVERY_LANES + 1
+            or len(self.lanes) > MAX_ISBN_DISCOVERY_LANES + 1 + len(records)
             or _metadata_discovery_query_count(
                 self.lanes, audiobook=self.audio is not None
             )
@@ -626,6 +820,10 @@ class MetadataDiscoveryPlan:
         ):
             raise MetadataReportError("provider discovery plan is invalid")
         known |= companion_references
+        # The owner's identifier link stands behind its own lane (#1477).
+        link_claim = None if self.owner_link is None else self.owner_link.claim
+        if link_claim is not None:
+            known.add(link_claim.reference)
         asin_lanes = tuple(
             lane for lane in self.lanes if lane.kind is ProviderQueryKind.ASIN
         )
@@ -689,8 +887,37 @@ class ProviderLaneResult:
     # `admission_bases` is then that lane's own values verbatim, a WORK
     # lane's included, rather than read again off the merged products.
     admission_bases_recorded: bool = False
+    # A WORK lane's refused answers (#1355): every product set admission
+    # refused on the rungs it walked, de-duplicated by identity in rung order.
+    identity_refused_candidates: tuple[ProviderCandidate, ...] = ()
+    # Set only by a retry successor carrying a lane's persisted record over:
+    # the refused identities that lane added whose records its observation
+    # no longer holds, so they stay counted as truncated.
+    identity_refused_dropped: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        refused = tuple(value.identity for value in self.identity_refused_candidates)
+        if (
+            type(self.identity_refused_candidates) is not tuple
+            or any(
+                type(value) is not ProviderCandidate
+                for value in self.identity_refused_candidates
+            )
+            or type(self.identity_refused_dropped) is not tuple
+            or any(type(value) is not str for value in self.identity_refused_dropped)
+            or len({*refused, *self.identity_refused_dropped})
+            != len(refused) + len(self.identity_refused_dropped)
+            or len(refused) + len(self.identity_refused_dropped)
+            > MAX_IDENTITY_REFUSED_PER_LANE
+            or (
+                (refused or self.identity_refused_dropped)
+                and (
+                    self.lane.kind is not ProviderQueryKind.WORK
+                    or self.status is not ProviderStatus.NO_MATCH
+                )
+            )
+        ):
+            raise MetadataReportError("provider lane result is invalid")
         if (
             type(self.admission_bases_recorded) is not bool
             or type(self.admission_bases) is not tuple
@@ -723,8 +950,15 @@ class ProviderLaneResult:
             )
             or self.audio_editions
             and (
-                # A WORK lane's books, or the companion ISBN's book (#1468).
-                self.lane.kind not in {ProviderQueryKind.WORK, ProviderQueryKind.ISBN}
+                # A WORK lane's books, the companion ISBN's book (#1468), or
+                # the book an owner's work link names (#1477).
+                self.lane.kind
+                not in {
+                    ProviderQueryKind.WORK,
+                    ProviderQueryKind.ISBN,
+                    ProviderQueryKind.LINK,
+                    ProviderQueryKind.RECORD,
+                }
                 or self.status is not ProviderStatus.CANDIDATES
                 or not {value.work_identity for value in self.audio_editions}.issubset(
                     {value.identity for value in self.candidates}
@@ -868,6 +1102,9 @@ def _work_discovery_lanes(
     local_claims: tuple[LocalClaim, ...],
     audio: AudioFacts | None = None,
     companion: CompanionEbook | None = None,
+    *,
+    anchored: bool = False,
+    anchor: tuple[str, tuple[str, ...]] | None = None,
 ) -> tuple[MetadataDiscoveryLane, ...]:
     """Build the WORK lanes both media plans share from one payload set."""
     return tuple(
@@ -885,6 +1122,8 @@ def _work_discovery_lanes(
             local_claims,
             None if audio is None else audio.discovery_titles,
             companion,
+            anchored=anchored,
+            anchor=anchor,
         )
     )
 
@@ -894,11 +1133,14 @@ def metadata_discovery_plan(
     local_claims: tuple[LocalClaim, ...],
     *,
     library_languages: tuple[str, ...] = (),
+    anchored: bool = False,
+    anchor: tuple[str, tuple[str, ...]] | None = None,
 ) -> MetadataDiscoveryPlan:
     """Plan one ebook's discovery.
 
     `library_languages` ride on the plan for the providers that read them;
-    neither a lane's identity nor a report's replay reads them (#1380).
+    neither a lane's identity nor a report's replay reads them (#1380). While
+    an owner link anchors, the WORK lane asks with its `anchor` (#1477).
     """
     families: dict[str, list[LocalClaim]] = {}
     for claim in local_claims:
@@ -937,7 +1179,11 @@ def metadata_discovery_plan(
             )
         )
 
-    lanes.extend(_work_discovery_lanes(target.fields, local_claims))
+    lanes.extend(
+        _work_discovery_lanes(
+            target.fields, local_claims, anchored=anchored, anchor=anchor
+        )
+    )
     ordered_lanes = tuple(sorted(lanes, key=lambda value: value.identity))
     if _metadata_discovery_query_count(ordered_lanes) > MAX_PROVIDER_DISCOVERY_QUERIES:
         return MetadataDiscoveryPlan(
@@ -957,12 +1203,14 @@ def provider_discovery_lane_order(
     whose result decides whether the alternative is dispatched at all. An
     audiobook's product lane -- the carried one beside a search (#1316) --
     precedes every WORK lane, so a request budget or deadline that runs out
-    can only ever starve the search.
+    can only ever starve the search. A carried record's lane follows every
+    other, since the source's search decides whether it is asked (#1353).
     """
     eligible = _eligible_isbn_lane(plan)
     audiobook = plan.audio is not None
     if (
         eligible is None
+        and plan.carried_record is None
         and all(lane.title_basis is None for lane in plan.lanes)
         and not (
             audiobook
@@ -977,6 +1225,7 @@ def provider_discovery_lane_order(
         sorted(
             plan.lanes,
             key=lambda lane: (
+                lane.kind is ProviderQueryKind.RECORD,
                 audiobook and lane.kind is not ProviderQueryKind.ASIN,
                 # The companion ISBN lane (#1468) follows any product lane
                 # and precedes the searches.
@@ -1003,6 +1252,51 @@ def alternative_work_lane_permitted(
         lane.kind is ProviderQueryKind.WORK and lane.title_basis is None
         for lane in plan.lanes
     ) or (asserted is not None and asserted.status is ProviderStatus.NO_MATCH)
+
+
+def asin_fallback_lane(
+    plan: MetadataDiscoveryPlan, lane: MetadataDiscoveryLane
+) -> bool:
+    """Whether `lane` is a title-and-author fallback beside an item's own ASIN.
+
+    An item whose tag, sidecar or bracketed path names its product still
+    carries its WORK lanes, so a wrong ASIN cannot lock it out of search
+    (#1879). Only the Audible catalogue is handed them, and it asks them only
+    once `asin_fallback_permitted` holds.
+    """
+    own = local_identifier_asins(plan.local_claims)
+    return lane.kind is ProviderQueryKind.WORK and any(
+        planned.kind is ProviderQueryKind.ASIN and planned.canonical_asin in own
+        for planned in plan.lanes
+    )
+
+
+def asin_fallback_permitted(
+    plan: MetadataDiscoveryPlan, results: list[ProviderLaneResult]
+) -> bool:
+    """Permit the fallback WORK lanes once no own-ASIN lookup kept a recording.
+
+    Every lane for one of the item's own ASINs must have been observed and
+    ended `no_match`, or answered with products of which it kept none as the
+    recording (`admission_bases` empty: every one refused on the tight runtime
+    band or a recording conflict). A failure, an overflow, a malformed answer
+    or a missing result is never reclassified as permission. A plan with no
+    own-ASIN lane -- a carried, fed or retry-narrowed one -- permits it outright.
+    """
+    own = local_identifier_asins(plan.local_claims)
+    observed = {result.lane.identity: result for result in results}
+    return all(
+        (result := observed.get(lane.identity)) is not None
+        and (
+            result.status is ProviderStatus.NO_MATCH
+            or (
+                result.status is ProviderStatus.CANDIDATES
+                and not result.admission_bases
+            )
+        )
+        for lane in plan.lanes
+        if lane.kind is ProviderQueryKind.ASIN and lane.canonical_asin in own
+    )
 
 
 def corroborated_rule_permitted(
@@ -1108,6 +1402,8 @@ def audiobook_discovery_plan(
     audio: AudioFacts | None = None,
     library_languages: tuple[str, ...] = (),
     companion: CompanionEbook | None = None,
+    anchored: bool = False,
+    anchor: tuple[str, tuple[str, ...]] | None = None,
 ) -> MetadataDiscoveryPlan:
     """Plan one audiobook's discovery from its own identifier surfaces.
 
@@ -1115,8 +1411,11 @@ def audiobook_discovery_plan(
     local surfaces carry becomes one marketplace-resolved product lane. An item
     with no ASIN at all -- 57.6% of the reference library measured on #925 --
     falls back to the title and author lane, which is the only way discovery
-    reaches it. The two are alternatives rather than a pair: an item that
-    already names its product does not also need a search for it.
+    reaches it. An item that names its product is led by that lookup, but the
+    ASIN is a hint rather than the only route: where the budget has room the
+    plan also carries its title and author lanes, which only the Audible
+    catalogue is handed and asks only when no own-ASIN lookup kept a
+    recording (#1879, `asin_fallback_permitted`).
 
     An ASIN the target merely asserts is not one of these surfaces and never
     suppresses the search lane: it is fed to the per-ASIN providers afterwards,
@@ -1129,6 +1428,15 @@ def audiobook_discovery_plan(
     title collapses to a series name the target records (#1255).
     """
     context = metadata_lookup(target, ())
+    # While an owner link anchors, every lookup admits against the linked
+    # record's work rather than the target's, and against nothing while no
+    # anchor was read: the local values never admit a record while the
+    # owner's link stands (#1477, ADR-0104).
+    work_title, work_authors = (
+        (anchor if anchor is not None else (None, ()))
+        if anchored
+        else (context.title, context.authors)
+    )
     if audio is not None:
         # The plan keeps only the discovery titles a lane may ask, so every
         # lookup it hands out reads the alternative title the lane asks
@@ -1153,8 +1461,8 @@ def audiobook_discovery_plan(
             (),
             True,
             audio,
-            context.title,
-            context.authors,
+            work_title,
+            work_authors,
             library_languages=library_languages,
         )
     lanes: list[MetadataDiscoveryLane] = []
@@ -1169,10 +1477,16 @@ def audiobook_discovery_plan(
             )
         )
         lanes.append(_asin_discovery_lane(asin, references))
+    work = _work_discovery_lanes(
+        target.fields,
+        local_claims,
+        audio,
+        companion,
+        anchored=anchored,
+        anchor=anchor,
+    )
     if not lanes:
-        lanes.extend(
-            _work_discovery_lanes(target.fields, local_claims, audio, companion)
-        )
+        lanes.extend(work)
     # The companion EPUB's ISBN asks for the book beside whichever lanes the
     # recording's own surfaces planned (#1468). It never replaces them: an
     # ebook's identifier cannot stand in for a search for the recording, so
@@ -1195,6 +1509,20 @@ def audiobook_discovery_plan(
                 isbn.canonical_isbns,
             )
         )
+    # Beside its own ASINs the item keeps its title-and-author lanes as a
+    # fallback the Audible catalogue asks only when no own-ASIN lookup kept a
+    # recording (#1879, `asin_fallback_permitted`). They are added after the
+    # companion lane and all or none: a corroborated admission replays every
+    # planned alternative lane, so a plan never carries a part of them, and
+    # one that fits without them never overflows for them.
+    if (
+        audio is not None
+        and work
+        and any(lane.kind is ProviderQueryKind.ASIN for lane in lanes)
+        and _metadata_discovery_query_count((*lanes, *work), audiobook=True)
+        <= MAX_PROVIDER_DISCOVERY_QUERIES
+    ):
+        lanes.extend(work)
     ordered_lanes = tuple(sorted(lanes, key=lambda value: value.identity))
     if (
         _metadata_discovery_query_count(ordered_lanes, audiobook=audio is not None)
@@ -1205,16 +1533,16 @@ def audiobook_discovery_plan(
             (),
             True,
             audio,
-            context.title,
-            context.authors,
+            work_title,
+            work_authors,
             library_languages=library_languages,
         )
     return MetadataDiscoveryPlan(
         local_claims,
         ordered_lanes,
         audio=audio,
-        work_title=context.title,
-        work_authors=context.authors,
+        work_title=work_title,
+        work_authors=work_authors,
         recording_corroboration=(
             None if audio is None else recording_corroboration(target.fields)
         ),
@@ -1230,6 +1558,7 @@ def audiobook_discovery_plan(
             audio, target.fields, AudioInspectionField.CONTRIBUTOR
         ),
         companion=None if audio is None else companion,
+        owner_link_stands=anchored,
     )
 
 
@@ -1247,9 +1576,22 @@ def companion_binding_plan(
     Such an authority has no product lookup, so beside the companion lane it
     is handed no ASIN lane: the plan names exactly the lanes it serves, which
     is the plan a retry of its observation rebuilds and reconciles against.
+
+    The title-and-author fallback beside an item's own ASIN goes only to the
+    Audible catalogue (#1879, `asin_fallback_lane`): every other binding is
+    handed the plan it was handed before the fallback existed.
     """
     if plan.audio is None:
         return plan
+    if authority != "audible_catalog" and any(
+        asin_fallback_lane(plan, lane) for lane in plan.lanes
+    ):
+        plan = replace(
+            plan,
+            lanes=tuple(
+                lane for lane in plan.lanes if not asin_fallback_lane(plan, lane)
+            ),
+        )
     if authority in COMPANION_ISBN_AUTHORITIES:
         if not any(lane.kind is ProviderQueryKind.ISBN for lane in plan.lanes):
             return plan
@@ -1289,6 +1631,141 @@ def _asin_discovery_lane(
     )
 
 
+def owner_link_discovery_lane(link: OwnerLinkLookup) -> MetadataDiscoveryLane:
+    """The one lane an owner link is read through (#1477, ADR-0104).
+
+    A key lookup is a `link` lane keyed on the link's digest. An edition or
+    Google Books link is an ISBN lane, and a recording or Audible work link an
+    ASIN lane, each asked with the link's own lane-input claim, so it is never
+    the lane a local claim of the same identifier plans.
+    """
+    claim = link.claim
+    if claim is None:
+        return MetadataDiscoveryLane(
+            discovery_lane_identity(
+                {"kind": ProviderQueryKind.LINK.value, "link_digest": link.digest}
+            ),
+            ProviderQueryKind.LINK,
+            (),
+        )
+    if claim.kind is ClaimKind.ASIN:
+        return _asin_discovery_lane(link.identity, (claim.reference,))
+    return MetadataDiscoveryLane(
+        discovery_lane_identity(
+            {
+                "canonical_isbns": [link.identity],
+                "input_references": [claim.reference],
+                "kind": ProviderQueryKind.ISBN.value,
+                "matched_family": link.identity,
+            }
+        ),
+        ProviderQueryKind.ISBN,
+        (claim.reference,),
+        link.identity,
+        (link.identity,),
+    )
+
+
+def owner_link_plan(
+    plan: MetadataDiscoveryPlan, link: OwnerLinkLookup
+) -> MetadataDiscoveryPlan:
+    """The plan the link phase hands the link's own sources: its lane alone."""
+    return replace(
+        plan,
+        lanes=(owner_link_discovery_lane(link),),
+        overflow=False,
+        owner_link=link,
+    )
+
+
+def record_lookup_plan(
+    plan: MetadataDiscoveryPlan,
+    record: CarriedRecord | None,
+    context: tuple[str, tuple[str, ...]] | None,
+) -> MetadataDiscoveryPlan:
+    """The plan a lookup source is handed with its carried record's lane (#1353).
+
+    The lane follows the source's search (`record_lookup_permitted`), so it is
+    added only to a plan that searches: an overflowed plan, or one with no
+    lane, asks nothing more. It counts as one request toward
+    `MAX_PROVIDER_DISCOVERY_QUERIES`, and a plan with no room left for it
+    carries none, so the search's answer stands. Its reads for creator names
+    are the source session's own, as an owner link's are (ADR-0104). The
+    record is admitted against the target's exact title and creators
+    (`context`), so a target without them carries no lane either.
+    """
+    if (
+        record is None
+        or context is None
+        or plan.overflow
+        or not plan.lanes
+        or _metadata_discovery_query_count(plan.lanes, audiobook=plan.audio is not None)
+        + 1
+        > MAX_PROVIDER_DISCOVERY_QUERIES
+    ):
+        return plan
+    lane = MetadataDiscoveryLane(
+        record.lane_identity,
+        ProviderQueryKind.RECORD,
+        (),
+        title=context[0],
+        authors=context[1],
+    )
+    return replace(
+        plan,
+        lanes=tuple(sorted((*plan.lanes, lane), key=lambda value: value.identity)),
+        carried_record=record,
+    )
+
+
+def record_lookup_permitted(
+    plan: MetadataDiscoveryPlan, results: list[ProviderLaneResult]
+) -> bool:
+    """Ask a carried record's lane only once the search let the record go.
+
+    Every lane the source asked before it must have answered, with records or
+    none, and none may have kept the carried record: a failed search asks
+    nothing more, and a search that still lists the record needs nothing
+    (#1353, ADR-0111). An edition of a carried Hardcover book lists the book
+    only when the lane's whole answer is admitted as that one work against the
+    title and creators the record's lane holds, as the report admits it: a
+    sibling edition the variant veto refuses keeps the lookup. A plan narrowed
+    to that lane alone, a retry of it, permits it outright.
+    """
+    record = plan.carried_record
+    if record is None:
+        return False
+    lane = next(
+        (value for value in plan.lanes if value.identity == record.lane_identity),
+        None,
+    )
+
+    def lists(candidates: tuple[ProviderCandidate, ...]) -> bool:
+        if any(candidate.identity == record.identity for candidate in candidates):
+            return True
+        if lane is None or lane.title is None:
+            return False
+        admission = provider_candidate_set_exact_work_identity_admission(
+            candidates, lane.title, lane.authors, audiobook=plan.audio is not None
+        )
+        return admission.admitted and admission.work_identity == record.identity
+
+    return all(
+        result.status in {ProviderStatus.CANDIDATES, ProviderStatus.NO_MATCH}
+        and not lists(result.candidates)
+        for result in results
+    )
+
+
+def record_read_key(lookup: MetadataLookup) -> tuple[str, str | None]:
+    """The key a key lookup reads, and the candidate identity its record must
+    carry: an owner link's (#1477) or a carried record's (#1353)."""
+    if lookup.carried_record is not None:
+        return lookup.carried_record.key, lookup.carried_record.identity
+    link = cast("OwnerLinkLookup", lookup.owner_link)
+    return link.identity, link_record_identity(link)
+
+
 def promoted_asins(
     observations: tuple[ProviderObservation, ...],
 ) -> tuple[str, ...]:
@@ -1298,9 +1775,10 @@ def promoted_asins(
     work lanes holds reached it through the title-and-author ladder, and
     edition-scope marketplace corroboration identifies the recording the
     runtime band admitted. A product lane's answer -- the catalogue's carried
-    lookup beside its search (#1316), or any lane of an item that names its
-    own product -- promotes nothing. Informational ASIN hints alone never
-    promote.
+    lookup beside its search (#1316), or an item's own ASIN lookup -- promotes
+    nothing. An item that names its own product feeds nothing at all
+    (`audiobook_asin_feed_plan`), so a recording its fallback search found
+    (#1879) is not fed either. Informational ASIN hints alone never promote.
     """
     return tuple(
         sorted(
@@ -1517,9 +1995,14 @@ def audiobook_asin_feed_plan(
     room = MAX_ASIN_DISCOVERY_LANES - sum(
         lane.kind is ProviderQueryKind.ASIN for lane in plan.lanes
     )
+    # A lead with no input provenance is not asked: a linked Hardcover book's
+    # audio editions of a title-less item with no other lane have no input
+    # to stand on, and a work link carries no claim of its own (#1477).
     lanes = tuple(
         _asin_discovery_lane(asin, references)
-        for asin, references in tuple(ordered.items())[:room]
+        for asin, references in tuple(
+            (asin, references) for asin, references in ordered.items() if references
+        )[:room]
     )
     if not lanes:
         return None
@@ -1535,6 +2018,8 @@ def audiobook_asin_feed_plan(
         echoed_languages=plan.echoed_languages,
         echoed_narrators=plan.echoed_narrators,
         companion=plan.companion,
+        owner_link=plan.owner_link,
+        owner_link_stands=plan.owner_link_stands,
         companion_linked_asins=companion_linked_asins(
             plan.local_claims, plan.audio, observations, plan.companion
         ),
@@ -1550,6 +2035,29 @@ _IDENTITY_CONFLICT_DIAGNOSTIC = FailureDiagnostic(
     FailureStage.IDENTITY,
     retryable=False,
 )
+# A key lookup whose record the source merged into another (#1477), or a
+# carried record that came back as another or failed its admission (#1353):
+# the lane found no record of its own, and says why. Never retried.
+OWNER_LINK_MERGED_DIAGNOSTIC = FailureDiagnostic(
+    FailureCategory.IDENTITY,
+    FailureComponent.PROVIDER,
+    FailureStage.IDENTITY,
+    retryable=False,
+)
+
+
+def owner_link_lane_diagnostics(
+    observation: ProviderObservation, diagnostics: tuple[FailureDiagnostic, ...]
+) -> tuple[FailureDiagnostic, ...]:
+    """A key lookup's diagnostics, with the merged or changed record's where
+    it was."""
+    if (
+        observation.query_kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}
+        and observation.status is ProviderStatus.NO_MATCH
+        and OWNER_LINK_MERGED_DIAGNOSTIC in observation.diagnostics
+    ):
+        return merge_provider_diagnostics(diagnostics, (OWNER_LINK_MERGED_DIAGNOSTIC,))
+    return diagnostics
 
 
 def _marketplaces(candidate: ProviderCandidate) -> set[ProviderEvidence]:
@@ -1618,30 +2126,27 @@ def _lane_admission_bases(
     }
 
 
-def provider_observation(
-    provider: str,
+# The failure an aggregate with no candidate states, most informative first.
+_AGGREGATE_STATUS_PRIORITIES = (
+    ProviderStatus.QUERY_LIMIT_EXCEEDED,
+    ProviderStatus.CANDIDATE_LIMIT_EXCEEDED,
+    ProviderStatus.MALFORMED,
+    ProviderStatus.OVERSIZED,
+    ProviderStatus.AUTHENTICATION,
+    ProviderStatus.AUTHORIZATION,
+    ProviderStatus.RATE_LIMITED,
+    ProviderStatus.INCOMPLETE,
+    ProviderStatus.UNAVAILABLE,
+    ProviderStatus.NO_MATCH,
+)
+
+
+def _merged_lane_candidates(
     results: tuple[ProviderLaneResult, ...],
-    *,
-    authority: str | None = None,
-    diagnostics: tuple[FailureDiagnostic, ...] = (),
-    request_accounting: ProviderRequestAccounting = ProviderRequestAccounting(),
-) -> ProviderObservation:
-    access_times = {
-        result.accessed_at for result in results if result.accessed_at is not None
-    }
-    if len(access_times) > 1:
-        raise MetadataReportError("provider lane access times disagree")
-    if authority != "audible_catalog" and any(
-        result.recording_lookup_hints for result in results
-    ):
-        raise MetadataReportError("provider lane result is invalid")
-    accessed_at = next(iter(access_times), None)
+) -> tuple[dict[str, ProviderCandidate], bool]:
+    """Merge the lanes' candidates by identity, and say whether two conflict."""
     candidates_by_identity: dict[str, ProviderCandidate] = {}
     conflict = False
-    aggregate_failure: ProviderStatus | None = None
-    overflow_results = tuple(
-        result for result in results if result.edition_enrichment_overflow is not None
-    )
     for result in results:
         for candidate in result.candidates:
             previous = candidates_by_identity.get(candidate.identity)
@@ -1670,6 +2175,245 @@ def provider_observation(
                 and candidate_evidence.issubset(previous_evidence)
             ):
                 conflict = True
+    return candidates_by_identity, conflict
+
+
+def persisted_lane_result(
+    lane: MetadataDiscoveryLane,
+    observation: ProviderLaneObservation,
+    candidates: Mapping[str, ProviderCandidate],
+    evidence: ProviderObservation,
+    aggregate_accessed_at: str | None,
+) -> ProviderLaneResult:
+    """Carry one persisted lane over into a new observation, byte for byte.
+
+    `evidence` is the observation the lane was read from, whose products,
+    refused products and audio editions the lane keeps. A retry successor
+    carries its unselected lanes this way, and preparation its link phase's
+    lane beside the main phase's (#1477).
+    """
+    overflow = (
+        evidence.edition_enrichment_overflow
+        if lane.kind.value == "work"
+        and observation.status is ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
+        else None
+    )
+    return ProviderLaneResult(
+        lane,
+        observation.status,
+        tuple(candidates[item.edition_identity] for item in observation.candidates),
+        aggregate_accessed_at,
+        overflow,
+        observation.diagnostics,
+        observation.dispatch_lineage,
+        observation.transformation_lineage,
+        exhausted_dispatch=observation.exhausted_dispatch,
+        recording_lookup_hints=observation.recording_lookup_hints,
+        dispatch=observation.dispatch,
+        # What an ASIN lane refused stays with the stub it explains.
+        refused_products=tuple(
+            product
+            for product in evidence.refused_products
+            if lane.kind is ProviderQueryKind.ASIN
+            and any(
+                item.edition_identity == product.identity
+                for item in observation.candidates
+            )
+        ),
+        # Each lane keeps how it kept its recordings (#1723): an
+        # unselected lane its old values, a retried lane its new
+        # dispatch's. A WORK lane's too is copied, never read again
+        # off the merged products, whose evidence another lane's copy
+        # may have widened, so an unselected lane stays byte for byte.
+        admission_bases=tuple(
+            sorted(
+                (item.edition_identity, item.admission_basis)
+                for item in observation.candidates
+                if item.admission_basis is not None
+            )
+        ),
+        admission_bases_recorded=True,
+        # A WORK lane's refused answers stay with the lane that added
+        # them (#1355): a retried lane's are its new dispatch's, and an
+        # identity whose record the observation no longer holds stays
+        # counted as truncated.
+        identity_refused_candidates=tuple(
+            candidate
+            for candidate in evidence.identity_refused_candidates
+            if candidate.identity in observation.identity_refused_new
+        ),
+        identity_refused_dropped=tuple(
+            identity
+            for identity in observation.identity_refused_new
+            if identity
+            not in {
+                candidate.identity for candidate in evidence.identity_refused_candidates
+            }
+        ),
+        # An audio edition stays with the WORK lane, or the link lane, that
+        # admitted its book (#962, #1477); the aggregate drops any whose work
+        # is gone.
+        audio_editions=tuple(
+            edition
+            for edition in evidence.audio_editions
+            if lane.kind
+            in {
+                ProviderQueryKind.WORK,
+                ProviderQueryKind.ISBN,
+                ProviderQueryKind.LINK,
+                ProviderQueryKind.RECORD,
+            }
+            and observation.status is ProviderStatus.CANDIDATES
+            and any(
+                item.edition_identity == edition.work_identity
+                for item in observation.candidates
+            )
+        ),
+    )
+
+
+def merge_phase_observations(
+    parts: tuple[tuple[tuple[MetadataDiscoveryPlan, ...], ProviderObservation], ...],
+) -> ProviderObservation:
+    """One provider's observations of two dispatch phases, as one (#1477).
+
+    The link phase reads the owner's link before the main phase searches, and
+    one provider states one observation per report, so its lanes are carried
+    over into one observation exactly as a retry successor carries a lane.
+    Each part names the plans its observation was handed (the main phase's
+    plan, the catalogue's and the ASIN feed's), and each lane is read from
+    the plan that holds it: no combined plan is built, because the plans'
+    lanes together are not one valid plan.
+    """
+    first = parts[0][1]
+    accessed_at = next(
+        (value.accessed_at for _, value in reversed(parts) if value.accessed_at),
+        None,
+    )
+    phases: list[tuple[ProviderLaneResult, ...]] = []
+    for plans, observation in parts:
+        planned: dict[str, MetadataDiscoveryLane] = {}
+        for plan in plans:
+            for planned_lane in plan.lanes:
+                planned.setdefault(planned_lane.identity, planned_lane)
+        candidates = {value.identity: value for value in observation.candidates}
+        phases.append(
+            tuple(
+                persisted_lane_result(
+                    planned[lane.identity], lane, candidates, observation, accessed_at
+                )
+                for lane in observation.lanes
+            )
+        )
+    diagnostics: tuple[FailureDiagnostic, ...] = ()
+    for _, observation in parts:
+        diagnostics = merge_provider_diagnostics(diagnostics, observation.diagnostics)
+    # Each phase kept its records within the observation's bound. When they
+    # together pass it, or conflict, the later phase's lanes take the
+    # aggregate failure and the link record's lane keeps what it kept, so
+    # the settled link facts and their anchor still replay (#1477).
+    held, conflict = _merged_lane_candidates(phases[0])
+    combined, combined_conflict = _merged_lane_candidates(
+        tuple(result for phase in phases for result in phase)
+    )
+    if (
+        not conflict
+        and len(held) <= MAX_CANDIDATES
+        and (combined_conflict or len(combined) > MAX_CANDIDATES)
+    ):
+        failure = (
+            ProviderStatus.MALFORMED
+            if combined_conflict
+            else ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
+        )
+        phases[1:] = [
+            tuple(_aggregate_failed_result(result, failure) for result in phase)
+            for phase in phases[1:]
+        ]
+        if combined_conflict:
+            diagnostics = merge_provider_diagnostics(
+                diagnostics, (_IDENTITY_CONFLICT_DIAGNOSTIC,)
+            )
+    results = [result for phase in phases for result in phase]
+    return provider_observation(
+        first.provider,
+        tuple(results),
+        authority=first.authority,
+        diagnostics=diagnostics,
+        request_accounting=ProviderRequestAccounting(
+            *(
+                sum(
+                    getattr(observation.request_accounting, field)
+                    for _, observation in parts
+                )
+                for field in (
+                    "logical_requests",
+                    "initial_dispatches",
+                    "retry_dispatches",
+                    "replays",
+                    "undispatched_incomplete",
+                )
+            )
+        ),
+    )
+
+
+def _aggregate_failed_result(
+    result: ProviderLaneResult, failure: ProviderStatus
+) -> ProviderLaneResult:
+    """A candidate-bearing lane as the observation's aggregate failure leaves it."""
+    if result.status is not ProviderStatus.CANDIDATES:
+        return result
+    return ProviderLaneResult(
+        result.lane,
+        failure,
+        accessed_at=result.accessed_at,
+        diagnostics=(
+            merge_provider_diagnostics(
+                result.diagnostics, (_IDENTITY_CONFLICT_DIAGNOSTIC,)
+            )
+            if failure is ProviderStatus.MALFORMED
+            else result.diagnostics
+        ),
+        dispatch=(
+            None
+            if result.dispatch is None
+            else replace(
+                result.dispatch,
+                outcome=(
+                    DispatchOutcome.UNAVAILABLE
+                    if failure is ProviderStatus.MALFORMED
+                    else DispatchOutcome.OVERFLOW
+                ),
+            )
+        ),
+    )
+
+
+def provider_observation(
+    provider: str,
+    results: tuple[ProviderLaneResult, ...],
+    *,
+    authority: str | None = None,
+    diagnostics: tuple[FailureDiagnostic, ...] = (),
+    request_accounting: ProviderRequestAccounting = ProviderRequestAccounting(),
+) -> ProviderObservation:
+    access_times = {
+        result.accessed_at for result in results if result.accessed_at is not None
+    }
+    if len(access_times) > 1:
+        raise MetadataReportError("provider lane access times disagree")
+    if authority != "audible_catalog" and any(
+        result.recording_lookup_hints for result in results
+    ):
+        raise MetadataReportError("provider lane result is invalid")
+    accessed_at = next(iter(access_times), None)
+    refused, truncated, refused_new = _aggregate_identity_refused(results)
+    candidates_by_identity, conflict = _merged_lane_candidates(results)
+    aggregate_failure: ProviderStatus | None = None
+    overflow_results = tuple(
+        result for result in results if result.edition_enrichment_overflow is not None
+    )
     if conflict or len(candidates_by_identity) > MAX_CANDIDATES:
         aggregate_failure = (
             ProviderStatus.MALFORMED
@@ -1677,36 +2421,7 @@ def provider_observation(
             else ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
         )
         results = tuple(
-            (
-                ProviderLaneResult(
-                    result.lane,
-                    aggregate_failure,
-                    accessed_at=result.accessed_at,
-                    diagnostics=(
-                        merge_provider_diagnostics(
-                            result.diagnostics,
-                            (_IDENTITY_CONFLICT_DIAGNOSTIC,),
-                        )
-                        if aggregate_failure is ProviderStatus.MALFORMED
-                        else result.diagnostics
-                    ),
-                    dispatch=(
-                        None
-                        if result.dispatch is None
-                        else replace(
-                            result.dispatch,
-                            outcome=(
-                                DispatchOutcome.UNAVAILABLE
-                                if aggregate_failure is ProviderStatus.MALFORMED
-                                else DispatchOutcome.OVERFLOW
-                            ),
-                        )
-                    ),
-                )
-                if result.status is ProviderStatus.CANDIDATES
-                else result
-            )
-            for result in results
+            _aggregate_failed_result(result, aggregate_failure) for result in results
         )
         candidates_by_identity = {}
         if conflict:
@@ -1766,6 +2481,7 @@ def provider_observation(
                     if hint.asin not in retained_asins
                 ),
                 result.dispatch,
+                refused_new.get(result.lane.identity, ()),
             )
         )
 
@@ -1776,29 +2492,15 @@ def provider_observation(
         aggregate_status = aggregate_failure
     elif candidates:
         aggregate_status = ProviderStatus.CANDIDATES
-    elif results:
-        priorities = (
-            ProviderStatus.QUERY_LIMIT_EXCEEDED,
-            ProviderStatus.CANDIDATE_LIMIT_EXCEEDED,
-            ProviderStatus.MALFORMED,
-            ProviderStatus.OVERSIZED,
-            ProviderStatus.AUTHENTICATION,
-            ProviderStatus.AUTHORIZATION,
-            ProviderStatus.RATE_LIMITED,
-            ProviderStatus.INCOMPLETE,
-            ProviderStatus.UNAVAILABLE,
-            ProviderStatus.NO_MATCH,
-        )
+    else:
         aggregate_status = next(
             (
                 status
-                for status in priorities
+                for status in _AGGREGATE_STATUS_PRIORITIES
                 if any(result.status is status for result in results)
             ),
             ProviderStatus.INSUFFICIENT_INPUT,
         )
-    else:
-        aggregate_status = ProviderStatus.INSUFFICIENT_INPUT
     overflow = (
         overflow_results[0].edition_enrichment_overflow
         if len(overflow_results) == 1
@@ -1852,6 +2554,8 @@ def provider_observation(
         ),
         refused_products=_aggregate_refused_products(results, candidates),
         audio_editions=_aggregate_audio_editions(results, candidates),
+        identity_refused_candidates=refused,
+        identity_refused_truncated=truncated,
     )
 
 
@@ -1953,6 +2657,43 @@ def _aggregate_audio_editions(
     return () if len(kept) > MAX_AUDIO_EDITIONS else kept
 
 
+def _aggregate_identity_refused(
+    results: tuple[ProviderLaneResult, ...],
+) -> tuple[tuple[ProviderCandidate, ...], int, dict[str, tuple[str, ...]]]:
+    """The refused WORK answers an observation keeps, and each lane's share.
+
+    The union over the lanes in lane order, de-duplicated by identity, keeps
+    its first `MAX_CANDIDATES` records and counts the rest as truncated. Each
+    lane names the identities it added that no earlier lane had. Any lane
+    that admitted anything means the observation keeps none (#1355).
+    """
+    if any(result.status is ProviderStatus.CANDIDATES for result in results):
+        return (), 0, {}
+    seen: set[str] = set()
+    kept: list[ProviderCandidate] = []
+    truncated = 0
+    added: dict[str, tuple[str, ...]] = {}
+    for result in results:
+        new: list[str] = []
+        for candidate in result.identity_refused_candidates:
+            if candidate.identity in seen:
+                continue
+            seen.add(candidate.identity)
+            new.append(candidate.identity)
+            if len(kept) < MAX_CANDIDATES:
+                kept.append(candidate)
+            else:
+                truncated += 1
+        for identity in result.identity_refused_dropped:
+            if identity not in seen:
+                seen.add(identity)
+                new.append(identity)
+                truncated += 1
+        if new:
+            added[result.lane.identity] = tuple(sorted(new))
+    return tuple(sorted(kept, key=lambda value: value.identity)), truncated, added
+
+
 def _aggregate_refused_products(
     results: tuple[ProviderLaneResult, ...],
     candidates: tuple[ProviderCandidate, ...],
@@ -2015,6 +2756,84 @@ class AudioInspectionResult:
     content_digest: str
     claims: tuple[LocalClaim, ...]
     audio: AudioFacts
+    # Whether a claim given up to fit the report named an ASIN off the item's
+    # own surfaces (#2130).  The report does not record it, but such an item
+    # still names its own edition, so no earlier admission is carried for it
+    # (ADR-0088).
+    own_asin_given_up: bool = False
+
+
+def keeping_claims(result: AudioInspectionResult, keep: int) -> AudioInspectionResult:
+    """The same evidence set with only its first ``keep`` claims (#2130).
+
+    Claims are in the order they were read: the composed duration, the
+    file's own facts, then its sidecars' facts.  A one-file item too large to
+    report keeps a prefix of them, as the child's own trim does (#1798).  Its
+    track and sidecar manifests then name only the claims kept, so every
+    reference still resolves; nothing records what was left out, except
+    that an ASIN of the item's own was among it.
+    """
+    if keep >= len(result.claims):
+        return result
+    claims = result.claims[: max(keep, 0)]
+    kept = {claim.reference for claim in claims}
+    return AudioInspectionResult(
+        result.content_digest,
+        claims,
+        replace(
+            result.audio,
+            tracks=tuple(
+                replace(
+                    track,
+                    claims=tuple(value for value in track.claims if value in kept),
+                )
+                for track in result.audio.tracks
+            ),
+            sidecars=tuple(
+                replace(
+                    entry,
+                    claims=tuple(value for value in entry.claims if value in kept),
+                )
+                for entry in result.audio.sidecars
+            ),
+        ),
+        result.own_asin_given_up
+        or bool(local_identifier_asins(result.claims[len(claims) :])),
+    )
+
+
+class _AudioReportOverflow(Exception):
+    """A one-file audiobook's report was over its bound once built (#2130).
+
+    Raised to the preparation that asked for the report, which still holds
+    the repository and prepares the file once more with fewer claims.
+    """
+
+    def __init__(self, error: ReportSizeError) -> None:
+        super().__init__("audiobook report exceeds its byte limit")
+        self.error = error
+
+
+def _claims_covering_overflow(
+    result: AudioInspectionResult, size: int
+) -> AudioInspectionResult | None:
+    """The evidence set without the claims read last that cover ``size``'s excess.
+
+    Each claim given up takes its own serialized bytes and one separating
+    comma out of the report; the manifests' references it also takes are
+    margin.  ``None`` when giving up every claim would not cover it.  This is
+    an estimate: the next preparation asks the providers again, and their
+    answers can differ.
+    """
+    over = size - MAX_REPORT_BYTES
+    keep = len(result.claims)
+    freed = 0
+    while freed < over:
+        if keep == 0:
+            return None
+        keep -= 1
+        freed += len(canonical_json(result.claims[keep].to_data()).encode("utf-8")) + 1
+    return keeping_claims(result, keep)
 
 
 class CoverRedirects(StrEnum):
@@ -2163,6 +2982,35 @@ def merge_provider_cover_descriptors(
     return tuple(descriptors[key] for key in sorted(descriptors))
 
 
+def join_phase_cover_descriptors(
+    linked: tuple[ProviderCoverDescriptor, ...],
+    main: tuple[ProviderCoverDescriptor, ...],
+) -> tuple[ProviderCoverDescriptor, ...]:
+    """Join the owner-link phase's cover descriptors to the main phase's (#1477).
+
+    A record both phases reached is one cover source: its exact and related
+    designations merge as one lane's would (`merge_provider_cover_descriptor`).
+    Each phase asks through its own adapter instance, so the merged source
+    keeps the main phase's pacer. A link-phase fact that conflicts with the
+    main phase's gives way to it, so the observer is never handed one source
+    twice.
+    """
+    if not linked:
+        return main
+    joined = {value.source_id: value for value in main}
+    for descriptor in linked:
+        previous = joined.get(descriptor.source_id)
+        if previous is None:
+            joined[descriptor.source_id] = descriptor
+            continue
+        merged = merge_provider_cover_descriptor(
+            previous, replace(descriptor, wait=previous.wait)
+        )
+        if merged is not None:
+            joined[descriptor.source_id] = merged
+    return tuple(joined[key] for key in sorted(joined))
+
+
 def provider_isbn_applicability(
     value: object,
     local_claims: tuple[LocalClaim, ...],
@@ -2306,6 +3154,9 @@ class ReportRepository(Protocol):
     def retained_cover_original(
         self, connection: str, library: str, work_id: str
     ) -> tuple[str, str, str] | None: ...
+    def current_owner_link(
+        self, connection: str, library: str, item: str
+    ) -> OwnerLink | None: ...
     def close(self) -> None: ...
 
 
@@ -2315,7 +3166,11 @@ def _undispatched_observation(
     status: ProviderStatus,
     lanes: tuple[MetadataDiscoveryLane, ...],
 ) -> ProviderObservation:
-    """Record a binding this pass never asked: disabled, or not needed (#1309)."""
+    """Record a binding this pass never asked: disabled, or not needed (#1309).
+
+    The fallback beside an item's own ASIN is recorded only where it could
+    have been sent, which an unasked binding never permits (#1879).
+    """
     recorded = tuple(
         ProviderLaneObservation(
             lane.identity,
@@ -2330,6 +3185,7 @@ def _undispatched_observation(
             ),
         )
         for lane in lanes
+        if not asin_fallback_lane(plan, lane)
     )
     return ProviderObservation(
         binding.name,
@@ -2477,7 +3333,8 @@ def observe_provider(
         # An alternative work lane is recorded only where it could have been
         # sent, so a retry never replays one the adapter would suppress: only
         # Audible dispatches it, and unconditionally only when the plan has no
-        # asserted work lane (#1255).
+        # asserted work lane (#1255). Nor is the fallback beside an item's own
+        # ASIN, which waits on that lookup's answer (#1879).
         alternative_sent = authority == "audible_catalog" and not any(
             lane.kind is ProviderQueryKind.WORK and lane.title_basis is None
             for lane in plan.lanes
@@ -2492,7 +3349,8 @@ def observe_provider(
                     diagnostics=fault_diagnostics,
                 )
                 for lane in plan.lanes
-                if lane.title_basis is None or alternative_sent
+                if (lane.title_basis is None or alternative_sent)
+                and not asin_fallback_lane(plan, lane)
             ),
             authority=authority,
             diagnostics=fault_diagnostics,
@@ -2597,7 +3455,7 @@ def metadata_lookup(
         or len(
             {
                 # Reached only once every author entry is a ``str``.
-                normalize_title(cast("str", value)).casefold()
+                normalize_title(comparison_author(cast("str", value))).casefold()
                 for value in authors.value
             }
         )
@@ -2608,7 +3466,27 @@ def metadata_lookup(
         ProviderQueryKind.WORK,
         local_claims,
         normalize_title(title.value),
-        tuple(normalize_title(cast("str", value)) for value in authors.value),
+        tuple(
+            normalize_title(comparison_author(cast("str", value)))
+            for value in authors.value
+        ),
+    )
+
+
+def _identifier_lane_independent(lookup: MetadataLookup) -> bool:
+    """Whether an ASIN lane asks with the item's own identifier.
+
+    The owner's recording link names this recording as the item's own
+    identifier would (#1477), and is re-checked the same way.
+    """
+    local = local_identifier_asins(lookup.local_claims)
+    if lookup.requested_asin is None:
+        return bool(local)
+    link = None if lookup.owner_link is None else lookup.owner_link.claim
+    return lookup.requested_asin in local or (
+        link is not None
+        and link.kind is ClaimKind.ASIN
+        and lookup.requested_asin == link.canonical
     )
 
 
@@ -2644,36 +3522,8 @@ def _identifier_lane_candidates(
         or observation.authority not in AUDIOBOOK_PROVIDER_AUTHORITIES
     ):
         return observation.candidates, (), ()
-    independent = (
-        lookup.requested_asin in local_identifier_asins(lookup.local_claims)
-        if lookup.requested_asin is not None
-        else bool(local_identifier_asins(lookup.local_claims))
-    )
-    if independent:
-        passed = tuple(
-            _shaped_with_runtime_comparison(
-                candidate,
-                not candidate_recording_runtime_veto(
-                    candidate, lookup.local_claims, lookup.audio
-                )
-                and recording_variant_conflict(
-                    candidate,
-                    lookup.local_claims,
-                    lookup.work_title or "",
-                    lookup.library_languages,
-                    lookup.echoed_languages,
-                )
-                is None,
-                lookup.local_claims,
-                recording_hints=True,
-            )
-            for candidate in observation.candidates
-        )
-        return (
-            passed,
-            (),
-            _kept_recording_bases(passed, lambda _identity: TARGET_ADMISSION_BASIS),
-        )
+    if _identifier_lane_independent(lookup):
+        return _independent_lane_candidates(observation, lookup)
     # A carried admission is looked up again only to be re-verified, so a
     # product whose narrators the recording's own credits never name is a
     # different recording of the work and is refused here (#1316, ADR-0088).
@@ -2703,19 +3553,24 @@ def _identifier_lane_candidates(
     # search asked with the companion EPUB's own title and creators (#1468).
     # With one, it is the title the item's alternative WORK lane asks
     # (#1255): the plan's first surviving discovery title, with the target's
-    # authors.
-    alternative = alternative_lane_identity(
-        (
-            lookup.audio.discovery_titles[0]
-            if lookup.audio is not None and lookup.audio.discovery_titles
-            else None
-        ),
-        (
-            (lookup.work_title, lookup.work_authors)
-            if lookup.work_title is not None and lookup.work_authors
-            else None
-        ),
-        lookup.companion,
+    # authors. While the owner's link stands none of them admits: each is
+    # the item's own value, and only the anchor's work does (#1477).
+    alternative = (
+        None
+        if lookup.owner_link_stands
+        else alternative_lane_identity(
+            (
+                lookup.audio.discovery_titles[0]
+                if lookup.audio is not None and lookup.audio.discovery_titles
+                else None
+            ),
+            (
+                (lookup.work_title, lookup.work_authors)
+                if lookup.work_title is not None and lookup.work_authors
+                else None
+            ),
+            lookup.companion,
+        )
     )
     # The carried edition may first have been matched on the item's
     # alternative discovery title (#1255), so its lookup is admitted against
@@ -2799,6 +3654,85 @@ def _identifier_lane_candidates(
         runtime_candidates, lookup.local_claims
     )
     admitted = None if corroborated is None else corroborated[0].identity
+    shaped, refused, chapters = _shape_identifier_lane_candidates(
+        observation,
+        lookup,
+        work_admitted=work_admitted,
+        narrator_refused=narrator_refused,
+        alternative_admitted=alternative_admitted,
+        admitted=admitted,
+    )
+
+    def route(identity: str) -> str | None:
+        # A target route first, the corroborated rule among them while the
+        # plan permits it; then the alternative routes in the total order.
+        if (
+            identity in work_admitted
+            or identity in chapters
+            or identity in corroborated_admitted
+        ):
+            return TARGET_ADMISSION_BASIS
+        if identity in linked_admitted:
+            return COMPANION_ISBN_WORK_BASIS
+        if identity in title_admitted and alternative is not None:
+            return alternative[2]
+        return None
+
+    return (
+        tuple(shaped),
+        tuple(sorted(refused, key=lambda value: value.identity)),
+        _kept_recording_bases(tuple(shaped), route),
+    )
+
+
+def _independent_lane_candidates(
+    observation: ProviderObservation, lookup: MetadataLookup
+) -> tuple[
+    tuple[ProviderCandidate, ...],
+    tuple[ProviderCandidate, ...],
+    tuple[tuple[str, str], ...],
+]:
+    """Pass an ASIN lane the item's own identifier named through unchanged.
+
+    Each product keeps its runtime comparison and is admitted unless its
+    runtime or variant names another recording.
+    """
+    passed = tuple(
+        _shaped_with_runtime_comparison(
+            candidate,
+            not candidate_recording_runtime_veto(
+                candidate, lookup.local_claims, lookup.audio
+            )
+            and recording_variant_conflict(
+                candidate,
+                lookup.local_claims,
+                lookup.work_title or "",
+                lookup.library_languages,
+                lookup.echoed_languages,
+            )
+            is None,
+            lookup.local_claims,
+            recording_hints=True,
+        )
+        for candidate in observation.candidates
+    )
+    return (
+        passed,
+        (),
+        _kept_recording_bases(passed, lambda _identity: TARGET_ADMISSION_BASIS),
+    )
+
+
+def _shape_identifier_lane_candidates(
+    observation: ProviderObservation,
+    lookup: MetadataLookup,
+    *,
+    work_admitted: set[str],
+    narrator_refused: set[str],
+    alternative_admitted: set[str],
+    admitted: str | None,
+) -> tuple[list[ProviderCandidate], list[ProviderCandidate], set[str]]:
+    """Shape a gated ASIN lane's products, and name its refused and chapter ones."""
     # A candidate without exact work admission keeps only its identifier
     # (#1257), with or without a title to admit against: its runtime would reach
     # stated-runtime admission downstream, and its work statements and
@@ -2859,27 +3793,7 @@ def _identifier_lane_candidates(
                 recording_hints=True,
             )
         )
-
-    def route(identity: str) -> str | None:
-        # A target route first, the corroborated rule among them while the
-        # plan permits it; then the alternative routes in the total order.
-        if (
-            identity in work_admitted
-            or identity in chapters
-            or identity in corroborated_admitted
-        ):
-            return TARGET_ADMISSION_BASIS
-        if identity in linked_admitted:
-            return COMPANION_ISBN_WORK_BASIS
-        if identity in title_admitted and alternative is not None:
-            return alternative[2]
-        return None
-
-    return (
-        tuple(shaped),
-        tuple(sorted(refused, key=lambda value: value.identity)),
-        _kept_recording_bases(tuple(shaped), route),
-    )
+    return shaped, refused, chapters
 
 
 def _kept_recording_bases(
@@ -2980,6 +3894,78 @@ def _identifier_lane_observation(
     )
 
 
+def _refused_work_answer(
+    observation: ProviderObservation,
+    recording_lookup_candidates: tuple[ProviderCandidate, ...] = (),
+) -> ProviderObservation:
+    """The `NO_MATCH` a refused WORK answer qualifies to.
+
+    Live consumers read it as no match with no candidates. The answer's
+    products are kept whole in `identity_refused_candidates` for ADR-0096's
+    level path alone (#1355); no request is added, since they are the answer
+    already received.
+    """
+    return ProviderObservation(
+        observation.provider,
+        ProviderStatus.NO_MATCH,
+        (),
+        (),
+        ProviderQueryKind.WORK,
+        observation.authority,
+        accessed_at=observation.accessed_at,
+        diagnostics=observation.diagnostics,
+        request_accounting=observation.request_accounting,
+        recording_lookup_candidates=recording_lookup_candidates,
+        identity_refused_candidates=observation.candidates,
+    )
+
+
+def _record_lane_observation(
+    observation: ProviderObservation, lookup: MetadataLookup
+) -> ProviderObservation:
+    """Keep a looked-up record only as a search would keep it (ADR-0111).
+
+    Only the carried record itself is kept, and only when it passes the exact
+    title-and-author admission a WORK match passes; it is then shaped as one.
+    The lane's outcome is its own state: *kept* when it holds the record;
+    *changed* when the record came back refused, or merged into another
+    (`no_match` with the identity diagnostic); *gone* when it is not found
+    (`no_match` alone); *failed* when the read failed, a status provider
+    recovery retries.
+    """
+    record = cast("CarriedRecord", lookup.carried_record)
+    if observation.status is not ProviderStatus.CANDIDATES:
+        return observation
+    kept = tuple(
+        _shaped_with_runtime_comparison(candidate, False, lookup.local_claims)
+        for candidate in observation.candidates
+        if candidate.identity == record.identity
+        and provider_candidate_exact_work_identity_admission(
+            candidate,
+            lookup.title or "",
+            lookup.authors,
+            audiobook=lookup.audio is not None,
+        ).admitted
+    )
+    return ProviderObservation(
+        observation.provider,
+        ProviderStatus.CANDIDATES if kept else ProviderStatus.NO_MATCH,
+        (),
+        kept,
+        ProviderQueryKind.RECORD,
+        observation.authority,
+        accessed_at=observation.accessed_at,
+        diagnostics=(
+            observation.diagnostics
+            if kept
+            else merge_provider_diagnostics(
+                observation.diagnostics, (OWNER_LINK_MERGED_DIAGNOSTIC,)
+            )
+        ),
+        request_accounting=observation.request_accounting,
+    )
+
+
 def qualify_provider_observation(
     observation: ProviderObservation,
     lookup: MetadataLookup,
@@ -2994,6 +3980,8 @@ def qualify_provider_observation(
     nothing, on its asserted lane.
     """
     observation = _requested_asin_checked(observation, lookup)
+    if lookup.kind is ProviderQueryKind.RECORD:
+        return _record_lane_observation(observation, lookup)
     if lookup.kind is not ProviderQueryKind.WORK:
         shaped, refused, _bases = _identifier_lane_candidates(observation, lookup)
         return _identifier_lane_observation(observation, lookup, shaped, refused)
@@ -3068,17 +4056,9 @@ def qualify_provider_observation(
         echoed_languages=lookup.echoed_languages,
     )
     if not set_admission.admitted:
-        return ProviderObservation(
-            observation.provider,
-            ProviderStatus.NO_MATCH,
-            (),
-            (),
-            ProviderQueryKind.WORK,
-            observation.authority,
-            accessed_at=observation.accessed_at,
-            diagnostics=observation.diagnostics,
-            request_accounting=observation.request_accounting,
-            recording_lookup_candidates=tuple(
+        return _refused_work_answer(
+            observation,
+            tuple(
                 candidate
                 for candidate in observation.candidates
                 if provider_candidate_exact_work_identity_admission(
@@ -3140,17 +4120,7 @@ def qualify_provider_observation(
         # An alternative lane keeps only a band-corroborated recording with
         # its marketplace evidence; an admitted set without one is a refused
         # rung, and the ladder walks on (#1255).
-        return ProviderObservation(
-            observation.provider,
-            ProviderStatus.NO_MATCH,
-            (),
-            (),
-            ProviderQueryKind.WORK,
-            observation.authority,
-            accessed_at=observation.accessed_at,
-            diagnostics=observation.diagnostics,
-            request_accounting=observation.request_accounting,
-        )
+        return _refused_work_answer(observation)
     filtered = tuple(
         _shaped_with_runtime_comparison(
             candidate,
@@ -3212,6 +4182,32 @@ class QualifiedLaneObservation:
     # Set only on an ASIN lane (#1723): how it kept each recording, as
     # sorted (product identity, admission basis) pairs.
     admission_bases: tuple[tuple[str, str], ...] = ()
+    # Set only by a ladder walk (#1355): the products every refused rung
+    # returned, de-duplicated by identity in rung order. Unset, the lane's
+    # refused answers are its one qualified answer's.
+    ladder_identity_refused: tuple[ProviderCandidate, ...] | None = None
+
+    @property
+    def identity_refused_candidates(self) -> tuple[ProviderCandidate, ...]:
+        """The lane's refused answers, for its `ProviderLaneResult`."""
+        if self.ladder_identity_refused is None:
+            return self.observation.identity_refused_candidates
+        return self.ladder_identity_refused
+
+
+def _rung_union(
+    refused: tuple[ProviderCandidate, ...], observation: ProviderObservation
+) -> tuple[ProviderCandidate, ...]:
+    """Add one rung's refused answers to the ladder's, in rung order."""
+    seen = {value.identity for value in refused}
+    return (
+        *refused,
+        *(
+            value
+            for value in observation.identity_refused_candidates
+            if value.identity not in seen
+        ),
+    )
 
 
 def observe_work_ladder(
@@ -3272,6 +4268,9 @@ def observe_work_ladder(
     hints: tuple[ProviderCandidate, ...] = ()
     tight: list[RecordingLookupHint] = []
     refused_pages: list[tuple[int, ProviderObservation]] = []
+    # Every refused rung's answers (#1355). An admitted rung or a terminal
+    # failure drops them with the lane's other refusals.
+    identity_refused: tuple[ProviderCandidate, ...] = ()
     observation: ProviderObservation | None = None
     for query in work_query_ladder(
         lookup.title or "",
@@ -3284,11 +4283,14 @@ def observe_work_ladder(
             narrow is not None
             and physical.status is ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
         ):
+            narrowed = qualify_provider_observation(narrow(query), lookup)
             return QualifiedLaneObservation(
-                qualify_provider_observation(narrow(query), lookup),
+                narrowed,
                 rungs=len(exhausted) + 1,
+                ladder_identity_refused=_rung_union(identity_refused, narrowed),
             )
         observation = qualify_provider_observation(physical, lookup)
+        identity_refused = _rung_union(identity_refused, observation)
         if (
             lookup.audio is not None
             and lookup.title_basis is None
@@ -3335,6 +4337,7 @@ def observe_work_ladder(
                 tuple(exhausted),
                 work_ladder_diagnostics(empty_rungs, len(physical.candidates)),
                 rungs=len(exhausted),
+                ladder_identity_refused=identity_refused,
             )
         else:
             return QualifiedLaneObservation(observation, rungs=len(exhausted) + 1)
@@ -3347,6 +4350,7 @@ def observe_work_ladder(
             tuple(exhausted),
             work_ladder_diagnostics(empty_rungs, 0),
             rungs=len(exhausted),
+            ladder_identity_refused=identity_refused,
         )
     observation = replace(observation, recording_lookup_candidates=hints)
     sent = len(exhausted)
@@ -3393,6 +4397,7 @@ def observe_work_ladder(
         corroborated
         if corroborate and lookup.corroborated_rule and refused_pages
         else None,
+        ladder_identity_refused=identity_refused,
     )
 
 
@@ -3634,35 +4639,6 @@ def _corroborated_edition_claim(claim: ProviderClaim, corroborated: bool) -> boo
     return claim.scope is ClaimScope.WORK and claim.kind is ClaimKind.SUBTITLE
 
 
-def _complete_work_creators(
-    candidate: ProviderCandidate, role: str | None
-) -> tuple[str, ...] | None:
-    """Return one closed work creator set without inferring an omitted role."""
-    creators = tuple(
-        claim
-        for claim in candidate.claims
-        if claim.scope is ClaimScope.WORK and claim.kind is ClaimKind.CREATOR
-    )
-    if (
-        not creators
-        or any(
-            claim.role != role
-            or claim.state is not FieldState.VALID
-            or claim.value is None
-            for claim in creators
-        )
-        or any(
-            claim.scope is ClaimScope.WORK and claim.kind is ClaimKind.CONTRIBUTOR
-            for claim in candidate.claims
-        )
-    ):
-        return None
-    # The guard above returned for any creator whose value is None.
-    return tuple(
-        normalize_title(cast("str", claim.value)).casefold() for claim in creators
-    )
-
-
 def _mixed_work_creator_roles(candidate: ProviderCandidate) -> bool:
     """A typed author set cannot be projected from a mixed creator collection."""
     roles = {
@@ -3710,8 +4686,23 @@ def _target_asserted_asin_claims(
     )
 
 
+def _link_stands(link: OwnerLink | None, medium: str) -> bool:
+    """Whether the item's owner link stands for this preparation (#1477).
+
+    Any standing link supersedes the carried admission (ADR-0088 clause 1 as
+    ADR-0104 amends it) and every carried record (ADR-0111): a recording link
+    names the product itself, and under any link a carried record would be
+    admitted on the local values, which never admit while the owner's link
+    stands.
+    """
+    return link is not None and link.medium == medium and owner_link_anchors(link.scope)
+
+
 def _prior_admission_claims(
-    prior: MetadataReport | None, extracted: tuple[LocalClaim, ...]
+    prior: MetadataReport | None,
+    extracted: tuple[LocalClaim, ...],
+    *,
+    own_asin_given_up: bool = False,
 ) -> tuple[LocalClaim, ...]:
     """Carry the edition an earlier preparation admitted, as a claim (#1316).
 
@@ -3719,10 +4710,13 @@ def _prior_admission_claims(
     decided by `admitted_recording_asin`; this only records it, so the carried
     lane can cite its source and provider recovery can rebuild it from the
     retained document. An item whose own surfaces now name an ASIN carries
-    nothing: it looks its own product up. The claim is an assertion like the
-    target's own ASIN, never one of the item's identifier surfaces (ADR-0088).
+    nothing: it looks its own product up. So does one whose own ASIN was given
+    up to fit a one-file report (#2130): leaving a claim out of the report
+    does not make the item one without an ASIN. The claim is an assertion like
+    the target's own ASIN, never one of the item's identifier surfaces
+    (ADR-0088).
     """
-    if prior is None or local_identifier_asins(extracted):
+    if prior is None or own_asin_given_up or local_identifier_asins(extracted):
         return ()
     asin = admitted_recording_asin(prior)
     if asin is None:
@@ -3764,6 +4758,9 @@ class GenerateMetadataReport:
         | None = None,
         require_singular_target: bool = False,
         timing: StageTimer | None = None,
+        research: bool = False,
+        research_slot: bool = False,
+        refreshed: bool = False,
     ) -> None:
         self._target = target
         self._inspector = inspector
@@ -3779,6 +4776,13 @@ class GenerateMetadataReport:
         self._publication_receipt = publication_receipt
         self._require_singular_target = require_singular_target
         self._timing = timing or StageTimer(None)
+        # A scheduled search of a finished book (ADR-0102), and whether a slot
+        # time has passed since its previous publication, which tells an
+        # unmatched audiobook's slot search from its weekly one (ADR-0111).
+        self._research = research
+        self._research_slot = research_slot
+        # Work the owner started afresh while it waited carries nothing.
+        self._refreshed = refreshed
 
     def run(
         self, item: str, file_index: int, expected_file_identity: str | None = None
@@ -3829,10 +4833,16 @@ class GenerateMetadataReport:
         local: InspectionResult | None = None
         audio: AudioInspectionResult | None = None
         companion: CompanionEbook | None = None
+        link: OwnerLink | None = None
         try:
             repository = self._repository_factory()
             current_document = repository.current_optional(
                 self._connection.name, self._library.name, item, item_identity
+            )
+            # The item's owner link is read once, beside its current report,
+            # and steers this whole preparation (#1477).
+            link = repository.current_owner_link(
+                self._connection.name, self._library.name, item
             )
             # The current report is keyed on this exact item identity, which
             # for an audiobook is its ordered track set: a changed set reads
@@ -3922,36 +4932,118 @@ class GenerateMetadataReport:
             if audio is not None
             else cast("InspectionResult", local).claims
         )
-        combined_claims = (
-            (*target_title_claim, *extracted)
-            if audio is None
+
+        def audiobook_claims(
+            evidence: AudioInspectionResult,
+        ) -> tuple[LocalClaim, ...]:
             # The asserted ASIN is retained only on the audiobook path: it is
             # an audiobook identifier, and admitting it beside an EPUB's claims
             # would change every ebook report for a field no ebook lane reads.
-            else (
+            return (
                 *target_title_claim,
                 *_target_asserted_asin_claims(initial),
-                *_prior_admission_claims(prior, extracted),
-                *extracted,
+                *target_performance_claims(initial.fields),
+                # The owner's link supersedes a carried admission (#1477):
+                # the item is asked through the record the owner chose.
+                *(
+                    ()
+                    if _link_stands(link, "audiobook")
+                    else _prior_admission_claims(
+                        prior,
+                        evidence.claims,
+                        own_asin_given_up=evidence.own_asin_given_up,
+                    )
+                ),
+                *evidence.claims,
             )
+
+        # A scheduled search of a finished book carries each source's matched
+        # record from the current report of this file (#1353, ADR-0111). An
+        # ordinary preparation, a changed file (no current report) and an
+        # unmatched audiobook's weekly search carry none, nor does work the
+        # owner started afresh while it waited, and the owner's standing link
+        # supersedes every carry.
+        records = (
+            admitted_source_records(prior)
+            if self._research
+            and not self._refreshed
+            and prior is not None
+            and (self._research_slot or not recording_unmatched(prior))
+            and not _link_stands(link, initial.media_kind)
+            else ()
         )
         if audio is not None:
-            return self._publish_audio_report(
-                repository,
-                item,
-                file_index,
-                item_identity,
-                selected,
-                initial,
-                audio,
-                combined_claims,
-                expected_current,
-                companion,
-            )
-        # ``local`` is the extraction result on every remaining path: the
-        # audiobook branch returned above and the gate admitted no third kind.
-        local = cast("InspectionResult", local)
-        plan = metadata_discovery_plan(
+            try:
+                return self._publish_audio_report(
+                    repository,
+                    item,
+                    file_index,
+                    item_identity,
+                    selected,
+                    initial,
+                    audio,
+                    audiobook_claims(audio),
+                    expected_current,
+                    companion,
+                    link,
+                    records,
+                )
+            except _AudioReportOverflow as overflow:
+                # One file has no item budget, and claims cannot leave a
+                # report whose providers were asked with them, so the file is
+                # prepared once more without the claims read last (#2130).
+                trimmed = _claims_covering_overflow(audio, overflow.error.size)
+                if trimmed is None:
+                    failure = AudioItemInspectionError(
+                        AudioInspectionOutcome.RESOURCE_LIMIT
+                    )
+                    _release_repository(repository, failure)
+                    raise failure from overflow.error
+                return self._publish_audio_report(
+                    repository,
+                    item,
+                    file_index,
+                    item_identity,
+                    selected,
+                    initial,
+                    trimmed,
+                    audiobook_claims(trimmed),
+                    expected_current,
+                    companion,
+                    link,
+                    records,
+                    prepared_again=True,
+                    earlier_statuses=overflow.error.statuses,
+                )
+        combined_claims = (*target_title_claim, *extracted)
+        return self._publish_ebook_report(
+            repository,
+            item,
+            file_index,
+            selected,
+            initial,
+            cast("InspectionResult", local),
+            combined_claims,
+            expected_current,
+            link,
+            records,
+        )
+
+    def _publish_ebook_report(
+        self,
+        repository: ReportRepository,
+        item: str,
+        file_index: int,
+        selected: TargetFile,
+        initial: TargetSnapshot,
+        local: InspectionResult,
+        combined_claims: tuple[LocalClaim, ...],
+        expected_current: str | None,
+        link: OwnerLink | None,
+        records: tuple[CarriedRecord, ...] = (),
+    ) -> str:
+        """Publish one ebook report: its link phase, then its own plan."""
+        base_plan = metadata_discovery_plan(
             initial, combined_claims, library_languages=self._library.languages
         )
         cover_aggregate_deadline = time.monotonic() + 60.0
@@ -3969,9 +5061,36 @@ class GenerateMetadataReport:
             # original failure while releasing the already-open repository.
             _release_repository(repository, error)
             raise
-        observations, descriptors = self._observe_providers(
-            repository, plan, cover_aggregate_deadline, item, "discovery"
+        phase = self._observe_owner_link(
+            repository, link, base_plan, cover_aggregate_deadline, item, initial
         )
+        plan = (
+            metadata_discovery_plan(
+                initial,
+                combined_claims,
+                library_languages=self._library.languages,
+                anchored=True,
+                anchor=phase.anchor,
+            )
+            if phase.anchored
+            else base_plan
+        )
+        observations, descriptors = self._observe_providers(
+            repository,
+            plan,
+            cover_aggregate_deadline,
+            item,
+            "discovery",
+            self._main_bindings(phase),
+            records=records,
+            record_context=target_work_identity_context(
+                TargetFacts(
+                    self._connection.name, self._library.name, item, initial.fields
+                )
+            ),
+        )
+        observations = phase.merged((plan,), observations)
+        descriptors = join_phase_cover_descriptors(phase.descriptors, descriptors)
 
         reasons = tuple(
             sorted(
@@ -4012,6 +5131,8 @@ class GenerateMetadataReport:
                 field_results=derive_field_results(combined_claims),
                 cover_sources=cover_sources,
                 cover_recovery=local.cover_recovery,
+                owner_link=phase.facts,
+                carried_records=records,
             )
         except Exception as error:
             # Cleanup only: the report assembly spans domain construction over
@@ -4035,6 +5156,8 @@ class GenerateMetadataReport:
         catalogue_plan: MetadataDiscoveryPlan | None = None,
         prior_observations: tuple[ProviderObservation, ...] = (),
         recording_title: str = "",
+        records: tuple[CarriedRecord, ...] = (),
+        record_context: tuple[str, tuple[str, ...]] | None = None,
     ) -> tuple[tuple[ProviderObservation, ...], tuple[ProviderCoverDescriptor, ...]]:
         """Dispatch one discovery plan across the configured provider bindings.
 
@@ -4075,6 +5198,10 @@ class GenerateMetadataReport:
         phase-one answers an ASIN feed follows), admitted a recording by stated
         runtime, judged against `recording_title` (the item's own title).
         Otherwise it is recorded `not_needed` and sent nothing (#1309).
+
+        A binding whose source carries a record (`records`, #1353) is handed
+        its record lane after its search (`record_lookup_plan`), admitted
+        against `record_context`; a disabled or overflowed binding never is.
 
         Each dispatched binding's failures, throttles and deadline stops are
         written as value-free provider events once its observation returns,
@@ -4155,6 +5282,19 @@ class GenerateMetadataReport:
                     )
                 )
                 continue
+            binding_plan = record_lookup_plan(
+                binding_plan,
+                next(
+                    (
+                        value
+                        for value in records
+                        if value.provider == binding.name
+                        and value.authority == binding.authority
+                    ),
+                    None,
+                ),
+                record_context,
+            )
             try:
                 provider = binding.factory()
             except CredentialError as error:
@@ -4279,6 +5419,88 @@ class GenerateMetadataReport:
             if repository is not None:
                 repository.close()
 
+    def _dispatch_audio_phases(
+        self,
+        repository: ReportRepository,
+        phase: OwnerLinkPhase,
+        plan: MetadataDiscoveryPlan,
+        initial: TargetSnapshot,
+        cover_aggregate_deadline: float,
+        item: str,
+        recording_title: str,
+        records: tuple[CarriedRecord, ...] = (),
+    ) -> tuple[tuple[ProviderObservation, ...], tuple[ProviderCoverDescriptor, ...]]:
+        """Run an audiobook's two dispatch phases and merge the link phase in.
+
+        Phase one is the plan over every dispatched binding, the Audible
+        catalogue with its carried lane; phase two is the ASIN feed over the
+        bindings that answered no lane. Each provider's link-phase
+        observation then joins its main-phase one (#1477).
+        """
+        catalogue_plan = audiobook_carried_plan(plan)
+        observations, descriptors = self._observe_providers(
+            repository,
+            plan,
+            cover_aggregate_deadline,
+            item,
+            "discovery",
+            self._main_bindings(phase),
+            catalogue_plan=catalogue_plan,
+            recording_title=recording_title,
+            records=records,
+            record_context=target_work_identity_context(
+                TargetFacts(
+                    self._connection.name, self._library.name, item, initial.fields
+                )
+            ),
+        )
+        # Hardcover's audio editions of the book a work link names are leads
+        # like a search's (#1477, S18); the lanes they feed are reached
+        # through the link (`owner_link_admission`).
+        feed = audiobook_asin_feed_plan(
+            initial,
+            plan,
+            (
+                *(
+                    value
+                    for value in phase.observations
+                    if value.authority == "hardcover"
+                ),
+                *observations,
+            ),
+        )
+        unanswered = {value.provider for value in observations if not value.lanes}
+        targets = tuple(
+            binding
+            for binding in self._main_bindings(phase)
+            if binding.enabled and binding.name in unanswered
+        )
+        if feed is not None and targets:
+            fed, fed_descriptors = self._observe_providers(
+                repository,
+                feed,
+                cover_aggregate_deadline,
+                item,
+                "asin_feed",
+                targets,
+                prior_observations=observations,
+                recording_title=recording_title,
+            )
+            replaced = {value.provider for value in fed}
+            observations = (
+                tuple(value for value in observations if value.provider not in replaced)
+                + fed
+            )
+            descriptors = (
+                tuple(value for value in descriptors if value.provider not in replaced)
+                + fed_descriptors
+            )
+        observations = phase.merged(
+            (plan, catalogue_plan, *(() if feed is None else (feed,))), observations
+        )
+        descriptors = join_phase_cover_descriptors(phase.descriptors, descriptors)
+        return tuple(observations), tuple(descriptors)
+
     def _publish_audio_report(
         self,
         repository: ReportRepository,
@@ -4291,6 +5513,11 @@ class GenerateMetadataReport:
         combined_claims: tuple[LocalClaim, ...],
         expected_current: str | None,
         companion: CompanionEbook | None = None,
+        link: OwnerLink | None = None,
+        records: tuple[CarriedRecord, ...] = (),
+        *,
+        prepared_again: bool = False,
+        earlier_statuses: tuple[ProviderStatus, ...] = (),
     ) -> str:
         """Publish one audiobook report over its own discovery plan.
 
@@ -4303,7 +5530,8 @@ class GenerateMetadataReport:
         is consulted inside that observer.
 
         Both media branches open one 60-second monotonic aggregate per
-        preparation. The incumbent cover read, every provider observation (each
+        preparation; a one-file audiobook prepared again with fewer claims
+        (#2130) opens its own for that second preparation. The incumbent cover read, every provider observation (each
         capped at a 20-second share of what remains), the ASIN feed pass and the
         alternative cover fetches all draw on it; each cover fetch attempt also
         has its own 20-second attempt window. There is no measured reason for
@@ -4336,7 +5564,7 @@ class GenerateMetadataReport:
                 audio.audio.discovery_titles, initial.fields
             ),
         )
-        plan = audiobook_discovery_plan(
+        base_plan = audiobook_discovery_plan(
             initial,
             combined_claims,
             audio=facts,
@@ -4364,42 +5592,32 @@ class GenerateMetadataReport:
             ).current_title
             or ""
         )
-        observations, descriptors = self._observe_providers(
+        phase = self._observe_owner_link(
+            repository, link, base_plan, cover_aggregate_deadline, item, initial
+        )
+        plan = (
+            audiobook_discovery_plan(
+                initial,
+                combined_claims,
+                audio=facts,
+                library_languages=self._library.languages,
+                companion=companion,
+                anchored=True,
+                anchor=phase.anchor,
+            )
+            if phase.anchored
+            else base_plan
+        )
+        observations, descriptors = self._dispatch_audio_phases(
             repository,
+            phase,
             plan,
+            initial,
             cover_aggregate_deadline,
             item,
-            "discovery",
-            catalogue_plan=audiobook_carried_plan(plan),
-            recording_title=recording_title,
+            recording_title,
+            records,
         )
-        feed = audiobook_asin_feed_plan(initial, plan, observations)
-        unanswered = {value.provider for value in observations if not value.lanes}
-        targets = tuple(
-            binding
-            for binding in self._providers
-            if binding.enabled and binding.name in unanswered
-        )
-        if feed is not None and targets:
-            fed, fed_descriptors = self._observe_providers(
-                repository,
-                feed,
-                cover_aggregate_deadline,
-                item,
-                "asin_feed",
-                targets,
-                prior_observations=observations,
-                recording_title=recording_title,
-            )
-            replaced = {value.provider for value in fed}
-            observations = (
-                tuple(value for value in observations if value.provider not in replaced)
-                + fed
-            )
-            descriptors = (
-                tuple(value for value in descriptors if value.provider not in replaced)
-                + fed_descriptors
-            )
         try:
             # An audiobook has no locally extracted cover: its embedded art is
             # recorded as presence inside ``audio`` and never decoded, so the
@@ -4442,11 +5660,100 @@ class GenerateMetadataReport:
                 audio=_audio_with_runtime_observations(facts, tuple(observations)),
                 companion=companion,
                 library_languages=self._library.languages,
+                owner_link=phase.facts,
+                carried_records=records,
             )
+        except ReportSizeError as error:
+            # Every drop the report makes for its byte bound is already spent,
+            # so what is left is the item's own evidence.  For a set of files
+            # ADR-0066 names a claim set over the report ceiling the item's
+            # budget failure, and it ends this item alone rather than the run
+            # (#1798).  The parent inspector refuses most such sets before any
+            # provider is asked; this is the rest, measured on the whole
+            # report.  One file has no item budget: the first time, the
+            # repository stays open and the caller prepares it once more with
+            # fewer claims; a second overflow is a file too complex to read
+            # (#2130).  Nothing has been published, so only the repository
+            # handle is released.
+            if facts.composition is AudioChapterComposition.SINGLE_FILE:
+                if not prepared_again:
+                    raise _AudioReportOverflow(error) from error
+                # A provider that refused access on the first attempt still
+                # counts when the second overflows too.
+                error.statuses = (*earlier_statuses, *error.statuses)
+                failure = AudioItemInspectionError(
+                    AudioInspectionOutcome.RESOURCE_LIMIT
+                )
+            else:
+                failure = AudioItemInspectionError(
+                    AudioInspectionOutcome.MULTI_FILE_BUDGET_EXCEEDED
+                )
+            _release_repository(repository, failure)
+            raise failure from error
         except Exception as error:
             _release_repository(repository, error)
             raise
         return self._publish(repository, report, expected_current)
+
+    def _observe_owner_link(
+        self,
+        repository: ReportRepository,
+        link: OwnerLink | None,
+        plan: MetadataDiscoveryPlan,
+        deadline: float,
+        item: str,
+        initial: TargetSnapshot,
+    ) -> OwnerLinkPhase:
+        """Read the item's owner link at its own sources, before any search.
+
+        A link recorded for the other medium is not read. Otherwise the
+        link's lane is dispatched to the link's sources alone, through the
+        same provider loop, and settled into the report's link facts.
+        """
+        # Imported here: the link phase is built on this module's dispatch.
+        from mechanical_librarian.application.owner_link_preparation import (
+            OwnerLinkPhase,
+            link_phase_plan,
+            medium_changed_phase,
+            settle_owner_link,
+        )
+
+        if link is None:
+            return OwnerLinkPhase()
+        if link.medium != ("ebook" if plan.audio is None else "audiobook"):
+            return medium_changed_phase(link)
+        lookup = link.lookup
+        link_plan = link_phase_plan(plan, lookup)
+        bindings = tuple(
+            binding
+            for binding in self._providers
+            if binding.authority in lookup.authorities
+        )
+        observations, descriptors = (
+            self._observe_providers(
+                repository, link_plan, deadline, item, "link", bindings
+            )
+            if bindings
+            else ((), ())
+        )
+        return settle_owner_link(
+            lookup,
+            link_plan,
+            observations,
+            descriptors,
+            work_title=TargetFacts(
+                self._connection.name, self._library.name, item, initial.fields
+            ).current_title
+            or "",
+        )
+
+    def _main_bindings(self, phase: OwnerLinkPhase) -> tuple[ProviderBinding, ...]:
+        """Every binding but a work link's own source, which the link read."""
+        return tuple(
+            binding
+            for binding in self._providers
+            if phase.linked_source is None or binding.authority != phase.linked_source
+        )
 
     def _inspect_companion(self, companion: TargetFile) -> CompanionEbook:
         """Read an audiobook's companion EPUB as corroboration, never as a gate.
@@ -4664,11 +5971,13 @@ def require_report_current(
         )
     if not current:
         raise CurrentnessError("target or media changed")
+    # Bytes the decoder refused are bound by their recorded digest exactly as
+    # decoded bytes are by their artifact's (#1362).
     expected_cover = next(
         (
-            source.artifact.original_digest
+            source.bytes_digest
             for source in report.cover_sources
-            if source.kind is CoverSourceKind.ABS and source.artifact is not None
+            if source.kind is CoverSourceKind.ABS and source.bytes_digest is not None
         ),
         None,
     )
@@ -4697,6 +6006,7 @@ def require_report_current(
 
 
 __all__ = [
+    "REGENERATE_DERIVED_COMMAND",
     "refit_companion_books",
     "MAX_ASIN_DISCOVERY_LANES",
     "MAX_PROVIDER_DISCOVERY_QUERIES",
@@ -4710,16 +6020,22 @@ __all__ = [
     "CoverTimeoutError",
     "CredentialError",
     "CurrentnessError",
+    "DerivedIndexUpdateRequired",
+    "DerivedRegenerationRequired",
     "EpubInspector",
     "GenerateMetadataReport",
     "ArtifactAuthorityError",
     "InspectionResult",
     "ItemInspectionError",
+    "LedgerFromNewerBuild",
+    "LedgerMigrationRequired",
+    "LedgerRebuildRequired",
     "MetadataDiscoveryLane",
     "MetadataDiscoveryPlan",
     "MetadataLookup",
     "MetadataProvider",
     "MetadataReportError",
+    "PersistedStateRefusal",
     "ProviderBinding",
     "ProviderCoverDescriptor",
     "ProviderResult",
@@ -4732,6 +6048,7 @@ __all__ = [
     "WorkLadderFacts",
     "ReportRepository",
     "ReportNotFoundError",
+    "ReportStorageError",
     "TargetFile",
     "TargetNotFoundError",
     "TargetReader",
@@ -4741,11 +6058,14 @@ __all__ = [
     "recording_admission_basis",
     "qualify_provider_lane",
     "alternative_work_lane_permitted",
+    "asin_fallback_lane",
+    "asin_fallback_permitted",
     "corroborated_rule_permitted",
     "audiobook_asin_feed_plan",
     "audiobook_carried_plan",
     "aggregate_audio_editions",
     "audiobook_discovery_plan",
+    "keeping_claims",
     "merge_provider_cover_descriptor",
     "merge_provider_cover_descriptors",
     "merge_provider_diagnostics",

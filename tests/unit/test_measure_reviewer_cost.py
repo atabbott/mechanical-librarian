@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import ast
 import gzip
 import json
+import shutil
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -10,9 +13,6 @@ from scripts import measure_reviewer_cost as measure
 
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
-from mechanical_librarian.application.contained_reviewer_contract import (
-    admit_cover_review_request,
-)
 from mechanical_librarian.application.cover_observation import (
     OUTPUT_SCHEMA_VERSION,
     TAXONOMY,
@@ -20,10 +20,11 @@ from mechanical_librarian.application.cover_observation import (
 from mechanical_librarian.application.cover_packets import prepare_cover_packet
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.reviewer_cost import REVIEWER_COST_EVIDENCE_SCHEMA
 from tests.support.audiobook_synopsis import recording_synopsis_report
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.cover_producers import _preview, _source
-from tests.support.description_advice import _contained_profile
+from tests.unit.test_database_copy import other_unicode
 
 
 @pytest.fixture
@@ -204,9 +205,7 @@ def test_composed_real_reports_packets_dispatch_capture_and_read_only(
         assert value.images == tuple(
             (image.reference, image.digest, image.payload) for image in packet.images
         )
-    selected = measure.selection(
-        inputs, ("example/model",), ("example/model",), 50, None
-    )
+    selected = measure.selection(inputs, ("example/model",), ("example/model",), 50)
     assert [(row[2], row[3]) for row in selected] == [
         ("cover", 0),
         ("cover", 1),
@@ -232,7 +231,7 @@ def test_composed_real_reports_packets_dispatch_capture_and_read_only(
     ] == [("cover", 2, "10.00"), ("description", 2, "10.00")]
     evidence = result["public_evidence"]
     assert set(evidence) == {"schema_version", "models"}
-    assert evidence["schema_version"] == "reviewer-cost-evidence-v2"
+    assert evidence["schema_version"] == REVIEWER_COST_EVIDENCE_SCHEMA
     assert {
         (row["measured_run"]["source_head"], row["measured_run"]["cohort_sha256"])
         for row in evidence["models"]
@@ -285,7 +284,6 @@ def test_monitored_threshold_overshoot_unknown_and_zero(
             () if description else ("example/model",),
             ("example/model",) if description else (),
             50,
-            None,
         ),
         manifest(inputs),
         "secret",
@@ -316,7 +314,6 @@ def test_charged_parser_failure_is_in_attempt_denominator(
             () if description else ("example/model",),
             ("example/model",) if description else (),
             50,
-            None,
         ),
         manifest(inputs),
         "secret",
@@ -357,7 +354,7 @@ def test_interruption_retains_durable_start_without_resume_or_public_rows(
         measure.execute(
             tmp_path / "run",
             inputs,
-            measure.selection(inputs, ("example/model",), (), 50, None),
+            measure.selection(inputs, ("example/model",), (), 50),
             manifest(inputs),
             "secret",
             "1",
@@ -388,6 +385,42 @@ def test_changed_image_and_duplicate_cohort_refuse(frozen):
         measure.inventory(database, artifacts, cohort)
 
 
+def test_a_copy_under_another_unicode_version_names_both_and_the_remedy(
+    frozen, tmp_path
+) -> None:
+    _inputs, database, artifacts, cohort = frozen
+    copy = tmp_path / "copy.sqlite"
+    shutil.copyfile(database, copy)
+    refusal = other_unicode(copy)
+    with pytest.raises(SystemExit) as raised:
+        measure.inventory(copy, artifacts, cohort)
+    assert raised.value.code == refusal
+
+
+def test_a_paid_run_checks_every_script_file_it_executes() -> None:
+    """A sibling module the script imports runs from the checkout (#2018)."""
+    scripts = Path(measure.__file__).parent
+    tree = ast.parse(Path(measure.__file__).read_text())
+    imported = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if (scripts / f"{alias.name}.py").is_file()
+    } | {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "scripts"
+        for alias in node.names
+    }
+    assert imported == {"database_copy"}
+    assert set(measure.MEASURED_SOURCES) == {
+        Path(measure.__file__).name,
+        "qualify_exact_artifact.py",
+        *(f"{name}.py" for name in imported),
+    }
+
+
 def test_default_inventory_has_zero_external_work(
     frozen, tmp_path, monkeypatch, capsys
 ):
@@ -412,7 +445,6 @@ def test_default_inventory_has_zero_external_work(
         raise AssertionError("inventory attempted external work")
 
     monkeypatch.setattr(measure, "OpenRouterReviewer", forbidden)
-    monkeypatch.setattr(measure, "run_cover_packet_reviewer", forbidden)
     assert measure.main() == 0
     result = json.loads(capsys.readouterr().out)
     assert result["selected"] == [] and result["description_eligible"] == 2
@@ -429,7 +461,7 @@ def test_invalid_budget_has_no_output_or_dispatch(frozen, tmp_path, target, thre
         measure.execute(
             tmp_path / "run",
             inputs,
-            measure.selection(inputs, ("example/model",), (), 50, None),
+            measure.selection(inputs, ("example/model",), (), 50),
             manifest(inputs),
             "secret",
             target,
@@ -447,13 +479,11 @@ def test_first_n_description_selection_is_independent_and_never_duplicates(froze
         replace(inputs[0], cover_document=None, images=()),
         replace(inputs[1], description_document=None),
     )
-    assert measure.selection(
-        values, ("example/model",), ("example/model",), 50, None
-    ) == [
+    assert measure.selection(values, ("example/model",), ("example/model",), 50) == [
         ("openrouter", "example/model", "cover", 1),
         ("openrouter", "example/model", "description", 0),
     ]
-    assert measure.selection(inputs, (), ("example/model",), 1, None) == [
+    assert measure.selection(inputs, (), ("example/model",), 1) == [
         ("openrouter", "example/model", "description", 0)
     ]
 
@@ -462,7 +492,7 @@ def test_recorded_synthetic_requests_replay_exactly_through_real_adapter(
     frozen, tmp_path
 ):
     inputs, *_ = frozen
-    selected = measure.selection(inputs, ("example/model",), (), 50, None)
+    selected = measure.selection(inputs, ("example/model",), (), 50)
     factory, _ = transport_factory(inputs)
     records = []
 
@@ -557,7 +587,7 @@ def test_timeout_is_unknown_and_never_retried(frozen, tmp_path):
     result = measure.execute(
         tmp_path / "run",
         inputs,
-        measure.selection(inputs, ("example/model",), (), 50, None),
+        measure.selection(inputs, ("example/model",), (), 50),
         manifest(inputs),
         "secret",
         "1",
@@ -590,11 +620,6 @@ def test_explicit_preflight_only_uses_capability_gets(
         "OpenRouterReviewer",
         lambda key, model: reviewer(key, model, transport=factory()),
     )
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError("preflight started contained process")
-
-    monkeypatch.setattr(measure, "run_cover_packet_reviewer", forbidden)
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -643,7 +668,6 @@ def test_invalid_charge_preserves_failed_final_evidence_and_stops(
             () if description else ("example/model",),
             ("example/model",) if description else (),
             50,
-            None,
         ),
         manifest(inputs),
         "secret",
@@ -685,7 +709,7 @@ def test_compressed_capabilities_and_final_response_use_real_parser(frozen, tmp_
     result = measure.execute(
         tmp_path / "compressed",
         inputs,
-        measure.selection(inputs, ("example/model",), ("example/model",), 50, None),
+        measure.selection(inputs, ("example/model",), ("example/model",), 50),
         manifest(inputs),
         "secret",
         "1",
@@ -698,153 +722,6 @@ def test_compressed_capabilities_and_final_response_use_real_parser(frozen, tmp_
         (row["task"], row["requests_completed"])
         for row in result["public_evidence"]["models"]
     ] == [("cover", 2), ("description", 2)]
-
-
-@pytest.mark.parametrize(
-    "model,failure_at",
-    [
-        ("gpt-5.6-sol", None),
-        ("different-model", None),
-        ("gpt-5.6-sol", 0),
-        ("gpt-5.6-sol", 1),
-    ],
-)
-def test_contained_cli_model_admission_and_failure_stop(
-    frozen, tmp_path, monkeypatch, capsys, model, failure_at
-):
-    inputs, database, artifacts, cohort = frozen
-    cohort_path = tmp_path / "cohort.json"
-    cohort_path.write_text(cohort.model_dump_json())
-    cohort_path.chmod(0o600)
-    profile_path = _contained_profile(tmp_path)
-    output = tmp_path / "run"
-    arguments = [
-        "measure",
-        "--database",
-        str(database),
-        "--artifacts",
-        str(artifacts),
-        "--cohort",
-        str(cohort_path),
-        "--codex-model",
-        model,
-        "--contained-profile",
-        str(profile_path),
-    ]
-    monkeypatch.setattr("sys.argv", arguments)
-    assert measure.main() == 0
-    inventory = json.loads(capsys.readouterr().out)
-    # Qualification is separately tested against a real wheel; retain the actual
-    # CLI profile reader/parser, inventory, execute, observation parser and files.
-    monkeypatch.setattr(measure, "installed_identity", lambda *args: manifest(inputs))
-    calls = []
-
-    def runner(profile, instruction, packet, schema, images):
-        assert profile == profile_path.read_bytes()
-        calls.append(packet)
-        if len(calls) - 1 == failure_at:
-            raise ValueError("synthetic contained failure")
-        admitted = admit_cover_review_request(
-            instruction.decode(), packet.decode(), schema.decode(), images
-        )
-        result = {
-            "schema_version": OUTPUT_SCHEMA_VERSION,
-            "observations": [
-                {
-                    "candidate_reference": row["reference"],
-                    **{name: values[0][0] for name, values in TAXONOMY},
-                }
-                for row in json.loads(packet)["candidates"]
-            ],
-        }
-        # The exact envelope shape is the response-binding contract under test.
-        return measure.encoded(
-            {
-                "schema_version": "cover-contained-reviewer-result-v1",
-                "status": "completed",
-                "attempt_evidence": [{"dispatched": True}],
-                "execution_sha256": measure.digest(
-                    measure.encoded(
-                        {
-                            "profile_sha256": measure.digest(profile),
-                            "request_sha256": admitted.digest,
-                        }
-                    )
-                ),
-                "request_sha256": admitted.digest,
-                "input_sha256": measure.digest(packet),
-                "image_count": len(images),
-                "image_binding_sha256": measure.digest(
-                    measure.encoded(
-                        [
-                            {"reference": reference, "sha256": sha}
-                            for reference, sha, _ in images
-                        ]
-                    )
-                ),
-                "result": result,
-                "result_sha256": measure.digest(measure.encoded(result)),
-            }
-        ).decode()
-
-    monkeypatch.setattr(measure, "run_cover_packet_reviewer", runner)
-    arguments += [
-        "--execute",
-        "--source-head",
-        "a" * 40,
-        "--wheel",
-        str(tmp_path / "wheel"),
-        "--receipt",
-        str(tmp_path / "receipt"),
-        "--installed-python",
-        str(tmp_path / "python"),
-        "--confirmed-cohort",
-        inventory["cohort_sha256"],
-        "--confirmed-inventory",
-        inventory["inventory_sha256"],
-        "--confirm-data-use",
-        "--budget-target-usd",
-        "2",
-        "--stop-threshold-usd",
-        "1.5",
-        "--stop-on-failure",
-        "--output",
-        str(output),
-    ]
-    if model != "gpt-5.6-sol":
-        with pytest.raises(ValueError, match="^contained model mismatch$"):
-            measure.main()
-        assert calls == [] and not output.exists()
-        return
-    assert measure.main() == (0 if failure_at is None else 2)
-    summary = json.loads(capsys.readouterr().out)
-    attempts = 2 if failure_at is None else failure_at + 1
-    assert summary == {
-        "status": "complete" if failure_at is None else "incomplete",
-        "requests_attempted": attempts,
-    }
-    assert len(calls) == attempts
-    assert not (output / f"attempt-{attempts}").exists()
-    assert (
-        json.loads((output / "manifest.json").read_bytes())["stop_on_failure"] is True
-    )
-    result = json.loads((output / "result.json").read_bytes())
-    assert result["known_cost_usd"] == "0" and result["public_evidence"] is None
-    for index in range(attempts):
-        attempt = output / f"attempt-{index}"
-        terminal = json.loads((attempt / "terminal.json").read_bytes())
-        assert terminal["charge_state"] == "plan_allowance"
-        assert terminal["charge_usd"] is None
-        assert json.loads((attempt / "request.json").read_bytes())[
-            "profile_sha256"
-        ] == measure.digest(profile_path.read_bytes())
-        assert terminal["completed"] is (index != failure_at)
-        if index == failure_at:
-            assert terminal["failure"] == "dispatch_or_parse_failed"
-        else:
-            assert terminal["parsed_result"] is not None
-            assert terminal["attempt_evidence"] == [{"dispatched": True}]
-            assert (attempt / "supported-envelope.json").is_file()
 
 
 @pytest.mark.parametrize(

@@ -90,14 +90,20 @@ and metadata sources to the reviewer, background work, access and appearance.
 - Target writes require library-scoped owner consent, backup readiness,
   exact-current plan validation, optimistic concurrency, read-back
   verification, and durable audit and recovery records. Destructive work always
-  remains separately authorized and never runs unattended.
+  remains separately authorized and never runs unattended. An upgrade that
+  changes nothing in the library, keeps the owner's answers and settings, and
+  leaves a restore point is not destructive work.
 - AI reviewers have no credentials or production write access. Unsupported
   capabilities remain unsupported rather than falling back to database edits
   or UI automation.
 - Media mounts remain read-only. The product does not replace playback,
   reading, acquisition, user management, or general library management.
 - The product is pre-release. It accepts only absent or exact-current persisted
-  state and does not migrate or silently interpret earlier development state.
+  state, except that the container runs regenerate-derived when it starts,
+  and the owner can run it offline, to rebuild what preparation makes,
+  convert their answers, settings and write history from an earlier format
+  while keeping them, and update plain indexes on derived tables in place,
+  each after taking the restore point.
 - There is no published production image or supported release yet. Planned
   adapters, formats, reviewer backends, and embedded-file writes are direction,
   not current capability.

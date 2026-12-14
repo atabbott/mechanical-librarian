@@ -1,12 +1,18 @@
 // The Library's preparation run: its row above the works and its detail in the
 // workspace. Moved out of the Library route under the route-size rule (#1571).
 import { Link } from '@tanstack/react-router'
+import { useEffect, useRef, useState } from 'react'
 
+import { BuildMismatchError } from '../api/http'
 import { BookMark } from '../components/BookMark'
 import { CountPhrases } from '../components/CountPhrases'
+import { LibraryProgressLine } from '../components/LibraryProgressLine'
 import { RecordedTime } from '../components/RecordedTime'
+import { retryInPlace } from '../focusAfterRetry'
 import { preparationOutcomes } from '../labels'
 import type { PreparationPresentation } from '../libraryPreparation'
+import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
+import { useReviewContext } from '../router'
 
 // The run's works as they stand now, in the masthead's words (#1366). The
 // latched passage is first-finish history and is labelled Prepared instead.
@@ -18,7 +24,7 @@ const runOutcomes = (presentation: PreparationPresentation) => preparationOutcom
 const preparationStateLine = (presentation: PreparationPresentation) => {
   switch (presentation.state) {
     case 'starting':
-      return 'Waiting for the first book to begin'
+      return 'Waiting for the first work to begin'
     case 'running':
       return 'Prepared works can be reviewed while the rest of the run finishes.'
     case 'blocked':
@@ -58,6 +64,8 @@ const preparationTriggerCopy: Record<
   library_added: 'Started when a library was added',
   title_recovery: 'Title recovery requested',
   automatic_confirmed: 'Started when Automatic was turned on',
+  matching_changed: 'Started when Book matching was saved',
+  book_linked: 'Started when a book link changed',
 }
 // A request accepted once is just how the run began; a number there would be
 // noise on every ordinary run. Repeats are the case worth counting, so only
@@ -72,6 +80,8 @@ const preparationRepeatedTriggerCopy: Record<
   library_added: 'Library addition requested',
   title_recovery: 'Title recovery requested',
   automatic_confirmed: 'Automatic turned on',
+  matching_changed: 'Book matching saved',
+  book_linked: 'Book link changed',
 }
 const preparationTriggerLine = (trigger: PreparationPresentation['triggers'][number]) =>
   trigger.accepted_count > 1 && trigger.trigger !== 'initial_setup'
@@ -112,6 +122,43 @@ const preparationPassage = [
   ['compared', 'Sources compared'],
   ['checked', 'Automatic choices checked'],
 ] as const
+
+// The stage bars glide to each new count (#1516). The value moves, not a
+// width, so the bar stays a native <progress> with no style attribute, which
+// the page's `style-src 'self'` policy would refuse in markup.
+const GLIDE_MS = 300
+const reducedMotion = () =>
+  document.documentElement.dataset.reducedMotion === 'always-reduced' ||
+  (typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+
+const GlidingProgress = ({ label, value, max }: { label: string; value: number; max: number }) => {
+  const [shown, setShown] = useState(value)
+  const shownValue = useRef(value)
+  useEffect(() => {
+    const from = shownValue.current
+    if (from === value) return
+    if (reducedMotion()) {
+      shownValue.current = value
+      setShown(value)
+      return
+    }
+    let start: number | null = null
+    let frame = requestAnimationFrame(function step(now) {
+      start ??= now
+      const progress = Math.min((now - start) / GLIDE_MS, 1)
+      // Ease out: most of the distance early, settling onto the count.
+      const next = progress === 1 ? value : from + (value - from) * (1 - (1 - progress) ** 3)
+      shownValue.current = next
+      setShown(next)
+      if (progress < 1) frame = requestAnimationFrame(step)
+    })
+    // A count arriving mid-glide starts from where the bar is.
+    return () => cancelAnimationFrame(frame)
+  }, [value])
+  // The label always states the real count, wherever the bar is.
+  return <progress aria-label={label} max={max} value={shown} />
+}
 
 export const PreparationSummary = ({
   presentation,
@@ -160,7 +207,7 @@ export const PreparationSummary = ({
     title = 'Preparation stopped'
     rest = ' · Service restart required'
   }
-  return (
+  const button = (
     <button
       type="button"
       className={`preparation-summary state-${presentation.state}${selected ? ' active' : ''}`}
@@ -182,6 +229,66 @@ export const PreparationSummary = ({
         </small>
       </span>
     </button>
+  )
+  // A finished run's box also says where Library stands now, until the owner
+  // dismisses the run (#1335). Its links sit beside the button, never in it.
+  const finished =
+    !recoveryRequired &&
+    (presentation.state === 'completed_clean' || presentation.state === 'completed_with_failures')
+  // One wrapper in every state, so the button stays the same element (and
+  // keeps focus) as a run finishes or a new one starts.
+  return (
+    <div className="preparation-summary-box">
+      {button}
+      {finished ? <RunLibraryProgress /> : null}
+    </div>
+  )
+}
+
+const RunLibraryProgress = () => {
+  const { http } = useReviewContext()
+  // Under Library's key, so it moves with Library's own counts.
+  const query = useQuery({
+    queryKey: ['library', 'progress'],
+    queryFn: (context) => http.getLibraryProgress(context.signal, queryWorkClass(context)),
+    retry: false,
+  })
+  const line = useRef<HTMLParagraphElement>(null)
+  const retry = useRef<HTMLButtonElement>(null)
+  // An earlier build's tab already offers Reload on the page's own reads.
+  if (query.error instanceof BuildMismatchError) return null
+  return (
+    <p className="preparation-summary-progress" ref={line} tabIndex={-1}>
+      {query.isError ? (
+        <>
+          Library counts could not be loaded.{' '}
+          <button
+            type="button"
+            ref={retry}
+            onClick={() => {
+              retryInPlace(
+                () => line.current,
+                () => query.refetch(),
+                (result) => (result.isSuccess ? line.current : retry.current),
+              )
+            }}
+          >
+            Try again
+          </button>
+        </>
+      ) : (
+        <>
+          <LibraryProgressLine counts={query.data?.totals} linked />{' '}
+          <Link
+            to="/activity"
+            search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}
+            hash="activity-library-progress"
+          >
+            Open in Activity
+          </Link>
+        </>
+      )}
+    </p>
   )
 }
 
@@ -289,8 +396,8 @@ export const PreparationDetail = ({
           ) : (
             <p>
               {recoveryRequired
-                ? 'No book was in progress when preparation stopped.'
-                : 'No book is being prepared right now.'}
+                ? 'No work was in progress when preparation stopped.'
+                : 'No work is being prepared right now.'}
             </p>
           )}
           {presentation.active_overflow ? (
@@ -313,24 +420,25 @@ export const PreparationDetail = ({
           {/*
            * A rate is only a fact while the run is moving. A finished, paused
            * or dismissed run has no current rate, and a reconnected page has
-           * no current anything -- printing 0.0 books/min there read as a
+           * no current anything -- printing 0.0 works a minute there read as a
            * performance fault rather than as silence.
            */}
           {!recoveryRequired && !reconnecting && presentation.state === 'running' ? (
             <strong>
               {presentation.throughput_per_minute > 0
-                ? `${presentation.throughput_per_minute.toFixed(1)} books/min over the last five minutes`
-                : 'No book finished in the last five minutes'}
+                ? `${presentation.throughput_per_minute.toFixed(1)} works a minute`
+                : 'Nothing finished in the last five minutes'}
             </strong>
           ) : null}
         </div>
-        <dl className="preparation-passage">
+        {/* A new run's bars start where it is, not gliding from the last run's. */}
+        <dl className="preparation-passage" key={presentation.run_id}>
           {preparationPassage.map(([field, label]) => (
             <div key={field}>
               <dt>{label}</dt>
               <dd>
-                <progress
-                  aria-label={`${label}: ${String(presentation.passage[field])} of ${String(presentation.total)}`}
+                <GlidingProgress
+                  label={`${label}: ${String(presentation.passage[field])} of ${String(presentation.total)}`}
                   max={Math.max(presentation.total, 1)}
                   value={presentation.passage[field]}
                 />
@@ -355,28 +463,28 @@ export const PreparationDetail = ({
         <section aria-labelledby="recent-completions-title">
           <div className="preparation-section-heading">
             <h3 id="recent-completions-title">Recent completions</h3>
-            <span>{String(outcomeTotal)} books</span>
+            <span>{String(outcomeTotal)} finished</span>
           </div>
           {presentation.recent_completions.length ? (
             <ul className="preparation-completions">
               {presentation.recent_completions.map((completion, index) => (
+                // One line per book, so every row is the same height: the title
+                // is the link, and the name shown is the only thing this row has
+                // to search with (#1516).
                 <li key={`${completion.name}:${String(completion.completed_at)}:${String(index)}`}>
-                  <span>
-                    {completion.name}{' '}
-                    {/*
-                     * The link sits inside the name so it wraps with it, and the
-                     * name shown is the only thing this row has to search with.
-                     */}
-                    <Link
-                      to="/library"
-                      search={{ lens: 'all', q: boundedSearchName(completion.name) }}
-                    >
-                      Find in Works
-                    </Link>
-                  </span>
-                  <strong>
-                    {completion.outcome === 'ready' ? 'Prepared' : 'Stopped before finishing'}
-                  </strong>
+                  <Link
+                    to="/library"
+                    search={{ lens: 'all', q: boundedSearchName(completion.name) }}
+                  >
+                    <span>{completion.name}</span>
+                  </Link>
+                  {/*
+                   * First-finish history, so never the run count's phrase for
+                   * books as they stand now (#1366); the owner's wording (#1516).
+                   */}
+                  <small className={`outcome-${completion.outcome}`}>
+                    {completion.outcome === 'ready' ? 'Prepared' : "Couldn't finish"}
+                  </small>
                 </li>
               ))}
             </ul>

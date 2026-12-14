@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from threading import Event, Thread, current_thread
@@ -9,33 +10,37 @@ from unittest.mock import Mock
 
 import pytest
 from argon2 import PasswordHasher
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+import mechanical_librarian
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
-from mechanical_librarian.adapters.reviewers.codex_device_auth import (
-    CodexDeviceAuthState,
+from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccountStatus
+from mechanical_librarian.application.configuration import (
+    AUDIOBOOK_DISPATCH_ADAPTERS,
+    EBOOK_DISPATCH_ADAPTERS,
 )
 from mechanical_librarian.application.review_web import OwnerSessionService
 from mechanical_librarian.application.reviewer_access import (
+    REVIEWER_LAB_ACCESS_VIEW_SCHEMA,
     ReviewerAccessApplicationError,
     ReviewerAccessOperations,
     ReviewerAccessRepositoryError,
 )
-from mechanical_librarian.application.reviewer_contracts import (
-    ReviewerProvisioningStatus,
-)
-from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
 from mechanical_librarian.application.setup_connection import SetupConnectionError
 from mechanical_librarian.application.setup_journey import SetupJourneyOperation
 from mechanical_librarian.domain.owner_settings import PROVIDER_LABELS
 from mechanical_librarian.domain.setup_state import (
+    SETUP_STATE_SCHEMA,
     SetupClaimTokenError,
     SetupLibraryCandidate,
     SetupStateDocument,
     claim_token_digest,
     claim_token_matches,
 )
+from mechanical_librarian.interfaces.web import setup as setup_web
 from mechanical_librarian.interfaces.web.app import (
+    BodyLimitMiddleware,
     owner_password_binding,
     owner_password_verifier,
     reviewer_failure_response,
@@ -66,10 +71,6 @@ SETUP_JS = re.sub(r"\n *", "", SHIPPED_SETUP_JS)
         (
             ReviewerAccessApplicationError("access_changed"),
             (409, "reviewer_access_stale"),
-        ),
-        (
-            ReviewerAccessApplicationError("credential_clear_failed"),
-            (503, "credential_clear_failed"),
         ),
         (ReviewerAccessApplicationError("unreachable"), (503, "unreachable")),
         (ReviewerAccessApplicationError("timed_out"), (503, "timed_out")),
@@ -119,18 +120,7 @@ def test_setup_generation_serializes_reviewer_local_operations(
 ) -> None:
     repository = open_repository(tmp_path / "review.sqlite", cross_thread=True)
     store = repository.reviewer_access_store()
-    reviewer = ReviewerAccessOperations(
-        store,
-        codex_auth=Mock(
-            passive_status=Mock(return_value=CodexDeviceAuthState("ready"))
-        ),
-        codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-            True, None, model="gpt-5.6-sol"
-        ),
-        codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-        codex_binding=Mock(),
-        openrouter_factory=Mock(),
-    )
+    reviewer = ReviewerAccessOperations(store, openrouter_factory=Mock())
     _client(reviewer)
     entered = Event()
     release = Event()
@@ -189,6 +179,110 @@ def test_setup_generation_serializes_reviewer_local_operations(
         repository.close()
 
 
+class _SetupLab:
+    """A lab adapter that records each key check; it runs nothing."""
+
+    def __init__(self, calls: list[tuple[str, str]], engine: str, model: str) -> None:
+        self._calls = calls
+        self._engine = engine
+        self._model = model
+
+    def check(self) -> None:
+        self._calls.append((self._engine, self._model))
+
+    def close(self) -> None:
+        return None
+
+
+def test_setup_key_box_recognises_the_service_then_reads_both_views(
+    tmp_path: Path,
+) -> None:
+    """Setup's one key: an unrecognised key is refused before any adapter
+    is built, a recognised one is checked once and points all four tasks at
+    its preset, and setup reads the labs view beside the OpenRouter one."""
+    repository = open_repository(tmp_path / "review.sqlite", cross_thread=True)
+    store = repository.reviewer_access_store()
+    built: list[str] = []
+    calls: list[tuple[str, str]] = []
+
+    def lab(engine: str, key: str, model: str) -> Any:
+        built.append(key)
+        return _SetupLab(calls, engine, model)
+
+    def openrouter(_key: str, _model: str) -> Any:
+        raise AssertionError("an Anthropic key never reaches OpenRouter")
+
+    reviewer = ReviewerAccessOperations(
+        store, openrouter_factory=openrouter, lab_factory=cast(Any, lab)
+    )
+    client, _state, _connection = _client(reviewer)
+    login = _claim(client)
+    headers = {
+        "cookie": _session_cookie(login),
+        "origin": "https://setup.invalid",
+        "x-csrf-token": login.json()["csrf_token"],
+    }
+    try:
+        labs = client.get(
+            "/api/setup/reviewer-access/labs", headers={"cookie": headers["cookie"]}
+        )
+        assert labs.status_code == 200
+        assert labs.json()["schema_version"] == REVIEWER_LAB_ACCESS_VIEW_SCHEMA
+        assert labs.json()["recommendations"] == {
+            "cover_observation": "gpt_luna",
+            "description_rewrite": "gpt_luna",
+            "cover_taste_build": "claude_sonnet",
+            "cover_taste_judge": "gpt_luna",
+        }
+        refused = client.post(
+            "/api/setup/reviewer/key",
+            json={"expected_revision": 1, "api_key": "pk-synthetic"},
+            headers=headers,
+        )
+        assert refused.status_code == 422
+        assert refused.json() == {"detail": {"error": "key_unrecognised"}}
+        # The body names no engine; one that does is refused as a body.
+        named = client.post(
+            "/api/setup/reviewer/key",
+            json={
+                "expected_revision": 1,
+                "api_key": "sk-ant-synthetic",
+                "engine": "openai",
+            },
+            headers=headers,
+        )
+        assert named.status_code == 422
+        assert built == [] and store.snapshot()[0].revision == 1
+        saved = client.post(
+            "/api/setup/reviewer/key",
+            json={"expected_revision": 1, "api_key": "sk-ant-synthetic"},
+            headers=headers,
+        )
+        assert saved.status_code == 200
+        assert "sk-ant-synthetic" not in saved.text
+        assert calls == [("anthropic", "claude-sonnet-5-5")]
+        assert saved.json()["mappings"] == dict.fromkeys(
+            (
+                "cover_observation",
+                "description_rewrite",
+                "cover_taste_build",
+                "cover_taste_judge",
+            ),
+            {"engine": "anthropic", "family": "claude_sonnet"},
+        )
+        assert reviewer.setup_reviewer_state() == (2, True)
+        stale = client.post(
+            "/api/setup/reviewer/key",
+            json={"expected_revision": 1, "api_key": "sk-ant-synthetic"},
+            headers=headers,
+        )
+        assert stale.status_code == 409
+        assert stale.json() == {"detail": {"error": "reviewer_access_stale"}}
+        assert store.snapshot()[0].revision == 2
+    finally:
+        repository.close()
+
+
 def test_setup_external_reviewer_observation_allows_commit_and_refuses_stale_view(
     tmp_path: Path,
 ) -> None:
@@ -198,41 +292,53 @@ def test_setup_external_reviewer_observation_allows_commit_and_refuses_stale_vie
     release = Event()
     errors: list[BaseException] = []
 
-    def host() -> ReviewerHostStatus:
-        if current_thread().name == "held-reviewer-observation":
-            assert not repository._connection.in_transaction
-            entered.set()
-            assert release.wait(timeout=5)
-        return ReviewerHostStatus(True, None, 2 * 1024**3)
+    class _HeldOpenRouter:
+        """An OpenRouter client whose probe holds while a check is running."""
+
+        def __init__(self, _key: str, model: str) -> None:
+            self._model = model
+
+        def probe(self) -> OpenRouterAccountStatus:
+            if current_thread().name == "held-reviewer-observation":
+                assert not repository._connection.in_transaction
+                entered.set()
+                assert release.wait(timeout=5)
+            return OpenRouterAccountStatus(
+                tier="paid",
+                model=self._model,
+                input_modalities=("text", "image"),
+                output_modalities=("text",),
+                structured_outputs=True,
+                observed_at=1,
+            )
+
+        def close(self) -> None:
+            return None
 
     reviewer = ReviewerAccessOperations(
         store,
-        codex_auth=Mock(
-            passive_status=Mock(return_value=CodexDeviceAuthState("ready"))
-        ),
-        codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-            True, None, model="gpt-5.6-sol"
-        ),
-        codex_host=host,
-        codex_binding=Mock(),
-        openrouter_factory=Mock(),
+        openrouter_factory=lambda key, model: cast(Any, _HeldOpenRouter(key, model)),
     )
     _client(reviewer)
+    configured = reviewer.configure_openrouter(
+        expected_revision=1, api_key="synthetic-key", model="example/vision"
+    )
+    assert configured.revision == 2
 
-    def read() -> None:
+    def refresh() -> None:
         try:
-            reviewer.read()
+            reviewer.refresh_openrouter()
         except BaseException as error:
             errors.append(error)
 
-    worker = Thread(target=read, name="held-reviewer-observation")
+    worker = Thread(target=refresh, name="held-reviewer-observation")
     try:
         worker.start()
         assert entered.wait(timeout=5)
-        assert reviewer.select_none(expected_revision=1).revision == 2
+        assert reviewer.select_none(expected_revision=2).revision == 3
         with pytest.raises(ReviewerAccessRepositoryError, match="stale"):
-            reviewer.select_none(expected_revision=1)
-        assert store.snapshot()[0].revision == 2
+            reviewer.select_none(expected_revision=2)
+        assert store.snapshot()[0].revision == 3
         release.set()
         worker.join(timeout=5)
         assert not worker.is_alive()
@@ -293,6 +399,26 @@ class _Sessions:
         del self.records[token]
         return "revoked"
 
+    def end_review_sessions_except(self, token: str) -> int:
+        ended = len(self.records) - (token in self.records)
+        self.records = {
+            key: value for key, value in self.records.items() if key == token
+        }
+        self.failures = []
+        return ended
+
+    def end_other_review_sessions(
+        self, token: str, csrf: str, now: int
+    ) -> tuple[str, int]:
+        record = self.records.get(token)
+        if record is None or record[1] <= now:
+            return "unauthorized", 0
+        if record[0] != csrf:
+            return "csrf", 0
+        ended = len(self.records) - 1
+        self.records = {token: record}
+        return "ended", ended
+
 
 _CLAIM_TOKEN = "deployment-held-claim-token-0123456789abcdef"
 
@@ -301,7 +427,7 @@ class _State:
     def __init__(self, sessions: _Sessions | None = None) -> None:
         self.sessions = sessions
         self.document = SetupStateDocument(
-            schema_version="setup-state-v4",
+            schema_version=SETUP_STATE_SCHEMA,
             revision=1,
             bootstrap_verifier_digest="0" * 64,
             claim_token_digest=claim_token_digest(_CLAIM_TOKEN),
@@ -506,19 +632,15 @@ def test_setup_surface_exposes_only_health_shell_session_and_redacted_state() ->
     shell = client.get("/")
     assert shell.status_code == 200
     assert 'id="setup-ledger"' in shell.text
-    assert 'class="prerequisites"' in shell.text
-    # What setup needs is read before the steps that need it.
-    assert shell.text.index('class="prerequisites"') < shell.text.index(
-        'id="setup-ledger"'
-    )
+    # A first-time owner reads the steps, not deployment prerequisites (#1516).
+    assert "prerequisites" not in shell.text
     # The saved theme is applied by a blocking same-origin script before the
     # stylesheet, so the first frame is already in that theme.
     head = shell.text.split("</head>", 1)[0]
     assert '<script src="/assets/theme.js"></script>' in head
     assert head.index("/assets/theme.js") < head.index("/assets/setup.css")
-    assert "Before you start" in shell.text
-    assert "Bare Compose without this prepared bootstrap is not supported" in shell.text
-    assert shell.text.count("<li>") == 5
+    assert "Before you start" not in shell.text
+    assert "<li>" not in shell.text
     assert "https://openlibrary.org/account/create" not in shell.text
     assert '<script type="module" src="/assets/setup.js"></script>' in shell.text
     assert 'rel="preload" href="/assets/setup-handoff.css" as="style"' in shell.text
@@ -547,23 +669,10 @@ def test_setup_surface_exposes_only_health_shell_session_and_redacted_state() ->
     assert "sessionStorage" not in SETUP_JS
     assert "csrf=state.csrf_token" in SETUP_JS
     assert "location.assign('/library')" not in SETUP_JS
-    assert "const retired=visible?.state==='dismissed'" in SETUP_JS
-    assert "let open=null;let observed=true" in SETUP_JS
-    assert "if(!visible||retired){if(observed||retired)retire(retired)" in SETUP_JS
-    assert "dismissed?'Preparation was dismissed'" in SETUP_JS
-    assert "dismissed?'Open the ordinary workspace.'" in SETUP_JS
-    assert "if(!open){open=document.createElement('a')" in SETUP_JS
-    assert "open.href='/library?lens=all'" in SETUP_JS
-    assert (
-        "['completed_clean','completed_with_failures'].includes(visible.state)"
-        in SETUP_JS
-    )
-    assert "pollDelay=terminal?5000:1500" in SETUP_JS
-    assert "if(terminal)stop()" not in SETUP_JS
-    assert "encodeURIComponent(visible.run_id)" in SETUP_JS
+    # Start lands in Library with the existing session; no progress page polls.
+    assert "location.replace(" in SETUP_JS
     assert "setInterval" not in SETUP_JS
-    assert "const poll=async()=>" in SETUP_JS
-    assert "finally{if(!stopped)timer=setTimeout(poll,pollDelay)}" in SETUP_JS
+    assert "encodeURIComponent(visible.run_id)" not in SETUP_JS
     assert ".field[hidden]{display:none}" in css.text
     assert "input[aria-invalid=true]" in css.text
     assert "MutationObserver" not in SETUP_JS
@@ -575,7 +684,7 @@ def test_setup_surface_exposes_only_health_shell_session_and_redacted_state() ->
     assert login.status_code == 200
     assert "HttpOnly" in login.headers["set-cookie"]
     assert "Secure" in login.headers["set-cookie"]
-    assert "SameSite=strict" in login.headers["set-cookie"]
+    assert "SameSite=lax" in login.headers["set-cookie"]
     assert "Path=/" in login.headers["set-cookie"]
     assert "Max-Age=2592000" in login.headers["set-cookie"]
     state = client.get(
@@ -593,6 +702,79 @@ def test_setup_surface_exposes_only_health_shell_session_and_redacted_state() ->
         "mounts": [],
     }
     assert "bootstrap_verifier" not in state.text
+
+
+def test_setup_app_does_not_change_the_owner_password() -> None:
+    client, state, _connection = _client()
+    login = _claim(client)
+    verifier = state.owner_verifier
+
+    refused = client.post(
+        "/api/v1/session/password",
+        json={
+            "current_password": "correct horse battery staple",
+            "new_password": "a replacement passphrase",
+            "confirmation": "a replacement passphrase",
+        },
+        headers={
+            "cookie": _session_cookie(login),
+            "origin": "https://setup.invalid",
+            "x-csrf-token": "x" * 32,
+        },
+    )
+
+    assert refused.status_code == 404
+    assert state.owner_verifier == verifier
+    assert not any(
+        isinstance(route, APIRoute) and route.path == "/api/v1/session/password"
+        for route in cast(Any, client.app).routes
+    )
+
+
+def test_setup_app_does_not_sign_out_other_browsers() -> None:
+    client, state, _connection = _client()
+    login = _claim(client)
+    sessions = state.sessions
+    assert sessions is not None
+    before = dict(sessions.records)
+
+    refused = client.post(
+        "/api/v1/session/logout-others",
+        headers={
+            "cookie": _session_cookie(login),
+            "origin": "https://setup.invalid",
+            "x-csrf-token": "x" * 32,
+        },
+    )
+
+    assert refused.status_code == 404
+    assert sessions.records == before
+    assert not any(
+        isinstance(route, APIRoute) and route.path == "/api/v1/session/logout-others"
+        for route in cast(Any, client.app).routes
+    )
+
+
+def test_setup_app_has_no_restore_point() -> None:
+    client, _state, _connection = _client()
+    login = _claim(client)
+
+    refused = client.request(
+        "DELETE",
+        "/api/v1/restore-point",
+        headers={
+            "cookie": _session_cookie(login),
+            "origin": "https://setup.invalid",
+            "x-csrf-token": "x" * 32,
+        },
+        json={"expected_revision": "0" * 64},
+    )
+
+    assert refused.status_code == 404
+    assert not any(
+        isinstance(route, APIRoute) and route.path == "/api/v1/restore-point"
+        for route in cast(Any, client.app).routes
+    )
 
 
 def test_wrong_setup_password_is_rate_limited() -> None:
@@ -651,6 +833,7 @@ def test_session_failure_after_owner_claim_is_retryable_unavailability() -> None
         "/api/setup/mounts",
         "/api/setup/change",
         "/api/setup/kick-off",
+        "/api/setup/reviewer/key",
     ),
 )
 def test_setup_json_bodies_are_bounded_before_parsing_or_authentication(
@@ -666,6 +849,66 @@ def test_setup_json_bodies_are_bounded_before_parsing_or_authentication(
 
     assert response.status_code == 413
     assert response.json()["error"]["code"] == "body_too_large"
+
+
+def test_every_unsafe_setup_route_is_bounded_before_parsing_or_authentication() -> None:
+    """A setup route needs no entry in the table to be bounded (default 2,048)."""
+    client, _state, _connection = _client(reviewer_access=Mock())
+    limits = BodyLimitMiddleware(
+        cast(Any, None), path_limits=setup_web._SETUP_BODY_LIMITS
+    )
+    unsafe = sorted(
+        (method, route.path)
+        for route in client.app.routes
+        if isinstance(route, APIRoute)
+        for method in (route.methods or set()) - {"GET", "HEAD", "OPTIONS"}
+    )
+    assert ("POST", "/api/setup/reviewer/selection") in unsafe
+    assert ("POST", "/api/setup/reviewer/key") in unsafe
+    assert limits.limit_for("/api/setup/reviewer/key") == 4_096
+    assert not any("codex" in path for _method, path in unsafe)
+    # Setup's one key box replaced its OpenRouter-only route.
+    assert not any(path.endswith("/openrouter") for _method, path in unsafe)
+    for method, path in unsafe:
+        response = client.request(
+            method,
+            path,
+            content=b"x" * (limits.limit_for(path) + 1),
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 413, (method, path)
+        assert response.json()["error"]["code"] == "body_too_large"
+
+
+def test_setup_refuses_a_codex_selection_before_any_write() -> None:
+    """Setup offers no Codex: the selection accepts only no reviewer, so a
+    Codex choice is refused before reviewer access is touched (#2056 A1)."""
+    reviewer_access = Mock(spec=ReviewerAccessOperations)
+    client, _state, _connection = _client(reviewer_access)
+    login = _claim(client)
+    headers = {
+        "cookie": _session_cookie(login),
+        "origin": "https://setup.invalid",
+        "x-csrf-token": login.json()["csrf_token"],
+    }
+    for task in ("cover_observation", "description_rewrite"):
+        response = client.post(
+            "/api/setup/reviewer/selection",
+            json={"expected_revision": 1, "task": task, "engine": "codex"},
+            headers=headers,
+        )
+        assert response.status_code == 422
+    for path in (
+        "/api/setup/reviewer/codex/start",
+        "/api/setup/reviewer/codex/recheck",
+        "/api/setup/reviewer/codex/cancel",
+    ):
+        assert client.post(path, json={}, headers=headers).status_code == 404
+    # Only the setup app's own serialization was attached; nothing was read,
+    # selected or written.
+    assert [call[0] for call in reviewer_access.method_calls] == [
+        "attach_serialization"
+    ]
 
 
 def test_oversized_setup_login_does_not_consume_the_login_throttle() -> None:
@@ -1075,7 +1318,7 @@ def test_connect_requires_session_csrf_and_origin_and_never_returns_key() -> Non
     assert response.status_code == 200
     assert response.json() == {
         "completed_steps": ["claim", "connect"],
-        "next_step": "providers",
+        "next_step": "libraries",
         "revision": 3,
     }
     assert "secret-value" not in response.text
@@ -1225,14 +1468,6 @@ def test_duplicate_local_library_names_return_closed_validation_without_mutation
         ).status_code
         == 200
     )
-    assert (
-        client.post(
-            "/api/setup/providers",
-            json={"expected_revision": 3, "providers": []},
-            headers=headers,
-        ).status_code
-        == 200
-    )
     duplicate = {
         "name": "books",
         "library_id": "books",
@@ -1242,22 +1477,63 @@ def test_duplicate_local_library_names_return_closed_validation_without_mutation
 
     response = client.post(
         "/api/setup/libraries",
-        json={"expected_revision": 4, "libraries": [duplicate, duplicate]},
+        json={"expected_revision": 3, "libraries": [duplicate, duplicate]},
         headers=headers,
     )
 
     assert response.status_code == 422
     assert response.json() == {"detail": {"error": "invalid_libraries"}}
-    assert state.document.revision == 4
+    assert state.document.revision == 3
+    assert state.document.next_step() == "libraries"
+
+
+@pytest.mark.parametrize(
+    "library",
+    (
+        {"name": "books", "library_id": "books", "display_name": "My Shelf"},
+        {"name": "books", "library_id": "books", "provider_connections": ["open"]},
+    ),
+    ids=("display-name", "provider-connections"),
+)
+def test_library_selection_refuses_an_owner_display_name(
+    library: dict[str, object],
+) -> None:
+    client, state, _connection = _client()
+    login = _claim(client)
+    headers = {
+        "cookie": _session_cookie(login),
+        "origin": "https://setup.invalid",
+        "x-csrf-token": login.json()["csrf_token"],
+    }
+    assert (
+        client.post(
+            "/api/setup/connect",
+            json={
+                "expected_revision": 2,
+                "name": "primary",
+                "endpoint": "https://abs.invalid",
+                "key": "secret-value",
+            },
+            headers=headers,
+        ).status_code
+        == 200
+    )
+
+    response = client.post(
+        "/api/setup/libraries",
+        json={"expected_revision": 3, "libraries": [library]},
+        headers=headers,
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": {"error": "invalid_request"}}
+    assert state.document.revision == 3
     assert state.document.next_step() == "libraries"
 
 
 def test_seven_step_journey_closes_setup_routes_after_exact_kickoff_copy() -> None:
     reviewer_access = Mock(spec=ReviewerAccessOperations)
-    reviewer_access.read.return_value = SimpleNamespace(
-        revision=7,
-        mapping=SimpleNamespace(engine="openrouter"),
-    )
+    reviewer_access.setup_reviewer_state.return_value = (7, True)
     client, state, _connection = _client(reviewer_access)
     login = _claim(client)
     headers = {
@@ -1275,39 +1551,27 @@ def test_seven_step_journey_closes_setup_routes_after_exact_kickoff_copy() -> No
         },
         headers=headers,
     )
-    # The providers step reads the libraries too, to suggest what fits them.
-    suggestions = client.get(
-        "/api/setup/libraries",
-        params={"expected_revision": connect.json()["revision"]},
-        headers={"cookie": headers["cookie"]},
-    )
-    providers = client.post(
-        "/api/setup/providers",
-        json={"expected_revision": connect.json()["revision"], "providers": []},
-        headers=headers,
-    )
-
     discovery = client.get(
         "/api/setup/libraries",
-        params={"expected_revision": providers.json()["revision"]},
+        params={"expected_revision": connect.json()["revision"]},
         headers={"cookie": headers["cookie"]},
     )
     libraries = client.post(
         "/api/setup/libraries",
         json={
-            "expected_revision": providers.json()["revision"],
+            "expected_revision": connect.json()["revision"],
             "libraries": [
                 {
                     "name": "books",
-                    "display_name": "Owner's Ebooks & Audiobooks",
                     "library_id": "books",
                     "media_kind": "book",
-                    "provider_connections": [],
                 }
             ],
         },
         headers=headers,
     )
+    # Audiobookshelf reported no folder, so the folder step is next.
+    assert libraries.json()["next_step"] == "mounts"
     mounts = client.post(
         "/api/setup/mounts",
         json={
@@ -1316,16 +1580,31 @@ def test_seven_step_journey_closes_setup_routes_after_exact_kickoff_copy() -> No
         },
         headers=headers,
     )
+    assert mounts.json()["next_step"] == "providers"
+    # The sources step reads the libraries too, to tick what suits them.
+    suggestions = client.get(
+        "/api/setup/libraries",
+        params={"expected_revision": mounts.json()["revision"]},
+        headers={"cookie": headers["cookie"]},
+    )
+    providers = client.post(
+        "/api/setup/providers",
+        json={"expected_revision": mounts.json()["revision"], "providers": []},
+        headers=headers,
+    )
     stale_reviewer = client.post(
         "/api/setup/reviewer",
-        json={"expected_revision": mounts.json()["revision"] - 1, "outcome": "skipped"},
+        json={
+            "expected_revision": providers.json()["revision"] - 1,
+            "outcome": "skipped",
+        },
         headers=headers,
     )
     assert stale_reviewer.status_code == 409
     reviewer_access.select_none.assert_not_called()
     reviewer = client.post(
         "/api/setup/reviewer",
-        json={"expected_revision": mounts.json()["revision"], "outcome": "skipped"},
+        json={"expected_revision": providers.json()["revision"], "outcome": "skipped"},
         headers=headers,
     )
     kickoff = client.post(
@@ -1356,10 +1635,22 @@ def test_seven_step_journey_closes_setup_routes_after_exact_kickoff_copy() -> No
             },
         ]
     }
+    assert [
+        connect.json()["revision"],
+        libraries.json()["revision"],
+        mounts.json()["revision"],
+        providers.json()["revision"],
+        reviewer.json()["revision"],
+    ] == [3, 4, 5, 6, 7]
     assert kickoff.status_code == 202
+    # Start reuses the owner's session: no credential, and no cookie but the
+    # one that tells this browser's Library the first review guide is owed.
+    assert kickoff.headers.get_list("set-cookie") == [
+        "ml_first_review=owed; Max-Age=2592000; Path=/; SameSite=strict; Secure"
+    ]
     reviewer_access.select_none.assert_not_called()
     assert state.document.reviewer_setup == "skipped"
-    assert state.document.libraries[0].display_name == "Owner's Ebooks & Audiobooks"
+    assert state.document.libraries[0].display_name == "Books"
     assert kickoff.json() == {
         "status": "active",
         "message": "Nothing in your library changes. Writes stay off until you turn them on in Activity.",
@@ -1371,50 +1662,188 @@ def test_seven_step_journey_closes_setup_routes_after_exact_kickoff_copy() -> No
     assert client.get("/health/ready").status_code == 200
 
 
+def _ready_to_start(
+    mode: str,
+) -> tuple[TestClient, _State, dict[str, str], int]:
+    """Drive setup to the point where only Start is left."""
+    reviewer_access = Mock(spec=ReviewerAccessOperations)
+    reviewer_access.setup_reviewer_state.return_value = (7, False)
+    client, state, _connection = _client(reviewer_access, mode=mode)
+    origin = "http://setup.invalid" if mode == "http" else "https://setup.invalid"
+    nonce = client.get("/api/setup/claim")
+    login = client.post(
+        "/api/setup/session",
+        json={
+            "password": "correct horse battery staple",
+            "confirmation": "correct horse battery staple",
+            "expected_revision": nonce.json()["revision"],
+            "claim_token": _CLAIM_TOKEN,
+        },
+        headers={
+            "cookie": nonce.headers["set-cookie"].split(";", 1)[0],
+            "origin": origin,
+            "x-setup-nonce": nonce.json()["nonce"],
+        },
+    )
+    headers = {
+        "cookie": _session_cookie(login),
+        "origin": origin,
+        "x-csrf-token": login.json()["csrf_token"],
+    }
+    revision = 2
+    for path, body in (
+        (
+            "/api/setup/connect",
+            {"name": "primary", "endpoint": "https://abs.invalid", "key": "secret"},
+        ),
+        (
+            "/api/setup/libraries",
+            {
+                "libraries": [
+                    {"name": "books", "library_id": "books", "media_kind": "book"}
+                ]
+            },
+        ),
+        ("/api/setup/mounts", {"service_paths": {"books": "/library"}}),
+        ("/api/setup/providers", {"providers": []}),
+        ("/api/setup/reviewer", {"outcome": "skipped"}),
+    ):
+        step = client.post(
+            path, json={"expected_revision": revision, **body}, headers=headers
+        )
+        assert step.status_code == 200, path
+        revision = step.json()["revision"]
+    return client, state, headers, revision
+
+
+@pytest.mark.parametrize("mode", ["http", "direct", "proxy"])
+def test_start_marks_the_first_review_as_owed_with_one_plain_cookie(mode: str) -> None:
+    client, _state, headers, revision = _ready_to_start(mode)
+
+    kickoff = client.post(
+        "/api/setup/kick-off", json={"expected_revision": revision}, headers=headers
+    )
+
+    assert kickoff.status_code == 202
+    # Exactly this cookie and nothing else: not a credential, readable by the
+    # page that clears it, sent to this site only, gone after 30 days.
+    assert kickoff.headers.get_list("set-cookie") == [
+        "ml_first_review=owed; Max-Age=2592000; Path=/; SameSite=strict"
+        + ("" if mode == "http" else "; Secure")
+    ]
+    assert "HttpOnly" not in kickoff.headers["set-cookie"]
+    assert "authorization" not in kickoff.headers
+    assert set(kickoff.json()) == {"status", "message"}
+
+
+@pytest.mark.parametrize(
+    ("fault", "status"),
+    [("signed_out", 401), ("csrf", 403), ("origin", 403), ("stale", 409)],
+)
+def test_a_refused_start_owes_no_first_review(fault: str, status: int) -> None:
+    client, state, headers, revision = _ready_to_start("direct")
+    sent = dict(headers)
+    if fault == "signed_out":
+        del sent["cookie"]
+        client.cookies.clear()
+    elif fault == "csrf":
+        sent["x-csrf-token"] = "wrong"
+    elif fault == "origin":
+        sent["origin"] = "https://elsewhere.invalid"
+
+    refused = client.post(
+        "/api/setup/kick-off",
+        json={"expected_revision": revision - (fault == "stale")},
+        headers=sent,
+    )
+
+    assert refused.status_code == status
+    assert "set-cookie" not in refused.headers
+    assert state.promoted is False
+
+
+def test_a_failed_start_owes_no_first_review(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, state, headers, revision = _ready_to_start("direct")
+
+    def fail(*_arguments: object) -> None:
+        raise RuntimeError("private failure detail")
+
+    monkeypatch.setattr(state, "promote", fail)
+
+    failed = client.post(
+        "/api/setup/kick-off", json={"expected_revision": revision}, headers=headers
+    )
+
+    assert failed.status_code == 503
+    assert failed.json() == {"detail": {"error": "activation_failed"}}
+    assert "set-cookie" not in failed.headers
+
+
+def test_only_setup_start_owes_a_first_review() -> None:
+    """No other response sets the cookie, so an installation that never ran
+    setup here (settings managed by a file, or an upgrade) shows no guide."""
+    package = Path(mechanical_librarian.__file__).parent
+    setters = {
+        path.relative_to(package).as_posix(): path.read_text(encoding="utf-8").count(
+            "ml_first_review"
+        )
+        for path in package.rglob("*.py")
+        if "ml_first_review" in path.read_text(encoding="utf-8")
+    }
+
+    assert setters == {"interfaces/web/setup.py": 1}
+    assert "ml_first_review" not in SETUP_JS
+
+
 def test_setup_library_step_uses_audiobookshelf_book_kind_without_owner_choice() -> (
     None
 ):
     assert "Library kind" not in SETUP_JS
     assert "media_kind:'book'" in SETUP_JS
-    assert "displayName.value=item.name" in SETUP_JS
-    assert "field(`New name for ${item.name}`,displayName)" in SETUP_JS
-    assert "display_name:row.querySelector('input[name^=display-]').value" in SETUP_JS
+    # Every book library starts ticked and keeps its Audiobookshelf name.
+    assert "selected.checked=true" in SETUP_JS
+    assert (
+        "display_name"
+        not in SETUP_JS.split("const renderLibraries=", 1)[1].split(
+            "const renderMounts=", 1
+        )[0]
+    )
+    assert "New name for" not in SETUP_JS
+    assert "Change name" not in SETUP_JS
     assert "row.dataset.name=stableName" in SETUP_JS
-    assert "name:row.dataset.name" in SETUP_JS
-    assert "Preparation will begin in the workspace." in SETUP_JS
+    assert (
+        "libraries=selected.map(row=>({name:row.dataset.name,"
+        "library_id:row.dataset.id,media_kind:'book'}))" in SETUP_JS
+    )
+    assert "Podcast libraries aren’t supported, so they’re not shown." in SETUP_JS
     assert "className='provider-access'" in SETUP_JS
     assert "['inventaire','inventaire']" in SETUP_JS
-    # Nothing is ticked for the owner; suggestions only name the libraries.
-    assert "enabled.checked=" not in SETUP_JS
-    assert "Suggested for ${suggested[group].join(', ')}" in SETUP_JS
-    assert "cover_enabled:row.adapter==='inventaire'" in SETUP_JS
+    # Each cover source the step turns on is saved with its covers on (#2014).
     assert (
-        "`${selectedLibrary?shown(selectedLibrary):humanName(item.library)}:"
-        in SETUP_JS
+        "cover_enabled:settingsVocabulary.cover_switch_provider_adapters"
+        ".includes(row.adapter)" in SETUP_JS
     )
-    assert "field(`${shown(library)} service path`,path)" in SETUP_JS
-    # One name per library: the recorded display name the summary also uses.
+    assert "cover_enabled:row.adapter==='inventaire'" not in SETUP_JS
+    assert "Suggested for" not in SETUP_JS
+    # The folder step asks only about the libraries whose folder was not found.
     assert (
-        "return library?.display_name||evidence?.name||"
-        "humanName(library?.name||'library')" in SETUP_JS
+        "const asked=state.libraries.filter(library=>"
+        "results.get(library.name)!=='matched')" in SETUP_JS
     )
-    assert "state.mounts.length?'Retest mounts':'Check mounts'" in SETUP_JS
-    # Each comparison leads with the library and one short state, and only a
-    # failing state carries its remedy.
-    assert "const mountState={matched:'Matched',missing:'No mapping'," in SETUP_JS
-    assert "const remedy=mountRemedy[item.state];line.className=remedy?" in SETUP_JS
+    assert "field(`${shown(library)} folder in Audiobookshelf`,path)" in SETUP_JS
+    assert "button('Check again',true)" in SETUP_JS
+    assert (
+        "const mountState={matched:'Found',missing:'Not found',"
+        "ambiguous:'Not found',unavailable:'Not found'}" in SETUP_JS
+    )
     assert "label.className='mount-state'" in SETUP_JS
     assert "mountCopy" not in SETUP_JS
-    assert (
-        "const codexState=blocked?access.codex:"
-        "(codexTerminal||access.codex)" in SETUP_JS
-    )
-    assert "codexTerminal=device;await render()" in SETUP_JS
-    assert "Check existing sign-in" in SETUP_JS
-    assert "check.disabled=blocked" in SETUP_JS
-    assert "/api/setup/reviewer/codex/recheck" in SETUP_JS
-    assert "reviewer_access_stale:'Reviewer access changed" in SETUP_JS
-    assert "invalid_key:'OpenRouter rejected this key." in SETUP_JS
+    # Codex is no longer offered (ADR-0109): no sign-in and no Codex route.
+    assert "codex" not in SETUP_JS.lower()
+    assert "Sign in with ChatGPT" not in SETUP_JS
+    assert "reviewer_access_stale:'Reviewer settings changed elsewhere." in SETUP_JS
+    # A refused key names the service it is for (#2056).
+    assert "invalid_key:`${reviewerService} rejected this key." in SETUP_JS
 
 
 def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes() -> (
@@ -1438,9 +1867,12 @@ def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes()
     assert "new TextEncoder().encode(password.value).length" in SETUP_JS
     # One sentence per refusal: empty, mismatched and out-of-range are distinct.
     assert (
-        "error(form,length===0?'invalid_password_empty':long?'invalid_password_long'"
-        ":'invalid_password',password)" in SETUP_JS
+        "error(form,length===0?'invalid_password_empty':'invalid_password_long',password)"
+        in SETUP_JS
     )
+    # A short password is refused on the rule it breaks, said once.
+    assert "lengthRule.classList.add('rule-refused')" in SETUP_JS
+    assert "if(e.message==='invalid_password')refuseLength();" in SETUP_JS
     assert (
         "invalid_password_long:settingsVocabulary.errors.owner_password_long"
         in SETUP_JS
@@ -1456,30 +1888,26 @@ def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes()
     assert (
         "form.append(secretField('Owner password',password,'the owner password'));"
         "if(!claim.claimed){const list=rules([`At least "
-        "${settingsVocabulary.owner_password.minimum_characters} characters. Any "
-        "characters are allowed, including spaces.`,'Both fields must match "
-        "exactly.'," in SETUP_JS
+        "${settingsVocabulary.owner_password.minimum_characters} characters.`,"
+        "'There’s no password reset, so keep it somewhere safe.']);" in SETUP_JS
     )
     assert (
-        "list.id='setup-password-rules';list.children[1].id='setup-password-match';"
+        "list.id='setup-password-rules';lengthRule=list.children[0];"
         "password.dataset.hint=list.id;describe(password,false);form.append(list)}"
         in SETUP_JS
     )
-    assert (
-        "confirmation.dataset.hint='setup-password-match';describe(confirmation,false)"
-        in SETUP_JS
-    )
+    # The match rule and its hint are gone; the mismatch refusal stays.
+    assert "setup-password-match" not in SETUP_JS
     # ADR-0086: the unclaimed form asks for the deployment-held token, says
     # where it is and that a restart replaces it, and recovers a typo in place.
     assert (
-        "form.append(source,secretField('Setup claim token',claimToken,"
-        "'the setup claim token'))" in SETUP_JS
+        "const tokenField=secretField('Setup claim token',claimToken,"
+        "'the setup claim token');const source=hint(claimToken,"
+        "'It’s in the container log. Restarting the container replaces it.');"
+        in SETUP_JS
     )
-    assert (
-        "Copy the setup claim token from the container log, or from "
-        "private/setup-claim-token on the data volume. A restart replaces the "
-        "token, so use the newest one." in SETUP_JS
-    )
+    assert "command.textContent='docker compose logs mechanical-librarian'" in SETUP_JS
+    assert "private/setup-claim-token" not in SETUP_JS
     assert "claim_token:claimToken.value.trim()" in SETUP_JS
     assert (
         "if(claimToken&&['claim_token','invalid_password'].includes(e.message))"
@@ -1514,11 +1942,19 @@ def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes()
     assert "control.addEventListener('input',()=>{" in SETUP_JS
     assert "{once:true})" in SETUP_JS
 
-    # ADR-0072: both browser modes are stated, and the endpoint scheme is explained.
+    # ADR-0072: plain HTTP is stated once; HTTPS needs no notice, and a
+    # public http:// address is warned about while it is typed.
     assert "const insecureTransport=()=>location.protocol!=='https:'" in SETUP_JS
-    assert "travel in clear text across this network" in SETUP_JS
-    assert "https that your browser already trusts" in SETUP_JS
-    assert "never skips that check, never follows a redirect with your key" in SETUP_JS
+    assert (
+        "if(insecureTransport()){const transport=document.createElement('p');"
+        in SETUP_JS
+    )
+    assert "This page uses plain HTTP. Use it only on a network you trust." in SETUP_JS
+    assert "https that your browser already trusts" not in SETUP_JS
+    assert (
+        "warning.hidden=!/^http:\\/\\//i.test(address)||privateHost(address)"
+        in SETUP_JS
+    )
     assert "preserve TLS verification" not in SETUP_JS
 
     # UX-004/005: every named state carries a safe cause and a remedy.
@@ -1571,44 +2007,39 @@ def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes()
         "const emailInvalid=control=>!control.checkValidity()||"
         "!settingsOpenLibraryEmailValid(control.value)" in SETUP_JS
     )
-    # Every reopen control names its own step, and the prerequisites stop
-    # applying once preparation has started.
+    # Every reopen control names its own step.
     assert "change.setAttribute('aria-label',`Change ${label}`)" in SETUP_JS
-    assert (
-        "document.querySelector('.prerequisites')?.classList.add('complete')"
-        in SETUP_JS
-    )
+    assert "prerequisites" not in SETUP_JS
     assert "one X-Forwarded-Host and one X-Forwarded-Proto" in SETUP_JS
-    assert "Mechanical Librarian never skips verification." in SETUP_JS
+    assert "Mechanical Librarian never skips verification." not in SETUP_JS
     assert (
-        "reviewer_unconfigured:'The selected reviewer is no longer ready. "
-        "Check its access and select it again, or continue without a reviewer.'"
-        in SETUP_JS
+        "reviewer_unconfigured:'AI advice is not set up any more. "
+        "Check a key again, or skip for now.'" in SETUP_JS
     )
 
     # UX-006: per-provider relevance and disambiguated credential labels.
     assert "settingsVocabulary.provider_contributions[adapter]" in SETUP_JS
     assert "secretField(`${label} API key`,key,`the ${label} API key`)" in SETUP_JS
     assert "field(`${label} contact email`,email)" in SETUP_JS
-    assert (
-        "settingsVocabulary.cover_switch_provider_adapters.includes(adapter)"
-        in SETUP_JS
-    )
-    assert "stays off until you turn it on in Settings." in SETUP_JS
+    assert "stays off until you turn it on in Settings." not in SETUP_JS
 
     # UX-008/009: the entered service paths survive a refused comparison.
     assert "path.value=mountDraft&&library.name in mountDraft" in SETUP_JS
     assert "mountDraft=draft;" in SETUP_JS
     assert "if(state.next_step!=='mounts')mountDraft=null" in SETUP_JS
-    assert "the path inside that service" in SETUP_JS
-    assert "Correct the Audiobookshelf service path and compare again" in SETUP_JS
-    assert "Audiobookshelf reported no folder path to compare." in SETUP_JS
+    assert "the path inside that service" not in SETUP_JS
+    assert (
+        "Mechanical Librarian can’t see this library’s folder. Add it to the "
+        "container as a read-only volume, then check again." in SETUP_JS
+    )
+    assert "guide.textContent='Media mounts in the deployment guide'" in SETUP_JS
+    assert "Audiobookshelf reported no folder for this library." in SETUP_JS
 
     # UX-013: the kickoff summary reuses one reopen seam and hides no secret.
     assert "change.addEventListener('click',()=>reopen(step))" in SETUP_JS
     assert "change.addEventListener('click',()=>reopen(id))" in SETUP_JS
     assert "'Change the Audiobookshelf address'" in SETUP_JS
-    assert "'Change the cover reviewer'" in SETUP_JS
+    assert "'Change AI advice'" in SETUP_JS
     assert "summary.className='summary'" in SETUP_JS
     # Kickoff stays focusable while it runs: marked, not natively disabled.
     assert (
@@ -1643,19 +2074,77 @@ def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes()
     assert "submit.disabled" not in SETUP_JS
 
 
+def test_setup_pending_buttons_dim_their_colours_not_their_focus_outline() -> None:
+    """A pending button keeps an unmixed focus outline (DESIGN.md, #1698)."""
+    rules = re.findall(r"([^{}]+)\{([^{}]*)\}", SETUP_CSS)
+    dimmed = [
+        body
+        for selector, body in rules
+        if ":disabled" in selector or "[aria-disabled=true]" in selector
+    ]
+    assert len(dimmed) == 2
+    assert all("opacity" not in body for body in dimmed)
+    assert all("color-mix(in srgb," in body for body in dimmed)
+    assert all("outline" not in body for body in dimmed)
+    assert "cursor:not-allowed" in dimmed[0]
+    # The dark themes change the primary colours the dimmed rule mixes, so
+    # they never outrank it.
+    assert ":root[data-theme=dark] .primary{--primary-fill:#61b29f;" in SETUP_CSS
+    assert ":root:not([data-theme]) .primary{--primary-fill:#61b29f;" in SETUP_CSS
+    assert ".primary{background:" not in SETUP_CSS.replace(
+        ".primary{--primary-fill", ""
+    )
+
+
 def test_setup_enables_cross_document_motion_only_for_the_workspace_handoff() -> None:
     assert "@view-transition{navigation:auto}" not in SETUP_CSS
     assert SETUP_HANDOFF_CSS == "@view-transition{navigation:auto}"
     assert "sessionStorage" not in SETUP_JS
     assert "createElement('style')" not in SETUP_JS
-    assert "target.pathname!=='/library'" in SETUP_JS
-    assert "/^preparation_run_[0-9a-f]{64}$/.test(run)" in SETUP_JS
+    # Only the handoff into a known run's detail turns the motion on.
+    assert "/^preparation_run_[0-9a-f]{64}$/.test(value)" in SETUP_JS
+    assert "if(run!==null){handoffMotion();" in SETUP_JS
+    # The sheet applies on the next frame, so Library opens after it, or
+    # after 200 ms in a tab that draws no frames.
+    assert (
+        "await Promise.race([frame().then(frame),"
+        "new Promise(resolve=>setTimeout(resolve,200))])"
+    ) in SETUP_JS
     assert "motion.disabled=false" in SETUP_JS
     assert "addEventListener('pageswap'" in SETUP_JS
     assert "handoff.viewTransition.finished.then(disable,disable)" in SETUP_JS
+    # A skipped transition rejects `ready`; it is handled, not a page error.
+    assert "handoff.viewTransition.ready.catch(()=>{})" in SETUP_JS
     assert "addEventListener('pageshow',disable,{once:true})" in SETUP_JS
     assert "fallback=setTimeout(disable,2000)" in SETUP_JS
     assert ".finally(" not in SETUP_JS
+
+
+def _reach_sources(client: TestClient, headers: dict[str, str]) -> int:
+    """Connect, choose the one book library and find its folder."""
+    revision = 2
+    for path, body in (
+        (
+            "/api/setup/connect",
+            {
+                "name": "primary",
+                "endpoint": "https://abs.invalid",
+                "key": "secret-value",
+            },
+        ),
+        (
+            "/api/setup/libraries",
+            {"libraries": [{"name": "books", "library_id": "books"}]},
+        ),
+        ("/api/setup/mounts", {"service_paths": {"books": "/library"}}),
+    ):
+        response = client.post(
+            path, json={"expected_revision": revision, **body}, headers=headers
+        )
+        assert response.status_code == 200, path
+        revision = response.json()["revision"]
+    assert response.json()["next_step"] == "providers"
+    return revision
 
 
 def test_setup_admits_the_keyless_audiobook_providers_with_no_credential() -> None:
@@ -1666,24 +2155,12 @@ def test_setup_admits_the_keyless_audiobook_providers_with_no_credential() -> No
         "origin": "https://setup.invalid",
         "x-csrf-token": login.json()["csrf_token"],
     }
-    assert (
-        client.post(
-            "/api/setup/connect",
-            json={
-                "expected_revision": 2,
-                "name": "primary",
-                "endpoint": "https://abs.invalid",
-                "key": "secret-value",
-            },
-            headers=headers,
-        ).status_code
-        == 200
-    )
+    revision = _reach_sources(client, headers)
 
     accepted = client.post(
         "/api/setup/providers",
         json={
-            "expected_revision": 3,
+            "expected_revision": revision,
             "providers": [
                 {"name": name, "adapter": adapter, "enabled": True}
                 for name, adapter in (
@@ -1710,6 +2187,92 @@ def test_setup_admits_the_keyless_audiobook_providers_with_no_credential() -> No
     assert state.document.required_secret_fields() == frozenset(
         {"connection.primary.key"}
     )
+
+
+def test_setup_stores_cover_evidence_on_for_every_cover_source() -> None:
+    """The server stores exactly what the providers step now sends (#2014).
+
+    The browser test can only see the request it builds; this posts the same
+    payload, with cover flags read from the one vocabulary list the script
+    uses, and reads back the stored document.
+    """
+    vocabulary = json.loads(
+        (
+            Path(mechanical_librarian.__file__).parent
+            / "interfaces"
+            / "web"
+            / "settings_vocabulary.json"
+        ).read_text(encoding="utf-8")
+    )
+    cover_sources = vocabulary["cover_switch_provider_adapters"]
+    client, state, _connection = _client()
+    login = _claim(client)
+    headers = {
+        "cookie": _session_cookie(login),
+        "origin": "https://setup.invalid",
+        "x-csrf-token": login.json()["csrf_token"],
+    }
+    revision = _reach_sources(client, headers)
+    providers: list[dict[str, object]] = [
+        {
+            "name": name,
+            "adapter": adapter,
+            "enabled": True,
+            "cover_enabled": adapter in cover_sources,
+            "contact_email": (
+                "owner@example.invalid" if adapter == "open_library" else None
+            ),
+            "key": (
+                "provider-key" if adapter in ("hardcover", "google_books") else None
+            ),
+        }
+        for name, adapter in (
+            ("inventaire", "inventaire"),
+            ("open", "open_library"),
+            ("hardcover", "hardcover"),
+            ("google", "google_books"),
+            ("itunes", "itunes_search"),
+            ("audible", "audible_catalog"),
+            ("audnexus", "audnexus"),
+            ("audiosilo", "audiosilo"),
+        )
+    ]
+
+    # Negative control: a source that cannot supply a cover is refused one.
+    refused = client.post(
+        "/api/setup/providers",
+        json={
+            "expected_revision": revision,
+            "providers": [
+                {**item, "cover_enabled": True}
+                if item["adapter"] == "audnexus"
+                else item
+                for item in providers
+            ],
+        },
+        headers=headers,
+    )
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == {"error": "invalid_providers"}
+    assert not state.document.providers
+
+    accepted = client.post(
+        "/api/setup/providers",
+        json={"expected_revision": revision, "providers": providers},
+        headers=headers,
+    )
+
+    assert accepted.status_code == 200
+    assert {item.adapter: item.cover_enabled for item in state.document.providers} == {
+        "inventaire": True,
+        "open_library": True,
+        "hardcover": True,
+        "google_books": False,
+        "itunes_search": True,
+        "audible_catalog": True,
+        "audnexus": False,
+        "audiosilo": False,
+    }
 
 
 def test_setup_providers_step_offers_the_audiobook_providers_without_a_key() -> None:
@@ -1750,6 +2313,7 @@ def test_setup_transport_claim_cookie_deletion_and_security(mode: str) -> None:
         nonce_cookie = nonce.headers["set-cookie"]
         assert ("; Secure" in nonce_cookie) is secure
         assert "HttpOnly" not in nonce_cookie
+        assert "SameSite=strict" in nonce_cookie
         login = client.post(
             "/api/setup/session",
             json={
@@ -1769,7 +2333,8 @@ def test_setup_transport_claim_cookie_deletion_and_security(mode: str) -> None:
         assert len(cookies) == 2
         assert all(("; Secure" in cookie) is secure for cookie in cookies)
         assert "Max-Age=0" in cookies[0] and "ml_setup_nonce=" in cookies[0]
-        assert "HttpOnly" in cookies[1] and "SameSite=strict" in cookies[1]
+        assert "SameSite=strict" in cookies[0]
+        assert "HttpOnly" in cookies[1] and "SameSite=lax" in cookies[1]
         client.headers["cookie"] = _session_cookie(login)
         assert client.get("/api/setup/state").status_code == 200
         for path, expected in [("/health/ready", 200), ("/missing", 404)]:
@@ -1890,16 +2455,41 @@ def test_claimed_setup_login_still_requires_canonical_origin(mode: str) -> None:
     client.close()
 
 
-def test_setup_states_a_rate_only_while_preparation_moves() -> None:
-    # A finished, blocked or dismissed run has no current rate; printing one
-    # read as "0.0 books/min" on a finished run (#1366, #1286).
-    guard = (
-        "if((visible.state==='starting'||visible.state==='running')"
-        "&&typeof visible.throughput_per_minute==='number'){"
+def test_setup_has_no_progress_page() -> None:
+    # Start opens Library directly; the wizard keeps no progress page (#1516).
+    for removed in (
+        "renderPreparation",
+        "books/min",
+        "Preparation is starting",
+        "Open workspace",
+        "Sign in to workspace",
+        "setup-preparation",
+        "Recent completions",
+    ):
+        assert removed not in SETUP_JS, removed
+        assert removed not in SETUP_CSS, removed
+    assert (
+        "location.replace(run===null?'/library?lens=all':"
+        "`/library?lens=all&preparation=${run}`)" in SETUP_JS
     )
-    assert guard in SETUP_JS
-    assert SETUP_JS.count("books/min") == 1
-    assert "if(typeof visible.throughput_per_minute==='number')" not in SETUP_JS
+    assert "const deadline=Date.now()+10000" in SETUP_JS
+    assert "setTimeout(resolve,500)" in SETUP_JS
+    # No credential travels in the landing address, and none is added.
+    assert "document.cookie" not in SETUP_JS
+    assert "token=" not in SETUP_JS
+
+
+def test_setup_injects_the_dispatch_role_sets() -> None:
+    prefix = "const sourceRoles="
+    start = SETUP_JS.index(prefix) + len(prefix)
+    roles = json.JSONDecoder().raw_decode(SETUP_JS, start)[0]
+    assert roles == {
+        "ebook": sorted(EBOOK_DISPATCH_ADAPTERS),
+        "audiobook": sorted(AUDIOBOOK_DISPATCH_ADAPTERS),
+    }
+    # Injected ahead of the authored script, which only reads it.
+    assert SETUP_JS.index(prefix) < SETUP_JS.index(";const settingsTextValid=")
+    assert SETUP_JS.count(prefix) == 1
 
 
 _SETUP_FONTS = {
@@ -1913,7 +2503,7 @@ def test_setup_paints_the_saved_theme_first_and_serves_only_the_workspace_fonts(
 ):
     state = SimpleNamespace(
         read=lambda _verifier: SetupStateDocument(
-            schema_version="setup-state-v4",
+            schema_version=SETUP_STATE_SCHEMA,
             revision=1,
             bootstrap_verifier_digest="0" * 64,
             claim_token_digest=claim_token_digest(_CLAIM_TOKEN),

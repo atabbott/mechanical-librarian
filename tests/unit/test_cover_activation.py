@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import os
@@ -40,21 +41,32 @@ from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
 )
 from mechanical_librarian.application.cover_policy import CoverPolicy
+from mechanical_librarian.application.cover_retention import retention_required
 from mechanical_librarian.application.field_effects import (
     GuardedApplicationError,
     GuardedFieldApplication,
 )
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.bootstrap import composition
+from mechanical_librarian.domain import cover_qualification_policy
+from mechanical_librarian.domain.cover_automatic_decision import (
+    SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
+)
 from mechanical_librarian.domain.cover_automatic_decision import CoverAutomaticDecision
 from mechanical_librarian.domain.cover_evidence import (
     CoverDesignation,
     CoverSource,
+    CoverSourceKind,
     CoverSourceState,
+)
+from mechanical_librarian.domain.cover_qualification_policy import (
+    MEASURED_REPLACEMENT_IDENTITY,
+    UNCONFIRMED_REPLACEMENT_IDENTITY,
 )
 from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     FieldEffectOperation,
+    field_value_version,
 )
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import (
@@ -73,9 +85,15 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support.cover_producers import adapter_cover_value
+from tests.support.cover_selections import ALL_COVER_POINTERS, ALL_COVER_SELECTIONS
 from tests.support.field_effects import CAPABILITY, Clock
+from tests.support.ledger_copies import assert_ledger_copies
+from tests.support.ledger_partition import reopen_without_derived_rows
+from tests.support.pending_case_reads import assert_case_reads_partition
 from tests.unit.test_cover_packets import _preview, _report, _source
 from tests.unit.test_shadow_outcome_persistence import (
+    _measured_record,
     _pipeline_configuration,
     _qualified_cover_report,
     _run_qualified_cover_pipeline,
@@ -83,12 +101,28 @@ from tests.unit.test_shadow_outcome_persistence import (
 )
 
 
-@pytest.mark.parametrize("option", ("fixed_source_order", "replace_if_strictly_better"))
-@pytest.mark.parametrize("scenario", ("known_empty", "upgrade", "downgrade"))
+@pytest.mark.parametrize(
+    "scenario",
+    ("known_empty", "upgrade", "downgrade", "unconfirmed", "unconfirmed_no_record"),
+)
 def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
-    scenario: str,
-    option: str,
+    scenario: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # An empty cover is filled; an undersized one is replaced by the measured
+    # rules, whose record a synthetic digest stands in for; a cover with no
+    # fault is kept (#1363). A cover the decoder refused is not confirmed, so
+    # its switch is admitted only under the unconfirmed identity's own record,
+    # and without one it stays a suggestion (#1362 A10).
+    _measured_record(monkeypatch)
+    from tests.support.audiobook_covers import SYNTHETIC_UNCONFIRMED_RECORD
+
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "UNCONFIRMED_REPLACEMENT_QUALIFICATION_SHA256",
+        None if scenario == "unconfirmed_no_record" else SYNTHETIC_UNCONFIRMED_RECORD,
+    )
+    unconfirmed = scenario.startswith("unconfirmed")
+    option = "fixed_source_order"
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         os.chmod(root, 0o700)
@@ -118,7 +152,7 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
         else:
             report, _ = _qualified_cover_report(
                 root,
-                incumbent_size=(3000, 4500) if scenario == "downgrade" else (300, 450),
+                incumbent_size=(3000, 4500) if scenario == "downgrade" else (200, 300),
                 candidate_size=(300, 450) if scenario == "downgrade" else (3000, 4500),
                 candidate_designation=(
                     CoverDesignation.WORK
@@ -126,6 +160,11 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
                     else CoverDesignation.EXACT_EDITION
                 ),
                 typed_timeout=True,
+                readable_current=not unconfirmed,
+                abs_state=CoverSourceState.DECODE_FAILED if unconfirmed else None,
+                abs_digest=hashlib.sha256(b"incumbent-original").hexdigest()
+                if unconfirmed
+                else None,
             )
 
         options = dict(DEFAULT_OPTIONS)
@@ -164,7 +203,7 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
             database_authority=repository.authority,
             provider_recovery=recovery,
         )
-        with patch.object(composition, "run_cover_packet_reviewer") as dispatch:
+        with patch.object(composition, "OpenRouterReviewer") as dispatch:
             pipeline = _run_qualified_cover_pipeline(
                 repository, root, report, proposal, supervisor
             )
@@ -190,13 +229,11 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
         assert terminal[5] is None
 
         selection_rows = repository._connection.execute(
-            "SELECT selection.document FROM current_cover_selection_authorities current "
-            "JOIN cover_selection_authorities selection "
+            "SELECT selection.document FROM " + ALL_COVER_POINTERS + " current "
+            "JOIN " + ALL_COVER_SELECTIONS + " selection "
             "ON selection.selection_id=current.selection_id"
         ).fetchall()
-        if scenario == "downgrade" or (
-            option == "replace_if_strictly_better" and scenario == "upgrade"
-        ):
+        if scenario in {"downgrade", "unconfirmed_no_record"}:
             assert selection_rows == []
             assert repository.pending_field_effect_decision_documents(1) == ()
             assert repository._connection.execute(
@@ -210,11 +247,24 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
         automatic = CoverAutomaticDecision.from_json(
             json.loads(selection_rows[0][0])["decision_document"]
         )
-        assert automatic.policy_option == option
-        assert automatic.qualification_identity is None
+        measured = scenario in {"upgrade", "unconfirmed"}
+        identity = (
+            UNCONFIRMED_REPLACEMENT_IDENTITY
+            if unconfirmed
+            else MEASURED_REPLACEMENT_IDENTITY
+            if measured
+            else None
+        )
+        assert automatic.policy_option == (
+            option if identity is None else identity.split(":", 1)[1]
+        )
+        assert automatic.qualification_identity == identity
+        assert automatic.reason == (
+            "unreadable" if unconfirmed else "below_floor" if measured else None
+        )
         assert (
             json.loads(automatic.to_json())["schema_version"]
-            == "cover-automatic-decision-v3"
+            == COVER_AUTOMATIC_DECISION_SCHEMA
         )
         assert CoverAutomaticDecision.from_json(automatic.to_json()) == automatic
         other = CoverAutomaticDecision.create(
@@ -223,10 +273,22 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
                 | {
                     "rank_key": automatic.rank_key,
                     "citation_ids": automatic.citation_ids,
-                    "policy_option": "replace_if_strictly_better"
-                    if option == "fixed_source_order"
-                    else "fixed_source_order",
                 }
+                # The other kind of automatic cover authority, over the same
+                # comparison, binds nothing.
+                | (
+                    {
+                        "policy_option": "fixed_source_order",
+                        "qualification_identity": None,
+                        "reason": None,
+                    }
+                    if measured
+                    else {
+                        "policy_option": "fixed_source_order:measured_replacement",
+                        "qualification_identity": MEASURED_REPLACEMENT_IDENTITY,
+                        "reason": "below_floor",
+                    }
+                )
             ),
             occurred_at=automatic.occurred_at,
         )
@@ -256,6 +318,39 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
                 proposal,
                 consideration,
             )
+        if measured:
+            # Each replacement identity binds only its own actual target
+            # state: the measured one a confirmed cover, the unconfirmed one
+            # any other (#1362 S9).
+            swapped = (
+                MEASURED_REPLACEMENT_IDENTITY
+                if unconfirmed
+                else UNCONFIRMED_REPLACEMENT_IDENTITY
+            )
+            reverse = CoverAutomaticDecision.create(
+                **(
+                    automatic._core()
+                    | {
+                        "rank_key": automatic.rank_key,
+                        "citation_ids": automatic.citation_ids,
+                        "policy_option": swapped.split(":", 1)[1],
+                        "qualification_identity": swapped,
+                    }
+                ),
+                occurred_at=automatic.occurred_at,
+            )
+            with pytest.raises(FieldEffectError, match="authority_binding"):
+                _cover_automatic_decision_value(
+                    repository._connection,
+                    reverse,
+                    ReviewCase.from_json(case_document),
+                    report,
+                    proposal,
+                    consideration,
+                )
+        # The pipeline wrote under the default Current covers; this process
+        # binds the same live cover policy, as composition does (#1363).
+        repository.bind_current_cover_policy(CoverPolicy().reference)
         authority = PersistedFieldEffectAuthority(repository)
         snapshot = authority.resolve(automatic)
         repository.grant_field_effect_consents(
@@ -389,9 +484,13 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
                 "_project_activity_facts",
                 wraps=reader._field_effect_activity._project_activity_facts,
             ) as project:
-                repository.record_cover_consideration_outcome(
-                    automatic.consideration_id, "owner_retry_prepared", 15
-                )
+                with repository._connection:
+                    repository._cover_considerations._record_cover_consideration_event(
+                        automatic.consideration_id,
+                        automatic.review_case_id,
+                        "owner_retry_prepared",
+                        15,
+                    )
                 added = repository._connection.execute(
                     "SELECT event_id FROM cover_consideration_events "
                     "WHERE consideration_id=? AND kind='owner_retry_prepared'",
@@ -401,9 +500,13 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
                 assert refreshed == canonical.activity(range_days=90)
                 project.assert_called_once()
                 assert project.call_args.args[0] == {("cover_safeguard", added)}
-                repository.record_cover_consideration_outcome(
-                    automatic.consideration_id, "owner_retry_prepared", 15
-                )
+                with repository._connection:
+                    repository._cover_considerations._record_cover_consideration_event(
+                        automatic.consideration_id,
+                        automatic.review_case_id,
+                        "owner_retry_prepared",
+                        15,
+                    )
                 assert actual.activity(range_days=90) == refreshed
                 project.assert_called_once()
         finally:
@@ -484,30 +587,38 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
         reopened = open_repository(database)
         try:
             retained = reopened._connection.execute(
-                "SELECT document FROM cover_selection_authorities WHERE decision_id=?",
+                "SELECT document FROM " + ALL_COVER_SELECTIONS + " WHERE decision_id=?",
                 (automatic.decision_id,),
             ).fetchone()[0]
             assert (
                 CoverAutomaticDecision.from_json(
                     json.loads(retained)["decision_document"]
                 ).policy_option
-                == option
+                == automatic.policy_option
             )
             assert reopened.get_field_effect(operation.plan.plan_id).state == "verified"
             events = reopened.field_effect_activity_page(
                 search=None, event_type="all", occurred_after=0, page=1, page_size=25
             )["events"]
             assert any(
-                event.get("record", {}).get("policy_option") == option
+                event.get("record", {}).get("policy_option") == automatic.policy_option
                 for event in events
             )
+            # Its write's copy is the title Activity shows for it (ADR-0108).
+            assert (
+                assert_ledger_copies(reopened)["activity_field_effect_automatic_cover"]
+                > 0
+            )
+            assert reopen_without_derived_rows(reopened, root / "regenerated")[
+                "field_effects.display_title"
+            ]
         finally:
             reopened.close()
 
 
 @pytest.mark.parametrize("waiting", [False, True])
 def test_an_automatic_cover_selection_writes_only_in_the_automatic_posture(
-    waiting: bool,
+    waiting: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Leaving Automatic leaves the selection unwritten until Automatic (#1568).
 
@@ -518,6 +629,8 @@ def test_an_automatic_cover_selection_writes_only_in_the_automatic_posture(
     the unchanged policy: its case is due back, and only a field automatic
     decision belongs to the earlier generation for good (#1599).
     """
+    # The undersized cover is the measured rules' replacement (#1363).
+    _measured_record(monkeypatch)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         os.chmod(root, 0o700)
@@ -525,7 +638,7 @@ def test_an_automatic_cover_selection_writes_only_in_the_automatic_posture(
         repository = open_repository(database)
         report, _ = _qualified_cover_report(
             root,
-            incumbent_size=(300, 450),
+            incumbent_size=(200, 300),
             candidate_size=(3000, 4500),
             candidate_designation=CoverDesignation.EXACT_EDITION,
             typed_timeout=True,
@@ -566,7 +679,7 @@ def test_an_automatic_cover_selection_writes_only_in_the_automatic_posture(
             ),
         )
         try:
-            with patch.object(composition, "run_cover_packet_reviewer"):
+            with patch.object(composition, "OpenRouterReviewer"):
                 pipeline = _run_qualified_cover_pipeline(
                     repository, root, report, proposal, supervisor
                 )
@@ -583,8 +696,8 @@ def test_an_automatic_cover_selection_writes_only_in_the_automatic_posture(
             ).fetchone()
             ((document,),) = repository._connection.execute(
                 "SELECT json_extract(selection.document,'$.decision_document') "
-                "FROM current_cover_selection_authorities current "
-                "JOIN cover_selection_authorities selection "
+                "FROM " + ALL_COVER_POINTERS + " current "
+                "JOIN " + ALL_COVER_SELECTIONS + " selection "
                 "ON selection.selection_id=current.selection_id "
                 "WHERE selection.kind='automatic'"
             ).fetchall()
@@ -632,7 +745,7 @@ def test_an_automatic_cover_selection_writes_only_in_the_automatic_posture(
                 assert transition.state != "completed"
                 with pytest.raises(MetadataReportError):
                     repository.activate_qualified_automatic(now)
-                with patch.object(composition, "run_cover_packet_reviewer"):
+                with patch.object(composition, "OpenRouterReviewer"):
                     for _ in range(64):
                         if not pipeline.run_next(1):
                             break
@@ -658,7 +771,23 @@ def test_an_automatic_cover_selection_writes_only_in_the_automatic_posture(
             assert (pending(), counted()) == ((), [])
             repository.activate_qualified_automatic(now)
             assert (pending(), counted()) == ((automatic.to_json(),), ["automatic"])
+            # The case read finds the cover through its work's pointer, which
+            # the selection's writer keys by the case's own item (#2115): a
+            # pointer on another item than its case's lineage is not found.
+            assert_case_reads_partition(repository)
+            repository._connection.execute("SAVEPOINT elsewhere")
+            repository._connection.execute(
+                "UPDATE current_review_case_lineages SET item_id='another-item'"
+            )
+            with pytest.raises(AssertionError):
+                assert_case_reads_partition(repository)
+            repository._connection.execute("ROLLBACK TO elsewhere")
+            repository._connection.execute("RELEASE elsewhere")
+            assert_case_reads_partition(repository)
 
+            # The pipeline wrote under the default Current covers; this process
+            # binds the same live cover policy, as composition does (#1363).
+            repository.bind_current_cover_policy(CoverPolicy().reference)
             authority = PersistedFieldEffectAuthority(repository)
             snapshot = authority.resolve(automatic)
             repository.grant_field_effect_consents(
@@ -793,21 +922,43 @@ class _SelectedCover(NamedTuple):
     review_case_id: str
 
 
-def _selected_cover(root: Path) -> _SelectedCover:
+def _selected_cover(
+    root: Path, *, current_404: bool = False, current_refused: str | None = None
+) -> _SelectedCover:
+    """With ``current_404`` Audiobookshelf answers 404 for the declared cover;
+    with ``current_refused`` the decoder refused the bytes it served, whose
+    digest that is."""
     incumbent_preview = _preview(1)
     alternative_preview = _preview(2)
     sources = (
         _source(1, incumbent_preview, incumbent=True),
         _source(2, alternative_preview, embedded=True),
     )
-    base = _report(sources)
-    incumbent = sources[0].artifact
-    assert incumbent is not None
+    base = _report(
+        (
+            CoverSource(
+                sources[0].source_id, CoverSourceKind.ABS, CoverSourceState.ABSENT
+            ),
+            sources[1],
+        )
+        if current_404
+        else (
+            CoverSource(
+                sources[0].source_id,
+                CoverSourceKind.ABS,
+                CoverSourceState.DECODE_FAILED,
+                original_digest=current_refused,
+            ),
+            sources[1],
+        )
+        if current_refused is not None
+        else sources
+    )
     fields = tuple(
         TargetField(
             field.destination,
             TargetFieldState.VALUE,
-            incumbent.artifact_id,
+            adapter_cover_value(),
         )
         if field.destination is TargetDestination.COVER
         else field
@@ -989,6 +1140,11 @@ def test_selected_original_reaches_verified_guarded_fake_service_application() -
         )
         repository.bind_cover_consideration_currentness(lambda *_: False)
         snapshot = authority.resolve(decision)
+        # The target value is the adapter's path digest; the choice binds the
+        # current cover's bytes (#1853).
+        incumbent = sources[0].artifact
+        assert incumbent is not None
+        assert snapshot.pre_value == "cover_" + incumbent.original_digest
         dependencies = PersistedEffectDependencies(repository)
         consent = FakeConsentCurrentness(
             repository.field_effect_consent_envelope_identity
@@ -1078,7 +1234,7 @@ def test_selected_original_reaches_verified_guarded_fake_service_application() -
             cover_consideration_id=str(successor["consideration_id"]),
             cover_confirmation={
                 "expected_selection_id": repository._connection.execute(
-                    "SELECT selection_id FROM current_cover_selection_authorities"
+                    "SELECT selection_id FROM " + ALL_COVER_POINTERS
                 ).fetchone()[0],
                 "confirm_unverified_match": False,
             },
@@ -1160,6 +1316,153 @@ def test_selected_original_reaches_verified_guarded_fake_service_application() -
             persistence_schema._COVER_CONSIDERATION_NO_UPDATE_SQL
         )
         repository._connection.commit()
+        # The owner's cover choice and its write carry what Activity and
+        # history show for them now (ADR-0108).
+        checked = assert_ledger_copies(repository)
+        assert checked["activity_field_effect_human"] > 0
+        assert checked["activity_human_decision"] > 0
+        assert checked["taste_owner_selection"] > 0
+        assert reopen_without_derived_rows(repository, root / "regenerated")[
+            "owner_cover_selections"
+        ]
+        repository.close()
+
+
+def test_a_choice_over_a_cover_audiobookshelf_cannot_find_is_a_fill(
+    tmp_path: Path,
+) -> None:
+    # A declared cover Audiobookshelf answers 404 for has nothing to replace
+    # or keep: the write is bound as empty, as the target read sees it.
+    os.chmod(tmp_path, 0o700)
+    selected = _selected_cover(tmp_path, current_404=True)
+    repository = selected.repository
+    try:
+        repository.record_human_decision(
+            selected.decision,
+            cover_consideration_id=str(selected.consideration["consideration_id"]),
+            cover_confirmation={
+                "expected_selection_id": None,
+                "confirm_unverified_match": False,
+            },
+        )
+        authority = PersistedFieldEffectAuthority(repository)
+        snapshot = authority.resolve(selected.decision)
+        assert (snapshot.pre_value, snapshot.target_version) == (
+            None,
+            field_value_version("cover", None),
+        )
+        consent = FakeConsentCurrentness(
+            repository.field_effect_consent_envelope_identity
+        )
+        consent.allow(
+            connection=snapshot.connection,
+            library=snapshot.library,
+            destination=snapshot.destination,
+        )
+        application = GuardedFieldApplication(
+            repository,
+            FakeTargetService(),
+            FakeBackupReadiness(),
+            FakeCapabilityObserver(CAPABILITY),
+            authority,
+            PersistedEffectDependencies(repository),
+            consent,
+            PrivateCoverRecoveryStore(tmp_path / "recovery", lambda _plan: None),
+            FakeForwardReevaluation(),
+            Clock(),
+            FakePreclaimHook(),
+            FakePreclaimHook(),
+            FakePreclaimHook(),
+        )
+        operation = application.plan(
+            selected.decision,
+            connection=snapshot.connection,
+            library=snapshot.library,
+            work_id=snapshot.work_id,
+            destination=snapshot.destination,
+            pre_value=snapshot.pre_value,
+            desired_value=snapshot.decision_value,
+            target_fingerprint=snapshot.target_fingerprint,
+            target_version=snapshot.target_version,
+            dependency_digests=snapshot.dependency_digests,
+            capability_digest=CAPABILITY,
+        )
+        assert operation is not None
+        assert operation.plan.pre_value is None
+        assert not retention_required(operation.plan)
+        assert repository._connection.execute(
+            "SELECT count(*) FROM retained_cover_bindings"
+        ).fetchone() == (0,)
+    finally:
+        repository.close()
+
+
+def test_a_choice_over_a_cover_the_decoder_refused_binds_its_bytes(
+    tmp_path: Path,
+) -> None:
+    # An owner choice over a current cover the decoder refused goes through
+    # the persisted authority to a plan bound to the refused bytes' digest,
+    # which is what the write keeps for Put back (#1362, PR 1 review finding 4).
+    os.chmod(tmp_path, 0o700)
+    refused = "7" * 64
+    selected = _selected_cover(tmp_path, current_refused=refused)
+    repository = selected.repository
+    try:
+        assert selected.consideration["incumbent"]["state"] == "unavailable"
+        repository.record_human_decision(
+            selected.decision,
+            cover_consideration_id=str(selected.consideration["consideration_id"]),
+            cover_confirmation={
+                "expected_selection_id": None,
+                "confirm_unverified_match": False,
+            },
+        )
+        authority = PersistedFieldEffectAuthority(repository)
+        snapshot = authority.resolve(selected.decision)
+        assert (snapshot.pre_value, snapshot.target_version) == (
+            "cover_" + refused,
+            field_value_version("cover", "cover_" + refused),
+        )
+        consent = FakeConsentCurrentness(
+            repository.field_effect_consent_envelope_identity
+        )
+        consent.allow(
+            connection=snapshot.connection,
+            library=snapshot.library,
+            destination=snapshot.destination,
+        )
+        application = GuardedFieldApplication(
+            repository,
+            FakeTargetService(),
+            FakeBackupReadiness(),
+            FakeCapabilityObserver(CAPABILITY),
+            authority,
+            PersistedEffectDependencies(repository),
+            consent,
+            PrivateCoverRecoveryStore(tmp_path / "recovery", lambda _plan: None),
+            FakeForwardReevaluation(),
+            Clock(),
+            FakePreclaimHook(),
+            FakePreclaimHook(),
+            FakePreclaimHook(),
+        )
+        operation = application.plan(
+            selected.decision,
+            connection=snapshot.connection,
+            library=snapshot.library,
+            work_id=snapshot.work_id,
+            destination=snapshot.destination,
+            pre_value=snapshot.pre_value,
+            desired_value=snapshot.decision_value,
+            target_fingerprint=snapshot.target_fingerprint,
+            target_version=snapshot.target_version,
+            dependency_digests=snapshot.dependency_digests,
+            capability_digest=CAPABILITY,
+        )
+        assert operation is not None
+        assert operation.plan.pre_value == "cover_" + refused
+        assert operation.plan.desired_value == selected.selected_value["value"]
+    finally:
         repository.close()
 
 
@@ -1340,7 +1643,7 @@ def test_artifact_recovery_borrower_shares_admission_without_holding_it_for_file
     assert failures == []
 
 
-def test_cover_decision_v3_binds_option_and_rejects_v2_and_tampering():
+def test_cover_decision_v4_binds_option_and_reason_and_rejects_tampering():
     from mechanical_librarian.domain.automatic_decision import AutomaticDecisionError
     from mechanical_librarian.domain.cover_automatic_decision import (
         parse_automatic_authority,
@@ -1354,13 +1657,13 @@ def test_cover_decision_v3_binds_option_and_rejects_v2_and_tampering():
         parse_automatic_authority(prior)
     raw = json.loads(prior)
     arguments = {
-        name: raw[name]
+        name: raw.get(name)
         for name in inspect.signature(CoverAutomaticDecision.create).parameters
     }
     arguments.update(
         rank_key=tuple(raw["rank_key"]),
         citation_ids=tuple(raw["citation_ids"]),
-        policy_option="replace_if_strictly_better",
+        policy_option="fixed_source_order",
     )
     current = CoverAutomaticDecision.create(**arguments)
     assert "qualification_manifest_sha256" not in arguments
@@ -1373,10 +1676,25 @@ def test_cover_decision_v3_binds_option_and_rejects_v2_and_tampering():
         == COVER_ELECTION_QUALIFICATION_MANIFEST_SHA256
     )
     assert parse_automatic_authority(current.to_json()) == current
-    for bad in (None, "unknown", "replace_if_strictly_better:audiobook_cover_fill"):
+    # The ADR-0073 replacement option is retired (#1363 Q11).
+    for bad in (
+        None,
+        "unknown",
+        "replace_if_strictly_better",
+        "replace_if_strictly_better:audiobook_cover_fill",
+    ):
         with pytest.raises(AutomaticDecisionError):
             CoverAutomaticDecision.create(**(arguments | {"policy_option": bad}))
-    for bad in (None, "unknown", "fixed_source_order"):
+    # Only a measured replacement records a reason, and a fill never does.
+    with pytest.raises(AutomaticDecisionError):
+        CoverAutomaticDecision.create(**(arguments | {"reason": "below_floor"}))
+    altered = json.loads(current.to_json())
+    altered["reason"] = "below_floor"
+    with pytest.raises(AutomaticDecisionError):
+        parse_automatic_authority(
+            json.dumps(altered, sort_keys=True, separators=(",", ":"))
+        )
+    for bad in (None, "unknown", "replace_if_strictly_better"):
         altered = json.loads(current.to_json())
         altered["policy_option"] = bad
         with pytest.raises(AutomaticDecisionError):
@@ -1413,22 +1731,21 @@ def test_cover_selection_sql_requires_explicit_current_automatic_document(nested
     import sqlite3
 
     from mechanical_librarian.adapters.persistence.schema import (
-        _COVER_SELECTION_AUTHORITIES_SQL,
+        _AUTOMATIC_COVER_SELECTIONS_SQL,
     )
 
     connection = sqlite3.connect(":memory:")
     try:
-        connection.execute(_COVER_SELECTION_AUTHORITIES_SQL)
+        connection.execute(_AUTOMATIC_COVER_SELECTIONS_SQL)
         document = {} if nested is None else {"decision_document": nested}
         with pytest.raises(sqlite3.IntegrityError):
             connection.execute(
-                "INSERT INTO cover_selection_authorities VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO automatic_cover_selections VALUES (?,?,?,?,?,?,?,?,?)",
                 (
                     "cover_selection_" + "a" * 64,
                     "primary",
                     "ebooks",
                     "item",
-                    "automatic",
                     "automatic_decision_" + "b" * 64,
                     "consideration",
                     None,
@@ -1438,3 +1755,117 @@ def test_cover_selection_sql_requires_explicit_current_automatic_document(nested
             )
     finally:
         connection.close()
+
+
+def _taste_arguments() -> dict[str, Any]:
+    """The arguments of the v2 fixture's fill, as a taste switch (#1372 PR 5)."""
+    raw = json.loads(
+        json.loads(
+            (Path(__file__).parents[1] / "fixtures/cover-authority-v2.json").read_text()
+        )["decisions"][0]
+    )
+    arguments = {
+        name: raw.get(name)
+        for name in inspect.signature(CoverAutomaticDecision.create).parameters
+    }
+    return arguments | {
+        "rank_key": tuple(raw["rank_key"]),
+        "citation_ids": tuple(raw["citation_ids"]),
+        "policy_option": "fixed_source_order:taste_replacement",
+        "qualification_identity": "cover_order:fixed_source_order:taste_replacement",
+        "verdict_id": "taste_verdict_" + "a" * 32,
+        "taste_version": 2,
+        "reason": None,
+    }
+
+
+def test_cover_decision_v6_binds_the_taste_verdict_and_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mechanical_librarian.domain.automatic_decision import AutomaticDecisionError
+    from mechanical_librarian.domain.cover_automatic_decision import (
+        parse_automatic_authority,
+    )
+    from tests.support.audiobook_covers import SYNTHETIC_TASTE_RECORD
+
+    arguments = _taste_arguments()
+    # No record: a taste switch cannot be created at all.
+    with pytest.raises(AutomaticDecisionError):
+        CoverAutomaticDecision.create(**arguments)
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "TASTE_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_TASTE_RECORD,
+    )
+    # A fault-free switch (branch a) records no reason; a cure records its fault.
+    fault_free = CoverAutomaticDecision.create(**arguments)
+    assert fault_free.qualification_manifest_sha256 == SYNTHETIC_TASTE_RECORD
+    assert parse_automatic_authority(fault_free.to_json()) == fault_free
+    cure = CoverAutomaticDecision.create(**(arguments | {"reason": "wrong_shape"}))
+    assert parse_automatic_authority(cure.to_json()) == cure
+    # The verdict and version are members of the idempotency digest.
+    assert (
+        len(
+            {
+                CoverAutomaticDecision.create(**(arguments | change)).idempotency_digest
+                for change in (
+                    {},
+                    {"taste_version": 3},
+                    {"verdict_id": "taste_verdict_" + "b" * 32},
+                )
+            }
+        )
+        == 3
+    )
+    # A taste switch names both; no other identity names either.
+    for bad in (
+        {"verdict_id": None},
+        {"taste_version": None},
+        {"taste_version": 0},
+        {"taste_version": True},
+        {"verdict_id": "cover_taste_verdict_" + "a" * 32},
+        {"reason": "not_a_reason"},
+    ):
+        with pytest.raises(AutomaticDecisionError):
+            CoverAutomaticDecision.create(**(arguments | bad))
+    fill = arguments | {
+        "policy_option": "fixed_source_order",
+        "qualification_identity": None,
+    }
+    with pytest.raises(AutomaticDecisionError):
+        CoverAutomaticDecision.create(**fill)
+    assert (
+        CoverAutomaticDecision.create(
+            **(fill | {"verdict_id": None, "taste_version": None})
+        ).verdict_id
+        is None
+    )
+    # A measured replacement keeps v5's rule: a reason is required.
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        "5" * 64,
+    )
+    measured = arguments | {
+        "policy_option": "fixed_source_order:measured_replacement",
+        "qualification_identity": "cover_order:fixed_source_order:measured_replacement",
+        "verdict_id": None,
+        "taste_version": None,
+    }
+    with pytest.raises(AutomaticDecisionError):
+        CoverAutomaticDecision.create(**measured)
+    with pytest.raises(AutomaticDecisionError):
+        CoverAutomaticDecision.create(
+            **(measured | {"reason": "below_floor", "taste_version": 2})
+        )
+    # A v5 document is refused, and a taste document whose record is gone too.
+    v5 = json.loads(cure.to_json())
+    v5["schema_version"] = "cover-automatic-decision-v5"
+    del v5["verdict_id"], v5["taste_version"]
+    with pytest.raises(AutomaticDecisionError):
+        parse_automatic_authority(json.dumps(v5, sort_keys=True, separators=(",", ":")))
+    monkeypatch.setattr(
+        cover_qualification_policy, "TASTE_REPLACEMENT_QUALIFICATION_SHA256", None
+    )
+    with pytest.raises(AutomaticDecisionError):
+        parse_automatic_authority(cure.to_json())

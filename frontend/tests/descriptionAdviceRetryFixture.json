@@ -6,25 +6,27 @@
       "access_revision": 2,
       "policy_generation": 2,
       "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-      "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-      "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-      "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-      "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+      "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+      "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+      "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+      "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
     },
     "candidate": null,
     "current": true,
-    "engine": "codex",
+    "engine": "openrouter",
     "failure": "unavailable",
-    "model": "gpt-5.6-sol",
+    "formatted": null,
+    "model": "openai/gpt-5.6-sol",
+    "readable": true,
     "selected_advice": {
       "binding": {
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-        "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-        "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-        "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+        "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+        "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+        "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate": {
         "access_revision": 2,
@@ -32,22 +34,23 @@
         "attempt_id": "description_attempt_00000000000000000000000000000001",
         "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
         "created_at": 10,
-        "engine": "codex",
+        "engine": "openrouter",
         "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
-        "model": "gpt-5.6-sol",
+        "model": "openai/gpt-5.6-sol",
         "output": {
           "description": "Authored synthetic description.",
           "disposition": "ready"
         },
         "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
-        "profile_digest": "e849aca7862780d18aa8b3cff7eb2fb72f06aae881c36012d87ab6935fe371e0",
+        "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
         "provenance": "authored_content",
         "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-        "request_identity": "4ebf3db299a6cc38d63f16eb69d99cfe1803203b9d95e0c3dafc21c1ba62b6b3",
-        "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6",
-        "schema_version": "description-advice-candidate-v1"
+        "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+        "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
       },
-      "current": true
+      "current": true,
+      "formatted": null,
+      "visible_text": "Authored synthetic description."
     },
     "selection": {
       "application": "guarded",
@@ -55,10 +58,10 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-        "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-        "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-        "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+        "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+        "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+        "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
       "decision_id": "human_decision_0000000000000000000000000000000000000000000000000000000000000001",
@@ -68,10 +71,10 @@
       "origin": "human",
       "outcome": "accept",
       "qualification_manifest_sha256": "b963ad0f8c3b7c7ac42527910b6fbc87a2e47590495fc5b63dc9e66e9b390894",
-      "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e",
-      "schema_version": "authored-description-decision-v1"
+      "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
     },
-    "state": "failed"
+    "state": "failed",
+    "visible_text": null
   },
   "interrupted": {
     "application_outcome": null,
@@ -80,25 +83,27 @@
       "access_revision": 2,
       "policy_generation": 2,
       "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-      "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-      "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-      "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-      "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+      "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+      "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+      "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+      "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
     },
     "candidate": null,
     "current": true,
-    "engine": "codex",
+    "engine": "openrouter",
     "failure": "interrupted",
-    "model": "gpt-5.6-sol",
+    "formatted": null,
+    "model": "openai/gpt-5.6-sol",
+    "readable": true,
     "selected_advice": {
       "binding": {
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-        "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-        "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-        "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+        "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+        "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+        "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate": {
         "access_revision": 2,
@@ -106,22 +111,23 @@
         "attempt_id": "description_attempt_00000000000000000000000000000001",
         "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
         "created_at": 10,
-        "engine": "codex",
+        "engine": "openrouter",
         "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
-        "model": "gpt-5.6-sol",
+        "model": "openai/gpt-5.6-sol",
         "output": {
           "description": "Authored synthetic description.",
           "disposition": "ready"
         },
         "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
-        "profile_digest": "e849aca7862780d18aa8b3cff7eb2fb72f06aae881c36012d87ab6935fe371e0",
+        "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
         "provenance": "authored_content",
         "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-        "request_identity": "4ebf3db299a6cc38d63f16eb69d99cfe1803203b9d95e0c3dafc21c1ba62b6b3",
-        "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6",
-        "schema_version": "description-advice-candidate-v1"
+        "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+        "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
       },
-      "current": true
+      "current": true,
+      "formatted": null,
+      "visible_text": "Authored synthetic description."
     },
     "selection": {
       "application": "guarded",
@@ -129,10 +135,10 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-        "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-        "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-        "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+        "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+        "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+        "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
       "decision_id": "human_decision_0000000000000000000000000000000000000000000000000000000000000001",
@@ -142,10 +148,10 @@
       "origin": "human",
       "outcome": "accept",
       "qualification_manifest_sha256": "b963ad0f8c3b7c7ac42527910b6fbc87a2e47590495fc5b63dc9e66e9b390894",
-      "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e",
-      "schema_version": "authored-description-decision-v1"
+      "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
     },
-    "state": "interrupted"
+    "state": "interrupted",
+    "visible_text": null
   },
   "requested": {
     "application_outcome": null,
@@ -154,25 +160,27 @@
       "access_revision": 2,
       "policy_generation": 2,
       "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-      "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-      "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-      "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-      "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+      "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+      "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+      "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+      "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
     },
     "candidate": null,
     "current": true,
-    "engine": "codex",
+    "engine": "openrouter",
     "failure": null,
-    "model": "gpt-5.6-sol",
+    "formatted": null,
+    "model": "openai/gpt-5.6-sol",
+    "readable": true,
     "selected_advice": {
       "binding": {
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-        "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-        "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-        "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+        "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+        "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+        "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate": {
         "access_revision": 2,
@@ -180,22 +188,23 @@
         "attempt_id": "description_attempt_00000000000000000000000000000001",
         "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
         "created_at": 10,
-        "engine": "codex",
+        "engine": "openrouter",
         "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
-        "model": "gpt-5.6-sol",
+        "model": "openai/gpt-5.6-sol",
         "output": {
           "description": "Authored synthetic description.",
           "disposition": "ready"
         },
         "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
-        "profile_digest": "e849aca7862780d18aa8b3cff7eb2fb72f06aae881c36012d87ab6935fe371e0",
+        "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
         "provenance": "authored_content",
         "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-        "request_identity": "4ebf3db299a6cc38d63f16eb69d99cfe1803203b9d95e0c3dafc21c1ba62b6b3",
-        "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6",
-        "schema_version": "description-advice-candidate-v1"
+        "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+        "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
       },
-      "current": true
+      "current": true,
+      "formatted": null,
+      "visible_text": "Authored synthetic description."
     },
     "selection": {
       "application": "guarded",
@@ -203,10 +212,10 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-        "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-        "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-        "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+        "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+        "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+        "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
       "decision_id": "human_decision_0000000000000000000000000000000000000000000000000000000000000001",
@@ -216,10 +225,10 @@
       "origin": "human",
       "outcome": "accept",
       "qualification_manifest_sha256": "b963ad0f8c3b7c7ac42527910b6fbc87a2e47590495fc5b63dc9e66e9b390894",
-      "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e",
-      "schema_version": "authored-description-decision-v1"
+      "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
     },
-    "state": "requested"
+    "state": "requested",
+    "visible_text": null
   },
   "running": {
     "application_outcome": null,
@@ -228,25 +237,27 @@
       "access_revision": 2,
       "policy_generation": 2,
       "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-      "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-      "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-      "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-      "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+      "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+      "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+      "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+      "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
     },
     "candidate": null,
     "current": true,
-    "engine": "codex",
+    "engine": "openrouter",
     "failure": null,
-    "model": "gpt-5.6-sol",
+    "formatted": null,
+    "model": "openai/gpt-5.6-sol",
+    "readable": true,
     "selected_advice": {
       "binding": {
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-        "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-        "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-        "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+        "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+        "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+        "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate": {
         "access_revision": 2,
@@ -254,22 +265,23 @@
         "attempt_id": "description_attempt_00000000000000000000000000000001",
         "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
         "created_at": 10,
-        "engine": "codex",
+        "engine": "openrouter",
         "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
-        "model": "gpt-5.6-sol",
+        "model": "openai/gpt-5.6-sol",
         "output": {
           "description": "Authored synthetic description.",
           "disposition": "ready"
         },
         "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
-        "profile_digest": "e849aca7862780d18aa8b3cff7eb2fb72f06aae881c36012d87ab6935fe371e0",
+        "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
         "provenance": "authored_content",
         "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-        "request_identity": "4ebf3db299a6cc38d63f16eb69d99cfe1803203b9d95e0c3dafc21c1ba62b6b3",
-        "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6",
-        "schema_version": "description-advice-candidate-v1"
+        "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+        "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
       },
-      "current": true
+      "current": true,
+      "formatted": null,
+      "visible_text": "Authored synthetic description."
     },
     "selection": {
       "application": "guarded",
@@ -277,10 +289,10 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-        "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-        "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-        "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+        "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+        "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+        "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
       "decision_id": "human_decision_0000000000000000000000000000000000000000000000000000000000000001",
@@ -290,10 +302,10 @@
       "origin": "human",
       "outcome": "accept",
       "qualification_manifest_sha256": "b963ad0f8c3b7c7ac42527910b6fbc87a2e47590495fc5b63dc9e66e9b390894",
-      "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e",
-      "schema_version": "authored-description-decision-v1"
+      "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
     },
-    "state": "running"
+    "state": "running",
+    "visible_text": null
   },
   "selected": {
     "application_outcome": null,
@@ -302,10 +314,10 @@
       "access_revision": 2,
       "policy_generation": 2,
       "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-      "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-      "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-      "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-      "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+      "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+      "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+      "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+      "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
     },
     "candidate": {
       "access_revision": 2,
@@ -313,34 +325,35 @@
       "attempt_id": "description_attempt_00000000000000000000000000000001",
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
       "created_at": 10,
-      "engine": "codex",
+      "engine": "openrouter",
       "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
-      "model": "gpt-5.6-sol",
+      "model": "openai/gpt-5.6-sol",
       "output": {
         "description": "Authored synthetic description.",
         "disposition": "ready"
       },
       "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
-      "profile_digest": "e849aca7862780d18aa8b3cff7eb2fb72f06aae881c36012d87ab6935fe371e0",
+      "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
       "provenance": "authored_content",
       "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-      "request_identity": "4ebf3db299a6cc38d63f16eb69d99cfe1803203b9d95e0c3dafc21c1ba62b6b3",
-      "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6",
-      "schema_version": "description-advice-candidate-v1"
+      "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+      "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
     },
     "current": true,
-    "engine": "codex",
+    "engine": "openrouter",
     "failure": null,
-    "model": "gpt-5.6-sol",
+    "formatted": null,
+    "model": "openai/gpt-5.6-sol",
+    "readable": true,
     "selected_advice": {
       "binding": {
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-        "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-        "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-        "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+        "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+        "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+        "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate": {
         "access_revision": 2,
@@ -348,22 +361,23 @@
         "attempt_id": "description_attempt_00000000000000000000000000000001",
         "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
         "created_at": 10,
-        "engine": "codex",
+        "engine": "openrouter",
         "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
-        "model": "gpt-5.6-sol",
+        "model": "openai/gpt-5.6-sol",
         "output": {
           "description": "Authored synthetic description.",
           "disposition": "ready"
         },
         "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
-        "profile_digest": "e849aca7862780d18aa8b3cff7eb2fb72f06aae881c36012d87ab6935fe371e0",
+        "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
         "provenance": "authored_content",
         "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-        "request_identity": "4ebf3db299a6cc38d63f16eb69d99cfe1803203b9d95e0c3dafc21c1ba62b6b3",
-        "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6",
-        "schema_version": "description-advice-candidate-v1"
+        "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+        "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
       },
-      "current": true
+      "current": true,
+      "formatted": null,
+      "visible_text": "Authored synthetic description."
     },
     "selection": {
       "application": "guarded",
@@ -371,10 +385,10 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-        "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-        "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-        "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+        "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+        "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+        "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
       "decision_id": "human_decision_0000000000000000000000000000000000000000000000000000000000000001",
@@ -384,10 +398,10 @@
       "origin": "human",
       "outcome": "accept",
       "qualification_manifest_sha256": "b963ad0f8c3b7c7ac42527910b6fbc87a2e47590495fc5b63dc9e66e9b390894",
-      "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e",
-      "schema_version": "authored-description-decision-v1"
+      "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
     },
-    "state": "succeeded"
+    "state": "succeeded",
+    "visible_text": "Authored synthetic description."
   },
   "succeeded": {
     "application_outcome": null,
@@ -396,10 +410,10 @@
       "access_revision": 2,
       "policy_generation": 2,
       "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-      "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-      "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-      "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-      "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+      "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+      "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+      "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+      "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
     },
     "candidate": {
       "access_revision": 2,
@@ -407,34 +421,35 @@
       "attempt_id": "description_attempt_00000000000000000000000000000004",
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000002",
       "created_at": 1005,
-      "engine": "codex",
+      "engine": "openrouter",
       "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
-      "model": "gpt-5.6-sol",
+      "model": "openai/gpt-5.6-sol",
       "output": {
         "description": "Authored synthetic description.",
         "disposition": "ready"
       },
       "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
-      "profile_digest": "e849aca7862780d18aa8b3cff7eb2fb72f06aae881c36012d87ab6935fe371e0",
+      "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
       "provenance": "authored_content",
       "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-      "request_identity": "4ebf3db299a6cc38d63f16eb69d99cfe1803203b9d95e0c3dafc21c1ba62b6b3",
-      "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6",
-      "schema_version": "description-advice-candidate-v1"
+      "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+      "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
     },
     "current": true,
-    "engine": "codex",
+    "engine": "openrouter",
     "failure": null,
-    "model": "gpt-5.6-sol",
+    "formatted": null,
+    "model": "openai/gpt-5.6-sol",
+    "readable": true,
     "selected_advice": {
       "binding": {
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-        "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-        "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-        "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+        "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+        "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+        "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate": {
         "access_revision": 2,
@@ -442,22 +457,23 @@
         "attempt_id": "description_attempt_00000000000000000000000000000001",
         "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
         "created_at": 10,
-        "engine": "codex",
+        "engine": "openrouter",
         "instruction_digest": "d4caf4b51ca28d020acaeb8cdc80eabac12ce89f896751b2a98870d6e3841df6",
-        "model": "gpt-5.6-sol",
+        "model": "openai/gpt-5.6-sol",
         "output": {
           "description": "Authored synthetic description.",
           "disposition": "ready"
         },
         "preferences_digest": "72ca24e1eed317916e8e77dfd0144473763f12e3d4adcdc597e7ab1e19569c78",
-        "profile_digest": "e849aca7862780d18aa8b3cff7eb2fb72f06aae881c36012d87ab6935fe371e0",
+        "profile_digest": "688313e7d91edfb766c19b013773d00a243743b7eae2127bf8cda35dcebe359a",
         "provenance": "authored_content",
         "request_digest": "69714795d0ccb99e4555ddbf9ec989dd4e2b7479404cff51a64aaea173cbfc72",
-        "request_identity": "4ebf3db299a6cc38d63f16eb69d99cfe1803203b9d95e0c3dafc21c1ba62b6b3",
-        "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6",
-        "schema_version": "description-advice-candidate-v1"
+        "request_identity": "1c94dd6f3ddf5bb51316ac8da8d9fb06d8fdad5c8ee19069acac5538861a56a6",
+        "schema_digest": "6f06e5b17f958c51313fdf7e0d63a79281808b0c5ad2f674a605f53d40c568c6"
       },
-      "current": true
+      "current": true,
+      "formatted": null,
+      "visible_text": "Authored synthetic description."
     },
     "selection": {
       "application": "guarded",
@@ -465,10 +481,10 @@
         "access_revision": 2,
         "policy_generation": 2,
         "preferences_digest": "9e030aa3a068e670b822b13d49e77781f4a82ff8af1b72a3d696dd9eeb3047b2",
-        "proposal_set_id": "proposal_set_2b0c8a239e548911651b6201b393cde53e2eb41a11c8f677d083be04e42e951e",
-        "report_id": "report_3f25c8e880662dd9479bef1dd929a749b2e7c17e0f86f09e1ec4a43c59769811",
-        "review_case_id": "review_case_9faafe6073075212b789c7033a5f20ecc836a6bd0559213a94ce2d46103a74ed",
-        "target_fingerprint": "036652e04a211dce5b8430fada934ae4dafbb07ce21a9f6f39df2ffa5d23daa3"
+        "proposal_set_id": "proposal_set_b2b2d3a19b2ed7495a44a5112fa9148101217b9a514ce9ba6e6620858ee38f1e",
+        "report_id": "report_6734d3a2b295b9d9cb2ac8778073fd2c7f34d39efe503bf4059525e5b3a57dd0",
+        "review_case_id": "review_case_c0c414ef7eb48e36add00f8ca935e0ad00884138b9bcdd1e8ccdfb1d8914582c",
+        "target_fingerprint": "04f50ff06debbf85b6d3123cb534fe627d333b7686e173e1504cc4bc606270e2"
       },
       "candidate_id": "description_candidate_0000000000000000000000000000000000000000000000000000000000000001",
       "decision_id": "human_decision_0000000000000000000000000000000000000000000000000000000000000001",
@@ -478,9 +494,9 @@
       "origin": "human",
       "outcome": "accept",
       "qualification_manifest_sha256": "b963ad0f8c3b7c7ac42527910b6fbc87a2e47590495fc5b63dc9e66e9b390894",
-      "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e",
-      "schema_version": "authored-description-decision-v1"
+      "resolved_policy_id": "resolved_policy_e387661e677db9a061e7895ab0f0ebfa329bde8d57677a39deade2408044623e"
     },
-    "state": "succeeded"
+    "state": "succeeded",
+    "visible_text": "Authored synthetic description."
   }
 }

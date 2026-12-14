@@ -1,14 +1,17 @@
 // Why a Library field reads as it does: the reason under its question, the
 // comparison conditions beside it, and how differing source values are named.
 // Moved out of the Library route under the route-size rule (#1497).
-import { EMPTY_TARGET_TEXT } from './api/http'
+import { EMPTY_TARGET_TEXT, displayValue, isClear } from './api/http'
 import type {
+  AskedAgainView,
   AutomaticOutcome,
   ChoiceContextView,
   DecisionOutcome,
   FieldCause,
   ProposalOutcome,
 } from './api/http'
+import { formatDate } from './dates'
+import type { DateZone } from './dates'
 import { audioFileFormat, sameSelectedValue } from './fieldDecision'
 import type { ReviewField } from './fieldDecision'
 import { choiceRequestReasons, materialReasonLabel, opaqueSource } from './labels'
@@ -23,6 +26,10 @@ export const humanReasons = {
   reject: 'You declined the proposed change for this field.',
   owner_entered: 'You entered a value for this field.',
   withdraw: 'You withdrew your decision for this field.',
+  // A field's decision is never a pin or an unpin: the server reads a pin
+  // from its hold (ADR-0085, Amendment 2).
+  pin: 'You pinned this field.',
+  unpin: 'You unpinned this field.',
 } satisfies Record<DecisionOutcome, string>
 export const automaticReasons = {
   candidate: 'Automatic chose a proposed value.',
@@ -33,10 +40,10 @@ export const dispositionReasons = {
   reject: 'The proposed change was set aside. Compare the values yourself.',
   propose_change: 'A change is proposed. Compare it with the current value.',
   acceptable_choice: 'More than one value would do. Choose the one this work should use.',
-  unresolved_choice: 'The sources do not settle on one value. Compare them yourself.',
+  unresolved_choice: 'The sources disagree.',
   keep: 'The current value is proposed to stay. Compare the other values.',
   defer: 'This field waits for your choice.',
-  ineligible: 'None of these values can be applied for you. Compare them yourself.',
+  ineligible: 'None of these values can be applied for you.',
 } satisfies Record<ProposalOutcome, string>
 export const fieldReason = (field: ReviewField) =>
   bounded(
@@ -68,12 +75,21 @@ const contextKinds = {
   review_needed: 'unavailable',
   owner_choosable: 'unavailable',
   nothing_to_decide: 'unchanged',
+  pinned: 'unchanged',
+  pin_changed: 'unavailable',
+  // Never contextual: a held field needs a value a source offered.
+  held_in_preview: 'unchanged',
+  asked_again: 'unavailable',
 } as const satisfies Record<FieldCause, 'unchanged' | 'waiting' | 'unavailable'>
 // A held field never reads unchanged.
 export const contextKind = (field: ReviewField) => {
   const kind = contextKinds[field.classificationCause]
   return field.manualHold && kind === 'unchanged' ? 'unavailable' : kind
 }
+// Whether a source offered a value other than the current one, read from the
+// server's facts, never from its reason's wording.
+export const offeredAnotherValue = (field: ReviewField) =>
+  field.proposedValues.length > 0 && !field.preservationOnly
 // An optional choice already says no review is needed, so a limitation worded
 // as asking the owner to choose is left off its evidence too (#1557).
 export const ownerContext = (field: ReviewField, context: ChoiceContextView) =>
@@ -85,9 +101,17 @@ export const ownerContext = (field: ReviewField, context: ChoiceContextView) =>
         ),
       }
     : context
+const nothingToApplyReasons: ReadonlySet<string> = new Set([
+  ...choiceRequestReasons,
+  'no_safe_bibliographic_combination',
+])
 // An optional choice already says no review is needed, so a condition worded
 // as asking the owner to choose is left off it (#1450). Other conditions still
 // explain the choice, such as a language respelling (#1496, #1557).
+// A field no source offered a different value for has nothing to choose or
+// apply, so a condition asking the owner to choose or saying no combination is
+// safe to apply is left off it; one saying why the current value is kept stays
+// (#1924, #2012).
 export const comparisonNotices = (field: ReviewField) =>
   field.choiceContexts.some((context) =>
     ownerContext(field, context).limitations.some(
@@ -99,7 +123,8 @@ export const comparisonNotices = (field: ReviewField) =>
         (notice) =>
           materialReasonLabel(notice) !== undefined &&
           !restatesReason(field, notice) &&
-          !(field.classification === 'owner_choosable' && choiceRequestReasons.has(notice)),
+          !(field.classification === 'owner_choosable' && choiceRequestReasons.has(notice)) &&
+          !(!offeredAnotherValue(field) && nothingToApplyReasons.has(notice)),
       )
 // A comparison condition in words; differing source tag lists or synopses are
 // named as such rather than as a disagreement.
@@ -130,7 +155,103 @@ export const questionNotice = (field: ReviewField) =>
   actionable(field) && field.automaticWithheldReason === null
     ? field.notices.find((notice) => materialReasonLabel(notice) !== undefined)
     : undefined
+// Why the record's earlier answer is asked again (#2039), in one sentence
+// that names the answer and its day; undefined where the field is not asked
+// again, or for a decline whose sentence would need its value. The verb is
+// the earlier outcome's; a clear, or a keep of an empty field, quotes nothing,
+// as the owner controls do; a decline has no value and names the proposed
+// change instead. A long value is cut as `bounded` cuts a reason.
+const askedAgainVerbs = {
+  accept: 'chose',
+  owner_entered: 'entered',
+  keep_current: 'kept',
+  reject: 'declined',
+} as const satisfies Record<AskedAgainView['earlier']['outcome'], string>
+// The owner-facing words for a cover asked again or kept after an upgrade
+// (#2154): a cover is never quoted by its artifact id.
+export const coverAskedAgainWords = {
+  value: 'a cover',
+  questionChanged: (day: string) => `The cover choices changed since you chose one on ${day}.`,
+  targetChanged: (day: string) => `Audiobookshelf already shows the cover you chose on ${day}.`,
+  keptFrom: (day: string) =>
+    `Kept from your choice on ${day}, because the same cover was offered again.`,
+  picture: (day: string) => `The cover you chose on ${day}`,
+} as const
+const askedAgainValue = (value: AskedAgainView['earlier']['value']) => {
+  if (!value || isClear(value)) return 'nothing'
+  if (value.kind === 'cover') return coverAskedAgainWords.value
+  const shown = displayValue(value.value)
+  return `“${shown.length > 160 ? `${shown.slice(0, 157)}…` : shown}”`
+}
+export const askedAgainSentence = (
+  askedAgain: AskedAgainView | null | undefined,
+  now: Date = new Date(),
+  zone: DateZone = {},
+) => {
+  if (!askedAgain) return undefined
+  const { reason, earlier } = askedAgain
+  const day = formatDate(earlier.occurred_at, now, zone)
+  const declined = earlier.outcome === 'reject'
+  const answer = declined
+    ? `${askedAgainVerbs.reject} the proposed change`
+    : `${askedAgainVerbs[earlier.outcome]} ${askedAgainValue(earlier.value)}`
+  const cover = earlier.value?.kind === 'cover'
+  switch (reason) {
+    case 'question_changed':
+      return cover
+        ? coverAskedAgainWords.questionChanged(day)
+        : `The choices changed since you ${answer} on ${day}.`
+    case 'target_changed':
+      return cover
+        ? coverAskedAgainWords.targetChanged(day)
+        : `Audiobookshelf shows a different value from when you ${answer} on ${day}.`
+    case 'withdrawn':
+      return `You withdrew your later choice. Before it, you ${answer} on ${day}.`
+    case 'resume_failed':
+      return `Resume automatic handling did not finish. You ${answer} on ${day}.`
+    case 'retired':
+      return declined
+        ? undefined
+        : `Your choice of ${askedAgainValue(earlier.value)} on ${day} was not written before the upgrade.`
+    case 'matching_changed':
+      return `Book matching changed what this field offers since you ${answer} on ${day}.`
+    case 'other':
+      return `You ${answer} on ${day}. This field asks you again.`
+  }
+}
+// The earlier cover choice's picture beside its asked-again sentence (#2154,
+// Q2 B): its URL and alt text, or undefined where the server serves none.
+export const askedAgainPicture = (
+  askedAgain: (AskedAgainView & { picture_url?: string | null }) | null | undefined,
+  now: Date = new Date(),
+  zone: DateZone = {},
+) =>
+  askedAgain?.picture_url && askedAgain.earlier.value?.kind === 'cover'
+    ? {
+        url: askedAgain.picture_url,
+        alt: coverAskedAgainWords.picture(formatDate(askedAgain.earlier.occurred_at, now, zone)),
+      }
+    : undefined
+// A carried answer's line in History: the day of the choice it kept (#2039),
+// a cover's by its picture (#2154).
+export const keptFromSentence = (
+  seconds: number,
+  destination: string,
+  now: Date = new Date(),
+  zone: DateZone = {},
+) => {
+  const day = formatDate(seconds, now, zone)
+  return destination === 'cover'
+    ? coverAskedAgainWords.keptFrom(day)
+    : `Kept from your choice on ${day}, because the same choices were offered.`
+}
 export const questionReason = (field: ReviewField, mediaKind: string) => {
+  // The record's earlier answer asked again says why, ahead of all else.
+  const askedAgain = askedAgainSentence(field.askedAgain)
+  if (askedAgain) return askedAgain
+  // A changed pin is the question: the server's sentence says what changed.
+  if (field.pin?.state === 'changed' && field.classificationReason)
+    return field.classificationReason
   const notice = questionNotice(field)
   const label = notice === undefined ? undefined : noticeText(field, notice, mediaKind)
   return (

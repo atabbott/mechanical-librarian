@@ -20,6 +20,7 @@ from mechanical_librarian.interfaces.web.react_assets import (
 )
 
 _SCRIPT = b"export const ready=true;"
+_POSITION = "0123456789abcdef-42"
 
 
 def _write_bundle(root: Path, *, encoded: bool = False) -> None:
@@ -93,9 +94,10 @@ def test_exact_manifest_and_assets_open(bundle: ReactAssetBundle) -> None:
     assert bundle.entry == "index.html"
     assert b"id=app" in bundle.read("index.html")
 
-    shell = bundle.shell_html("a" * 32)
+    shell = bundle.shell_html("a" * 32, _POSITION)
     assert 'data-csrf-token="' + "a" * 32 + '"' in shell
     assert 'data-build-identity="' + bundle.build_identity + '"' in shell
+    assert 'data-live-position="' + _POSITION + '"' in shell
 
 
 @pytest.mark.parametrize(
@@ -107,7 +109,19 @@ def test_hostile_csrf_token_is_refused_by_the_shell(
     bundle: ReactAssetBundle, hostile: str
 ) -> None:
     with pytest.raises(ReactAssetError):
-        bundle.shell_html(hostile)
+        bundle.shell_html(hostile, _POSITION)
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    ('" onload="alert(1)', "0123456789abcdef", "0123456789ABCDEF-1", "a" * 16 + "-x"),
+    ids=("attribute_injection", "no_sequence", "upper_epoch", "unreadable_sequence"),
+)
+def test_hostile_live_position_is_refused_by_the_shell(
+    bundle: ReactAssetBundle, hostile: str
+) -> None:
+    with pytest.raises(ReactAssetError):
+        bundle.shell_html("a" * 32, hostile)
 
 
 @pytest.mark.parametrize(
@@ -343,7 +357,7 @@ def test_served_bytes_are_verified_once_and_never_rehashed() -> None:
             for accept_encoding in ("br", "gzip", ""):
                 bundle.negotiate("assets/index-deadbeef.js", accept_encoding)
             assert bundle.read("assets/index-deadbeef.js") == _SCRIPT
-            bundle.shell_html("a" * 32)
+            bundle.shell_html("a" * 32, _POSITION)
 
 
 def test_corrupt_identity_asset_keeps_its_existing_refusal() -> None:

@@ -258,10 +258,11 @@ one construction or reprojection, and that there is no background warmup service
 when its generation composes it. The thread has no write authority. It uses that
 reader's own query-only connection and local admission, classified background,
 and never the root admission or the ADR-0077 lane. It runs the exact step a
-request runs, under the reader's cache lock, once at startup and then whenever
-candidates are pending, the published store version has changed or the reader's
-revision has moved. While candidates are pending it waits 20 ms between steps,
-until four steps in a row leave no fewer pending, after which it waits a second.
+request runs, under the reader's cache lock, once its generation is admitted
+and then whenever candidates are pending, the published store version has
+changed or the reader's revision has moved. While candidates are pending it
+waits 20 ms between steps, until four steps in a row leave no fewer pending,
+after which it waits a second.
 Otherwise it looks for a changed revision once a second, and refreshes once the
 revision has been still for one look or five seconds after it first fell behind,
 so a steady run of commits costs one refresh every five seconds. It never waits
@@ -278,10 +279,14 @@ cause and, for an unexpected error, only the exception's type. The work is
 derived, held in memory, idempotent (a deterministic refresh published by
 compare-and-swap) and rebuilt from durable state, so it is exempt from persisting
 background work before it runs. It starts only once composition has bound the
-reader's authority. Shutdown and Settings cutover stop it before the reader's
-admission closes and wait for the step in progress to finish: one bounded step,
-never a request's catch-up. A join still running after 30 s logs a warning and is
-not a cap, because closing the admission still waits for that step's lease.
+reader's authority, and takes its first step only once its generation is
+admitted, after Book matching alignment has committed (#2122). Until then it
+takes no lock, lease or read and only watches for a stop, so a generation never
+admitted, including one whose alignment failed, stops it without a step.
+Shutdown and Settings cutover stop it before the reader's admission closes and
+wait for the step in progress to finish: one bounded step, never a request's
+catch-up. A join still running after 30 s logs a warning and is not a cap,
+because closing the admission still waits for that step's lease.
 The successor generation's projector performs the full witness every new
 borrower performs.
 
@@ -308,7 +313,10 @@ busy timeout as it begins. A consent read issued during readiness likewise waits
 for readiness's fresh check.
 
 **Writer and cost.** Each background step is one bounded read transaction, so a
-writer waits for at most one step, as #1225 bounds a request's steps. The
+writer waits for at most one step, as #1225 bounds a request's steps. A new
+borrower's first step includes the full witness, which is not bounded and can
+outlast SQLite's busy timeout; that is why the projector waits for admission, so
+alignment never waits behind it (#2122); a writer after admission still can. The
 projector spends CPU whether or not anyone reads Activity: the whole catch-up
 after a large change, which a request would otherwise run on its next read, and
 at most one refresh every five seconds while commits keep arriving.

@@ -13,6 +13,9 @@ from typing import Any, cast
 
 import httpx
 
+from mechanical_librarian.adapters.providers.response_reuse import (
+    ProviderResponseReuse,
+)
 from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
@@ -22,29 +25,33 @@ from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
     ProviderClocks,
     ProviderResponseFacts,
+    SchemaRejections,
+    observed_result,
+    owner_search_page,
     provider_bounds,
     provider_client_lifetime,
+    run_owner_search,
 )
 from mechanical_librarian.adapters.providers.visible_text import stated_description
 from mechanical_librarian.application.metadata_report import (
+    OWNER_LINK_MERGED_DIAGNOSTIC,
     CoverRedirects,
     MetadataDiscoveryPlan,
     MetadataLookup,
     ProviderCoverDescriptor,
-    ProviderFailureSnapshot,
     ProviderLaneResult,
     ProviderResult,
     QualifiedLaneObservation,
     identifier_suppresses_discovery,
     merge_provider_cover_descriptors,
     observe_work_ladder,
+    owner_link_lane_diagnostics,
     provider_discovery_lane_order,
     provider_isbn_applicability,
     provider_observation,
     qualify_provider_observation,
-)
-from mechanical_librarian.application.provider_evidence import (
-    ProviderOperationalEvidence,
+    record_lookup_permitted,
+    record_read_key,
 )
 from mechanical_librarian.domain.cover_evidence import (
     CoverContext,
@@ -64,10 +71,7 @@ from mechanical_librarian.domain.evidence_bounds import (
 )
 from mechanical_librarian.domain.failure_diagnostics import (
     MAX_DIAGNOSTIC_COUNT,
-    FailureCategory,
-    FailureComponent,
     FailureDiagnostic,
-    FailureStage,
 )
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
@@ -93,6 +97,13 @@ from mechanical_librarian.domain.metadata_report import (
     normalize_title,
     validate_observed_title,
 )
+from mechanical_librarian.domain.owner_link import (
+    OWNER_SEARCH_REQUEST_LIMIT,
+    OwnerSearchAnswer,
+    OwnerSearchCover,
+    OwnerSearchQuery,
+    OwnerSearchRecord,
+)
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkDispatchRung,
@@ -110,8 +121,20 @@ _AUTHOR_KEY = re.compile(r"^/authors/OL[1-9][0-9]*A$")
 _SEARCH_AUTHOR_KEY = re.compile(r"^OL[1-9][0-9]*A$")
 _LANGUAGE_KEY = re.compile(r"^/languages/([a-z]{2,3})$")
 _MAX_SEARCH_ROWS = 3
+# One admitted search row: edition key, work key, and the work's authors.
+_Admitted = tuple[str, str, tuple[tuple[str, str | None], ...]]
 _ISBN_SEARCH_PROJECTION = "key,editions,editions.key,editions.isbn"
 _WORK_SEARCH_PROJECTION = "key,author_name,author_key,publisher,publish_date,language,edition_key,editions,editions.key"
+# An owner's link is read by its key (#1477, ADR-0104): the work or edition
+# record, one edition of a work, and at most four of the work's authors.
+_LINK_PROJECTION = "link-key-v1"
+# An owner search's card members (#1477 S8): the same search route and
+# parameters, with only the `fields` and `limit` values its own.
+OWNER_CARD_FIELDS = (
+    "key,title,subtitle,author_name,first_publish_year,publisher,language,isbn,cover_i"
+)
+_LINK_EDITIONS_LIMIT = 1
+_LINK_MAX_AUTHORS = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,7 +197,7 @@ class _CoverId:
 OpenLibraryPacer = ProviderRequestPacer
 
 
-class OpenLibraryMetadataProvider:
+class OpenLibraryMetadataProvider(SchemaRejections):
     """Fetch one exact ISBN-family observation through the fixed public API."""
 
     def __init__(
@@ -185,6 +208,7 @@ class OpenLibraryMetadataProvider:
         timeout_seconds: float = 5.0,
         *,
         pacer: OpenLibraryPacer | None = None,
+        responses: ProviderResponseReuse | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
@@ -209,6 +233,7 @@ class OpenLibraryMetadataProvider:
             _DiscoveryRequestLedger("open_library", "search-v1"),
             pacer=self._pacer,
             clocks=ProviderClocks(clock, wall_clock, sleep, jitter),
+            responses=responses,
         )
         self._called = False
         self._schema_rejections = 0
@@ -233,28 +258,10 @@ class OpenLibraryMetadataProvider:
         *,
         deadline: float | None = None,
     ) -> ProviderResult:
-        failure: BaseException | None = None
-        try:
-            observation = self._observe(plan, deadline=deadline)
-        except BaseException as error:
-            failure = error
-        try:
-            snapshot = ProviderFailureSnapshot(
-                self._cover_descriptors,
-                ProviderOperationalEvidence(
-                    self._session.accessed_at,
-                    self._session.attempt_records,
-                    self._session.incomplete_causes,
-                ),
-            )
-        except BaseException:
-            if failure is not None:
-                raise failure from None
-            raise
-        if failure is not None:
-            snapshot.raise_from(failure)
-        return ProviderResult(
-            observation, snapshot.cover_descriptors, snapshot.evidence
+        return observed_result(
+            lambda: self._observe(plan, deadline=deadline),
+            self._session,
+            lambda: self._cover_descriptors,
         )
 
     def _observe(
@@ -277,11 +284,7 @@ class OpenLibraryMetadataProvider:
         self._called = True
         if type(plan) is MetadataLookup:
             ledger = _DiscoveryRequestLedger("open_library", "search-v1")
-            projection = (
-                _ISBN_SEARCH_PROJECTION
-                if plan.kind is ProviderQueryKind.ISBN
-                else _WORK_SEARCH_PROJECTION
-            )
+            projection = _projection(plan.kind)
             ledger.register(
                 kind=plan.kind.value,
                 matched_family=plan.matched_family,
@@ -297,7 +300,7 @@ class OpenLibraryMetadataProvider:
                     title=plan.title,
                     authors=plan.authors,
                     projection=projection,
-                    execute=lambda: self._observe_lookup(plan, deadline=deadline),
+                    execute=lambda: self._observe_kind(plan, deadline=deadline),
                 )
                 return replace(value, request_accounting=ledger.accounting())
         if type(plan) is not MetadataDiscoveryPlan:
@@ -313,7 +316,13 @@ class OpenLibraryMetadataProvider:
             lanes=tuple(
                 lane
                 for lane in plan.lanes
-                if lane.kind in {ProviderQueryKind.ISBN, ProviderQueryKind.WORK}
+                if lane.kind
+                in {
+                    ProviderQueryKind.ISBN,
+                    ProviderQueryKind.WORK,
+                    ProviderQueryKind.LINK,
+                    ProviderQueryKind.RECORD,
+                }
             ),
         )
         if not served.lanes:
@@ -327,23 +336,22 @@ class OpenLibraryMetadataProvider:
                 matched_family=lane.matched_family,
                 title=lane.title,
                 authors=lane.authors,
-                projection=(
-                    _ISBN_SEARCH_PROJECTION
-                    if lane.kind is ProviderQueryKind.ISBN
-                    else _WORK_SEARCH_PROJECTION
-                ),
+                projection=_projection(lane.kind),
             )
         self._session.ledger = ledger
         descriptors: tuple[ProviderCoverDescriptor, ...] = ()
         with provider_client_lifetime(self._client):
             for lane in provider_discovery_lane_order(served):
-                if identifier_suppresses_discovery(served, results, lane):
+                if identifier_suppresses_discovery(served, results, lane) or (
+                    lane.kind is ProviderQueryKind.RECORD
+                    and not record_lookup_permitted(served, results)
+                ):
                     ledger.suppress(
                         kind=lane.kind.value,
                         matched_family=lane.matched_family,
                         title=lane.title,
                         authors=lane.authors,
-                        projection=_WORK_SEARCH_PROJECTION,
+                        projection=_projection(lane.kind),
                     )
                     continue
                 self._cover_descriptors = ()
@@ -355,18 +363,20 @@ class OpenLibraryMetadataProvider:
                     lane.matched_family,
                     audio=plan.audio,
                     companion=plan.companion,
+                    owner_link=plan.owner_link,
                     companion_linked_asins=plan.companion_linked_asins,
+                    carried_record=(
+                        plan.carried_record
+                        if lane.kind is ProviderQueryKind.RECORD
+                        else None
+                    ),
                 )
                 lane_result, _ = ledger.resolve(
                     kind=lookup.kind.value,
                     matched_family=lookup.matched_family,
                     title=lookup.title,
                     authors=lookup.authors,
-                    projection=(
-                        _ISBN_SEARCH_PROJECTION
-                        if lookup.kind is ProviderQueryKind.ISBN
-                        else _WORK_SEARCH_PROJECTION
-                    ),
+                    projection=_projection(lookup.kind),
                     execute=lambda: self._observe_lane(lookup, deadline=deadline),  # noqa: B023 - `ledger.resolve` calls `execute` before it returns, so the lambda only ever sees this lane's lookup
                 )
                 observation = lane_result.observation
@@ -376,10 +386,15 @@ class OpenLibraryMetadataProvider:
                         observation.status,
                         observation.candidates,
                         observation.accessed_at,
-                        diagnostics=lane_result.diagnostics,
+                        diagnostics=owner_link_lane_diagnostics(
+                            observation, lane_result.diagnostics
+                        ),
                         dispatch_lineage=observation.dispatch_lineage,
                         transformation_lineage=observation.transformation_lineage,
                         exhausted_dispatch=lane_result.exhausted_dispatch,
+                        identity_refused_candidates=(
+                            lane_result.identity_refused_candidates
+                        ),
                     )
                 )
                 merged = merge_provider_cover_descriptors(
@@ -443,9 +458,18 @@ class OpenLibraryMetadataProvider:
             )
         return QualifiedLaneObservation(
             qualify_provider_observation(
-                self._observe_lookup(lookup, deadline=deadline), lookup
+                self._observe_kind(lookup, deadline=deadline), lookup
             )
         )
+
+    def _observe_kind(
+        self, lookup: MetadataLookup, *, deadline: float | None
+    ) -> ProviderObservation:
+        """A key lookup, an owner link's (#1477) or a carried record's
+        (#1353), or any other lane's lookup."""
+        if lookup.kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}:
+            return self._observe_link(lookup, deadline=deadline)
+        return self._observe_lookup(lookup, deadline=deadline)
 
     def _observe_lookup(
         self,
@@ -455,86 +479,9 @@ class OpenLibraryMetadataProvider:
         _shaped: WorkQuery | None = None,
     ) -> ProviderObservation:
         if lookup.kind is ProviderQueryKind.WORK and _shaped is None:
-            if lookup.title is None or not lookup.authors:
-                return ProviderObservation(
-                    self._name,
-                    ProviderStatus.INSUFFICIENT_INPUT,
-                    query_kind=lookup.kind,
-                )
-            last = ProviderObservation(
-                self._name,
-                ProviderStatus.NO_MATCH,
-                query_kind=lookup.kind,
-            )
-            work_queries = work_query_ladder(
-                lookup.title, lookup.authors, audiobook=lookup.audio is not None
-            )
-            if lookup.audio is not None:
-                # Every Open Library audiobook admission measured on #1294 sat
-                # on the first rung, and no later rung or narrowing retry
-                # admitted anything, so an audiobook asks one rung and no
-                # retry (#1309).
-                work_queries = work_queries[:1]
-            if not work_queries:
-                return ProviderObservation(
-                    self._name,
-                    ProviderStatus.INSUFFICIENT_INPUT,
-                    query_kind=lookup.kind,
-                )
-            for work_query in work_queries:
-                shaped_lookup = replace(
-                    lookup,
-                    title=work_query.title,
-                    authors=work_query.authors,
-                )
-                last = self._observe_lookup(
-                    shaped_lookup,
-                    deadline=deadline,
-                    _shaped=work_query,
-                )
-                if last.status is ProviderStatus.CANDIDATES:
-                    return last
-                if (
-                    last.status is ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
-                    and lookup.audio is None
-                ):
-                    narrowed = narrowing_work_query(work_query)
-                    return self._observe_lookup(
-                        replace(
-                            lookup,
-                            title=narrowed.title,
-                            authors=narrowed.authors,
-                        ),
-                        deadline=deadline,
-                        _shaped=narrowed,
-                    )
-                if last.status is not ProviderStatus.NO_MATCH:
-                    return last
-            return last
+            return self._observe_work_ladder(lookup, deadline=deadline)
         local_claims = lookup.local_claims
-        usable = tuple(
-            sorted(
-                (
-                    claim
-                    for claim in local_claims
-                    if claim.kind is ClaimKind.ISBN
-                    and claim.canonical is not None
-                    and (
-                        (
-                            lookup.matched_family is None
-                            and claim.applicability in {"ebook", "unknown"}
-                            and claim.basis == "opening_matter"
-                            and claim.rear_provenance is None
-                        )
-                        or (
-                            lookup.matched_family is not None
-                            and isbn_family(claim.canonical) == lookup.matched_family
-                        )
-                    )
-                ),
-                key=lambda claim: (claim.canonical or "", claim.reference),
-            )
-        )
+        usable = _usable_isbn_claims(lookup)
         families = {
             family
             for claim in usable
@@ -589,54 +536,11 @@ class OpenLibraryMetadataProvider:
         try:
             with nullcontext():
                 if lookup.kind is ProviderQueryKind.ISBN:
-                    search = self._request(
-                        OPEN_LIBRARY_SEARCH_URL,
-                        params={
-                            "q": f"isbn:{family}",
-                            "fields": _ISBN_SEARCH_PROJECTION,
-                            "limit": str(_MAX_SEARCH_ROWS),
-                        },
-                        deadline=deadline,
-                    )
-                    admitted: tuple[
-                        tuple[str, str, tuple[tuple[str, str | None], ...]], ...
-                    ] = tuple(
-                        (edition, work, ())
-                        for edition, work in _admitted_candidates(search, family or "")
-                    )
+                    search, admitted = self._isbn_search(family, deadline=deadline)
                 else:
-                    is_narrowed = (
-                        _shaped is not None and _shaped.candidate_limit_narrowing_retry
+                    search, admitted = self._work_search(
+                        lookup, deadline=deadline, shaped=_shaped
                     )
-                    search = self._request(
-                        OPEN_LIBRARY_SEARCH_URL,
-                        params={
-                            **(
-                                {
-                                    "q": (
-                                        f'"{lookup.title or ""}" '
-                                        f'author:"{" ".join(lookup.authors)}"'
-                                    )
-                                }
-                                if is_narrowed
-                                else {
-                                    "title": lookup.title or "",
-                                    "author": " ".join(lookup.authors),
-                                }
-                            ),
-                            "fields": _WORK_SEARCH_PROJECTION,
-                            "limit": str(_MAX_SEARCH_ROWS),
-                        },
-                        deadline=deadline,
-                        query_retry=(
-                            _shaped is not None
-                            and (
-                                _shaped.rung is not WorkDispatchRung.NORMALIZED
-                                or _shaped.candidate_limit_narrowing_retry
-                            )
-                        ),
-                    )
-                    admitted = _admitted_work_candidates(search)
                 if len(admitted) > 2:
                     return result(ProviderStatus.CANDIDATE_LIMIT_EXCEEDED)
                 if not admitted:
@@ -652,98 +556,8 @@ class OpenLibraryMetadataProvider:
                 for identity in sorted(detail_keys):
                     self._session.ledger.register_detail(identity)
 
-                def detail(identity: str) -> dict[str, Any]:
-                    def execute() -> _DetailResult:
-                        try:
-                            value = self._request(
-                                OPEN_LIBRARY_ORIGIN + identity + ".json",
-                                deadline=deadline,
-                            )
-                        except ProviderFailure as error:
-                            return _DetailResult(None, error.status)
-                        return _DetailResult(
-                            _freeze_detail(value),
-                            None,
-                            _unknown_projection_rejections(
-                                value,
-                                schema=_detail_projection_schema(identity),
-                            )
-                            + _parser_optional_rejections(value),
-                        )
-
-                    replay, _ = self._session.ledger.resolve_detail(
-                        identity, execute=execute
-                    )
-                    if replay.status is not None:
-                        raise ProviderFailure(replay.status)
-                    if identity not in self._diagnosed_detail_identities:
-                        self._diagnosed_detail_identities.add(identity)
-                        self._reject_schema_members(replay.optional_rejections)
-                    return _thaw_detail(replay.payload)
-
-                work_documents: dict[str, dict[str, Any]] = {}
-                diagnosed_search_documents: set[int] = set()
-                candidates: list[ProviderCandidate] = []
-                cover_candidates: list[
-                    tuple[
-                        str,
-                        _CoverId,
-                        str,
-                        _CoverId,
-                        dict[str, Any],
-                        dict[str, Any],
-                    ]
-                ] = []
-                for edition_key, work_key, work_authors in admitted:
-                    edition = detail(edition_key)
-                    if work_key not in work_documents:
-                        work_documents[work_key] = detail(work_key)
-                    candidate, edition_cover, work_cover = _candidate(
-                        self._name,
-                        edition_key,
-                        work_key,
-                        edition,
-                        work_documents[work_key],
-                        local_claims,
-                        family,
-                        work_authors,
-                        _search_work_document(search, work_key),
-                        audiobook_work=lookup.audio is not None
-                        and lookup.kind is ProviderQueryKind.WORK,
-                    )
-                    search_work = _search_work_document(search, work_key)
-                    if (
-                        search_work is not None
-                        and id(search_work) not in diagnosed_search_documents
-                    ):
-                        diagnosed_search_documents.add(id(search_work))
-                        self._reject_schema_members(
-                            _unknown_projection_rejections(
-                                search_work,
-                                schema="search",
-                            )
-                            + _parser_optional_rejections(
-                                search_work,
-                                search_projection=True,
-                            )
-                        )
-                    candidates.append(candidate)
-                    cover_candidates.append(
-                        (
-                            edition_key,
-                            edition_cover,
-                            work_key,
-                            work_cover,
-                            edition,
-                            work_documents[work_key],
-                        )
-                    )
-                self._cover_descriptors = _cover_descriptors(
-                    self._name,
-                    lookup.kind,
-                    cover_candidates,
-                    self._pacer.wait,
-                    self._cover_user_agent,
+                candidates = self._shape_admitted(
+                    lookup, search, admitted, local_claims, family, deadline=deadline
                 )
         except ProviderFailure as error:
             self._session.ledger.finalize_pending_details()
@@ -764,25 +578,406 @@ class OpenLibraryMetadataProvider:
             tuple(sorted(candidates, key=lambda candidate: candidate.identity)),
         )
 
-    def _reject_schema_members(self, count: int) -> None:
-        if count > 0:
-            self._schema_rejections = min(
-                MAX_DIAGNOSTIC_COUNT, self._schema_rejections + count
+    def _observe_work_ladder(
+        self, lookup: MetadataLookup, *, deadline: float | None
+    ) -> ProviderObservation:
+        """Ask a WORK lookup down its query ladder, rung by rung."""
+        if lookup.title is None or not lookup.authors:
+            return ProviderObservation(
+                self._name,
+                ProviderStatus.INSUFFICIENT_INPUT,
+                query_kind=lookup.kind,
+            )
+        last = ProviderObservation(
+            self._name,
+            ProviderStatus.NO_MATCH,
+            query_kind=lookup.kind,
+        )
+        work_queries = work_query_ladder(
+            lookup.title, lookup.authors, audiobook=lookup.audio is not None
+        )
+        if lookup.audio is not None:
+            # Every Open Library audiobook admission measured on #1294 sat
+            # on the first rung, and no later rung or narrowing retry
+            # admitted anything, so an audiobook asks one rung and no
+            # retry (#1309).
+            work_queries = work_queries[:1]
+        if not work_queries:
+            return ProviderObservation(
+                self._name,
+                ProviderStatus.INSUFFICIENT_INPUT,
+                query_kind=lookup.kind,
+            )
+        for work_query in work_queries:
+            shaped_lookup = replace(
+                lookup,
+                title=work_query.title,
+                authors=work_query.authors,
+            )
+            last = self._observe_lookup(
+                shaped_lookup,
+                deadline=deadline,
+                _shaped=work_query,
+            )
+            if last.status is ProviderStatus.CANDIDATES:
+                return last
+            if (
+                last.status is ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
+                and lookup.audio is None
+            ):
+                narrowed = narrowing_work_query(work_query)
+                return self._observe_lookup(
+                    replace(
+                        lookup,
+                        title=narrowed.title,
+                        authors=narrowed.authors,
+                    ),
+                    deadline=deadline,
+                    _shaped=narrowed,
+                )
+            if last.status is not ProviderStatus.NO_MATCH:
+                return last
+        return last
+
+    def _isbn_search(
+        self, family: str | None, *, deadline: float | None
+    ) -> tuple[Any, tuple[_Admitted, ...]]:
+        search = self._request(
+            OPEN_LIBRARY_SEARCH_URL,
+            params={
+                "q": f"isbn:{family}",
+                "fields": _ISBN_SEARCH_PROJECTION,
+                "limit": str(_MAX_SEARCH_ROWS),
+            },
+            deadline=deadline,
+        )
+        admitted: tuple[_Admitted, ...] = tuple(
+            (edition, work, ())
+            for edition, work in _admitted_candidates(search, family or "")
+        )
+        return search, admitted
+
+    def _work_search(
+        self,
+        lookup: MetadataLookup,
+        *,
+        deadline: float | None,
+        shaped: WorkQuery | None,
+    ) -> tuple[Any, tuple[_Admitted, ...]]:
+        is_narrowed = shaped is not None and shaped.candidate_limit_narrowing_retry
+        search = self._request(
+            OPEN_LIBRARY_SEARCH_URL,
+            params={
+                **(
+                    {
+                        "q": (
+                            f'"{lookup.title or ""}" '
+                            f'author:"{" ".join(lookup.authors)}"'
+                        )
+                    }
+                    if is_narrowed
+                    else {
+                        "title": lookup.title or "",
+                        "author": " ".join(lookup.authors),
+                    }
+                ),
+                "fields": _WORK_SEARCH_PROJECTION,
+                "limit": str(_MAX_SEARCH_ROWS),
+            },
+            deadline=deadline,
+            query_retry=(
+                shaped is not None
+                and (
+                    shaped.rung is not WorkDispatchRung.NORMALIZED
+                    or shaped.candidate_limit_narrowing_retry
+                )
+            ),
+        )
+        admitted = _admitted_work_candidates(search)
+        return search, admitted
+
+    def _read_detail(self, identity: str, *, deadline: float | None) -> dict[str, Any]:
+        def execute() -> _DetailResult:
+            try:
+                value = self._request(
+                    OPEN_LIBRARY_ORIGIN + identity + ".json",
+                    deadline=deadline,
+                )
+            except ProviderFailure as error:
+                return _DetailResult(None, error.status)
+            return _DetailResult(
+                _freeze_detail(value),
+                None,
+                _unknown_projection_rejections(
+                    value,
+                    schema=_detail_projection_schema(identity),
+                )
+                + _parser_optional_rejections(value),
             )
 
-    def _schema_diagnostics(self) -> tuple[FailureDiagnostic, ...]:
-        return (
-            ()
-            if not self._schema_rejections
-            else (
-                FailureDiagnostic(
-                    FailureCategory.SCHEMA_CONSTRUCTION,
-                    FailureComponent.PROVIDER,
-                    FailureStage.SCHEMA,
-                    count=self._schema_rejections,
+        replay, _ = self._session.ledger.resolve_detail(identity, execute=execute)
+        if replay.status is not None:
+            raise ProviderFailure(replay.status)
+        if identity not in self._diagnosed_detail_identities:
+            self._diagnosed_detail_identities.add(identity)
+            self._reject_schema_members(replay.optional_rejections)
+        return _thaw_detail(replay.payload)
+
+    def _shape_admitted(
+        self,
+        lookup: MetadataLookup,
+        search: Any,
+        admitted: tuple[_Admitted, ...],
+        local_claims: tuple[LocalClaim, ...],
+        family: str | None,
+        *,
+        deadline: float | None,
+    ) -> list[ProviderCandidate]:
+        """Read each admitted edition and work and shape their candidates."""
+
+        def detail(identity: str) -> dict[str, Any]:
+            return self._read_detail(identity, deadline=deadline)
+
+        work_documents: dict[str, dict[str, Any]] = {}
+        diagnosed_search_documents: set[int] = set()
+        candidates: list[ProviderCandidate] = []
+        cover_candidates: list[
+            tuple[
+                str,
+                _CoverId,
+                str,
+                _CoverId,
+                dict[str, Any],
+                dict[str, Any],
+            ]
+        ] = []
+        for edition_key, work_key, work_authors in admitted:
+            edition = detail(edition_key)
+            if work_key not in work_documents:
+                work_documents[work_key] = detail(work_key)
+            candidate, edition_cover, work_cover = _candidate(
+                self._name,
+                edition_key,
+                work_key,
+                edition,
+                work_documents[work_key],
+                local_claims,
+                family,
+                work_authors,
+                _search_work_document(search, work_key),
+                audiobook_work=lookup.audio is not None
+                and lookup.kind is ProviderQueryKind.WORK,
+            )
+            search_work = _search_work_document(search, work_key)
+            if (
+                search_work is not None
+                and id(search_work) not in diagnosed_search_documents
+            ):
+                diagnosed_search_documents.add(id(search_work))
+                self._reject_schema_members(
+                    _unknown_projection_rejections(
+                        search_work,
+                        schema="search",
+                    )
+                    + _parser_optional_rejections(
+                        search_work,
+                        search_projection=True,
+                    )
+                )
+            candidates.append(candidate)
+            cover_candidates.append(
+                (
+                    edition_key,
+                    edition_cover,
+                    work_key,
+                    work_cover,
+                    edition,
+                    work_documents[work_key],
+                )
+            )
+        self._cover_descriptors = _cover_descriptors(
+            self._name,
+            lookup.kind,
+            cover_candidates,
+            self._pacer.wait,
+            self._cover_user_agent,
+        )
+        return candidates
+
+    def _observe_link(
+        self, lookup: MetadataLookup, *, deadline: float | None
+    ) -> ProviderObservation:
+        """Read the work or edition an owner's link, or the edition a carried
+        record, names (#1477, ADR-0104; #1353, ADR-0111).
+
+        A work key reads the work, its first edition and at most four of its
+        authors; an edition key reads the edition, its work and the same
+        authors. A missing or deleted record is `missing`; a redirect means the
+        record was merged, and the pointer is never followed. The record is
+        then shaped exactly as a search's edition and work are.
+        """
+        key, _expected = record_read_key(lookup)
+
+        def result(
+            status: ProviderStatus,
+            candidates: tuple[ProviderCandidate, ...] = (),
+            diagnostics: tuple[FailureDiagnostic, ...] = (),
+        ) -> ProviderObservation:
+            return ProviderObservation(
+                self._name,
+                status,
+                (),
+                candidates,
+                lookup.kind,
+                accessed_at=self._session.accessed_at,
+                diagnostics=(*self._schema_diagnostics(), *diagnostics),
+            )
+
+        def read(path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
+            # Each read is one counted detail request, as a search's are. Only
+            # the linked record's own miss is an answer; a further read's
+            # failure is a failure to read it.
+            def execute() -> _DetailResult:
+                try:
+                    value = self._request(
+                        OPEN_LIBRARY_ORIGIN + path,
+                        params=params,
+                        deadline=deadline,
+                        classify=_classify,
+                    )
+                except ProviderFailure as error:
+                    return _DetailResult(None, error.status)
+                return _DetailResult(_freeze_detail(value), None)
+
+            replay, _ = self._session.ledger.resolve_detail(
+                "link:" + path, execute=execute
+            )
+            if replay.status is not None:
+                raise ProviderFailure(replay.status)
+            return _thaw_detail(replay.payload)
+
+        try:
+            # The record itself is the lane's own request; every further read
+            # is a counted detail, as a search's edition and work are.
+            first = self._request(
+                OPEN_LIBRARY_ORIGIN + key + ".json",
+                deadline=deadline,
+                classify=_classify_link,
+            )
+            state = _link_record_state(first, key)
+            if state is not None:
+                return result(
+                    ProviderStatus.NO_MATCH,
+                    diagnostics=(
+                        (OWNER_LINK_MERGED_DIAGNOSTIC,) if state == "merged" else ()
+                    ),
+                )
+            if key.startswith("/works/"):
+                work_key, work = key, first
+                entries = _object_list(
+                    read(
+                        key + "/editions.json",
+                        {"limit": str(_LINK_EDITIONS_LIMIT)},
+                    ).get("entries"),
+                    _LINK_EDITIONS_LIMIT,
+                )
+                if not entries:
+                    return result(ProviderStatus.NO_MATCH)
+                edition_key = _key(entries[0].get("key"), _EDITION_KEY)
+                edition = read(edition_key + ".json")
+            else:
+                edition_key, edition = key, first
+                relations = _object_list(edition.get("works"), 8)
+                if not relations:
+                    raise ValueError("edition work relation is malformed")
+                work_key = _key(_mapping(relations[0]).get("key"), _WORK_KEY)
+                work = read(work_key + ".json")
+                if _link_record_state(work, work_key) is not None:
+                    raise ValueError("linked edition names no readable work")
+            authors: list[tuple[str, str | None]] = []
+            for author_key in _work_author_keys(work)[:_LINK_MAX_AUTHORS]:
+                author = read(author_key + ".json")
+                authors.append((_text(author.get("name")), author_key))
+            self._reject_schema_members(
+                _unknown_projection_rejections(
+                    edition, schema=_detail_projection_schema(edition_key)
+                )
+                + _unknown_projection_rejections(
+                    work, schema=_detail_projection_schema(work_key)
+                )
+                + _parser_optional_rejections(edition)
+                + _parser_optional_rejections(work)
+            )
+            candidate, edition_cover, work_cover = _candidate(
+                self._name,
+                edition_key,
+                work_key,
+                edition,
+                work,
+                lookup.local_claims,
+                None,
+                tuple(authors),
+                None,
+                audiobook_work=lookup.audio is not None,
+            )
+            self._cover_descriptors = _cover_descriptors(
+                self._name,
+                ProviderQueryKind.WORK,
+                [(edition_key, edition_cover, work_key, work_cover, edition, work)],
+                self._pacer.wait,
+                self._cover_user_agent,
+            )
+        except ProviderFailure as error:
+            return result(error.status)
+        except (
+            EvidenceValueError,
+            KeyError,
+            TypeError,
+            ValueError,
+            UnicodeError,
+            RecursionError,
+            json.JSONDecodeError,
+        ):
+            return result(ProviderStatus.MALFORMED)
+        return result(ProviderStatus.CANDIDATES, (candidate,))
+
+    def owner_search(
+        self, query: OwnerSearchQuery, *, deadline: float
+    ) -> OwnerSearchAnswer:
+        """One owner search of the search route, one attempt (#1477 S8).
+
+        Each work document is a card named by its work key. Only an ISBN
+        search names the card's edition: a title search's document lists
+        every edition's ISBN and so names none of them.
+        """
+        session = self._session.owner_search(
+            _DiscoveryRequestLedger("open_library", "owner-search-v1")
+        )
+        params = (
+            {"title": query.title or "", "author": " ".join(query.authors)}
+            if query.lane == "title_authors"
+            else {"q": f"isbn:{query.isbn}"}
+        )
+
+        def search() -> OwnerSearchAnswer:
+            payload = self._request(
+                OPEN_LIBRARY_SEARCH_URL,
+                params={
+                    **params,
+                    "fields": OWNER_CARD_FIELDS,
+                    "limit": str(OWNER_SEARCH_REQUEST_LIMIT),
+                },
+                deadline=deadline,
+                session=session,
+            )
+            return owner_search_page(
+                payload.get("docs"),
+                lambda doc: _owner_search_record(
+                    self._name, doc, query.isbn, self._cover_user_agent
                 ),
             )
-        )
+
+        return run_owner_search(session, search)
 
     def _request(
         self,
@@ -791,8 +986,10 @@ class OpenLibraryMetadataProvider:
         params: dict[str, str] | None = None,
         deadline: float | None,
         query_retry: bool = False,
+        classify: Callable[[ProviderResponseFacts], ProviderFailure] | None = None,
+        session: BoundedProviderSession | None = None,
     ) -> dict[str, Any]:
-        return self._session.request_json(
+        return (session or self._session).request_json(
             url,
             params=params,
             headers={
@@ -801,8 +998,89 @@ class OpenLibraryMetadataProvider:
             },
             deadline=deadline,
             query_retry=query_retry,
-            classify=_classify,
+            classify=classify or _classify,
         )
+
+
+def _owner_search_record(
+    provider: str, doc: object, isbn: str | None, user_agent: str
+) -> OwnerSearchRecord:
+    """One search document as an owner search card (#1477 S9)."""
+    source = _mapping(doc)
+    work_key = _key(source.get("key"), _WORK_KEY)
+    identity = "open-library-work-" + work_key.removeprefix("/works/")
+    stated = (
+        isbn
+        if isbn is not None and isbn in _search_isbn_families(source.get("isbn"))
+        else None
+    )
+    year = source.get("first_publish_year")
+    values: list[tuple[ClaimKind, object, ClaimScope, str | None]] = [
+        (ClaimKind.TITLE, source.get("title"), ClaimScope.WORK, None),
+        (ClaimKind.SUBTITLE, source.get("subtitle"), ClaimScope.WORK, None),
+        *(
+            (ClaimKind.CREATOR, name, ClaimScope.WORK, "author")
+            for name in _leading_strings(source.get("author_name"))
+        ),
+        *(
+            (kind, listed[0], ClaimScope.WORK, None)
+            for kind, field in (
+                (ClaimKind.PUBLISHER, "publisher"),
+                (ClaimKind.LANGUAGE, "language"),
+            )
+            if (listed := _leading_strings(source.get(field)))
+        ),
+    ]
+    if stated is not None:
+        values.append((ClaimKind.ISBN, stated, ClaimScope.EDITION, None))
+    claims = tuple(
+        _claim(
+            provider,
+            identity,
+            kind,
+            value,
+            scope,
+            "ebook" if kind is ClaimKind.ISBN else "not_applicable",
+            role,
+            (),
+            order,
+            None,
+        )
+        for order, (kind, value, scope, role) in enumerate(values)
+    )
+    if type(year) is int and 1000 <= year < 10_000:
+        date, precision = normalize_date_value(str(year))
+        claims += (
+            ProviderClaim.create(
+                provider=provider,
+                candidate=identity,
+                kind=ClaimKind.PUBLICATION_DATE,
+                value=date,
+                state=FieldState.VALID,
+                scope=ClaimScope.WORK,
+                applicability="not_applicable",
+                raw_order=len(claims),
+                date_event=DateEvent.WORK_FIRST_PUBLICATION,
+                date_precision=precision,
+                date_lexical=str(year),
+                date_confidence=DateLinkConfidence.EXPLICIT,
+            ),
+        )
+    cover = source.get("cover_i")
+    return OwnerSearchRecord(
+        ProviderCandidate(identity, identity, claims),
+        work_key,
+        stated,
+        cover=(
+            OwnerSearchCover(
+                f"{OPEN_LIBRARY_COVERS_ORIGIN}/b/id/{cover}-L.jpg?default=false",
+                archive_redirects=True,
+                user_agent=user_agent,
+            )
+            if type(cover) is int and cover > 0
+            else None
+        ),
+    )
 
 
 def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
@@ -816,6 +1094,35 @@ def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
             retryable=True,
         )
     return ProviderFailure(ProviderStatus.UNAVAILABLE, category="http_other")
+
+
+def _classify_link(facts: ProviderResponseFacts) -> ProviderFailure:
+    """A link read's miss is an answer: the record is gone (#1477)."""
+    if facts.status_code == 404:
+        return ProviderFailure(ProviderStatus.NO_MATCH, category="not_found")
+    return _classify(facts)
+
+
+def _link_record_state(record: dict[str, Any], key: str) -> str | None:
+    """`merged` for a redirect, `missing` for a deleted record, else `None`."""
+    stated = record.get("type")
+    kind = stated.get("key") if type(stated) is dict else None
+    if kind == "/type/redirect":
+        return "merged"
+    if kind == "/type/delete":
+        return "missing"
+    if record.get("key") != key:
+        raise ValueError("linked record names another key")
+    return None
+
+
+def _projection(kind: ProviderQueryKind) -> str:
+    """The request family one lane kind sends."""
+    if kind is ProviderQueryKind.ISBN:
+        return _ISBN_SEARCH_PROJECTION
+    if kind in {ProviderQueryKind.LINK, ProviderQueryKind.RECORD}:
+        return _LINK_PROJECTION
+    return _WORK_SEARCH_PROJECTION
 
 
 def _admitted_candidates(
@@ -1560,6 +1867,7 @@ def _canonical_discovery_results(
             diagnostics=result.diagnostics,
             dispatch_lineage=result.dispatch_lineage,
             transformation_lineage=result.transformation_lineage,
+            identity_refused_candidates=result.identity_refused_candidates,
         )
         for result in results
     )
@@ -1793,22 +2101,20 @@ def _cover_id(source: dict[str, Any]) -> _CoverId:
     if type(covers) is not list:
         return _CoverId(None, CoverSourceState.REJECTED)
     # `-1` is Open Library's "no cover" marker, not an invalid id: it is
-    # dropped, and any other invalid member still rejects the whole list.
+    # dropped, and any other invalid member, or a repeated id, still rejects
+    # the whole list. The first id left is the cover Open Library shows for
+    # the record (#1757).
     covers = [value for value in covers if not (type(value) is int and value == -1)]
-    values = tuple(
-        sorted(
-            {
-                value
-                for value in covers
-                if type(value) is int
-                and not isinstance(value, bool)
-                and 0 < value <= 2_147_483_647
-            }
-        )
-    )
+    values = {
+        value
+        for value in covers
+        if type(value) is int
+        and not isinstance(value, bool)
+        and 0 < value <= 2_147_483_647
+    }
     if len(values) != len(covers):
         return _CoverId(None, CoverSourceState.REJECTED)
-    return _CoverId(values[0] if values else None)
+    return _CoverId(covers[0] if covers else None)
 
 
 def _cover_descriptors(
@@ -2046,6 +2352,15 @@ def _optional_string_list(value: object, maximum: int) -> tuple[str, ...]:
         except (ValueError, EvidenceValueError):
             continue
     return tuple(values)
+
+
+def _leading_strings(value: object) -> tuple[str, ...]:
+    """A search list's first valid members; the list itself may be long."""
+    return (
+        _optional_string_list(value[:_MAX_VALUES], _MAX_VALUES)
+        if type(value) is list
+        else ()
+    )
 
 
 def _optional_object_list(value: object, maximum: int) -> list[dict[str, Any]]:
@@ -2514,3 +2829,30 @@ __all__ = [
     "OpenLibraryMetadataProvider",
     "OpenLibraryPacer",
 ]
+
+
+def _usable_isbn_claims(lookup: MetadataLookup) -> tuple[LocalClaim, ...]:
+    """The ISBN claims an ISBN lookup may ask, in a stable order."""
+    return tuple(
+        sorted(
+            (
+                claim
+                for claim in lookup.query_claims
+                if claim.kind is ClaimKind.ISBN
+                and claim.canonical is not None
+                and (
+                    (
+                        lookup.matched_family is None
+                        and claim.applicability in {"ebook", "unknown"}
+                        and claim.basis == "opening_matter"
+                        and claim.rear_provenance is None
+                    )
+                    or (
+                        lookup.matched_family is not None
+                        and isbn_family(claim.canonical) == lookup.matched_family
+                    )
+                )
+            ),
+            key=lambda claim: (claim.canonical or "", claim.reference),
+        )
+    )

@@ -7,17 +7,21 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
 
+import pytest
 from playwright.sync_api import Page, Route, expect, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from mechanical_librarian.application.reviewer_access import REVIEWER_ACCESS_VIEW_SCHEMA
 from mechanical_librarian.interfaces.web.react_assets import (
     ReactAssetBundle,
     load_react_asset_bundle,
 )
+from tests.browser import fidelity_cohort
 from tests.browser.fidelity_cohort import (
     BUILD_IDENTITY as _BUILD_IDENTITY,
 )
@@ -25,9 +29,11 @@ from tests.browser.fidelity_cohort import (
     HOSTILE_TEXT as _HOSTILE,
 )
 from tests.browser.fidelity_cohort import (
+    LIBRARY_PROGRESS_STATES,
     LONG_TITLE,
     TERMINAL_FAILURE_COPY,
     UNBROKEN_TITLE_SEGMENT,
+    finished_preparation,
     rich_payload,
     synthetic_preview,
     synthetic_preview_key,
@@ -53,6 +59,15 @@ _ACTIVE_ELEMENT = """() => {
 # separates "no handler ran" from "the outcome rendered differently" without
 # ever failing an activation that merely had not been serviced yet.
 _LOST_ACTIVATION_MILLISECONDS = 5_000
+
+
+def _wire_body(name: str) -> Any:
+    """A captured server answer the browser decoder accepts."""
+    path = Path(__file__).resolve().parents[2] / f"frontend/tests/wire/{name}.200.json"
+    return json.loads(path.read_text(encoding="utf-8"))["body"]
+
+
+_LABS_VIEW = _wire_body("get-reviewer-access-labs")
 
 
 def _asset_type(relative: str) -> str:
@@ -86,8 +101,13 @@ _CONTENT_OVERFLOW = """
   if (root === null) return null;
   let worst = 0;
   for (const node of [root, ...root.querySelectorAll('*')]) {
-    worst = Math.max(worst, node.scrollWidth - node.clientWidth);
     const style = getComputedStyle(node);
+    // Text kept for screen readers alone is clipped to nothing on purpose:
+    // what it holds scrolls inside its one pixel and none of it is seen. Its
+    // own box is still held inside its parent below.
+    const unseen = style.position === 'absolute' &&
+      style.clip === 'rect(0px, 0px, 0px, 0px)';
+    if (!unseen) worst = Math.max(worst, node.scrollWidth - node.clientWidth);
     const box = node.getBoundingClientRect();
     const right = box.right - parseFloat(style.borderRightWidth || 0) -
       parseFloat(style.paddingRight || 0);
@@ -177,40 +197,50 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     content_type="application/json",
                     body=json.dumps(
                         {
-                            "schema_version": "reviewer-access-view-v2",
+                            "schema_version": REVIEWER_ACCESS_VIEW_SCHEMA,
                             "revision": 1,
-                            "mapping": {"engine": "codex"},
+                            "mapping": {
+                                "engine": "openrouter",
+                                "model": "synthetic/cover-reviewer",
+                            },
                             "description_mapping": None,
                             "description_metadata": None,
                             "cover_metadata": None,
                             "cost_evidence": {
-                                "schema_version": "reviewer-cost-evidence-v2",
                                 "models": [],
                             },
                             "description": None,
-                            "openrouter_key_configured": False,
-                            "codex": {
-                                "engine": "codex",
-                                "state": "ready",
-                                "reason": None,
-                                "model": "gpt-5.6-sol",
-                                "tier": None,
-                                "host_headroom_bytes": 2147483648,
-                            },
+                            "openrouter_key_configured": True,
                             "openrouter": {
                                 "engine": "openrouter",
-                                "state": "unconfigured",
+                                "state": "configured",
                                 "reason": None,
-                                "model": None,
+                                "model": "synthetic/cover-reviewer",
                                 "tier": None,
-                                "host_headroom_bytes": None,
                             },
                             "recommendations": [],
                             "candidates": [],
                             "free_tier_caveat": "Synthetic reviewer capability.",
                             "data_use_caveat": "Synthetic cover evidence only.",
+                            "taste_mapping": None,
+                            "taste_metadata": None,
+                            "taste_daily_requests": 8,
+                            "taste_recommendations": ["anthropic/claude-sonnet-5.5"],
+                            "judge_mapping": None,
+                            "judge_metadata": None,
+                            "judge_daily_requests": 5000,
+                            "judge_recommendations": ["openai/gpt-6-luna"],
                         }
                     ),
+                )
+                return
+            if path == "/api/v1/reviewer-access/labs" and route.request.method == "GET":
+                # No lab key and no task on a lab, at the OpenRouter view's
+                # revision, so the two reviewer views agree (#2056).
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({**_LABS_VIEW, "revision": 1}),
                 )
                 return
             if path == "/api/v1/appearance":
@@ -240,10 +270,11 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 return_automatic_requests += 1
                 route.fulfill(status=204, body="")
                 return
-            if path == "/api/v1/updates":
+            if path in ("/api/v1/updates", "/api/v1/library/visit"):
                 # No stream is available in this stubbed cohort. A 204 closes
                 # EventSource without successful opens or resource-error noise;
                 # the client retains its degraded fallback and explicit retries.
+                # Library's visit post is answered the same way (#1351).
                 route.fulfill(status=204, body="")
                 return
             if path == "/api/v1/session/logout":
@@ -267,6 +298,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     "state": "recovered",
                     "affected": 0,
                     "updated_at": 2,
+                    "next_check_at": None,
                 }
                 route.fulfill(
                     status=200,
@@ -294,6 +326,11 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 )
                 return
             payload = rich_payload(route.request.url)
+            if path == "/api/v1/activity":
+                # One page shows no pager, so the ledger reads as three pages
+                # and the target-size sweep below has a pager to measure.
+                ledger = cast("dict[str, Any]", payload)["ledger"]
+                ledger |= {"page_count": 3, "total": 3 * ledger["page_size"]}
             if genres_reappeared and path == "/api/v1/review-cases/case-1":
                 detail = cast("dict[str, object]", payload)
                 fields = cast("list[dict[str, object]]", detail["fields"])
@@ -304,6 +341,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     "destination": "genres",
                     "state": "value",
                     "value": ["Updated genre"],
+                    "formatted": None,
                 }
             if path == "/api/v1/review-preparation" and connection_state != "paused":
                 preparation = cast("dict[str, object]", payload)
@@ -315,6 +353,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     if connection_state == "recovered"
                     else conditions[0]["affected"],
                     "updated_at": 2,
+                    "next_check_at": None,
                 }
             if return_failed_mode and path == "/api/v1/review-cases/case-4":
                 # The requested checks finished with failures: the hold stays
@@ -336,10 +375,12 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                         "destination": "description",
                         "state": "value",
                         "value": description,
+                        "formatted": None,
                     },
                     "proposed_values": [
                         {"kind": "synthetic", "value": description + "Alternative."}
                     ],
+                    "proposed_formatted": [None],
                     "choice_contexts": [
                         fields[0]["choice_contexts"][0],
                         fields[0]["choice_contexts"][1],
@@ -663,6 +704,11 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 check = notice.get_by_role("button", name="Check connection again")
                 expect(check).to_be_visible()
                 expect(notice).to_contain_text("Library connection failed")
+                # The time is its own quiet region inside the polite notice
+                # (#2186).
+                expect(notice.locator('[aria-live="off"]')).to_have_text(
+                    "Automatic check due now."
+                )
                 if path == "/activity":
                     # The notice says it; the status panel adds no heading or
                     # paragraph of its own (#1765).
@@ -1228,6 +1274,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                             page.evaluate("() => document.documentElement.scrollWidth")
                             <= width
                         )
+                        expect(
+                            page.locator(".cm-activity-pagination-nav")
+                        ).to_be_visible()
                         for control in page.locator(
                             ".cm-activity-filters button, .cm-activity-pagination button"
                         ).all():
@@ -1282,7 +1331,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 ).wait_for()
                 page.locator(".activity-consent-library").filter(
                     has_text="Household ebooks"
-                ).get_by_text("5 prepared · Writes enabled").wait_for()
+                ).get_by_text("6 prepared · Writes enabled").wait_for()
                 spoken = (
                     page.locator(".activity-consent-library")
                     .filter(has_text="Spoken stories")
@@ -1379,9 +1428,16 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             )
             comparison = page.get_by_role("region", name="Choose a cover")
             comparison.get_by_text(label, exact=True).wait_for()
-            comparison.get_by_text("Recommended cover ready", exact=True).wait_for()
-            # The recommended card carries its reason, so the header has no
-            # caption (#1765).
+            # A fill is recommended; a suggestion over a populated cover is
+            # "Switch suggested" (#1363). Neither header has a caption: the
+            # recommended card carries its reason (#1765) and a suggestion's
+            # fault pill is its only reason.
+            comparison.get_by_text(
+                "Recommended cover ready"
+                if case_id == "case-3"
+                else "Switch suggested",
+                exact=True,
+            ).wait_for()
             expect(comparison.locator(":scope > header > small")).to_have_count(0)
             for choice in comparison.locator("[role=radio]").all():
                 expect(choice).to_be_enabled()
@@ -1391,9 +1447,46 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             ).all():
                 expect(evidence).to_be_enabled()
                 expect(evidence).to_have_attribute("aria-expanded", "false")
-            assert (1 if retry else 0) == comparison.get_by_role(
-                "button", name="Retry visual review"
-            ).count()
+            # Retry is offered once the reviewer-access read answers, which can
+            # come after the comparison it belongs to.
+            expect(
+                comparison.get_by_role("button", name="Retry visual review")
+            ).to_have_count(1 if retry else 0)
+            if case_id == "case-1":
+                # Below the cover, the visual checks keep the cover's 10px
+                # inset inside the frame's 1px edge, level with Evidence's
+                # text (#2143).
+                insets = comparison.evaluate("""node => [...node.querySelectorAll(
+                    '.cover-choice:has(> .cover-observation)')].map(card => {
+                  const frame = card.getBoundingClientRect();
+                  const checks = card.querySelector(':scope > .cover-observation')
+                    .getBoundingClientRect();
+                  const toggle = card.querySelector(':scope > .choice-evidence-toggle');
+                  return [Math.round(checks.left - frame.left),
+                    Math.round(frame.right - checks.right),
+                    toggle ? Math.round(checks.left - toggle.getBoundingClientRect().left
+                      - parseFloat(getComputedStyle(toggle).paddingLeft)) : 0];
+                })""")
+                assert insets and all(inset == [11, 11, 0] for inset in insets), insets
+                # An open Evidence panel, the card's last part, keeps the same
+                # inset on three sides.
+                evidence_toggle = comparison.get_by_role(
+                    "button", name=re.compile(r"^Evidence for ")
+                ).first
+                evidence_toggle.click()
+                panel = comparison.locator(".cover-choice > .choice-evidence")
+                expect(panel).to_have_count(1)
+                inset = panel.evaluate(
+                    """node => {
+                      const frame = node.parentElement.getBoundingClientRect();
+                      const box = node.getBoundingClientRect();
+                      return [box.left - frame.left, frame.right - box.right,
+                        frame.bottom - box.bottom].map(Math.round);
+                    }"""
+                )
+                assert inset == [11, 11, 11], inset
+                evidence_toggle.click()
+                expect(panel).to_have_count(0)
             if case_id in {"case-1", "case-2"}:
                 capture_visual_proof(
                     "library-completed" if case_id == "case-1" else "library-failed"
@@ -1911,11 +2004,15 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             assert (
                 item.evaluate("node => getComputedStyle(node).whiteSpace") == "nowrap"
             )
-        # The destinations take a row of their own below the brand's.
-        assert page.locator(".masthead nav").bounding_box()["y"] >= (
-            page.locator(".brand").bounding_box()["y"]
-            + page.locator(".brand").bounding_box()["height"]
+        # Above the 760px step the destinations share the brand's row (#2143).
+        destinations, brand = (
+            page.locator(selector).bounding_box()
+            for selector in (".masthead nav", ".brand")
         )
+        assert destinations is not None and brand is not None
+        assert round(destinations["y"] + destinations["height"] / 2) == round(
+            brand["y"] + brand["height"] / 2
+        ), (destinations, brand)
         compact_evidence = page.get_by_role(
             "button", name="Evidence for Current value: Current <script> title"
         )
@@ -1964,7 +2061,16 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             )
             == "fixed"
         )
-        page.locator(".masthead").evaluate("node => { node.style.minHeight = '220px' }")
+        # A masthead grown to 140 px is under a sixth of this 900 px window,
+        # so it still sticks and the rail must clear its new height.
+        page.locator(".masthead").evaluate("node => { node.style.minHeight = '140px' }")
+        expect(page.locator("html")).not_to_have_attribute("data-masthead", "static")
+        assert (
+            page.locator(".masthead").evaluate(
+                "node => getComputedStyle(node).position"
+            )
+            == "sticky"
+        )
         attention_rail_clears_masthead()
         assert page.evaluate("() => document.documentElement.scrollWidth") <= 900
         page.locator(".attention-rail header button").click()
@@ -2093,14 +2199,22 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(page.locator(".field-apply-context")).to_have_count(0)
         assert page.get_by_role("button", name="Previous").count() == 0
         assert page.get_by_role("button", name="Next").count() == 0
-        # One toolbar in both states; Back to works leads the workspace (#1284).
-        expect(page.locator(".library-header button")).to_have_count(1)
+        # One toolbar in both states, the Library title's Works, Covers and
+        # Duplicates switch (#1337, #1342) beside the Attention toggle and Keys;
+        # Back to works leads the workspace (#1284). The closed key list's
+        # button is not shown.
+        expect(page.locator(".library-header button:visible")).to_have_count(5)
+        expect(
+            page.locator(".library-header .library-title").get_by_role(
+                "heading", level=1, name="Library", exact=True
+            )
+        ).to_be_visible()
         expect(
             page.locator(".library-workspace > .compact-workspace-back:first-child")
         ).to_be_visible()
         expect(page.get_by_role("button", name="Back to works")).to_be_visible()
         for control in (
-            page.locator(".library-header button").all()
+            page.locator(".library-header button:visible").all()
             + page.locator(".compact-workspace-back").all()
         ):
             assert control.bounding_box()["height"] >= 44
@@ -2114,9 +2228,14 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.goto(
             "https://react-platform.invalid/library?lens=needs_attention&preview=case-1&field=title"
         )
-        diagnostic_links = page.get_by_role("navigation", name="Evidence and history")
+        diagnostic_links = page.get_by_role("navigation", name="Work actions")
         expect(diagnostic_links.get_by_role("link", name="Evidence")).to_be_visible()
+        # History is under More (#1477).
+        more = diagnostic_links.get_by_role("button", name="More for this work")
+        expect(diagnostic_links.get_by_role("link", name="History")).to_be_hidden()
+        more.click()
         expect(diagnostic_links.get_by_role("link", name="History")).to_be_visible()
+        more.click()
         diagnostic_links.get_by_role("link", name="Evidence").click()
         expect(page).to_have_url(
             "https://react-platform.invalid/review/case-1?field=title&lens=needs_attention&subview=evidence"
@@ -2146,10 +2265,14 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(page.get_by_text("Open Library", exact=True)).to_be_visible()
         expect(page.get_by_text("Hardcover", exact=True)).to_be_visible()
         assert page.locator(".direct-choice-grid").count() == 0
+        # No decision controls; the masthead's status icon may name lookups
+        # waiting to retry (#1494).
         assert (
-            page.get_by_role(
+            page.get_by_role("main")
+            .get_by_role(
                 "button", name=re.compile("choose|retry|return|resume", re.IGNORECASE)
-            ).count()
+            )
+            .count()
             == 0
         )
         assert page.get_by_role("radio").count() == 0
@@ -2237,10 +2360,14 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         ):
             assert identifier not in history_text
         assert page.locator(".direct-choice-grid").count() == 0
+        # No decision controls; the masthead's status icon may name lookups
+        # waiting to retry (#1494).
         assert (
-            page.get_by_role(
+            page.get_by_role("main")
+            .get_by_role(
                 "button", name=re.compile("choose|retry|return|resume", re.IGNORECASE)
-            ).count()
+            )
+            .count()
             == 0
         )
         assert page.get_by_role("radio").count() == 0
@@ -2288,7 +2415,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             "/library?lens=needs_attention&preview=missing-case&field=authors"
         )
         assert (
-            page.get_by_role("button", name=re.compile("retry", re.IGNORECASE)).count()
+            page.get_by_role("main")
+            .get_by_role("button", name=re.compile("retry", re.IGNORECASE))
+            .count()
             == 0
         )
         assert page.evaluate("() => document.documentElement.scrollWidth") <= 320
@@ -2375,16 +2504,22 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         )
         expect(single_proposal).to_have_count(1)
         current_choice = page.locator(".metadata-choice.is-current")
+        # The current value starts level with the first proposed value.
         assert (
             abs(
-                (
-                    single_proposal.bounding_box()["y"]
-                    + single_proposal.bounding_box()["height"] / 2
-                )
-                - (
-                    current_choice.bounding_box()["y"]
-                    + current_choice.bounding_box()["height"] / 2
-                )
+                single_proposal.bounding_box()["y"] - current_choice.bounding_box()["y"]
+            )
+            <= 1
+        )
+        # It also fills its side, so the panel's foot is level on both sides.
+        single_box = single_proposal.bounding_box()
+        current_box = current_choice.bounding_box()
+        assert (
+            abs(
+                single_box["y"]
+                + single_box["height"]
+                - current_box["y"]
+                - current_box["height"]
             )
             <= 1
         )
@@ -2467,7 +2602,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 "grants": [
                     {
                         "library": "Spoken stories",
-                        "destinations": ["authors", "title"],
+                        "destinations": ["authors", "cover", "title"],
                     }
                 ]
             }
@@ -2546,7 +2681,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         assert page.evaluate(_SHORT_SUMMARIES) == []
         cover_policy = page.get_by_role("region", name="Cover")
         cover_policy.get_by_text(
-            "Use a confirmed cover. Audiobooks replace a small current cover only with a clearly larger one.",
+            "Use a confirmed cover. A current cover is replaced only as Current covers allows.",
             exact=True,
         ).wait_for()
         automatic_cover = cover_policy.get_by_role("button", name="Automatic")
@@ -2554,16 +2689,11 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(cover_policy.get_by_role("button", name="Ask me")).to_have_attribute(
             "aria-pressed", "true"
         )
+        # One option is left, so it is shown and not offered: the measured
+        # rules and Current covers decide replacement (#1363).
         cover_representation = cover_policy.get_by_role("combobox", name="Cover option")
-        expect(cover_representation).to_be_enabled()
+        expect(cover_representation).to_be_disabled()
         expect(cover_representation).to_have_text("Fill from confirmed covers")
-        cover_representation.click()
-        expect(page.get_by_role("option")).to_have_text(
-            ["Fill from confirmed covers", "Replace with a clearly larger cover"]
-        )
-        page.get_by_role(
-            "option", name="Fill from confirmed covers", exact=True
-        ).click()
         automatic_cover.click()
         expect(automatic_cover).to_have_attribute("aria-pressed", "true")
         cover_policy.get_by_role("button", name="Ask me").click()
@@ -2631,21 +2761,48 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         # page while it validates (#1288).
         expect(page.locator(".cm-policy-result")).to_be_focused()
         primary = page.locator(".cm-policy-preview-list")
-        assert primary.locator(":scope > div").count() == 6
-        assert (
-            primary.locator(".cm-policy-impact > b").all_text_contents()
-            == ["Policy change"] * 6
+        # Each changed field is a row of three values under its library and
+        # field, grouped by what the draft does (#1524).
+        expect(primary.locator(".policy-preview-library > h3")).to_have_text(
+            ["Household ebooks"]
         )
+        assert [
+            (
+                field.locator("h4").inner_text(),
+                field.locator(".write-plan-chooser").all_text_contents(),
+                field.locator(".write-plan-row").count(),
+            )
+            for field in primary.locator(".write-plan-field").all()
+        ] == [
+            ("Subtitle", ["Filled"], 1),
+            ("Series memberships", ["Changed"], 1),
+            ("Genres", ["Changed"], 1),
+            ("Description", ["Filled"], 1),
+            ("ISBN", ["Filled"], 1),
+            ("ASIN", ["Filled"], 1),
+            ("Publisher", ["Changed"], 1),
+            ("Cover", ["Filled"], 1),
+        ]
+        cover = primary.locator(".write-plan-field").last
+        assert cover.locator("dd").all_text_contents() == [
+            "Not set",
+            "Suggests a confirmed cover",
+            "Fills the empty cover",
+        ]
+        expect(cover.locator(".write-plan-why")).to_have_count(0)
+        expect(primary.locator("img")).to_have_count(0)
         expect(primary.get_by_text("Tag handling is off.", exact=False)).to_have_count(
             0
         )
         page.get_by_text(
-            "Ebooks: 1 sampled work · 6 changed fields", exact=False
+            "Ebooks: 1 sampled work · 8 fields affected", exact=False
         ).wait_for()
         expect(page.get_by_role("button", name="Show 2 more outcomes")).to_have_count(0)
         projected_context = page.locator(".cm-policy-projected-context")
         assert projected_context.evaluate("node => node.open") is False
-        projected_context.get_by_text("Unchanged outcomes (2)", exact=True).click()
+        projected_context.get_by_text(
+            "Same under both policies (2)", exact=True
+        ).click()
         assert projected_context.evaluate("node => node.open") is True
         expect(
             projected_context.get_by_text(re.compile(r"^Policy change( ·|\.)"))
@@ -2658,7 +2815,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         expect(
             projected_context.get_by_text("No policy change", exact=False)
         ).to_have_count(0)
-        projected_context.get_by_text("Unchanged outcomes (2)", exact=True).click()
+        projected_context.get_by_text(
+            "Same under both policies (2)", exact=True
+        ).click()
         assert projected_context.evaluate("node => node.open") is False
         page.get_by_role("button", name="Sign out").click()
         page.get_by_text("This tab cannot save changes", exact=False).wait_for()
@@ -2773,7 +2932,7 @@ def test_activity_gathers_a_preparations_checks_and_names_an_unknown_filter() ->
 
     def fulfill(route: Route) -> None:
         path = urlsplit(route.request.url).path
-        if path == "/api/v1/updates":
+        if path in ("/api/v1/updates", "/api/v1/library/visit"):
             route.fulfill(status=204, body="")
         elif path == "/api/v1/appearance":
             route.fulfill(
@@ -2786,6 +2945,11 @@ def test_activity_gathers_a_preparations_checks_and_names_an_unknown_filter() ->
             route.fulfill(content_type="image/png", body=synthetic_preview(preview))
         elif path.startswith("/api/v1/"):
             payload = rich_payload(route.request.url)
+            if path == "/api/v1/activity":
+                # One page shows no pager, so the ledger reads as three pages
+                # for the pagination checks below.
+                ledger = cast("dict[str, Any]", payload)["ledger"]
+                ledger |= {"page_count": 3, "total": 3 * ledger["page_size"]}
             if checks_gone and path == "/api/v1/activity":
                 activity = cast("dict[str, list[dict[str, object]]]", payload)
                 activity["events"] = [
@@ -3146,6 +3310,7 @@ _RETRY_OUTCOME = """() => {
     role: shown.getAttribute('role'),
     mark: getComputedStyle(shown, '::before').content,
     color: style.color,
+    ink: getComputedStyle(document.body).color,
     line: parseFloat(style.lineHeight),
     distance: box.top - button.parentElement.getBoundingClientRect().bottom,
     aboveList: box.top < notice.querySelector('ul').getBoundingClientRect().top,
@@ -3165,7 +3330,7 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
 
     def fulfill(route: Route) -> None:
         path = urlsplit(route.request.url).path
-        if path == "/api/v1/updates":
+        if path in ("/api/v1/updates", "/api/v1/library/visit"):
             route.fulfill(status=204, body="")
         elif path == "/api/v1/appearance":
             route.fulfill(
@@ -3241,7 +3406,7 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
         entries = notice.get_by_role("listitem")
         expect(entries).to_have_count(3)
         expect(entries.nth(0)).to_contain_text(
-            "Google Books · Synthetic ebooks: It is limiting requests. "
+            "Google Books · Synthetic ebooks: Limiting requests. "
             "214 lookups waiting. Next automatic retry "
         )
         # The burst resets on the next day, so the time names the day.
@@ -3249,11 +3414,11 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
             re.compile(r"Next automatic retry [^.]+, [^.]+\.$")
         )
         expect(entries.nth(1)).to_contain_text(
-            "Hardcover · Synthetic ebooks: It refused the API key. "
+            "Hardcover · Synthetic ebooks: Refused the API key. "
             "1 lookup waiting. No automatic retry. Fix the source, then retry."
         )
         expect(entries.nth(2)).to_contain_text(
-            "Open Library · Synthetic audiobooks with a long library name: It did "
+            "Open Library · Synthetic audiobooks with a long library name: Did "
             "not answer. 10,000 lookups waiting. No automatic retry remains."
         )
         expect(
@@ -3292,7 +3457,10 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
         assert accepted["role"] == "status", accepted
         assert not accepted["aboveList"], accepted
         assert 0 <= accepted["distance"] <= accepted["line"], accepted
-        assert accepted["mark"] not in ("none", "normal"), accepted
+        # Pending is ink with no glyph: only the line that says every waiting
+        # lookup got an answer takes the accent and the tick (#1494).
+        assert accepted["mark"] in ("none", "normal"), accepted
+        assert accepted["color"] == accepted["ink"], accepted
 
         # The second press is stale: the alert says so and nothing moves focus.
         page.keyboard.press("Enter")
@@ -3305,7 +3473,7 @@ def test_library_and_settings_show_provider_throttling_with_one_retry_now() -> N
         assert not refused["aboveList"], refused
         assert 0 <= refused["distance"] <= refused["line"], refused
         # Marked apart by its glyph as well as its colour, never colour alone.
-        assert refused["mark"] not in ("none", "normal", accepted["mark"]), refused
+        assert refused["mark"] not in ("none", "normal"), refused
         assert refused["color"] != accepted["color"], (accepted, refused)
         swept = page.evaluate(_TIME_TOGETHER, True)
         assert swept["times"] > 0 and swept["found"] == [], swept
@@ -3503,13 +3671,15 @@ def _serve_cohort(
     writes_off_handoff: bool = False,
     held_library: list[Route] | None = None,
     library_requests: list[str] | None = None,
+    held_attention: list[Route] | None = None,
 ) -> None:
     """Serve the exact built shell over the mocked cohort, under the production CSP.
 
     `stylesheet` is appended to the served CSS, `writes_off_handoff` serves a
     consent state and connections that show the writes-off handoff, `held_library` keeps every
     `/api/v1/library` request until the test fulfils it, and `library_requests`
-    records each one's query string.
+    records each one's query string. `held_attention` keeps every
+    `/api/v1/attention` request the same way.
     """
 
     bundle = load_react_asset_bundle(Path(os.environ["ML_REACT_ASSET_DIR"]))
@@ -3518,7 +3688,7 @@ def _serve_cohort(
     def fulfill(route: Route) -> None:
         parts = urlsplit(route.request.url)
         path = parts.path
-        if path == "/api/v1/updates":
+        if path in ("/api/v1/updates", "/api/v1/library/visit"):
             route.fulfill(status=204, body="")
         elif path == "/api/v1/appearance":
             route.fulfill(
@@ -3529,6 +3699,8 @@ def _serve_cohort(
             route.fulfill(
                 content_type="application/json", body=json.dumps(_WRITES_OFF_CONSENT)
             )
+        elif path == "/api/v1/attention" and held_attention is not None:
+            held_attention.append(route)
         elif path == "/api/v1/library" and (
             library_requests is not None or held_library is not None
         ):
@@ -3587,6 +3759,62 @@ def _serve_cohort(
     page.route("**/*", fulfill)
 
 
+# Resolves once every finite animation on the page has finished, two frames on.
+_FINITE_MOTION_SETTLED = """() => Promise.all(
+  document.getAnimations()
+    .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+    .map(animation => animation.finished.catch(() => undefined)),
+).then(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))"""
+
+
+def test_the_open_work_is_asked_for_first_and_its_choice_waits_for_nothing_else() -> (
+    None
+):
+    """A fresh load asks for the open work before Library, shows its choice
+    while Library and Attention are held, and their arrival never moves it
+    (#2117, #1291)."""
+    held_library: list[Route] = []
+    held_attention: list[Route] = []
+    reads: list[str] = []
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 1440, "height": 900}, locale="en-US")
+        page.add_init_script(_LIVE_UPDATE_STREAM)
+        page.on(
+            "request",
+            lambda request: reads.append(urlsplit(request.url).path),
+        )
+        _serve_cohort(page, held_library=held_library, held_attention=held_attention)
+        page.goto(
+            "https://react-platform.invalid/library?lens=all&preview=case-1&field=title"
+        )
+        choice = page.locator(".workspace-detail [role=radio]").first
+        expect(choice).to_be_visible()
+        assert held_library and held_attention
+        expect(page.locator(".library-works-heading [role='status']")).to_have_text(
+            "Loading count…"
+        )
+        detail = reads.index("/api/v1/review-cases/case-1")
+        assert detail < reads.index("/api/v1/library"), reads
+        assert detail < reads.index("/api/v1/attention"), reads
+        # The workspace's entrance motion settles first: only layout is compared.
+        page.evaluate(_FINITE_MOTION_SETTLED)
+        before = choice.bounding_box()
+        for route in (*held_library, *held_attention):
+            route.fulfill(
+                content_type="application/json",
+                body=json.dumps(rich_payload(route.request.url)),
+            )
+        expect(page.locator(".attention-toggle strong")).to_have_text("5 works")
+        expect(page.locator(".library-works-heading [role='status']")).not_to_have_text(
+            "Loading count…"
+        )
+        page.evaluate(_FINITE_MOTION_SETTLED)
+        assert choice.bounding_box() == before
+
+
 def test_library_attention_groups_works_and_counts_never_read_zero_while_loading() -> (
     None
 ):
@@ -3619,7 +3847,7 @@ def test_library_attention_groups_works_and_counts_never_read_zero_while_loading
         expect(page.locator(".attention-toggle strong")).to_have_text("5 works")
         expect(page).to_have_url(re.compile(r"preview=case-1"))
         expect(page.locator(".library-works-heading [role='status']")).to_have_text(
-            "20 works · 1 could not finish"
+            "20 works · 1 not matched · 1 could not finish · 6 look wrong"
         )
 
         # B2: the rail groups six field rows under four works.
@@ -3650,6 +3878,33 @@ def test_library_attention_groups_works_and_counts_never_read_zero_while_loading
                 )
         current = rail.locator("button.attention-queue-item[aria-current='true']")
         expect(current).to_have_count(1)
+        # Every row has the same edge and fill; the open one adds an accent
+        # edge, and only its work's number fills (#2143).
+        looks = rows.evaluate_all(
+            """rows => rows.map(row => {
+              const style = getComputedStyle(row);
+              const number = getComputedStyle(row.closest('.attention-work-group')
+                .querySelector('.attention-position'));
+              return {current: row.getAttribute('aria-current') === 'true',
+                edge: style.borderTopWidth + ' ' + style.borderTopStyle,
+                fill: style.backgroundColor, accent: style.boxShadow !== 'none',
+                number: number.backgroundColor};
+            })"""
+        )
+        assert {(look["edge"], look["fill"]) for look in looks} == {
+            ("1px solid", looks[0]["fill"])
+        }, looks
+        assert [look["accent"] for look in looks] == [
+            look["current"] for look in looks
+        ], looks
+        numbers = groups.evaluate_all(
+            """groups => groups.map(group => [
+              !!group.querySelector(".attention-queue-item[aria-current='true']"),
+              getComputedStyle(group.querySelector('.attention-position')).backgroundColor])"""
+        )
+        filled = {fill for current, fill in numbers if current}
+        plain = {fill for current, fill in numbers if not current}
+        assert len(filled) == 1 and len(plain) == 1 and filled != plain, numbers
         # Keyboard: Tab reaches each row in order, and Enter selects the one focused.
         rows.first.focus()
         visited = []
@@ -3755,6 +4010,157 @@ _ROWS_AGAINST_SPINE_COLUMN = """(column) => [...document.querySelectorAll('.libr
     })"""
 
 
+# The first visible character of each line box a text node's characters lay
+# out on, read through one Range per character.
+_LINE_STARTS = """element => {
+  const starts = new Map()
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    for (let index = 0; index < node.data.length; index += 1) {
+      if (/\\s/u.test(node.data[index])) continue
+      const range = document.createRange()
+      range.setStart(node, index)
+      range.setEnd(node, index + 1)
+      const [box] = range.getClientRects()
+      if (!box) continue
+      const top = Math.round(box.top)
+      const seen = starts.get(top)
+      if (!seen || box.left < seen.left) starts.set(top, {left: box.left, text: node.data[index]})
+    }
+  }
+  return [...starts.entries()].sort((a, b) => a[0] - b[0]).map(([, start]) => start.text)
+}"""
+
+
+def test_the_works_count_never_starts_a_wrapped_line_with_a_dot() -> None:
+    """#1334: at 1280 px the cohort's Works count wraps, and every part is held
+    to its dot, so each line the count lays out on starts with a word or a
+    number, never with "·"."""
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 1280, "height": 900}, locale="en-US")
+        _serve_cohort(page)
+        page.goto("https://react-platform.invalid/library?lens=all")
+        status = page.locator(".library-works-heading [role='status']")
+        expect(status).to_have_text(
+            "20 works · 1 not matched · 1 could not finish · 6 look wrong"
+        )
+        starts = status.evaluate(_LINE_STARTS)
+        assert len(starts) > 1, starts
+        assert "·" not in starts, starts
+
+
+def _settled_series(field: dict[str, Any]) -> dict[str, Any]:
+    """Case-1's Series as reported in #2012: one current value, nothing offered."""
+    field.update(
+        classification="unsupported",
+        classification_cause="nothing_to_decide",
+        classification_reason="Nothing to decide for this field.",
+        decision_actions=[],
+        deterministic_disposition="unresolved_choice",
+        editable=False,
+        automatic_decision=None,
+        automatic_withheld_reason=None,
+        automatic_withheld_condition=None,
+        proposed_values=[],
+        proposed_formatted=[],
+        preservation_only=False,
+        notices=["no_safe_bibliographic_combination"],
+        current={
+            "destination": "series",
+            "state": "value",
+            "value": [{"name": "Reading Order", "sequence": "1"}],
+            "formatted": None,
+        },
+        choice_contexts=[
+            {
+                "alternative_id": None,
+                "evidence": [],
+                "limitations": [],
+                "match_basis": None,
+                "rationale": "",
+                "recommendation": "no_recommendation",
+                "recommendation_reason": "",
+                "selection": "current",
+            }
+        ],
+    )
+    return field
+
+
+_SETTLED_FIELD_RHYTHM = """() => {
+  const box = (node) => node.getBoundingClientRect()
+  const canvas = document.querySelector('.decision-canvas')
+  const heading = canvas.querySelector(':scope > header h3')
+  const context = [...canvas.querySelectorAll('p')].find(
+    (node) => node.textContent === 'No source offered a different value.')
+  const last = [...canvas.querySelectorAll('*')]
+    .filter((node) => box(node).height > 0)
+    .reduce((bottom, node) => Math.max(bottom, box(node).bottom), 0)
+  const match = [...document.querySelectorAll('h3')].find(
+    (node) => node.textContent === 'Recording match')
+  const paragraph = match.parentElement.querySelector('p')
+  return {
+    headingToContext: box(context).top - box(heading).bottom,
+    canvasToMatch: box(match).top - last,
+    matchToParagraph: box(paragraph).top - box(match).bottom,
+  }
+}"""
+
+
+@pytest.mark.parametrize("width", (1440, 390), ids=("wide", "phone"))
+def test_a_settled_field_keeps_an_even_rhythm_down_to_the_recording_match(
+    width: int,
+) -> None:
+    """#2012: a field no source offered a different value for sits close under
+    its heading, the Recording match below it keeps a section's gap, and that
+    heading sits close over its own first line."""
+
+    def reshape(route: Route) -> None:
+        path = urlsplit(route.request.url).path
+        payload: Any = rich_payload(route.request.url)
+        if path == "/api/v1/review-cases/case-1":
+            payload["target"]["media_kind"] = "m4b"
+            payload["audiobook_review_scope"] = "work"
+            payload["fields"] = [
+                _settled_series(field) if field["destination"] == "series" else field
+                for field in payload["fields"]
+            ]
+        else:
+            # No other source values sit between the field and the match.
+            payload.update(items=[], next_cursor=None, missing_lineage_count=0)
+        route.fulfill(content_type="application/json", body=json.dumps(payload))
+
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(
+            viewport={"width": width, "height": 1000}, locale="en-US"
+        )
+        _serve_cohort(page)
+        page.route("**/api/v1/review-cases/case-1", reshape)
+        page.route("**/api/v1/review-cases/case-1/evidence*", reshape)
+        page.goto(
+            "https://react-platform.invalid/library?lens=all&preview=case-1&field=series"
+        )
+        expect(
+            page.locator(".decision-canvas").get_by_text(
+                "No source offered a different value.", exact=True
+            )
+        ).to_be_visible()
+        expect(page.get_by_role("heading", name="Recording match")).to_be_visible()
+        expect(
+            page.get_by_role("complementary", name="Comparison condition")
+        ).to_have_count(0)
+        rhythm = page.evaluate(_SETTLED_FIELD_RHYTHM)
+        assert rhythm["headingToContext"] <= 24, rhythm
+        assert rhythm["canvasToMatch"] >= 20, rhythm
+        assert rhythm["matchToParagraph"] <= 12, rhythm
+
+
 def test_works_rows_show_a_retained_cover_without_growing() -> None:
     """A work's retained cover is its mark: whole, fitted to the spine's own
     column (48 by 72 px, 42 by 63 on phones) and centred like the spine, so
@@ -3839,6 +4245,17 @@ _FIELD_TAB_TEXT = """() => [...document.querySelectorAll(
 }))"""
 
 
+def _field_tabs_are_whole(page: Page, tabs: list[dict[str, Any]], where: str) -> None:
+    assert [tab for tab in tabs if tab["clipped"] > 0] == [], (where, tabs)
+    assert [tab for tab in tabs if tab["text"].rstrip().endswith(("…", "..."))] == [], (
+        where,
+        tabs,
+    )
+    assert page.evaluate(
+        "() => document.documentElement.scrollWidth <= window.innerWidth"
+    ), where
+
+
 def test_compact_field_tabs_show_whole_names_and_status_words() -> None:
     """At phone widths and 200% text every field tab's name and status word
     is whole: none is clipped and none ends in an ellipsis (#1290)."""
@@ -3867,18 +4284,23 @@ def test_compact_field_tabs_show_whole_names_and_status_words() -> None:
                         where,
                         tabs,
                     )
-                    assert [tab for tab in tabs if tab["clipped"] > 0] == [], (
-                        where,
-                        tabs,
+                    _field_tabs_are_whole(page, tabs, where)
+                    # A pinned field says Pinned, whole, beside a waiting pin's
+                    # Decided and a changed pin's Needs you (#1346).
+                    page.goto(
+                        "https://react-platform.invalid/library?lens=all"
+                        "&preview=case-pins"
                     )
+                    expect(
+                        page.locator(".field-filmstrip .field-status").first
+                    ).to_be_visible()
+                    tabs = page.evaluate(_FIELD_TAB_TEXT)
                     assert [
-                        tab
+                        tab["text"]
                         for tab in tabs
-                        if tab["text"].rstrip().endswith(("…", "..."))
-                    ] == [], (where, tabs)
-                    assert page.evaluate(
-                        "() => document.documentElement.scrollWidth <= window.innerWidth"
-                    ), where
+                        if tab["text"] in {"Pinned", "Decided", "Needs you"}
+                    ] == ["Pinned", "Decided", "Needs you"], (where, tabs)
+                    _field_tabs_are_whole(page, tabs, where)
 
 
 def test_compact_selection_brings_back_to_works_into_view() -> None:
@@ -4359,6 +4781,92 @@ _OPTION_BESIDE_CHECKBOX = (
 )
 
 
+_PIN_WORDS = ".pin-foot, .choice-foot, .context-value dt, .choice-select > small"
+_PIN_BOXES = (
+    "() => [...document.querySelectorAll('.choice-pin')].map(node => {"
+    " const box = node.getBoundingClientRect();"
+    " return [box.width, box.height, box.left, box.right] })"
+)
+
+
+def _pins_keep_their_words_and_size(page: Page, where: str, width: int) -> None:
+    """In each state of a pin the words around it stay whole, the pin is a
+    44 px target inside the page, and the page is no wider than the window
+    (#1346)."""
+    for field, said in (
+        ("title", "Current value · Pinned"),
+        ("authors", "Your choice · Pinned"),
+        ("genres", "You pinned “Alternate history”."),
+    ):
+        page.goto(
+            "https://react-platform.invalid/library?lens=all"
+            f"&preview=case-pins&field={field}"
+        )
+        expect(page.locator(".decision-canvas").get_by_text(said)).to_be_visible()
+        page.evaluate(_TWO_FRAMES)
+        state = f"{where}, pinned {field}"
+        broken = page.evaluate(_POLICY_MID_WORD, _PIN_WORDS)
+        assert not broken, f"{state}: {broken}"
+        pins = page.evaluate(_PIN_BOXES)
+        assert pins, state
+        assert all(
+            round(w) >= 44 and round(h) >= 44 and left >= 0 and right <= width
+            for w, h, left, right in pins
+        ), f"{state}: {pins}"
+        assert page.evaluate("document.documentElement.scrollWidth") <= width, state
+    # The No change panel, opened on the last field shown: a row with an
+    # outline pin and a pinned row, each pin a whole target beside whole words
+    # and plain against the panel in either theme.
+    panel = page.locator(".automatic-resolution-details")
+    panel.locator("summary").click()
+    expect(panel.locator("summary")).to_contain_text("· 1 pinned")
+    expect(
+        panel.get_by_role("button", name="Pin this value", exact=True)
+    ).to_be_visible()
+    expect(panel.get_by_role("button", name="Unpin", exact=True)).to_be_visible()
+    page.evaluate(_TWO_FRAMES)
+    state = f"{where}, No change panel"
+    broken = page.evaluate(_POLICY_MID_WORD, ".automatic-resolution-details")
+    assert not broken, f"{state}: {broken}"
+    pins = page.evaluate(_PANEL_PINS)
+    assert len(pins) == 2, f"{state}: {pins}"
+    assert all(
+        round(w) >= 44 and round(h) >= 44 and left >= 0 and right <= width
+        for w, h, left, right, _ in pins
+    ), f"{state}: {pins}"
+    assert all(ratio >= 3 for *_, ratio in pins), f"{state}: {pins}"
+    assert page.evaluate("document.documentElement.scrollWidth") <= width, state
+
+
+# Each pin of the open No change panel: its box, and the contrast of its glyph
+# with the panel behind it.
+_PANEL_PINS = """() => {
+  const rgb = value => {
+    const probe = document.createElement('canvas').getContext('2d');
+    probe.fillStyle = value;
+    probe.fillRect(0, 0, 1, 1);
+    return [...probe.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  };
+  const luminance = value => {
+    const [r, g, b] = rgb(value).map(part => {
+      const channel = part / 255;
+      return channel <= 0.03928
+        ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const panel = document.querySelector('.automatic-resolution-details');
+  const behind = luminance(getComputedStyle(panel).backgroundColor);
+  return [...panel.querySelectorAll('.choice-pin')].map(node => {
+    const box = node.getBoundingClientRect();
+    const glyph = luminance(getComputedStyle(node).color);
+    const [light, dark] = glyph > behind ? [glyph, behind] : [behind, glyph];
+    return [box.width, box.height, box.left, box.right,
+            (light + 0.05) / (dark + 0.05)];
+  });
+}"""
+
+
 def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
     """The entry and subset controls, with the previous value among their
     choices, break no word at any width or text size, in light and dark, with
@@ -4401,6 +4909,11 @@ def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
                 for width in (1440, 1100, 884, 761, 760, 390, 320):
                     where = f"{scheme}, {text} text at {width}px"
                     page.set_viewport_size({"width": width, "height": 900})
+                    # Every pin state, at the widest, the narrowest and either
+                    # side of the compact layout. They are the only pin pages,
+                    # and their words may not break at all (#1346).
+                    if width in (1440, 761, 760, 390, 320):
+                        _pins_keep_their_words_and_size(page, where, width)
                     page.goto(
                         "https://react-platform.invalid/library?lens=all"
                         "&preview=case-1&field=title"
@@ -4426,7 +4939,7 @@ def test_owner_controls_keep_every_word_whole_in_both_themes() -> None:
                         "&preview=case-1&field=genres"
                     )
                     genres = page.get_by_role("region", name="Your value for Genres")
-                    genres.get_by_role("button", name="Choose genres").click()
+                    genres.get_by_role("button", name="Change").click()
                     expect(genres.get_by_role("checkbox")).to_have_count(3)
                     page.evaluate(_TWO_FRAMES)
                     # A long genre wraps beside its checkbox; only a single
@@ -4491,18 +5004,33 @@ globalThis.__restore = () => {
 # Every layout shift that moved a node of the masthead outside its status slot.
 # What the masthead's own size moves below it is read from its box instead,
 # since a route's content also moves with the reads it waits on.
+# `__settleShifts` waits for two frames the page has rendered, not animation
+# frames, which the test's clock fakes as timers that run ahead of a busy
+# renderer, then takes the shifts they reported, which the observer would
+# otherwise deliver later.
 _SHIFTS_OUTSIDE_STATUS = """
 (() => {
   globalThis.__shifts = [];
-  new PerformanceObserver((list) => {
-    for (const entry of list.getEntries()) {
+  const record = (entries) => {
+    for (const entry of entries) {
       const moved = entry.sources.map((source) => source.node)
         .map((node) => node?.nodeType === 1 ? node : node?.parentElement)
         .filter((node) => node?.closest('.masthead') && !node.closest('.shell-status'));
       if (moved.length)
         globalThis.__shifts.push([entry.value, moved.map((node) => node.className || node.tagName)]);
     }
-  }).observe({type: 'layout-shift', buffered: true});
+  };
+  const observer = new PerformanceObserver((list) => record(list.getEntries()));
+  observer.observe({type: 'layout-shift', buffered: true});
+  const rendered = () => new Promise((done) => {
+    const watch = new ResizeObserver(() => { watch.disconnect(); done(); });
+    watch.observe(document.documentElement);
+  });
+  globalThis.__settleShifts = async () => {
+    await rendered();
+    await rendered();
+    record(observer.takeRecords());
+  };
 })();
 """
 
@@ -4529,7 +5057,7 @@ def test_masthead_holds_still_as_a_page_becomes_scrollable() -> None:
     """With classic scrollbars, a page growing tall enough to scroll moves no
     part of the masthead, even at the widths where the scrollbar's gutter would
     cross one of its steps (#1291)."""
-    for width in (1025, 761):
+    for width in (1200, 761):
         with ExitStack() as stack:
             playwright = stack.enter_context(sync_playwright())
             # Headless Chromium hides scrollbars unless asked not to.
@@ -4617,7 +5145,10 @@ def test_masthead_holds_still_while_status_changes() -> None:
                 states = {"loading": page.evaluate(_MASTHEAD_GEOMETRY)}
                 clipped: list[str] = []
                 # The route has painted; from here only status changes.
-                page.evaluate("() => { globalThis.__shifts.length = 0 }")
+                page.evaluate(
+                    "async () => { await globalThis.__settleShifts();"
+                    " globalThis.__shifts.length = 0 }"
+                )
                 state["preparation"] = "absent"
                 while held:
                     preparation(held.pop())
@@ -4627,8 +5158,16 @@ def test_masthead_holds_still_while_status_changes() -> None:
                 # a second before it shows, which the clock runs through.
                 for label in list(_PREPARATION_STATES)[1:]:
                     state["preparation"] = label
+                    # The owner is present: without input for ten seconds of
+                    # the page's clock, which its jumps soon reach, a tab
+                    # defers preparation updates as idle.
+                    page.keyboard.press("Shift")
                     page.evaluate("() => globalThis.__publish('preparation')")
-                    expect(trigger).to_have_text(label)
+                    # The icon speaks the label, then any source sentences
+                    # the cohort's lookups add (#1494).
+                    expect(trigger).to_have_accessible_name(
+                        re.compile(f"^{re.escape(label)}(\\. |$)")
+                    )
                     page.evaluate(_TWO_FRAMES)
                     states[label] = page.evaluate(_MASTHEAD_GEOMETRY)
                     clipped += [
@@ -4657,7 +5196,10 @@ def test_masthead_holds_still_while_status_changes() -> None:
                 }
                 if text == "100%":
                     assert len(boxes) == 1, f"{where}: the masthead moved {states}"
-                    shifts = page.evaluate("() => globalThis.__shifts")
+                    shifts = page.evaluate(
+                        "async () => { await globalThis.__settleShifts();"
+                        " return globalThis.__shifts }"
+                    )
                     assert shifts == [], f"{where}: {shifts}"
                 elif len(boxes) > 1:
                     assert all(state["static"] for state in states.values()), (
@@ -4681,7 +5223,8 @@ _MASTHEAD_COVER = """() => {
   const sticky = [...document.querySelectorAll('main *')]
     .filter((node) => getComputedStyle(node).position === 'sticky'
       && getComputedStyle(node).top !== 'auto' && node.getClientRects().length > 0)
-    .map((node) => [String(node.className).slice(0, 40), Math.round(node.getBoundingClientRect().top)]);
+    .map((node) => [String(node.className).slice(0, 40), Math.round(node.getBoundingClientRect().top),
+      Math.round(parseFloat(getComputedStyle(node).top))]);
   return {
     static: document.documentElement.dataset.masthead === 'static',
     position: getComputedStyle(masthead).position,
@@ -4696,7 +5239,7 @@ _MASTHEAD_COVER = """() => {
 
 
 def test_compact_and_enlarged_masthead_never_covers_content() -> None:
-    """The masthead sticks only while it takes at most a quarter of the
+    """The masthead sticks only while it takes at most a sixth of the
     viewport, and otherwise scrolls with the page; whichever it is, no focused
     control and no sticky region lies beneath it, and the preparation popover
     opens inside the viewport. Enlarged text is root font-size 200%, which rem
@@ -4732,7 +5275,7 @@ def test_compact_and_enlarged_masthead_never_covers_content() -> None:
                     page.locator(".masthead .preparation-activity > button").wait_for()
                     page.evaluate(_TWO_FRAMES)
                     cover = page.evaluate(_MASTHEAD_COVER)
-                    assert cover["static"] == (cover["share"] > 0.25), (
+                    assert cover["static"] == (cover["share"] > 1 / 6), (
                         f"{where}: {cover}"
                     )
                     assert cover["position"] == (
@@ -4746,8 +5289,20 @@ def test_compact_and_enlarged_masthead_never_covers_content() -> None:
                         )
                         assert top <= 176, f"{where}: content starts at {top}"
                     page.locator(".skip-link").focus()
+                    reached_content = False
                     for _ in range(18):
                         page.keyboard.press("Tab")
+                        # A page with fewer stops wraps back to the skip link,
+                        # which is drawn over the masthead by design. It must
+                        # have reached the page's content first.
+                        if page.evaluate(
+                            "() => document.activeElement?.classList.contains('skip-link')"
+                        ):
+                            assert reached_content, f"{where}: wrapped before content"
+                            break
+                        reached_content = reached_content or page.evaluate(
+                            "() => Boolean(document.activeElement?.closest('main'))"
+                        )
                         cover = page.evaluate(_MASTHEAD_COVER)
                         if cover["focus"] is not None:
                             assert cover["focus"][2] >= cover["bottom"] - 1, (
@@ -4759,10 +5314,15 @@ def test_compact_and_enlarged_masthead_never_covers_content() -> None:
                     page.evaluate(_TWO_FRAMES)
                     cover = page.evaluate(_MASTHEAD_COVER)
                     if not cover["static"]:
+                        # Each region's sticky offset clears the masthead, and
+                        # so does every region held at it. A region its own
+                        # container is carrying away, at that container's end,
+                        # scrolls on under the masthead like any content.
                         under = [
                             region
                             for region in cover["sticky"]
-                            if region[1] < cover["bottom"] - 1
+                            if region[2] < cover["bottom"] - 1
+                            or region[2] - 1 <= region[1] < cover["bottom"] - 1
                         ]
                         assert under == [], f"{where}: under the masthead {cover}"
         # The popover opens inside the viewport, however the status wraps or
@@ -4801,6 +5361,381 @@ def test_compact_and_enlarged_masthead_never_covers_content() -> None:
                     )
                 page.keyboard.press("Escape")
                 expect(trigger).to_be_focused()
+
+
+# The open tooltip of the icon `selector`: its box, whether it takes the
+# pointer, and the destinations it lies over.
+_OPEN_TOOLTIP = """selector => {
+  const tip = document.querySelector(`.masthead ${selector} .masthead-tooltip`);
+  const box = tip.getBoundingClientRect();
+  const over = [...document.querySelectorAll('.masthead nav a')].filter((link) => {
+    const own = link.getBoundingClientRect();
+    return Math.min(box.right, own.right) - Math.max(box.left, own.left) > 0 &&
+      Math.min(box.bottom, own.bottom) - Math.max(box.top, own.top) > 0;
+  }).map((link) => link.textContent.trim());
+  return {
+    shown: getComputedStyle(tip).visibility === 'visible',
+    events: getComputedStyle(tip).pointerEvents,
+    left: box.left, right: box.right, top: box.top, bottom: box.bottom, over,
+  };
+}"""
+_MASTHEAD_ICONS = (".status-trigger", ".theme-toggle", ".sign-out")
+
+
+def test_masthead_tooltips_never_take_a_destinations_click() -> None:
+    """Where the destinations sit below the masthead icons (two rows below the
+    760px step or with enlarged text, and the three rows of a 19rem shell), each icon's tooltip stays on the screen,
+    lies over no destination and never takes the pointer, and a destination
+    takes its click while a tooltip is open. In the one-row masthead the
+    tooltip falls below the masthead and can be hovered, across the gap above
+    it, without closing (#1494, Amendment 4)."""
+    styles = {"100%": "", "200%": "html { font-size: 200% !important; }"}
+    text = "100%"
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 390, "height": 844}, locale="en-US")
+        page.add_init_script(_LIVE_UPDATE_STREAM)
+        _serve_cohort(page, stylesheet=lambda: styles[text])
+        for text, width in (
+            ("100%", 320),
+            ("200%", 320),
+            ("100%", 390),
+            ("100%", 760),
+            ("200%", 1024),
+        ):
+            where = f"{text} text at {width}px"
+            page.set_viewport_size({"width": width, "height": 844})
+            page.goto("https://react-platform.invalid/settings?group=connection")
+            page.get_by_role("heading", name="Settings", exact=True).wait_for()
+            for icon in _MASTHEAD_ICONS:
+                page.locator(f".masthead {icon}").hover()
+                tip = page.evaluate(_OPEN_TOOLTIP, icon)
+                assert tip["shown"] and tip["events"] == "none", (
+                    f"{where} {icon}: {tip}"
+                )
+                assert tip["over"] == [], f"{where} {icon}: {tip}"
+                assert tip["left"] >= 0 and tip["right"] <= width, (
+                    f"{where} {icon}: {tip}"
+                )
+            # With the theme switch's tooltip open, a destination takes its click.
+            page.locator(".masthead .theme-toggle").hover()
+            link = page.get_by_role("navigation").get_by_role(
+                "link", name="Activity", exact=True
+            )
+            box = link.bounding_box()
+            assert box is not None
+            page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            expect(link).to_have_attribute("aria-current", "page")
+        text = "100%"
+        # The masthead keeps one row from the 760px step up (#2143).
+        for shell in (761, 960, 1024, 1440):
+            width = _viewport_for_shell(page, shell)
+            page.goto("https://react-platform.invalid/settings?group=connection")
+            page.get_by_role("heading", name="Settings", exact=True).wait_for()
+            for icon in _MASTHEAD_ICONS:
+                page.locator(f".masthead {icon}").hover()
+                tip = page.evaluate(_OPEN_TOOLTIP, icon)
+                assert tip["shown"] and tip["events"] == "auto", (
+                    f"{width}px {icon}: {tip}"
+                )
+                assert tip["over"] == [] and tip["right"] <= width, (
+                    f"{width}px {icon}: {tip}"
+                )
+        page.locator(".masthead .theme-toggle").hover()
+        toggle = page.locator(".masthead .theme-toggle").bounding_box()
+        tip = page.evaluate(_OPEN_TOOLTIP, ".theme-toggle")
+        assert toggle is not None
+        x = toggle["x"] + toggle["width"] / 2
+        assert tip["left"] < x < tip["right"], (toggle, tip)
+        page.mouse.move(x, toggle["y"] + toggle["height"] / 2)
+        page.mouse.move(x, (tip["top"] + tip["bottom"]) / 2, steps=12)
+        assert page.evaluate(_OPEN_TOOLTIP, ".theme-toggle")["shown"], tip
+
+
+def _viewport_for_shell(page: Page, shell: int) -> int:
+    """Size the viewport so the shell is `shell` px wide. A classic scrollbar's
+    reserved gutter (`scrollbar-gutter: stable`) narrows the shell below the
+    viewport wherever scrollbars are not overlaid, which would put a width just
+    above a container step below it. The page must already show the shell."""
+    page.set_viewport_size({"width": shell, "height": 900})
+    gutter = page.evaluate(
+        "() => innerWidth - document.querySelector('.app-shell').clientWidth"
+    )
+    width = shell + int(gutter)
+    page.set_viewport_size({"width": width, "height": 900})
+    return width
+
+
+_MASTHEAD_ROWS = """() => {
+  const middle = (selector) => {
+    const box = document.querySelector(selector).getBoundingClientRect();
+    return Math.round(box.top + box.height / 2);
+  };
+  return Object.fromEntries(
+    ['.brand', '.masthead nav', '.shell-status', '.shell-actions'].map((s) => [s, middle(s)])
+  );
+}"""
+
+
+def test_masthead_keeps_one_row_down_to_the_760px_step() -> None:
+    """From 761px up, the mark, the destinations, the status and the actions
+    share one row; at 760px the destinations take a row of their own below
+    them, with the status still beside the actions (#2143)."""
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 1440, "height": 900}, locale="en-US")
+        page.add_init_script(_LIVE_UPDATE_STREAM)
+        _serve_cohort(page)
+        page.goto("https://react-platform.invalid/settings?group=connection")
+        page.get_by_role("heading", name="Settings", exact=True).wait_for()
+        for width in (1199, 1024, 960, 761, 760):
+            _viewport_for_shell(page, width)
+            page.goto("https://react-platform.invalid/settings?group=connection")
+            page.get_by_role("heading", name="Settings", exact=True).wait_for()
+            page.evaluate(_TWO_FRAMES)
+            assert (
+                page.evaluate("() => document.querySelector('.app-shell').clientWidth")
+                == width
+            )
+            rows = page.evaluate(_MASTHEAD_ROWS)
+            nav = rows.pop(".masthead nav")
+            assert len(set(rows.values())) == 1, f"{width}px: {rows}"
+            if width > 760:
+                assert nav == rows[".brand"], f"{width}px: {nav} {rows}"
+            else:
+                assert nav > rows[".brand"] + 22, f"{width}px: {nav} {rows}"
+
+
+# The popover's own controls and its end, against the finish tray: the end of
+# the scrolled popover, and each control scrolled into view, lie above the
+# tray and take a press there.
+_POPOVER_ABOVE_TRAY = """() => {
+  const popover = document.querySelector('.preparation-popover');
+  const tray = document.querySelector('.cm-finish-tray').getBoundingClientRect();
+  const controls = [...popover.querySelectorAll('button')].map((node) => {
+    node.scrollIntoView({block: 'nearest'});
+    const box = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return [node.textContent.trim(), Math.round(box.bottom), !!hit && node.contains(hit)];
+  });
+  return {
+    trayTop: Math.round(tray.top),
+    end: Math.round(popover.getBoundingClientRect().bottom),
+    controls,
+  };
+}"""
+
+
+def test_preparation_popover_ends_above_the_finish_tray() -> None:
+    """With Source lookups listed, the popover on Settings and on Policy ends
+    above the floating finish tray, so Pause and Close stay in view and take a
+    press (#1494, Amendment 4)."""
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 390, "height": 844}, locale="en-US")
+        page.add_init_script(_LIVE_UPDATE_STREAM)
+        _serve_cohort(page)
+        for route, (width, height) in (
+            ("/settings?group=providers", (390, 844)),
+            ("/settings?group=providers", (375, 667)),
+            # On a phone Policy's tray is taller than a third of the window,
+            # so it settles into the page; it floats on these.
+            ("/policy?section=identity", (1024, 768)),
+            ("/policy?section=identity", (884, 600)),
+        ):
+            where = f"{route} at {width}x{height}"
+            page.set_viewport_size({"width": width, "height": height})
+            page.goto(f"https://react-platform.invalid{route}")
+            tray = page.locator(".cm-finish-tray")
+            expect(tray).to_be_visible()
+            assert tray.evaluate("node => getComputedStyle(node).position") == (
+                "sticky"
+            ), where
+            page.locator(".masthead .preparation-activity > button").click()
+            popover = page.get_by_role("region", name="Background activity")
+            expect(
+                popover.get_by_role("region", name="Source lookups", exact=True)
+            ).to_be_visible()
+            page.evaluate(_TWO_FRAMES)
+            found = page.evaluate(_POPOVER_ABOVE_TRAY)
+            assert found["end"] <= found["trayTop"], f"{where}: {found}"
+            names = [name for name, _, _ in found["controls"]]
+            assert {"Pause", "Close"} <= set(names), f"{where}: {found}"
+            for name, bottom, pressable in found["controls"]:
+                assert bottom <= found["trayTop"] and pressable, (
+                    f"{where}: {name} {found}"
+                )
+            page.keyboard.press("Escape")
+
+
+def test_settings_reviewer_services_and_tasks_fit_a_phone() -> None:
+    """Settings > Reviewer (#2056) keeps every row inside a 390 px phone at 100%
+    and 200% text, with lab keys saved, a model chosen, a task's OpenRouter
+    controls open and a Remove confirm open."""
+    # The OpenRouter view as the server answers it, with its key saved and no
+    # task on OpenRouter.
+    access = {
+        **_wire_body("put-reviewer-access-openrouter"),
+        "revision": 1,
+        "openrouter_key_configured": True,
+        "mapping": None,
+        "description_mapping": None,
+        "description_metadata": None,
+        "description": None,
+        "taste_mapping": None,
+        "taste_metadata": None,
+        "judge_mapping": None,
+        "judge_metadata": None,
+        "cover_metadata": None,
+    }
+    luna = {"engine": "openai", "family": "gpt_luna"}
+    labs = {
+        **_LABS_VIEW,
+        "revision": 1,
+        "keys_configured": {"anthropic": True, "openai": True, "openrouter": True},
+        "mappings": {
+            "cover_observation": luna,
+            "description_rewrite": None,
+            "cover_taste_build": {"engine": "anthropic", "family": "claude_sonnet"},
+            "cover_taste_judge": luna,
+        },
+    }
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 390, "height": 844}, locale="en-US")
+        _serve_cohort(page)
+        page.route(
+            "**/api/v1/reviewer-access",
+            lambda route: route.fulfill(json=access),
+        )
+        page.route(
+            "**/api/v1/reviewer-access/labs",
+            lambda route: route.fulfill(json=labs),
+        )
+        page.goto("https://react-platform.invalid/settings?group=reviewer")
+        description = page.get_by_role("combobox", name="Model for Description adviser")
+        expect(description).not_to_have_attribute("aria-disabled", "true")
+        expect(
+            page.get_by_role("combobox", name="Model for Cover reviewer")
+        ).to_have_value("gpt_luna")
+        description.select_option("openrouter")
+        expect(
+            page.get_by_role(
+                "button", name="Use this OpenRouter model for descriptions"
+            )
+        ).to_be_visible()
+        anthropic = page.locator(".settings-field-row").filter(
+            has=page.get_by_role("heading", level=4, name="Anthropic", exact=True)
+        )
+        anthropic.get_by_role("button", name="Remove").click()
+        expect(
+            anthropic.get_by_text("Removing it turns off Taste profile.")
+        ).to_be_visible()
+        for size in ("", "200%"):
+            set_root_text(page, size)
+            page.evaluate(_TWO_FRAMES)
+            found = page.evaluate("""() => ({
+              scroll: document.documentElement.scrollWidth - innerWidth,
+              spills: [...document.querySelectorAll('.settings-reviewer .settings-field-row')]
+                .flatMap(row => {
+                  const edge = row.getBoundingClientRect().right;
+                  return [...row.querySelectorAll('*')]
+                    .filter(node => node.getBoundingClientRect().right > edge + 1)
+                    .map(node => node.tagName + ':' + (node.textContent || '').slice(0, 30));
+                }),
+            })""")
+            assert found["scroll"] <= 0 and found["spills"] == [], (size, found)
+        set_root_text(page, "")
+
+
+# The popover's text sizes, the Source lookups heading against its entries,
+# and Retry now's look beside a library's Scan now.
+_POPOVER_TYPE = """() => {
+  const popover = document.querySelector('.preparation-popover');
+  const size = (node) => parseFloat(getComputedStyle(node).fontSize);
+  const look = (node) => {
+    const style = getComputedStyle(node);
+    return [style.fontSize, style.fontWeight, style.paddingTop, style.paddingLeft,
+      style.color, style.backgroundColor, style.borderTopWidth, style.justifySelf,
+      Math.round(node.getBoundingClientRect().height)];
+  };
+  const lookups = popover.querySelector('.source-lookups');
+  const button = (scope, name) => [...scope.querySelectorAll('button')]
+    .find((node) => node.textContent.trim() === name);
+  return {
+    body: size(document.body),
+    popover: size(popover),
+    sizes: [...popover.querySelectorAll('h3, strong, span, p, small, li, a, button')]
+      .map((node) => [node.tagName.toLowerCase(), node.textContent.trim().slice(0, 30), size(node)]),
+    heading: size(lookups.querySelector('h3')),
+    entries: Math.max(...[...lookups.querySelectorAll('li, li *')].map(size)),
+    retry: look(button(lookups, 'Retry now')),
+    scan: look(button(popover, 'Scan now')),
+  };
+}"""
+
+
+def test_preparation_popover_keeps_its_type_and_hides_the_status_tooltip() -> None:
+    """While the popover is open, the status icon's tooltip stays hidden, by
+    pointer and by keyboard, at 390 and 1280 px. On a phone the popover keeps
+    the sizes it has on a wide screen: the masthead's small type is for its own
+    line and buttons only. The Source lookups heading is never smaller than
+    its entries, and Retry now looks like Scan now (#1494, Amendment 7)."""
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 1280, "height": 900}, locale="en-US")
+        page.add_init_script(_LIVE_UPDATE_STREAM)
+        _serve_cohort(page)
+        found = {}
+        for width, height in ((1280, 900), (390, 844)):
+            page.set_viewport_size({"width": width, "height": height})
+            page.goto("https://react-platform.invalid/settings?group=providers")
+            page.get_by_role("heading", name="Settings", exact=True).wait_for()
+            trigger = page.locator(".masthead .status-trigger")
+            popover = page.get_by_role("region", name="Background activity")
+            # By pointer: the tooltip shows on hover, and hides once pressed.
+            trigger.hover()
+            assert page.evaluate(_OPEN_TOOLTIP, ".status-trigger")["shown"], width
+            trigger.click()
+            expect(popover).to_be_visible()
+            expect(trigger).to_be_focused()
+            page.evaluate(_TWO_FRAMES)
+            tip = page.evaluate(_OPEN_TOOLTIP, ".status-trigger")
+            assert not tip["shown"], f"{width}px pointer: {tip}"
+            found[width] = page.evaluate(_POPOVER_TYPE)
+            page.keyboard.press("Escape")
+            expect(popover).to_be_hidden()
+            # By keyboard: focus shows the tooltip, and Enter hides it.
+            page.mouse.move(0, height - 1)
+            trigger.blur()
+            trigger.focus()
+            page.keyboard.press("Shift+Tab")
+            page.keyboard.press("Tab")
+            expect(trigger).to_be_focused()
+            assert page.evaluate(_OPEN_TOOLTIP, ".status-trigger")["shown"], width
+            page.keyboard.press("Enter")
+            expect(popover).to_be_visible()
+            expect(trigger).to_be_focused()
+            page.evaluate(_TWO_FRAMES)
+            tip = page.evaluate(_OPEN_TOOLTIP, ".status-trigger")
+            assert not tip["shown"], f"{width}px keyboard: {tip}"
+            page.keyboard.press("Escape")
+        wide, phone = found[1280], found[390]
+        assert phone["popover"] == phone["body"] == wide["popover"], (phone, wide)
+        assert phone["sizes"] == wide["sizes"], (phone["sizes"], wide["sizes"])
+        for where, type_ in (("1280px", wide), ("390px", phone)):
+            assert type_["heading"] >= type_["entries"], f"{where}: {type_}"
+            assert type_["retry"] == type_["scan"], f"{where}: {type_}"
 
 
 # The words an owner reads as interface: headings, controls, labels and the
@@ -5004,12 +5939,23 @@ def test_activity_ledger_rows_fit_at_every_width_and_text_size() -> None:
         page = browser.new_page(viewport={"width": 1440, "height": 900}, locale="en-US")
         page.add_init_script(_LIVE_UPDATE_STREAM)
         _serve_cohort(page, stylesheet=lambda: styles[text])
+
+        # One page shows no pager, so the ledger reads as three pages and the
+        # pager's rows and targets are measured.
+        def three_pages(route: Route) -> None:
+            payload = cast("dict[str, Any]", rich_payload(route.request.url))
+            ledger = payload["ledger"]
+            ledger |= {"page_count": 3, "total": 3 * ledger["page_size"]}
+            route.fulfill(content_type="application/json", body=json.dumps(payload))
+
+        page.route("**/api/v1/activity?*", three_pages)
         for text in styles:
             page.set_viewport_size({"width": 1440, "height": 900})
             page.goto(
                 "https://react-platform.invalid/activity"
                 "?eventType=all&rangeDays=30&page=1&pageSize=25"
             )
+            expect(page.locator(".cm-activity-pagination-nav")).to_be_visible()
             page.locator("article.is-checks").get_by_role("button").click()
             expect(page.locator(".cm-activity-checks > li").first).to_be_visible()
             for width in (1440, 1100, 884, 761, 760, 430, 390, 375, 320):
@@ -5110,6 +6056,23 @@ def test_insets_and_columns_never_cut_a_word_short() -> None:
                 for word in page.evaluate(
                     _SPLIT_THOUGH_THE_COLUMN_FITS,
                     [".activity-recovery", ".cm-activity-route"],
+                )
+            ]
+            # The changed pin's sentence sits in a bordered note at the foot of
+            # the field; its insets leave each word the line the canvas allows
+            # (#1346).
+            page.goto(
+                "https://react-platform.invalid/library?lens=all"
+                "&preview=case-pins&field=genres"
+            )
+            page.wait_for_load_state("networkidle")
+            expect(page.locator(".pin-note")).to_be_visible()
+            page.evaluate(_TWO_FRAMES)
+            failures += [
+                f"pin note, 200% text at {width}px: {word}"
+                for word in page.evaluate(
+                    _SPLIT_THOUGH_THE_COLUMN_FITS,
+                    [".pin-foot", ".decision-canvas"],
                 )
             ]
         assert failures == [], "\n".join(failures)
@@ -5253,6 +6216,60 @@ def test_finish_actions_and_settings_fields_stay_inside_their_containers() -> No
         assert failures == [], "\n".join(failures)
 
 
+# The rows a segmented control's buttons sit on, and each label that is clipped
+# or has a word broken over two lines.
+_SEGMENT_LAYOUT = """(id) => {
+  const buttons = [...document.querySelectorAll(`#${id} button`)];
+  const broken = buttons.flatMap((button) => {
+    const label = button.textContent;
+    if (button.scrollWidth > button.clientWidth) return [`${label} is clipped`];
+    const text = button.firstChild;
+    return [...label.matchAll(/\\S+/g)].flatMap((word) => {
+      const range = document.createRange();
+      range.setStart(text, word.index);
+      range.setEnd(text, word.index + word[0].length);
+      return range.getClientRects().length > 1 ? [`${label} breaks ${word[0]}`] : [];
+    });
+  });
+  const rows = new Set(buttons.map((button) => Math.round(button.getBoundingClientRect().top)));
+  return { segments: buttons.length, rows: rows.size, broken };
+}"""
+
+
+def test_theme_segments_share_a_row_until_the_text_is_too_large() -> None:
+    """Theme's three segments share one row on a phone with every word whole,
+    and stack one per row at 320px with 200% text, where a row would clip a
+    label. Motion's two segments keep the layout they had (#1341)."""
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 390, "height": 844}, locale="en-US")
+        page.add_init_script(_LIVE_UPDATE_STREAM)
+        _serve_cohort(page)
+        for width, text, theme_rows, motion_rows in (
+            (390, "", 1, 1),
+            (320, "", 1, 1),
+            (320, "200%", 3, 2),
+        ):
+            page.set_viewport_size({"width": width, "height": 844})
+            page.goto("https://react-platform.invalid/settings?group=appearance")
+            expect(page.get_by_role("group", name="Theme")).to_be_visible()
+            set_root_text(page, text)
+            where = f"at {width}px with {text or 'default'} text"
+            assert page.evaluate(_SEGMENT_LAYOUT, "settings-theme") == {
+                "segments": 3,
+                "rows": theme_rows,
+                "broken": [],
+            }, f"Theme {where}"
+            assert page.evaluate(_SEGMENT_LAYOUT, "settings-reduced_motion") == {
+                "segments": 2,
+                "rows": motion_rows,
+                "broken": [],
+            }, f"Motion {where}"
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 # Finish tray steps and actions that run past the editor holding them.
 _PAST_THE_EDITOR = """() => {
   const editor = document.querySelector('.cm-policy-editor').getBoundingClientRect();
@@ -5334,6 +6351,75 @@ def test_write_permission_panel_fits_a_phone_at_200_percent_text() -> None:
         assert failures == [], "\n".join(failures)
 
 
+# Each write plan field card's content past the card's inner right edge.
+_PAST_THE_FIELD_CARD = """() => [...document.querySelectorAll('.write-plan-field')].flatMap(field => {
+  const card = field.closest('li');
+  const style = getComputedStyle(card);
+  const right = card.getBoundingClientRect().right - parseFloat(style.borderRightWidth) -
+    parseFloat(style.paddingRight);
+  const found = card.scrollWidth > card.clientWidth
+    ? [`${card.firstElementChild.textContent.trim()} scrolls ${card.scrollWidth - card.clientWidth}px`] : [];
+  for (const node of card.querySelectorAll('*')) {
+    const box = node.getBoundingClientRect();
+    if (box.width && box.right > right + 0.5)
+      found.push(`"${node.textContent.trim().slice(0, 30)}" runs ${Math.round(box.right - right)}px past its card`);
+  }
+  return found;
+})"""
+
+
+def _open_write_permissions(page: Page) -> None:
+    page.goto("https://react-platform.invalid/activity")
+    page.get_by_role("button", name="Review write permissions").first.click()
+    page.get_by_role("heading", name="Write permissions", exact=True).wait_for()
+    page.locator(".write-plan-field").first.wait_for()
+    page.evaluate(_TWO_FRAMES)
+
+
+def test_write_plan_values_line_up_down_the_list() -> None:
+    """At 1280px every listed change's New value starts at one left edge, so
+    rows of different lengths read as two columns (#1336)."""
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 1280, "height": 900}, locale="en-US")
+        page.add_init_script(_LIVE_UPDATE_STREAM)
+        _serve_cohort(page)
+        _open_write_permissions(page)
+        rows = page.locator(".write-plan-rows > li")
+        lengths = rows.evaluate_all("rows => rows.map(row => row.textContent.length)")
+        lefts = rows.evaluate_all(
+            "rows => rows.map(row => row.querySelector('.write-plan-values > div:last-child')"
+            ".getBoundingClientRect().left)"
+        )
+        assert len(set(lengths)) > 1, lengths
+        assert max(lefts) - min(lefts) < 0.5, lefts
+
+
+def test_write_plan_groups_stay_in_their_cards_at_320px_and_200_percent_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In a plan past the file limit, each group's count and Show cue move to
+    their own line and wrap inside the field card at 320px with 200% text (#1336)."""
+    monkeypatch.setattr(
+        fidelity_cohort,
+        "_COHORT_WRITE_PLAN",
+        fidelity_cohort.COHORT_WRITE_PLANS["over_limit"],
+    )
+    with ExitStack() as stack:
+        page = _enlarged_cohort(stack, 320, 844)
+        _open_write_permissions(page)
+        expect(page.get_by_text("23,570 changes")).to_be_visible()
+        failures = page.evaluate(_PAST_THE_FIELD_CARD)
+        sideways = page.evaluate(
+            "() => document.documentElement.scrollWidth - innerWidth"
+        )
+        if sideways > 0:
+            failures.append(f"the page scrolls {sideways}px sideways")
+        assert failures == [], "\n".join(failures)
+
+
 def test_policy_preview_actions_stay_inside_the_editor_at_200_percent_text() -> None:
     """With root font-size 200%, the Policy finish tray's preview-stage steps
     and actions stay inside the editor at 1440, 1200, 1024 and 375px (#1490).
@@ -5368,6 +6454,223 @@ def test_policy_preview_actions_stay_inside_the_editor_at_200_percent_text() -> 
                 f"preview tray at {width}px: {failure}"
                 for failure in page.evaluate(_PAST_THE_EDITOR)
                 + page.evaluate(_ESCAPED_CONTROLS, ".cm-finish-tray button")
+            ]
+        assert failures == [], "\n".join(failures)
+
+
+def test_policy_tray_beside_the_rail_keeps_its_actions_inside_the_editor() -> None:
+    """The tray sits under the chapters only, beside the index, so it takes
+    each arrangement by the width it gets: at 100% and 150% text, from just
+    over 1024px to 1440px, its steps and actions in preview and activation
+    stay inside the editor, each action can be pressed, and the index holds all
+    it has at the top of the page (#1960)."""
+    styles = {"100%": "", "150%": "html { font-size: 150% !important; }"}
+    text = "100%"
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 1440, "height": 900}, locale="en-US")
+        page.add_init_script(_LIVE_UPDATE_STREAM)
+        _serve_cohort(page, stylesheet=lambda: styles[text])
+        failures = []
+        for text in styles:
+            for width, height in (
+                (1025, 768),
+                (1100, 800),
+                (1200, 800),
+                (1280, 800),
+                (1440, 900),
+            ):
+                where = f"{text} text at {width}x{height}"
+                page.set_viewport_size({"width": width, "height": height})
+                page.goto("https://react-platform.invalid/policy?section=identity")
+                rail = page.locator(".cm-policy-sidebar").evaluate(
+                    "node => [node.clientHeight, node.scrollHeight,"
+                    " innerHeight - node.getBoundingClientRect().top]"
+                )
+                if rail[0] < min(rail[1], rail[2]) - 1:
+                    failures.append(f"{where}: the index shows {rail[0]} of {rail[1]}")
+                page.get_by_role("region", name="Title and subtitle").get_by_role(
+                    "button", name="Ignore"
+                ).click()
+                page.get_by_role("button", name="Validate and preview").click()
+                review = page.get_by_role("button", name="Review activation")
+                review.wait_for()
+                page.evaluate(_TWO_FRAMES)
+                failures += [
+                    f"{where}, preview: {failure}"
+                    for failure in page.evaluate(_PAST_THE_EDITOR)
+                    + page.evaluate(_ESCAPED_CONTROLS, ".cm-finish-tray button")
+                ]
+                review.click(timeout=5000)
+                page.get_by_role("button", name="Activate policy").wait_for()
+                page.evaluate(_TWO_FRAMES)
+                failures += [
+                    f"{where}, activation: {failure}"
+                    for failure in page.evaluate(_PAST_THE_EDITOR)
+                    + page.evaluate(_ESCAPED_CONTROLS, ".cm-finish-tray button")
+                ]
+        assert failures == [], "\n".join(failures)
+
+
+# Policy › Curation's geometry (#2015): where each control and Save start,
+# the right edge of every row, each settings row's name against its control's
+# first line, the type of headings and explaining text, Save's look, and
+# whether any control is under the floating draft bar.
+_CURATION_LAYOUT = """() => {
+  const list = document.querySelector('#policy-curation .cm-policy-field-list');
+  const rows = [...list.querySelectorAll(':scope > :is(.cm-policy-field, .cm-policy-settings)')];
+  const box = (node) => node.getBoundingClientRect();
+  const round = (value) => Math.round(value);
+  const font = (node) => { const s = getComputedStyle(node); return [s.fontFamily, s.fontSize, s.fontWeight].join(' '); };
+  const asin = rows.find((row) => row.getAttribute('aria-label') === 'ASIN');
+  const sections = rows.filter((row) => row.matches('.cm-policy-settings'));
+  const controls = [...list.querySelectorAll(
+    '.cm-segmented, .cm-dropdown-trigger, .cm-policy-settings-value, .cm-policy-settings-footer > button')];
+  // The middle of a node's first line of text, so a wrapped name or a taller
+  // control (enlarged text) is compared by its first line.
+  const lineMiddle = (node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const line = [...range.getClientRects()].find((rect) => rect.height > 0);
+    return line.top + line.height / 2;
+  };
+  const firstLine = (label, control) => {
+    const target = control.matches('.cm-segmented') ? control.querySelector('button') : control;
+    // A row too narrow for both stacks its name above its control.
+    const beside = box(label).right <= box(target).left;
+    return [label.textContent, beside ? round(lineMiddle(label) - lineMiddle(target)) : 0];
+  };
+  // Book matching's heading names its only control, so it is that control's label.
+  const named = (section) => [
+    ...[...section.querySelectorAll('.settings-field-row')].map((row) => [
+      row.querySelector('.settings-field-title strong'), row.querySelector('.settings-field-control > :first-child')]),
+    ...[...section.querySelectorAll('.cm-policy-settings-control > .cm-segmented')].map((control) => [
+      section.querySelector('h3'), control])];
+  return {
+    lefts: [...new Set(controls.map((node) => round(box(node).left)))].sort((a, b) => a - b),
+    settingLeft: round(box(asin.querySelector('.cm-segmented')).left),
+    rights: [...new Set(rows.map((row) => round(box(row).right)))],
+    offsets: sections.flatMap((section) => named(section).map(([label, control]) => firstLine(label, control))),
+    headings: [...new Set([font(asin.querySelector('header strong')),
+      ...sections.map((section) => font(section.querySelector('h3')))])],
+    text: [...new Set([getComputedStyle(asin.querySelector('header p')).fontSize,
+      ...sections.flatMap((section) => [...section.querySelectorAll('p')]
+        .filter((node) => node.textContent.trim())
+        .map((node) => getComputedStyle(node).fontSize))])],
+    saves: sections.map((section) => {
+      const save = section.querySelector('.cm-policy-settings-footer > button');
+      const inside = box(save).bottom <= box(section).bottom && box(save).top >= box(section).top;
+      return [save.textContent, inside, getComputedStyle(save).backgroundColor];
+    }),
+    accent: getComputedStyle(document.querySelector('.cm-segmented button[aria-pressed="true"]')).backgroundColor,
+  };
+}"""
+
+_UNDER_THE_DRAFT_BAR = """() => {
+  const tray = document.querySelector('.cm-finish-tray');
+  if (getComputedStyle(tray).position !== 'sticky') return {sticky: false, hidden: [], end: 0};
+  const hidden = [];
+  for (const node of document.querySelectorAll('#policy-curation :is(button, a, summary)')) {
+    if (node.offsetParent === null || node.disabled) continue;
+    node.focus();
+    if (document.activeElement !== node) continue;
+    const control = node.getBoundingClientRect();
+    const bar = tray.getBoundingClientRect();
+    if (control.bottom > bar.top + 0.5 && control.top < bar.bottom) hidden.push(node.textContent.trim());
+  }
+  window.scrollTo(0, document.scrollingElement.scrollHeight);
+  const rows = document.querySelectorAll(
+    '#policy-curation .cm-policy-field-list > :is(.cm-policy-field, .cm-policy-settings)');
+  const last = rows[rows.length - 1].getBoundingClientRect();
+  return {sticky: true, hidden, end: Math.round(tray.getBoundingClientRect().top - last.bottom)};
+}"""
+
+
+def test_policy_curation_sections_share_the_field_grid() -> None:
+    """Current covers, Description advice and Book matching sit on the policy
+    field grid: every control and Save start at the Setting column (or the
+    Option column's dropdowns), every row ends at one right edge, each row's
+    name (and Book matching's heading) is level with its control's first
+    line, also with enlarged text, one heading style and one explaining size
+    serve every section and ASIN, Save sits inside its section and fills in
+    only once there is something to save, and no control is left under the
+    floating draft bar. On a phone everything starts at one edge (#2015)."""
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 1440, "height": 900}, locale="en-US")
+        page.add_init_script(_LIVE_UPDATE_STREAM)
+        _serve_cohort(page)
+        failures: list[str] = []
+        for scheme in ("light", "dark"):
+            page.emulate_media(color_scheme=scheme)
+            for width, height in (
+                (1440, 900),
+                (1280, 800),
+                (1024, 768),
+                (700, 800),
+                (390, 844),
+            ):
+                where = f"{scheme} at {width}x{height}"
+                page.set_viewport_size({"width": width, "height": height})
+                page.goto("https://react-platform.invalid/policy?section=curation")
+                region = page.get_by_role("region", name="Book matching")
+                region.get_by_role("button", name="Save book matching").wait_for()
+                page.evaluate(_TWO_FRAMES)
+                found = page.evaluate(_CURATION_LAYOUT)
+                phone = width < 761
+                lefts = found["lefts"]
+                if (
+                    (len(lefts) != 1)
+                    if phone
+                    else (lefts[0] != found["settingLeft"] or len(lefts) != 2)
+                ):
+                    failures.append(f"{where}: controls start at {lefts}")
+                if len(found["rights"]) != 1:
+                    failures.append(f"{where}: rows end at {found['rights']}")
+                if not phone:
+                    failures += [
+                        f"{where}: {name} is {offset}px off its control's first line"
+                        for name, offset in found["offsets"]
+                        if abs(offset) > 2
+                    ]
+                if len(found["headings"]) != 1 or len(found["text"]) != 1:
+                    failures.append(
+                        f"{where}: type {found['headings']} {found['text']}"
+                    )
+                for name, inside, background in found["saves"]:
+                    if not inside or background == found["accent"]:
+                        failures.append(
+                            f"{where}: {name} {inside} {background} at rest"
+                        )
+                # A change fills its section's Save in, and only that one.
+                region.get_by_role("button", name="Same title and every author").click()
+                changed = page.evaluate(_CURATION_LAYOUT)["saves"]
+                filled = [
+                    name
+                    for name, _, background in changed
+                    if background == found["accent"]
+                ]
+                if filled != ["Save book matching"]:
+                    failures.append(f"{where}: filled after a change {filled}")
+                bar = page.evaluate(_UNDER_THE_DRAFT_BAR)
+                if bar["hidden"] or bar["end"] < 0:
+                    failures.append(f"{where}: under the draft bar {bar}")
+        # Enlarged text makes segments taller and wraps long names; first
+        # lines stay level wherever a name sits beside its control.
+        page.set_viewport_size({"width": 1440, "height": 900})
+        for size in ("150%", "200%"):
+            page.goto("https://react-platform.invalid/policy?section=curation")
+            page.get_by_role("button", name="Save book matching").wait_for()
+            page.evaluate(f"document.documentElement.style.fontSize = '{size}'")
+            page.evaluate(_TWO_FRAMES)
+            failures += [
+                f"text at {size}: {name} is {offset}px off its control's first line"
+                for name, offset in page.evaluate(_CURATION_LAYOUT)["offsets"]
+                if abs(offset) > 2
             ]
         assert failures == [], "\n".join(failures)
 
@@ -5555,3 +6858,383 @@ def test_library_handoff_arrives_with_the_works() -> None:
             )
             assert abs(now - first["top"]) <= 1, (where, first, now)
             assert moved == 0, (where, moved)
+
+
+def test_library_progress_card_and_run_box_line_keep_their_places() -> None:
+    """The Activity card follows the status box above the Ledger on a wide
+    screen and, on a phone where the Ledger comes first, follows the Ledger
+    and the status box in full; a finished run's line sits in its box beside
+    its button, never in it, and no width scrolls sideways (#1335)."""
+
+    def progress(page: Page, state: str) -> None:
+        def fulfill(route: Route) -> None:
+            if state == "loading":
+                return
+            if state == "failed":
+                route.fulfill(
+                    status=503,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "error": {"code": "unavailable"},
+                            "schema_version": "review-error-v1",
+                        }
+                    ),
+                )
+                return
+            route.fulfill(
+                content_type="application/json",
+                body=json.dumps(LIBRARY_PROGRESS_STATES[state]),
+            )
+
+        page.route("**/api/v1/library/progress", fulfill)
+
+    def no_sideways_scroll(page: Page, width: int) -> None:
+        assert page.evaluate(
+            "() => document.documentElement.scrollWidth"
+            " <= document.documentElement.clientWidth"
+        ), width
+
+    activity = (
+        "https://react-platform.invalid/activity"
+        "?eventType=all&rangeDays=30&page=1&pageSize=25"
+    )
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        for width in (320, 390, 1280):
+            page = browser.new_page(
+                viewport={"width": width, "height": 844}, locale="en-US"
+            )
+            _serve_cohort(page)
+            progress(page, "two_libraries")
+            page.goto(activity)
+            card = page.get_by_role("region", name="Library progress")
+            expect(card).to_contain_text("1,840 of 2,026 works settled")
+            ledger = page.locator(".cm-activity-ledger")
+            # Both lists are shown in full at every width.
+            expect(card.locator("details")).to_have_count(0)
+            expect(card.get_by_role("heading", name="By library")).to_be_visible()
+            expect(
+                card.get_by_role("heading", name="Fields that need you")
+            ).to_be_visible()
+            expect(card.get_by_role("listitem")).to_have_count(6)
+            mine = card.bounding_box()
+            ledger_box = ledger.bounding_box()
+            status = page.locator(".cm-activity-status").bounding_box()
+            assert mine is not None and ledger_box is not None and status is not None
+            assert mine["y"] >= status["y"] + status["height"] - 1, (width, mine)
+            if width > 760:
+                assert mine["y"] + mine["height"] <= ledger_box["y"] + 1, (width, mine)
+            else:
+                # The phone puts the Ledger first; the card follows it.
+                assert mine["y"] >= ledger_box["y"] + ledger_box["height"] - 1, (
+                    width,
+                    mine,
+                )
+            _fits_its_container(page, ".activity-library-progress", width)
+            no_sideways_scroll(page, width)
+            page.close()
+
+            # One library, a read still counting and a failed read all fit.
+            for state, words in (
+                ("one_library", "184 of 184 works settled"),
+                ("loading", "Counting works…"),
+                ("failed", "Library progress could not be loaded."),
+            ):
+                page = browser.new_page(
+                    viewport={"width": width, "height": 844}, locale="en-US"
+                )
+                _serve_cohort(page)
+                progress(page, state)
+                page.goto(activity)
+                card = page.get_by_role("region", name="Library progress")
+                expect(card).to_contain_text(words)
+                _fits_its_container(page, ".activity-library-progress", width)
+                no_sideways_scroll(page, width)
+                page.close()
+
+            page = browser.new_page(
+                viewport={"width": width, "height": 844}, locale="en-US"
+            )
+            _serve_cohort(page)
+            page.route(
+                "**/api/v1/review-preparation",
+                lambda route: route.fulfill(
+                    content_type="application/json",
+                    body=json.dumps(
+                        finished_preparation("completed_with_failures", failed=3)
+                    ),
+                ),
+            )
+            page.goto("https://react-platform.invalid/library?lens=all")
+            line = page.locator(".preparation-summary-progress")
+            expect(line).to_contain_text("works settled")
+            assert (
+                page.locator(
+                    ".preparation-summary .preparation-summary-progress"
+                ).count()
+                == 0
+            )
+            expect(
+                page.get_by_role("button", name=re.compile("^Preparation completed"))
+            ).to_be_visible()
+            # Open in Activity sits on its own line, below the counts.
+            counts_box = line.locator(".library-progress-line").bounding_box()
+            onward = line.get_by_role("link", name="Open in Activity").bounding_box()
+            assert counts_box is not None and onward is not None
+            assert onward["y"] >= counts_box["y"] + counts_box["height"] - 1, (
+                width,
+                onward,
+            )
+            _fits_its_container(page, ".preparation-summary-box", width)
+            no_sideways_scroll(page, width)
+            page.close()
+
+
+# The element's box grown by `pad` px (the global focus ring: 3 px wide, 3 px
+# out) against every ancestor up to `stop` whose overflow clips: the ancestors
+# that would cut the ring, by class.
+_RING_CLIPPERS = """
+([selector, stop, pad]) => {
+  const element = document.querySelector(selector);
+  const ring = element.getBoundingClientRect();
+  const clippers = [];
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (style.overflowX !== 'visible' || style.overflowY !== 'visible') {
+      const box = node.getBoundingClientRect();
+      const left = box.left + node.clientLeft;
+      const top = box.top + node.clientTop;
+      if (
+        ring.left - pad < left - 0.5 || ring.top - pad < top - 0.5
+        || ring.right + pad > left + node.clientWidth + 0.5
+        || ring.bottom + pad > top + node.clientHeight + 0.5
+      ) clippers.push(node.className || node.tagName);
+    }
+    if (node.matches(stop)) break;
+  }
+  return clippers;
+}
+"""
+
+# Each line box of the run's line, against the frame's inside edges: how far
+# the furthest piece of text sticks out, in px (0 or less when all is inside).
+_LINE_OUTSIDE_FRAME = """
+() => {
+  const frame = document.querySelector('.preparation-summary-box');
+  const line = frame.querySelector('.preparation-summary-progress');
+  const box = frame.getBoundingClientRect();
+  const left = box.left + frame.clientLeft;
+  const right = left + frame.clientWidth;
+  const range = document.createRange();
+  range.selectNodeContents(line);
+  let worst = -Infinity;
+  for (const rect of range.getClientRects()) {
+    if (rect.width === 0) continue;
+    worst = Math.max(worst, left - rect.left, rect.right - right);
+  }
+  return worst;
+}
+"""
+
+
+def _serve_run_box(page: Page, progress: Callable[[Route], None]) -> None:
+    """The cohort with a cleanly finished run in Library's box (#1335)."""
+    _serve_cohort(page)
+    page.route(
+        "**/api/v1/review-preparation",
+        lambda route: route.fulfill(
+            content_type="application/json",
+            body=json.dumps(finished_preparation("completed_clean")),
+        ),
+    )
+    page.route("**/api/v1/library/progress", progress)
+
+
+def _progress_route(state: str) -> Callable[[Route], None]:
+    def fulfill(route: Route) -> None:
+        route.fulfill(
+            content_type="application/json",
+            body=json.dumps(LIBRARY_PROGRESS_STATES[state]),
+        )
+
+    return fulfill
+
+
+def test_library_progress_run_box_never_cuts_a_focus_ring() -> None:
+    """A finished run's frame never cuts the global focus ring, of the run's
+    button or of the line while Try again reads (#1335)."""
+
+    def tab_to(page: Page, locator: Any) -> None:
+        for _ in range(60):
+            page.keyboard.press("Tab")
+            if locator.evaluate("node => node === document.activeElement"):
+                return
+        raise AssertionError("the keyboard never reached it")
+
+    def failing_then_held() -> Callable[[Route], None]:
+        reads: list[Route] = []
+
+        def fulfill(route: Route) -> None:
+            reads.append(route)
+            if len(reads) == 1:
+                route.fulfill(
+                    status=503,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "error": {"code": "unavailable"},
+                            "schema_version": "review-error-v1",
+                        }
+                    ),
+                )
+
+        return fulfill
+
+    library = "https://react-platform.invalid/library?lens=all"
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        for width in (320, 1280):
+            page = browser.new_page(
+                viewport={"width": width, "height": 844}, locale="en-US"
+            )
+            _serve_run_box(page, _progress_route("two_libraries"))
+            page.goto(library)
+            expect(page.locator(".preparation-summary-progress")).to_contain_text(
+                "works settled"
+            )
+            button = page.get_by_role(
+                "button", name=re.compile("^Preparation complete")
+            )
+            tab_to(page, button)
+            assert button.evaluate("node => node.matches(':focus-visible')")
+            clippers = page.evaluate(
+                _RING_CLIPPERS, [".preparation-summary", ".library-works", 6]
+            )
+            assert clippers == [], (width, "run's button", clippers)
+            page.close()
+
+            # Try again holds focus on the line while the counts read again.
+            page = browser.new_page(
+                viewport={"width": width, "height": 844}, locale="en-US"
+            )
+            _serve_run_box(page, failing_then_held())
+            page.goto(library)
+            retry = page.get_by_role("button", name="Try again")
+            expect(retry).to_be_visible()
+            tab_to(page, retry)
+            page.keyboard.press("Enter")
+            line = page.locator(".preparation-summary-progress")
+            expect(line).to_be_focused()
+            assert line.evaluate("node => node.matches(':focus-visible')")
+            clippers = page.evaluate(
+                _RING_CLIPPERS, [".preparation-summary-progress", ".library-works", 6]
+            )
+            assert clippers == [], (width, "line", clippers)
+            page.close()
+
+
+def test_library_progress_largest_counts_wrap_inside_the_run_box() -> None:
+    """At 320 px with 200% text the largest counts wrap inside a finished
+    run's frame, and the page does not scroll sideways (#1335)."""
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        page = browser.new_page(viewport={"width": 320, "height": 844}, locale="en-US")
+        _serve_run_box(page, _progress_route("largest_counts"))
+        page.goto("https://react-platform.invalid/library?lens=all")
+        expect(page.locator(".preparation-summary-progress")).to_contain_text(
+            "of 1,000,000 works settled"
+        )
+        set_root_text(page, "200%")
+        outside = page.evaluate(_LINE_OUTSIDE_FRAME)
+        assert outside <= 0, f"the line sticks out of its frame by {outside}px"
+        assert page.evaluate(
+            "() => document.documentElement.scrollWidth"
+            " <= document.documentElement.clientWidth"
+        )
+        page.close()
+
+
+# The focus ring a focused control draws (its outline width plus offset past its
+# border box), and the sides of it that an ancestor which clips its overflow
+# cuts off. Read while the control has keyboard focus.
+_RING_CUT = """node => {
+  const own = getComputedStyle(node)
+  const ring = parseFloat(own.outlineWidth) + parseFloat(own.outlineOffset)
+  const box = node.getBoundingClientRect()
+  const cut = new Set()
+  for (let up = node.parentElement; up; up = up.parentElement) {
+    const style = getComputedStyle(up)
+    if (style.overflowX === 'visible' && style.overflowY === 'visible') continue
+    const edge = up.getBoundingClientRect()
+    const left = edge.left + up.clientLeft
+    const top = edge.top + up.clientTop
+    if (box.left - ring < left - 0.5) cut.add('left')
+    if (box.right + ring > left + up.clientWidth + 0.5) cut.add('right')
+    if (box.top - ring < top - 0.5) cut.add('top')
+    if (box.bottom + ring > top + up.clientHeight + 0.5) cut.add('bottom')
+  }
+  return own.outlineStyle === 'none' ? ['no ring'] : [...cut]
+}"""
+
+
+def test_focus_rings_on_the_work_screen_are_never_cut_off() -> None:
+    """A field tab, a value card and the controls at a phone's page edge show
+    their whole focus ring. The tabs' strip scrolls sideways and clips above
+    and below, the value panel clips its rounded corners, and on a phone the
+    frameless workspace no longer clips at the page's edge."""
+    with ExitStack() as stack:
+        playwright = stack.enter_context(sync_playwright())
+        browser = playwright.chromium.launch(headless=True)
+        stack.callback(browser.close)
+        for width, height, text in (
+            (1440, 900, ""),
+            (390, 844, ""),
+            (320, 844, "html { font-size: 200% !important; }"),
+        ):
+            # Reduced motion, so the strip scrolls a focused tab in at once
+            # rather than smoothly, and each ring is measured where it settles.
+            page = browser.new_page(
+                viewport={"width": width, "height": height},
+                locale="en-US",
+                reduced_motion="reduce",
+            )
+            _serve_cohort(page, stylesheet=partial(str, text))
+            page.goto(
+                "https://react-platform.invalid/library?lens=all&preview=case-1&field=title"
+            )
+            tabs = page.locator(".field-filmstrip button")
+            expect(tabs.first).to_be_visible()
+            # Tab along the strip from its first tab: each one the keyboard
+            # reaches is scrolled fully into the strip, ring and all.
+            page.keyboard.press("Shift")
+            tabs.first.focus()
+            for index in range(tabs.count()):
+                if index:
+                    page.keyboard.press("Tab")
+                tab = tabs.nth(index)
+                expect(tab).to_be_focused()
+                assert tab.evaluate(_RING_CUT) == [], (width, tab.inner_text())
+            choice = page.locator(".metadata-choice > .choice-select").first
+            choice.focus()
+            # The ring goes round the whole card, inside its edge, so it never
+            # crosses the radio or the source line under the value.
+            card = page.locator(".metadata-choice:has(> .choice-select:focus-visible)")
+            expect(card).to_have_count(1)
+            assert (
+                choice.evaluate("node => getComputedStyle(node).outlineStyle") == "none"
+            )
+            assert card.evaluate(_RING_CUT) == [], width
+            for name in ("Show more source values",) + (
+                ("Back to works",) if width < 761 else ()
+            ):
+                control = page.get_by_role("button", name=name, exact=True)
+                control.focus()
+                assert control.evaluate(_RING_CUT) == [], (width, name)
+            page.close()

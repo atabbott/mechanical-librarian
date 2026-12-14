@@ -19,6 +19,9 @@ it with `catalogue-list` and `catalogue-get`, from the
   readable until then.
 - A second refresh against the same database returns busy. It does not wait or
   retry.
+- When the catalogue is busy as preparation checks a book, preparation tries
+  that book again at least 10 seconds later, three tries in all, before
+  failing it with the transient code.
 - Changes in Audiobookshelf after the observation window are not part of that
   generation.
 - A configuration change makes the catalogue report `catalogue requires
@@ -41,6 +44,14 @@ do not invalidate completed work. When it does not, or a cover has no
 independent revision, the item timestamp is kept as a conservative fallback so
 changed bytes never reuse stale evidence.
 
+Each entry also keeps Audiobookshelf's `addedAt` time and, when its media was
+read, its media size in bytes (the ebook file, or the sum of the audio files
+Audiobookshelf plays) and format, even for an item that is not prepared, such
+as an AZW3. An entry in a mounted library keeps the mount's name whatever its
+classification; only an eligible entry is prepared. None of these is part of
+the fingerprint, so none prepares an item again;
+[Duplicates](../product/duplicates.md) reads them to compare copies.
+
 An item is an audiobook when it holds audio files Audiobookshelf plays
 (`audioFiles` members not marked `exclude`); `has_audio` records exactly that.
 An empty or wholly excluded list is not audio.
@@ -59,10 +70,33 @@ the same inputs. Disagreement or path traversal makes the item ineligible or
 fails before any write gate. This parsing grants no media access or write
 authority.
 
+## Items that cannot be read
+
+An item Audiobookshelf lists but cannot give usably is kept as an unread
+entry: present, needing attention, with nothing to prepare. Its `unread` code
+says why: `no_media` (Audiobookshelf marks it missing or invalid, for example
+a book with no audio or ebook file), `unreadable` (its details are not valid
+JSON or fail the media, metadata or author checks), `oversized` (its details exceed
+`target_response_bytes`), or `changed` (its identity or `updatedAt` moved
+between the list and the detail, or the detail answered 404). It is named from
+its detail's title, else the list's title, else `Untitled item requiring
+attention`. Every other item in the library is still read.
+
+A whole library fails only for conditions of the library itself, each with a
+closed code: `library_unavailable` (no such book library),
+`library_too_large` (past the 10,000-item cap), `response_too_large` or
+`response_unreadable` (the library list or a page). A 401, 403, other non-200
+status (except an item's 404), non-JSON answer or transport error on any request stays a
+[connection failure](#connection-failures).
+
 ## Privacy
 
 List output carries `eligible`, `ineligible`, `ebook` or `audio` facets and
 never a path. An exact lookup may include the service-relative media path.
+The catalogue also keeps each mounted item's folder path within its
+library. An [identifiers file](../reference/identifiers-file.md) row is
+matched against it in memory, and [Duplicates](../product/duplicates.md)
+shows it, joined to the mount's service path, for each compared copy.
 Errors are value-free, and logs redact titles, authors, identities, paths and
 credentials.
 
@@ -73,11 +107,14 @@ availability failure, it records a value-free condition for that connection
 and pauses only that connection's queued work. Completed review packages stay
 visible.
 
-After fixing the cause, the owner selects **Check connection again**. The probe
-uses the configured TLS client, requires a bounded Audiobookshelf JSON
-response, and shows no endpoint, credential, path or raw transport error. A
-restart returns an interrupted check to the paused state; an abandoned check is
-never treated as recovery.
+When Audiobookshelf does not answer, preparation checks the connection again
+by itself after 1 minute, then 5 and 15 minutes apart, then every hour, and the
+notice says when the next check is due. **Check connection again** checks at
+once. A refused certificate, key or access waits until you fix it and select
+**Check connection again**. The probe uses the configured TLS client, requires
+a bounded Audiobookshelf JSON response, and shows no endpoint, credential, path
+or raw transport error. A restart returns an interrupted check to paused, never to
+recovered, and checks an unavailable connection again within a minute.
 
 ## Batches
 

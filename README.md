@@ -16,16 +16,19 @@ back to confirm it.
 ## Status
 
 Mechanical Librarian is pre-release. It has no published image yet. You can
-build and run it from source. An upgrade that changes stored state needs a
-clean rebuild, and the [changelog](CHANGELOG.md) marks each change that needs
-one. A clean rebuild empties Mechanical Librarian's database and leaves
-Audiobookshelf as it is.
+build and run it from source. When a new build changes what preparation makes
+or how your answers are stored, the container updates the database when it
+starts. It keeps your settings, consents, write history and answers, keeps a
+restore point, and lists in Activity anything it set aside. A build that
+cannot convert the stored format needs a clean rebuild, which empties
+Mechanical Librarian's database and leaves Audiobookshelf as it is. The
+[changelog](CHANGELOG.md) marks each change that needs either.
 
 What works today:
 
 - Guided first-run setup in the browser. You claim the install, connect
-  Audiobookshelf, choose metadata sources and libraries, and match each
-  library's media folders to a read-only mount.
+  Audiobookshelf, choose libraries and metadata sources, and press Start to
+  open Library. Setup finds each library's folders on the read-only mounts.
 - Background preparation of every ebook and audiobook. Local evidence comes
   from EPUB packages and audio files. Ebook catalogue evidence comes from
   Hardcover, Open Library, Inventaire, Google Books and iTunes Search.
@@ -40,7 +43,7 @@ What works today:
 - Writes to Audiobookshelf. Before each write, Mechanical Librarian checks that
   its own database is consistent and that the planned change still matches the
   library.
-- An optional AI cover reviewer (Codex or an OpenRouter model) and optional
+- An optional AI cover reviewer (an OpenRouter model) and optional
   description advice. Reviewers are advisory only and never receive library
   credentials.
 - Plain words in the workspace, which is built to WCAG 2.2 AA. It works by
@@ -48,8 +51,9 @@ What works today:
 
 [GitHub milestones](https://github.com/atabbott/mechanical-librarian/milestones)
 hold what comes next, and the [roadmap](docs/product/roadmap.md) summarises
-them. The next milestones improve audiobook matching, cover choice and series
-handling, and lead to the 1.0.0 first public release.
+them. The next milestones make an upgrade need no command, improve audiobook
+matching, cover choice and series handling, and lead to the 1.0.0 first public
+release.
 
 ## Running it
 
@@ -80,4 +84,6 @@ never edits Audiobookshelf's database directly.
 
 ## Licence
 
-[AGPL-3.0-or-later](LICENSE).
+[AGPL-3.0-or-later](LICENSE). The workspace bundles the Inter typeface,
+which is licensed under the
+[SIL Open Font License 1.1](LICENSES/Inter-OFL-1.1.txt).

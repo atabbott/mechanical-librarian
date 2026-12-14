@@ -12,13 +12,13 @@ import sys
 import threading
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from functools import partial
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Final, Generic, Literal, Protocol, TypeVar, cast
 from urllib.parse import urlencode
 
 from mechanical_librarian.application.cover_consideration import (
@@ -45,17 +45,32 @@ from mechanical_librarian.domain.audio_inspection import (
 from mechanical_librarian.domain.audiobook_corroboration import (
     candidate_recording_runtime_veto,
 )
+from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
+from mechanical_librarian.domain.cover_automatic_decision import (
+    SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
+)
 from mechanical_librarian.domain.cover_automatic_decision import (
     CoverAutomaticDecision,
     parse_automatic_authority,
+)
+from mechanical_librarian.domain.cover_taste import (
+    TASTE_STRONG_CONFIDENCE,
+    TasteProfile,
 )
 from mechanical_librarian.domain.description_advice import (
     AuthoredDescriptionDecision,
     DescriptionAdviceBinding,
 )
-from mechanical_librarian.domain.field_effect import decision_value_kind
+from mechanical_librarian.domain.description_formatting import alternative_formatted
+from mechanical_librarian.domain.field_effect import (
+    CLEARABLE_DESTINATIONS,
+    decision_value_kind,
+)
 from mechanical_librarian.domain.field_outcomes import language_is_unknown
 from mechanical_librarian.domain.human_decision import (
+    HUMAN_DECISION_EVENT_KINDS,
+    OWNER_NAMES_DESTINATIONS,
+    OWNER_NAMES_MAXIMUM,
     OWNER_SUBSET_DESTINATION,
     OWNER_SUBSET_MAXIMUM,
     OWNER_TEXT_DESTINATIONS,
@@ -67,26 +82,45 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecisionAction,
     HumanDecisionError,
     decision_actions,
+    description_unrestorable,
     genre_subset_available,
     list_union,
+    offer_digest,
+    owner_entry_admitted,
     owner_text,
-    owner_value_admitted,
     owner_value_suggestions,
+    pinned_field_fingerprint,
+    preserved_description,
 )
+from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
     FieldState,
     MetadataReport,
+    ReportValueError,
     TargetDestination,
     TargetFacts,
     TargetField,
     echoed_target_values,
     field_evidence_providers,
+    owner_link_facts_from_data,
     recording_variant_conflict,
 )
-from mechanical_librarian.domain.owner_settings import PROVIDER_LABELS
+from mechanical_librarian.domain.owner_link import (
+    OwnerLink,
+    OwnerLinkError,
+    OwnerLinkScope,
+    OwnerLinkTarget,
+    link_state,
+)
+from mechanical_librarian.domain.owner_settings import (
+    PROVIDER_LABELS,
+    audio_edition_label,
+    provider_label,
+    provider_source_labels,
+)
 from mechanical_librarian.domain.proposal_set import (
     audiobook_review_scope,
     canonical_target_fields,
@@ -105,15 +139,76 @@ from mechanical_librarian.domain.review_case import (
     ReviewCase,
     _freeze_json_object,
     _thaw_json_object,
+    compose_offer,
+    current_offer,
+    level_offer_destinations,
 )
 from mechanical_librarian.domain.review_field_classification import (
     ReviewFieldCause,
     ReviewFieldClassification,
     classify_review_field,
 )
+from mechanical_librarian.domain.rich_metadata_preview import series_claim_pairs
 from mechanical_librarian.domain.shadow_outcome import (
     ShadowFieldOutcome,
     ShadowOutcomeSet,
+)
+from mechanical_librarian.domain.validation import owner_password
+from mechanical_librarian.domain.value_flags import value_flags
+
+# v13: a field says whether its owner accept needs no write (ADR-0105);
+# v14: a description's current and proposed values carry their formatted
+# copies (#1995).
+# v15: a field an earlier decision holds in Preview says so (ADR-0085);
+# v16: an owner decision the question check carried may be `settled`
+# (ADR-0108).
+# v17: a field says whether the record's open Resume for it failed, whether
+# or not it offers Resume (ADR-0108), and why the record's earlier answer is
+# asked again, with classification cause `asked_again` (#2039).
+# v18: a cover asked again names its earlier choice's picture URL (#2154).
+ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v18"]
+REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
+    "review-case-detail-v18"
+)
+
+ReviewCaseEvidenceSchemaVersion = Literal["review-case-evidence-v6"]
+REVIEW_CASE_EVIDENCE_SCHEMA: Final[ReviewCaseEvidenceSchemaVersion] = (
+    "review-case-evidence-v6"
+)
+
+# v2: an owner's clear selects the closed empty value (#1523).
+HumanDecisionAckSchemaVersion = Literal["human-decision-ack-v2"]
+HUMAN_DECISION_ACK_SCHEMA: Final[HumanDecisionAckSchemaVersion] = (
+    "human-decision-ack-v2"
+)
+# v2: an item asked again over the record's earlier answer says why (#2039).
+ReviewAttentionSchemaVersion = Literal["review-attention-v2"]
+REVIEW_ATTENTION_SCHEMA: Final[ReviewAttentionSchemaVersion] = "review-attention-v2"
+# v5: a keep says which write it went back on (#1523); v6: the book link's
+# history events (#1477); v7: a link named by an identifiers file (#1478);
+# v8: a description value's formatted copy, and advice as it is written (#2003);
+# v9: the question check's carried decision, `settled` or applied (ADR-0108).
+# v10: a carried owner answer names the day of the choice it kept (#2039).
+ReviewCaseHistorySchemaVersion = Literal["review-case-history-v10"]
+REVIEW_CASE_HISTORY_SCHEMA: Final[ReviewCaseHistorySchemaVersion] = (
+    "review-case-history-v10"
+)
+
+# One book link History event; v2: a file link's identifier, source and
+# import (#1478).
+OwnerLinkHistoryEventSchemaVersion = Literal["owner-link-history-event-v2"]
+OWNER_LINK_HISTORY_EVENT_SCHEMA: Final[OwnerLinkHistoryEventSchemaVersion] = (
+    "owner-link-history-event-v2"
+)
+
+# v10: a row's link says how it was made, and a file link names no source (#1478);
+# v12: a current description carries its formatted copy (#1995).
+ReviewLibrarySchemaVersion = Literal["review-library-v13"]
+REVIEW_LIBRARY_SCHEMA: Final[ReviewLibrarySchemaVersion] = "review-library-v13"
+
+ReviewReportDetailSchemaVersion = Literal["review-report-detail-v7"]
+REVIEW_REPORT_DETAIL_SCHEMA: Final[ReviewReportDetailSchemaVersion] = (
+    "review-report-detail-v7"
 )
 
 # A degraded value with nothing proposed beside it is the current one (#1283).
@@ -128,50 +223,14 @@ _AUDIOBOOK_LANGUAGE_REGION_TEXT = (
     "region is never done for you on audiobooks; choose the plain language "
     "yourself if you want it."
 )
-_AUTOMATIC_REFUSAL_TEXT = {
-    "isbn_title_material_conflict": "The sources disagree about the work or title. Choose the title yourself.",
-    "no_candidate": "No source offered a value that can be used here.",
-    "ambiguous_evidence": "The sources do not agree on one value.",
-    "target_work_contradicted": "The sources suggest this value belongs to a different work.",
-    "target_work_applicability_unproved": "The sources do not show that this value describes this work.",
-    "target_state_unusable": "The current value cannot be changed for you.",
-    "automatic_unqualified": "Automatic is not offered for this kind of change, so it is left to you.",
-    "manifestation_verification_required": "The sources do not confirm this ISBN for this edition.",
-    "description_quality_floor_not_met": "No source description meets the rules for choosing one for you.",
-    "candidate_language_differs": "The value comes from a source in a different language from this book.",
-    "candidate_credit_prefixed": 'The proposed value starts with a credit label such as "Narrated by", so it is never written for you.',
-    "candidate_strips_marks": "The proposed value drops accents from a name you already have, so it is never written for you.",
-    "candidate_promotional_title": 'The proposed title carries an announcement such as "Now a Major Motion Picture", so it is never written for you.',
-    "insufficient_support": "Not enough sources agree to choose a value for you.",
-    "series_membership_incomplete": "The sources give an incomplete or unreadable series or position.",
-    "series_conflicting_membership": "The sources disagree about the series.",
-    "series_provider_evidence_required": "No source confirms this series.",
-    "subtitle_local_corroboration_required": "No other source confirms this subtitle.",
-    "subtitle_restates_series": "The proposed subtitle only repeats the series, so it is never written for you.",
-    "subtitle_segment_provider_dissent": "The sources disagree with splitting the title this way.",
-    "subtitle_segment_decorated_consensus": "The sources do not support splitting this text into a subtitle.",
-    "atomic_bundle_unavailable": "A linked field this choice depends on is unavailable.",
-    "corroborated_split_unavailable": "The confirmed title and subtitle do not match the current combined title.",
-    "option_evidence_unavailable": "The source details your chosen option needs are unavailable.",
-    "policy_option_unavailable": "The option you chose does not apply to this field.",
-    "target_projection_oversized": "The result would be longer than the library accepts.",
-    "policy_off": "Tag handling is off.",
-    "explicit_unsupported": "Explicit content is never marked for you with this setting.",
-    "source_value_malformed_or_incomplete": "The sources give an unreadable or incomplete ISBN.",
-    "source_values_conflict": "The sources give different ISBNs.",
-    "source_value_insufficient_association": "The sources do not tie this ISBN closely enough to this recording.",
-    "source_unavailable": "The sources could not be read.",
-    "source_value_absent": "No source supplied an ISBN.",
-    "series_provider_failure_isbn": "An ISBN lookup did not return a usable answer.",
-    "series_provider_failure_work": "A title and author lookup did not return a usable answer.",
-    "series_provider_failure_asin": "An ASIN lookup did not return a usable answer.",
-}
 
 CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str]]]
 
 
 if TYPE_CHECKING:
+    from mechanical_librarian.application.duplicate_works import DuplicateCandidates
     from mechanical_librarian.application.review_covers import (
+        CalibrationRow,
         CoverKey,
         CoverPageSnapshot,
         CoverView,
@@ -197,10 +256,14 @@ class BrowseObservationOwner(Protocol):
 
 
 class ReviewWebError(RuntimeError):
-    """A fixed, value-free review-browser failure."""
+    """A fixed, value-free review-browser failure.
 
-    def __init__(self, code: str) -> None:
+    Only ``offer_changed`` carries a closed ``reason`` (#1355).
+    """
+
+    def __init__(self, code: str, reason: str | None = None) -> None:
         self.code = code
+        self.reason = reason
         super().__init__(code)
 
 
@@ -211,7 +274,7 @@ def _automatic_decision_projection(document: str) -> dict[str, object] | None:
         raise ValueError
     if raw.get("schema_version") not in {
         "automatic-decision-v1",
-        "cover-automatic-decision-v3",
+        COVER_AUTOMATIC_DECISION_SCHEMA,
     }:
         return None
     decision = parse_automatic_authority(document)
@@ -268,24 +331,104 @@ class CurrentReviewCaseSnapshot:
     suspended_destinations: tuple[str, ...] = ()
     suspension_causes: tuple[tuple[str, ReviewFieldCause], ...] = ()
     cover_consideration_document: str | None = None
+    # The newest verdict on the current comparison when it chose a cover and
+    # nothing has answered the work since: its id, its profile version's
+    # document and its own (#1372 PR 4b, J8).
+    cover_taste_verdict: tuple[str, str, str, int] | None = None
     cover_history: tuple[dict[str, object], ...] = ()
     current_cover_selection: tuple[str, str, str | None] | None = None
     current_cover_automatic_decision_id: str | None = None
+    # The stage would switch the current comparison's cover but for the
+    # owner's hold or choice, so cover Resume may show (#1372 PR 5, K9).
+    cover_automatic_held: bool = False
     resolved_policy_document: str | None = None
     description_advice: dict[str, object] | None = None
     # F59's owner controls: each latest owner decision's write state, and what
     # each owner-entry field held before its latest verified write (ADR-0085).
     decision_effect_states: tuple[tuple[str, str], ...] = ()
     previous_values: tuple[tuple[str, object], ...] = ()
-    # Destinations whose automatic handling an owner hold keeps off on this
-    # case, including a hold carried forward from an earlier case (ADR-0085).
+    # What this case's own latest verified write put in each owner-entry
+    # field, which owner entry reads as its current value (#1523, S5).
+    written_values: tuple[tuple[str, object], ...] = ()
+    # Destinations the record of the owner's answers holds an answer for, on
+    # any case of the book, which keeps Automatic off them (ADR-0108).
     held_destinations: tuple[str, ...] = ()
-    # Held destinations whose return to automatic handling the owner has
-    # requested; the hold stays until the requested checks finish (#1755).
+    # Held destinations that offer Resume automatic handling: unpinned, with
+    # Automatic on and the field set to Automatic on this case (C0
+    # `resume_offer`); a cover, where the owner's cover took it over.
+    resume_offer_destinations: tuple[str, ...] = ()
+    # Held destinations whose unpinned answer was given on this case in its
+    # current episode and not since withdrawn there by the owner: it decides
+    # the field here. An answer that is only a pin taken back, on this case
+    # or an earlier one, or one Book matching's `matching_changed` row asked
+    # again, is read here too: with no decision of the case, it decides the
+    # field only where Automatic decided it, and otherwise the field reads as
+    # it would without the answer (`_classify_field`, C2b-27, C2b-28). Any other
+    # unpinned answer asks the field where the case offers a decision on it,
+    # and settles it where none is offered (C2b-15, C2b-18, S16).
+    own_answer_destinations: tuple[str, ...] = ()
+    # Destinations the owner withdrew on this case's episode (the latest
+    # owner row, pins and unpins aside) beside Automatic's active-generation
+    # decision: neither it nor Automatic's authored description settles them,
+    # and they are asked where the case offers a decision (ADR-0108,
+    # Withdrawal and carry eligibility).
+    withdrawn_destinations: tuple[str, ...] = ()
+    # Held destinations whose answer from elsewhere the question check asks
+    # again on this case (the choices or the value changed, the answer is no
+    # longer carried, or its carry was refused): asked where the case offers
+    # a decision (ADR-0108, Attention).
+    asked_again_destinations: tuple[str, ...] = ()
+    # Each of them as one JSON document: its destination, why it is asked
+    # again, and the earlier answer's source, outcome, value, the target
+    # field its case showed and the day it was given (contract #2039 3.2).
+    asked_again_answers: tuple[str, ...] = ()
+    # The cover asked again here names an earlier choice whose preview the
+    # earlier-choice route serves (#2154, Q2 B).
+    earlier_cover_picture: bool = False
+    # Held destinations the question check left waiting on this case for a
+    # plan in flight or an open Resume: settled meanwhile (ADR-0108).
+    carry_waiting_destinations: tuple[str, ...] = ()
+    # This case's owner decisions a completed Resume took back: they no
+    # longer decide their field, and keep only a recorded line (D3).
+    covered_decision_ids: tuple[str, ...] = ()
+    # Each pin on the record: its destination, whether it is in force here,
+    # and the pinned case's target field as JSON (ADR-0085, Amendment 2).
+    pins: tuple[tuple[str, bool, str], ...] = ()
+    # Destinations whose change waits to be written, so a pin is refused.
+    change_waiting_destinations: tuple[str, ...] = ()
+    # Owner accepts recorded with nothing to write: the case's latest write
+    # already holds their value (ADR-0105).
+    no_change_decisions: tuple[str, ...] = ()
+    # Destinations whose change is still to be written; a refused pin on any
+    # other waits only for the next scan to read the written value (#1984).
+    write_waiting_destinations: tuple[str, ...] = ()
+    # Held destinations with a Resume open; the answer holds until the
+    # requested checks finish (#1755).
     return_requested_destinations: tuple[str, ...] = ()
-    # Held destinations whose requested checks finished with failures. The
-    # hold stays and nothing retries those checks, so the owner can ask again.
+    # Held destinations whose open Resume's checks finished with failures.
+    # The answer holds and nothing retries those checks, so the owner can
+    # ask again.
     return_failed_destinations: tuple[str, ...] = ()
+    # The case's level offer at the level it was last reconciled at, or None
+    # when its fields offer their live proposals (#1355, S10).
+    level_offer_document: str | None = None
+    # Whether the case waits for its Book matching check: its reconciled
+    # level is not the configured one (#1355, S10).
+    checking: bool = False
+    # Whether that check gave up: its work is neither queued, delayed nor
+    # running, as Policy's count of works that could not be checked reads it.
+    check_given_up: bool = False
+    # Whether the library is in Preview, so a held field says turning on
+    # Automatic leaves it as it is.
+    preview: bool = False
+
+
+# A row's current link and the `owner_link` facts its report records (#1477).
+LibraryRowLink = tuple[OwnerLink, dict[str, object] | None]
+# Whether Find this book is offered on a Library row, from its connection,
+# library, report file format and whether it could not finish (#1477): the
+# owner search's own rule, so the row and the link view cannot disagree.
+FindOffer = Callable[[str, str, str, bool], bool]
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,6 +443,7 @@ class ReviewLibrarySnapshot:
             tuple[str, ...],
             str | None,
             int,
+            int,
         ],
         ...,
     ]
@@ -311,19 +455,56 @@ class ReviewLibrarySnapshot:
     match_reasons: tuple[str | None, ...]
     # #1413: the works with nothing open whose latest preparation failed.
     preparation_failed_total: int
+    # #1334: the works whose current report holds a value flag.
+    flagged_total: int
+    # #1351: the works first listed since the owner's last visit, and how far
+    # the listing had got when this page was read.
+    new_total: int
+    listing: ListingPositions
     # The scope each row's human decisions were validated in, when the store
     # projected one, so the row projection need not project the case again.
     decision_scopes: tuple[DecisionScope | None, ...] = dataclass_field(
         default=(), compare=False, repr=False
     )
+    # #1477: each row's current book link and its report's link facts, or
+    # None for an unlinked work. Empty when the store read none.
+    links: tuple[LibraryRowLink | None, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class ReviewAttentionSnapshot:
     rows: tuple[
-        tuple[str, str, str, int, str | None, ReviewFieldCause | None, bool], ...
+        tuple[
+            str,
+            str,
+            str,
+            int,
+            str | None,
+            ReviewFieldCause | None,
+            bool,
+            bool,
+            str | None,
+        ],
+        ...,
     ]
     total: int
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewLibraryProgress:
+    """Library's counts and Attention's fields, per library, from one snapshot.
+
+    Computed on request and never stored (#1335). Each library row carries the
+    totals Library's page carries, so the works with no attention needed are
+    derived the same way.
+    """
+
+    # (connection, library, all, needs_attention, not_matched,
+    # preparation_failed, flagged, new), one row per library that has works.
+    libraries: tuple[tuple[str, str, int, int, int, int, int, int], ...]
+    # (connection, library, destination, works whose field needs the owner),
+    # one row per field with at least one such work.
+    fields: tuple[tuple[str, str, str, int], ...]
 
 
 class ReviewSessionStore(Protocol):
@@ -352,6 +533,48 @@ class ReviewSessionStore(Protocol):
     def revoke_review_session(
         self, session_digest: str, csrf_digest: str, now: int
     ) -> str: ...
+    def end_review_sessions_except(self, session_digest: str) -> int: ...
+    def end_other_review_sessions(
+        self, session_digest: str, csrf_digest: str, now: int
+    ) -> tuple[str, int]: ...
+
+
+class OwnerCredential(Protocol):
+    """One owner verifier with the session and client keys derived from it."""
+
+    def verify(self, password: str) -> bool: ...
+    def session_digest(self, token: str) -> str: ...
+    def client_digest(self, identity: str) -> str: ...
+
+
+class OwnerPasswordChange(Protocol):
+    """The live owner verifier a store deployment can replace in place."""
+
+    def current(self) -> OwnerCredential: ...
+    def successor(self, password: str) -> OwnerCredential: ...
+    def exclusive(self) -> AbstractContextManager[bool]:
+        """Hold off adopt while a session write must not interleave with one."""
+        ...
+
+    def adopt(
+        self,
+        expected: OwnerCredential,
+        successor: OwnerCredential,
+        committed: Callable[[], None] | None = None,
+    ) -> bool:
+        """Commit ``successor`` while ``expected`` is live, then make it live.
+
+        ``committed`` runs once the store holds the successor and before any
+        request can be checked against it, so what it removes can only belong
+        to the replaced verifier.
+        """
+        ...
+
+
+class OwnerVerifierStore(Protocol):
+    """The durable compare-and-set behind ``OwnerPasswordChange.adopt``."""
+
+    def replace_owner_verifier(self, expected: str, replacement: str) -> bool: ...
 
 
 class CurrentReviewCaseStore(Protocol):
@@ -369,12 +592,21 @@ LibraryLabels = tuple[tuple[str, str, str], ...]
 # The Library lenses a store filters by; None reads every work, the `all` lens.
 # A work no provider matched is neither needing attention nor needing none, so
 # it has a lens of its own (#1407), and so has a work with nothing open whose
-# latest preparation failed (#1413).
+# latest preparation failed (#1413). Looks wrong cuts across all four: a work
+# whose current values have a shape that is usually a mistake (#1334). So does
+# New: a work first listed since the owner's last visit (#1351).
 LibraryLensFilter = Literal[
-    "needs_attention", "no_attention_needed", "not_matched", "preparation_failed"
+    "needs_attention",
+    "no_attention_needed",
+    "not_matched",
+    "preparation_failed",
+    "flagged",
+    "new",
 ]
 _LIBRARY_LENSES: dict[str, LibraryLensFilter | None] = {
     "all": None,
+    "new": "new",
+    "flagged": "flagged",
     "needs_attention": "needs_attention",
     "no_attention_needed": "no_attention_needed",
     "not_matched": "not_matched",
@@ -382,6 +614,33 @@ _LIBRARY_LENSES: dict[str, LibraryLensFilter | None] = {
 }
 
 _Validated = TypeVar("_Validated")
+
+
+def _library_counts(
+    total: int,
+    needs_attention: int,
+    not_matched: int,
+    preparation_failed: int,
+    flagged: int,
+    new: int,
+) -> dict[str, int]:
+    """Library's lens counts: what is left of All is the no-attention lens.
+
+    Looks wrong and New are each counted on their own, across the four that
+    partition All.
+    """
+    return {
+        "all": total,
+        "flagged": flagged,
+        "new": new,
+        "needs_attention": needs_attention,
+        "no_attention_needed": total
+        - needs_attention
+        - not_matched
+        - preparation_failed,
+        "not_matched": not_matched,
+        "preparation_failed": preparation_failed,
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -464,7 +723,13 @@ def _case_facts(
 def _scope(
     scope: DecisionScope, convert: Callable[[dict[str, object]], dict[str, object]]
 ) -> DecisionScope:
-    return replace(scope, proposals=tuple(convert(value) for value in scope.proposals))
+    return replace(
+        scope,
+        proposals=tuple(convert(value) for value in scope.proposals),
+        offers=tuple(
+            tuple(convert(value) for value in offer) for offer in scope.offers
+        ),
+    )
 
 
 # A ReviewCase already holds its content frozen and hands out detached copies.
@@ -507,6 +772,7 @@ class ReviewLibraryStore(Protocol):
         lens: LibraryLensFilter | None,
         library_labels: LibraryLabels = (),
         validated: ValidatedDocumentCache | None = None,
+        now: int = 0,
     ) -> ReviewLibrarySnapshot: ...
     def read_review_attention(
         self,
@@ -515,6 +781,9 @@ class ReviewLibraryStore(Protocol):
         offset: int,
         library_labels: LibraryLabels = (),
     ) -> ReviewAttentionSnapshot: ...
+    def read_review_library_progress(
+        self, library_labels: LibraryLabels = (), now: int = 0
+    ) -> ReviewLibraryProgress: ...
     def read_current_report_document(
         self, connection: str, library: str, item: str
     ) -> str | None: ...
@@ -526,6 +795,9 @@ class ReviewLibraryStore(Protocol):
         review_case_id: str | None = None,
     ) -> CoverPageSnapshot: ...
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]: ...
+    def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None: ...
+    def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
+    def read_duplicate_candidates(self) -> DuplicateCandidates: ...
 
 
 class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
@@ -542,8 +814,13 @@ class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
     ) -> str: ...
 
     def find_human_decision(self, idempotency_digest: str) -> str | None: ...
+    def review_case_level_offer(self, review_case_id: str) -> str | None: ...
+    def require_reconciled_case(self, review_case_id: str, refused_at: int) -> None: ...
     def previous_field_values(
         self, connection: str, library: str, work_id: str
+    ) -> tuple[tuple[str, object], ...]: ...
+    def written_field_values(
+        self, review_case_id: str
     ) -> tuple[tuple[str, object], ...]: ...
     def record_human_decision(
         self,
@@ -574,7 +851,11 @@ class OwnerSessionService:
     guards and converts the failure into a ``ReviewWebError`` with the cause
     chained: none discards a failure, and none reads a fault as an answer the
     store or the verifier gave. The two that answer with something other than
-    ``persistence`` say why where they stand.
+    ``persistence`` say why where they stand. The one deliberate exception is
+    the purge after a committed password change: the change has already
+    committed and every purged row is unreachable once the successor is live,
+    so its failure is reported in the ``owner_password_change`` event rather
+    than as an error.
     """
 
     def __init__(
@@ -587,8 +868,10 @@ class OwnerSessionService:
         token_factory: Callable[[int], str] = secrets.token_urlsafe,
         *,
         client_digest: Callable[[str], str],
+        password_change: OwnerPasswordChange | None = None,
     ) -> None:
         self._repository = repository
+        self._password_change = password_change
         self._verify_password = verify_password
         self._session_digest = session_digest
         self._client_digest = client_digest
@@ -604,9 +887,24 @@ class OwnerSessionService:
         """
         if type(password) is not str or not 1 <= len(password.encode("utf-8")) <= 1024:
             raise ReviewWebError("invalid_credentials")
+        # One snapshot of a replaceable verifier, so a sign-in that straddles a
+        # password change cannot prove the old password and receive a session
+        # keyed by the new one.
+        credential = (
+            None if self._password_change is None else self._password_change.current()
+        )
+        verify, session_digest, client_digest = (
+            (self._verify_password, self._session_digest, self._client_digest)
+            if credential is None
+            else (
+                credential.verify,
+                credential.session_digest,
+                credential.client_digest,
+            )
+        )
         now = self._clock()
         try:
-            client_key = self._client_digest(client)
+            client_key = client_digest(client)
             permitted = self._repository.begin_login(
                 now,
                 client_key,
@@ -619,7 +917,7 @@ class OwnerSessionService:
         if permitted is not True:
             raise ReviewWebError("throttled")
         try:
-            verified = self._verify_password(password)
+            verified = verify(password)
         except Exception as error:
             # The verifier answers with a bool, and a wrong password is
             # ``False`` rather than a raise. A raise is therefore a fault in the
@@ -636,7 +934,7 @@ class OwnerSessionService:
         expires_at = now + self._lifetime_seconds
         try:
             self._repository.create_review_session(
-                self._session_digest(session_token),
+                session_digest(session_token),
                 _digest(csrf_token),
                 now,
                 expires_at,
@@ -699,6 +997,311 @@ class OwnerSessionService:
                 outcome if outcome in {"unauthorized", "csrf"} else "persistence"
             )
 
+    def logout_others(self, session_token: str, csrf_token: str) -> int:
+        """End every session but this one, and keep this one and its CSRF token.
+
+        In store mode the call holds off a password change in flight, so it can
+        never delete the session that change has just issued. Returns how many
+        other session rows were removed.
+        """
+        if not _bounded_token(session_token):
+            raise ReviewWebError("unauthorized")
+        if not _bounded_token(csrf_token):
+            raise ReviewWebError("csrf")
+        change = self._password_change
+        try:
+            with nullcontext() if change is None else change.exclusive():
+                outcome, ended = self._repository.end_other_review_sessions(
+                    self._session_digest(session_token),
+                    _digest(csrf_token),
+                    self._clock(),
+                )
+        except Exception as error:
+            _owner_sign_out_others_event("persistence", None)
+            raise ReviewWebError("persistence") from error
+        if outcome != "ended":
+            code = outcome if outcome in {"unauthorized", "csrf"} else "persistence"
+            _owner_sign_out_others_event(code, None)
+            raise ReviewWebError(code)
+        _owner_sign_out_others_event("signed_out", ended)
+        return ended
+
+    def change_password(
+        self,
+        session_token: str,
+        csrf_token: str,
+        current_password: str,
+        new_password: str,
+        confirmation: str,
+        client: str,
+    ) -> SessionTokens:
+        """Replace the owner password and keep only this browser signed in.
+
+        Every check runs against one snapshot of the live verifier, and the
+        replacement commits only while that snapshot is still the stored
+        verifier. Nothing after the commit can raise: the old sessions end at
+        the swap, because their digests are keyed by the replaced verifier,
+        and the purge that deletes their rows is best effort.
+        """
+        change = self._password_change
+        if change is None:
+            raise ReviewWebError("settings_managed_by_file")
+        if not _bounded_token(session_token):
+            raise ReviewWebError("unauthorized")
+        now = self._clock()
+        credential = change.current()
+        try:
+            own_session_digest = credential.session_digest(session_token)
+            _, expected_csrf, _ = self._repository.authenticate_review_session(
+                own_session_digest, now
+            )
+        except Exception as error:
+            # Fail closed, as ``authenticate`` does.
+            raise ReviewWebError("unauthorized") from error
+        if not _bounded_token(csrf_token) or not secrets.compare_digest(
+            expected_csrf, _digest(csrf_token)
+        ):
+            raise ReviewWebError("csrf")
+        if (
+            not owner_password(new_password)
+            or new_password != confirmation
+            or type(current_password) is not str
+        ):
+            raise ReviewWebError("invalid_password")
+        try:
+            tokens, ended = self._replace_password(
+                change,
+                credential,
+                own_session_digest,
+                current_password,
+                new_password,
+                client,
+                now,
+            )
+        except ReviewWebError as error:
+            _owner_password_change_event(error.code, None)
+            raise
+        _owner_password_change_event("changed", ended)
+        return tokens
+
+    def _replace_password(
+        self,
+        change: OwnerPasswordChange,
+        credential: OwnerCredential,
+        own_session_digest: str,
+        current_password: str,
+        new_password: str,
+        client: str,
+        now: int,
+    ) -> tuple[SessionTokens, int | None]:
+        """Spend a sign-in attempt, verify, then commit the successor.
+
+        Returns the new session and how many sessions the purge removed, or
+        ``None`` when the purge failed.
+        """
+        try:
+            permitted = self._repository.begin_login(
+                now,
+                credential.client_digest(client),
+                _LOGIN_WINDOW_SECONDS,
+                _LOGIN_CLIENT_ATTEMPTS,
+                _LOGIN_GLOBAL_ATTEMPTS,
+            )
+        except Exception as error:
+            raise ReviewWebError("persistence") from error
+        if permitted is not True:
+            raise ReviewWebError("throttled")
+        try:
+            verified = credential.verify(current_password)
+        except Exception as error:
+            # As in ``login``: a wrong password is ``False``, so a raise is a
+            # hasher or stored-digest fault no password can satisfy.
+            raise ReviewWebError("runtime") from error
+        if not verified:
+            raise ReviewWebError("current_password_invalid")
+        try:
+            successor = change.successor(new_password)
+            session_token = self._token_factory(32)
+            csrf_token = self._token_factory(32)
+            session_digest = successor.session_digest(session_token)
+            client_key = successor.client_digest(client)
+        except Exception as error:
+            raise ReviewWebError("runtime") from error
+        if not 32 <= len(session_token) <= 128 or not 32 <= len(csrf_token) <= 128:
+            raise ReviewWebError("runtime")
+        expires_at = now + self._lifetime_seconds
+        # Held from the new session through the swap, so a sign-out of other
+        # browsers cannot delete the session this change has just issued.
+        with change.exclusive():
+            # The passwords were checked outside the hold. A browser signed out
+            # meanwhile changes nothing: its session is read again before
+            # anything is written.
+            try:
+                self._repository.authenticate_review_session(own_session_digest, now)
+            except Exception as error:
+                raise ReviewWebError("unauthorized") from error
+            try:
+                self._repository.create_review_session(
+                    session_digest, _digest(csrf_token), now, expires_at, client_key
+                )
+            except Exception as error:
+                raise ReviewWebError("persistence") from error
+            ended: int | None = None
+
+            def purge() -> None:
+                # Runs between the commit and the swap, so every other row is keyed
+                # by the replaced verifier: a sign-in or a later change under the
+                # successor cannot have written one yet. Best effort, because those
+                # rows are unreachable either way.
+                nonlocal ended
+                try:
+                    ended = self._repository.end_review_sessions_except(session_digest)
+                except Exception:
+                    ended = None
+
+            try:
+                adopted = change.adopt(credential, successor, purge)
+            except Exception as error:
+                self._discard_session(session_digest, csrf_token, now)
+                raise ReviewWebError("persistence") from error
+            if adopted is not True:
+                # Another change replaced the verifier this request was checked
+                # against, so its session is gone with the rest.
+                self._discard_session(session_digest, csrf_token, now)
+                raise ReviewWebError("unauthorized")
+        return SessionTokens(session_token, csrf_token, expires_at), ended
+
+    def _discard_session(self, session_digest: str, csrf_token: str, now: int) -> None:
+        """Best-effort revoke of a session whose password change did not commit.
+
+        Its digest is keyed by a verifier that was never adopted, so no request
+        can reach it even if this revoke fails.
+        """
+        try:
+            self._repository.revoke_review_session(
+                session_digest, _digest(csrf_token), now
+            )
+        except Exception:
+            pass
+
+
+_OWNER_PASSWORD_CHANGE_OUTCOMES: Final = frozenset(
+    {
+        "changed",
+        "current_password_invalid",
+        "persistence",
+        "runtime",
+        "throttled",
+        "unauthorized",
+    }
+)
+
+
+def _owner_password_change_event(outcome: str, sessions_ended: int | None) -> None:
+    """Write one value-free line for a password change that reached the throttle.
+
+    It carries a closed outcome and the number of sessions the purge removed,
+    or null when the purge failed or nothing committed. Never a password,
+    verifier, digest, token or client. A failing sink cannot fail the request.
+    """
+    ended = (
+        sessions_ended
+        if type(sessions_ended) is int and 0 <= sessions_ended <= 2**31
+        else None
+    )
+    known = outcome if outcome in _OWNER_PASSWORD_CHANGE_OUTCOMES else "runtime"
+    event = {
+        "event": "owner_password_change",
+        "level": (
+            "info"
+            if (known == "changed" and ended is not None)
+            or known in {"current_password_invalid", "throttled", "unauthorized"}
+            else "warning"
+        ),
+        "outcome": known,
+        "sessions_ended": ended,
+    }
+    try:
+        sys.stderr.write(
+            json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n"
+        )
+    except Exception:
+        pass
+
+
+_OWNER_SIGN_OUT_OTHERS_OUTCOMES: Final = frozenset(
+    {"signed_out", "csrf", "unauthorized", "persistence"}
+)
+
+
+def _owner_sign_out_others_event(outcome: str, sessions_ended: int | None) -> None:
+    """Write one value-free line for a sign-out of other browsers.
+
+    It carries a closed outcome and the number of other session rows removed,
+    or null when nothing was removed. Never a cookie, token, digest, client or
+    password. A failing sink cannot fail the request.
+    """
+    known = outcome if outcome in _OWNER_SIGN_OUT_OTHERS_OUTCOMES else "persistence"
+    ended = (
+        sessions_ended
+        if known == "signed_out"
+        and type(sessions_ended) is int
+        and 0 <= sessions_ended <= 2**31
+        else None
+    )
+    event = {
+        "event": "owner_sign_out_others",
+        "level": "warning" if known == "persistence" else "info",
+        "outcome": known,
+        "sessions_ended": ended,
+    }
+    try:
+        sys.stderr.write(
+            json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n"
+        )
+    except Exception:
+        pass
+
+
+# The policy category each destination's posture is read under; any other
+# destination is its own category.
+_POLICY_CATEGORY_BY_DESTINATION: Mapping[str, str] = MappingProxyType(
+    {
+        "description": "description_fill",
+        "isbn": "isbn_form",
+        "title": "title_layout",
+        "authors": "contributor_names",
+        "narrators": "contributor_names",
+        "language": "language_rendering",
+        "publishedDate": "date_precision",
+        "publisher": "publisher_preference",
+        "cover": "cover_order",
+    }
+)
+
+
+def _ask_destinations(
+    snapshot: CurrentReviewCaseSnapshot, proposals: tuple[dict[str, object], ...]
+) -> frozenset[str]:
+    """The proposed destinations the live policy sets to Ask me (#1707)."""
+    if snapshot.resolved_policy_document is None:
+        return frozenset()
+    try:
+        postures = dict(
+            ResolvedMetadataPolicy.from_data(
+                json.loads(snapshot.resolved_policy_document)
+            ).destinations
+        )
+    except Exception as error:
+        raise ReviewWebError("unavailable") from error
+    destinations = (str(proposal["destination"]) for proposal in proposals)
+    return frozenset(
+        destination
+        for destination in destinations
+        if postures.get(_POLICY_CATEGORY_BY_DESTINATION.get(destination, destination))
+        == "ask"
+    )
+
 
 @dataclass(frozen=True, slots=True)
 class _ReviewCaseReadContext:
@@ -720,6 +1323,25 @@ class _ReviewCaseReadContext:
     cover_is_current: bool
     cover_refresh_required: bool
     cover_undecided: bool
+    ask_destinations: frozenset[str]
+
+
+def _automatic_citations(
+    snapshot: CurrentReviewCaseSnapshot, review_case_id: str
+) -> dict[str, tuple[str, ...]]:
+    """Each automatic source outcome's citations, one set per outcome id."""
+    citations: dict[str, tuple[str, ...]] = {}
+    for document in snapshot.automatic_source_outcome_documents:
+        outcome_set = ShadowOutcomeSet.from_json(document)
+        if outcome_set.review_case_id != review_case_id:
+            raise ReviewWebError("unavailable")
+        for outcome in outcome_set.outcomes:
+            if (
+                citations.setdefault(outcome.outcome_id, outcome.citation_ids)
+                != outcome.citation_ids
+            ):
+                raise ReviewWebError("unavailable")
+    return citations
 
 
 def _automatic_field_decision(
@@ -735,7 +1357,7 @@ def _automatic_field_decision(
     automatic_decision = context.automatic.get(destination)
     automatic_selection_sources: list[str] = []
     if automatic_decision is not None:
-        automatic_selection_sources = _provider_source_labels(
+        automatic_selection_sources = provider_source_labels(
             report,
             list(automatic_sources.get(automatic_source_outcome_ids[destination], ())),
         )
@@ -813,13 +1435,18 @@ def _classify_field(
     decision: HumanDecision | None,
     automatic_decision: dict[str, object] | None,
     authored_selection: object,
-    carried_hold: bool,
     cover_admits: bool,
     cover_preparation_available: bool,
     actions: tuple[HumanDecisionAction, ...],
     owner_entry: bool,
+    pin: Literal["in_force", "changed"] | None,
+    automatic_decides: bool,
 ) -> ReviewFieldClassification:
-    """Classify one field from its proposal, decisions and cover state."""
+    """Classify one field from its proposal, decisions and cover state.
+
+    `automatic_decides` says Automatic decided the field on this case, whether
+    or not the record's answer lets that decision settle it.
+    """
     snapshot = context.snapshot
     current_cover_consideration = context.current_cover_consideration
     cover_is_current = context.cover_is_current
@@ -836,6 +1463,23 @@ def _classify_field(
     # proposed fill the evaluated policy keeps (tags while they are off)
     # is settled the same way on every medium (#1661).
     single_source = _single_source_choice(proposal)
+    # A description every source repeats offers its choices only beside
+    # description advice (`_field`): optional, never attention (#1905).
+    repeated = preserved_description(proposal) and bool(actions)
+    # The measured stage's decision over a current comparison: a suggested
+    # switch is optional work, never attention, and a hold (a title naming
+    # another book, or a current cover whose sources do) asks (#1363 S9,
+    # #1362 S13), as `_REVIEW_FIELD_ATTENTION_REASON_SQL` reads it. Like SQL,
+    # the field's attention also needs an owner action (`has_owner_action`
+    # below), so a hold with nothing to choose shows on the book page only.
+    stage_outcome = _cover_stage_outcome(destination, current_cover_consideration)
+    cover_suggested = stage_outcome in {"suggest", "replace"}
+    # A cover the stage kept with no fault, read or not, is optional too: a
+    # read that settled nothing keeps the cover until the next scan and the
+    # owner has no keep to record for it (#1362, R1 as amended).
+    cover_optional = cover_suggested or _cover_stage_kept(
+        destination, current_cover_consideration
+    )
     policy_settled = (
         result["outcome"] == "unresolved_choice"
         and "work_alternative_immaterial" not in reasons
@@ -846,8 +1490,28 @@ def _classify_field(
         result["outcome"] == "propose_change"
         and destination in snapshot.policy_kept_destinations
     )
-    return classify_review_field(
+    other_human = _other_human(
+        context,
+        destination,
+        decision=decision,
+        automatic_decision=automatic_decision,
+        authored_selection=authored_selection,
+        actions=actions,
+    )
+    own_answer = (
+        destination != "cover" and destination in snapshot.own_answer_destinations
+    )
+    classify = partial(
+        classify_review_field,
         attention_candidate=(
+            (
+                destination in snapshot.asked_again_destinations
+                or destination in snapshot.withdrawn_destinations
+            )
+            and bool(actions)
+        )
+        or not repeated
+        and (
             (
                 cover_admits
                 and _needs_attention(
@@ -855,6 +1519,7 @@ def _classify_field(
                     snapshot.automatic_attention_destinations,
                     policy_attention_destinations=snapshot.policy_attention_destinations,
                     settled_choice_destinations=snapshot.settled_choice_destinations,
+                    cover_suggested=cover_optional,
                 )
             )
             or (
@@ -862,14 +1527,19 @@ def _classify_field(
                 and cover_is_current
                 and current_cover_consideration is not None
                 and current_cover_consideration["ready"] is True
-                and not _kept_cover(proposal)
+                and (
+                    stage_outcome == "hold"
+                    or (not _kept_cover(proposal) and not cover_optional)
+                )
             )
         ),
         automatic_outcome=(
             "candidate"
             if authored_selection is not None
             else "abstention"
-            if destination in snapshot.shadow_abstention_destinations
+            # A repeated description is optional, never attention, so neither
+            # an abstention nor a pause asks about it (#1905).
+            if destination in snapshot.shadow_abstention_destinations and not repeated
             else None
             if automatic_decision is None
             else str(automatic_decision["outcome"])
@@ -885,54 +1555,25 @@ def _classify_field(
                 )
             )
         ),
-        has_human_decision=decision is not None
-        or carried_hold
-        or (
-            destination == "cover"
-            and cover_is_current
-            and snapshot.current_cover_selection is not None
-            and snapshot.current_cover_selection[1] == "owner"
-        )
-        or (
-            type(authored_selection) is dict
-            and authored_selection.get("origin") == "human"
-        ),
         suspended=destination in snapshot.suspended_destinations,
         cause=(
             "automatic_safety_suspended"
             if destination in snapshot.automatic_safety_suspended_destinations
+            and not repeated
             else context.suspension_causes.get(destination)
         ),
         current_value=target_fields[destination]["value"],
         proposed_values=tuple(alternative["value"] for alternative in alternatives),
-        # A recording's undecided fill, a kept readable cover, and a
-        # choice the policy's options settle (a populated subjective
-        # value a fill-only option keeps, or tags while they are off,
-        # including a single proposed list for empty Tags) stay the
-        # owner's to choose in their case without joining the queue
-        # (#1249, #1310, #1661), and so does a value only one
-        # uncorroborated source proposes (#1310). A kept cover with no
-        # current comparison is still choosable: the owner can prepare one.
         owner_choosable=automatic_decision is None
         and (
-            (
-                cover_admits
-                and (
-                    context.case.media_kind == "audiobook"
-                    or policy_settled
-                    or single_source
-                )
-                and bool(actions)
-            )
-            or (
-                _kept_cover(proposal)
-                and (
-                    (cover_admits and bool(actions))
-                    or (
-                        cover_preparation_available
-                        and result["outcome"] == "unresolved_choice"
-                    )
-                )
+            repeated
+            or _owner_choosable(
+                context,
+                proposal,
+                actions,
+                cover_admits=cover_admits,
+                cover_preparation_available=cover_preparation_available,
+                optional=policy_settled or single_source or cover_optional,
             )
         ),
         changeable=bool(actions) or owner_entry,
@@ -940,11 +1581,331 @@ def _classify_field(
         # contextual row, which offers no controls (below).
         owner_entry=owner_entry and bool(alternatives),
         immaterial_alternatives="work_alternative_immaterial" in reasons,
-        kept_cover=_kept_cover(proposal),
+        kept_cover=_kept_cover(proposal) and not cover_suggested,
         kept_by_fill_policy=policy_settled and destination != "tags",
         kept_by_tags_off=policy_settled and destination == "tags",
         single_source=single_source,
+        pin=pin,
+        repeated_description=repeated,
+        # The record's earlier answer holds the field against Automatic and
+        # asks it again here, ahead of Automatic's abstention or decision
+        # (ADR-0108, Attention; contract #2039 3.2).
+        asked_again=destination in snapshot.asked_again_destinations
+        and bool(actions)
+        and not _automatic_settles(snapshot, destination),
     )
+    decided = classify(has_human_decision=other_human or own_answer)
+    # The case's own answer with no decision of the case to show, or an
+    # answer that is only a pin taken back on any case, reads as main did
+    # (C2b-25, C2b-27, C2b-28): it holds the field only where Automatic
+    # decided it, as an ordinary hold (ADR-0085, Amendment 6). Anywhere else
+    # the field reads as it would without the answer: asked, abstained,
+    # optional or with nothing to decide, and in Preview held beside another
+    # offered value, so turning on Automatic leaves it as it is. A requested
+    # Resume is already on its way and reads decided. Any other answer from
+    # an earlier case or episode reads by its own rules (C2b-15).
+    if (
+        not own_answer
+        or other_human
+        or automatic_decides
+        or destination in snapshot.return_requested_destinations
+    ):
+        return decided
+    return classify(has_human_decision=False, held_in_preview=snapshot.preview)
+
+
+def asked_again_projection(
+    documents: Iterable[str | None], destination: str
+) -> dict[str, object] | None:
+    """The wire's `asked_again` for the field `destination` from the record's
+    asked-again documents (`asked_again_document_sql`): why, and the earlier
+    answer's outcome, value and day. A keep's value is the one its case
+    showed; a decline has none. An authored description's text is not on the
+    record, so it has no document and the field reads its server reason."""
+    for document in documents:
+        if document is None:
+            continue
+        value = json.loads(document)
+        if (
+            type(value) is not dict
+            or value.get("destination", destination) != destination
+        ):
+            continue
+        if value.get("source") != "human":
+            return None
+        outcome = value["outcome"]
+        target = value.get("target")
+        earlier = (
+            value.get("value")
+            if outcome in {"accept", "owner_entered"}
+            else {"kind": decision_value_kind(destination), "value": target["value"]}
+            if outcome == "keep_current"
+            and type(target) is dict
+            and target.get("state") == "value"
+            else None
+        )
+        return {
+            "reason": value["reason"],
+            "earlier": {
+                "outcome": outcome,
+                "value": earlier,
+                "occurred_at": value["occurred_at"],
+            },
+        }
+    return None
+
+
+def _with_earlier_picture(
+    asked_again: dict[str, object] | None, review_case_id: str | None
+) -> dict[str, object] | None:
+    """The case page's `asked_again`, with the earlier cover choice's picture
+    URL where the case has one to serve (#2154, Q2 B), and null otherwise.
+    The URL names only the case: the route finds the picture itself."""
+    if asked_again is None:
+        return None
+    return {
+        **asked_again,
+        "picture_url": None
+        if review_case_id is None
+        else "/api/v1/covers/earlier-choice?" + urlencode({"case": review_case_id}),
+    }
+
+
+def _owner_choosable(
+    context: _ReviewCaseReadContext,
+    proposal: dict[str, object],
+    actions: tuple[HumanDecisionAction, ...],
+    *,
+    cover_admits: bool,
+    cover_preparation_available: bool,
+    optional: bool,
+) -> bool:
+    """Whether an undecided field is the owner's optional choice.
+
+    A recording's undecided fill, a kept readable cover, and a choice the
+    policy's options settle (a populated subjective value a fill-only option
+    keeps, or tags while they are off, including a single proposed list for
+    empty Tags) stay the owner's to choose in their case without joining the
+    queue (#1249, #1310, #1661), and so does a value only one uncorroborated
+    source proposes (#1310); `optional` holds those, a suggested switch (S9)
+    and a cover kept with no fault (#1362). An ebook field set to Ask me that
+    the queue does not ask about is the owner's optional choice too (#1707).
+    A kept cover with no current comparison is still choosable: the owner can
+    prepare one. Kept apart so `_classify_field` stays under the code-size
+    guide.
+    """
+    result = proposal["result"]
+    assert type(result) is dict
+    return (
+        cover_admits
+        and (
+            context.case.media_kind == "audiobook"
+            or optional
+            or proposal["destination"] in context.ask_destinations
+        )
+        and bool(actions)
+    ) or (
+        _kept_cover(proposal)
+        and (
+            (cover_admits and bool(actions))
+            or (
+                cover_preparation_available and result["outcome"] == "unresolved_choice"
+            )
+        )
+    )
+
+
+def _other_human(
+    context: _ReviewCaseReadContext,
+    destination: str,
+    *,
+    decision: HumanDecision | None,
+    automatic_decision: dict[str, object] | None,
+    authored_selection: object,
+    actions: tuple[HumanDecisionAction, ...],
+) -> bool:
+    """Whether a human decision other than the case's own answer from the
+    record decides the field. Kept apart so `_classify_field` stays under the
+    code-size guide."""
+    snapshot = context.snapshot
+    return (
+        decision is not None
+        # With nothing to choose, an answer from elsewhere settles its field
+        # unless Automatic's decision does, under an open Resume (C2b-18).
+        or (
+            _record_answered_elsewhere(snapshot, destination)
+            and not actions
+            and automatic_decision is None
+        )
+        # A field the question check left waiting reads as the owner's
+        # where Automatic does not settle it (ADR-0108, Attention).
+        or (
+            destination in snapshot.carry_waiting_destinations
+            and not _automatic_settles(snapshot, destination)
+        )
+        # The owner's cover pointer, unless the cover check asked the
+        # record's cover again here, which the pointer then does not settle
+        # (#2154).
+        or (
+            destination == "cover"
+            and context.cover_is_current
+            and snapshot.current_cover_selection is not None
+            and snapshot.current_cover_selection[1] == "owner"
+            and destination not in snapshot.asked_again_destinations
+        )
+        or (
+            type(authored_selection) is dict
+            and authored_selection.get("origin") == "human"
+        )
+    )
+
+
+def _automatic_settles(snapshot: CurrentReviewCaseSnapshot, destination: str) -> bool:
+    """Whether Automatic's decision would settle the field, as Attention reads
+    it: the record holds no answer for it, or holds one with a Resume open
+    that has not failed, and the owner did not withdraw the field beside it
+    on the case, or a Resume took the withdrawal back (ADR-0108,
+    `withdrawn_destinations`)."""
+    return (
+        destination not in snapshot.held_destinations
+        or destination in snapshot.return_requested_destinations
+    ) and destination not in snapshot.withdrawn_destinations
+
+
+def _record_answered_elsewhere(
+    snapshot: CurrentReviewCaseSnapshot, destination: str
+) -> bool:
+    """Whether the record holds the field's answer from an earlier case or
+    episode, which nothing carried here. As Attention reads it, the field is
+    asked where the case offers the owner a decision on it, and the answer
+    settles it where none is offered (C2b-15, C2b-18, S16). A pin settles or
+    asks its field ahead of this, and an answer that is only a pin taken back
+    is read as the case's own (`own_answer_destinations`, C2b-28); a cover's
+    answer is the book's own pointer instead."""
+    return (
+        destination != "cover"
+        and destination in snapshot.held_destinations
+        and destination not in snapshot.own_answer_destinations
+        and all(row[0] != destination for row in snapshot.pins)
+    )
+
+
+def _owner_authored(selection: object) -> bool:
+    """Whether the description's current authored selection is the owner's."""
+    return type(selection) is dict and selection.get("origin") == "human"
+
+
+def _resume_offered(snapshot: CurrentReviewCaseSnapshot, destination: str) -> bool:
+    """Whether the field shows Resume automatic handling: offered from the
+    record (C0 `resume_offer`), where a failed request is asked again, or
+    already requested, which shows as requested with nothing to press. A
+    failed request outside the offer shows no Resume, since the store would
+    refuse it (C0). A cover only where the stage would switch it but for the
+    owner, never for a cover chosen in To decide (K9). A pinned field offers
+    Unpin instead (ADR-0085, Amendment 2)."""
+    if destination == "cover":
+        return (
+            snapshot.cover_automatic_held
+            and destination in snapshot.resume_offer_destinations
+        )
+    return (
+        destination in snapshot.resume_offer_destinations
+        or destination in snapshot.return_requested_destinations
+    )
+
+
+def _description_advice_offers(snapshot: CurrentReviewCaseSnapshot) -> bool:
+    """Whether description advice is shown for the field to choose against.
+
+    Current advice with a candidate, or a selection the owner can reverse
+    after a verified write retired its binding (#1905).
+    """
+    advice = snapshot.description_advice
+    return advice is not None and (
+        (advice.get("current") is True and advice.get("candidate") is not None)
+        or advice.get("selection") is not None
+    )
+
+
+def _authored_description_selection(
+    snapshot: CurrentReviewCaseSnapshot, destination: str
+) -> object:
+    """The current authored description selection, which displaces automatic."""
+    selected_advice = (
+        snapshot.description_advice.get("selected_advice")
+        if snapshot.description_advice is not None
+        else None
+    )
+    authored_selection = (
+        snapshot.description_advice.get("selection")
+        if destination == "description"
+        and snapshot.description_advice is not None
+        and isinstance(selected_advice, dict)
+        and selected_advice.get("current") is True
+        else None
+    )
+    return authored_selection
+
+
+def _pin_control(
+    case: ReviewCase,
+    destination: str,
+    pin_state: str | None,
+    *,
+    change_waiting: bool,
+) -> dict[str, object] | None:
+    """Return whether a field offers Pin and Unpin (#1346, J2).
+
+    A readable field other than the cover can have a value pinned, or says
+    that a change to it waits to be written.
+    """
+    pin_offer = (
+        None
+        if destination == "cover" or pinned_field_fingerprint(case, destination) is None
+        else "change_waiting"
+        if change_waiting
+        else "available"
+    )
+    if pin_offer is None and pin_state is None:
+        return None
+    return {"pin": pin_offer, "unpin": pin_state is not None}
+
+
+def _cover_taste_suggestion(
+    verdict: tuple[str, str, str, int] | None,
+) -> dict[str, object] | None:
+    """The suggested cover with its cited rules, each with its section, as
+    that verdict's profile version holds them, shown until the field is
+    judged again, and the version in use beside it (J8, Q4)."""
+    if verdict is None:
+        return None
+    verdict_id, profile_document, verdict_document, in_use = verdict
+    value = json.loads(verdict_document)
+    rules = {
+        rule.number: rule
+        for rule in TasteProfile.from_rules(json.loads(profile_document)["rules"]).rules
+    }
+    if value["decision"] != "choose" or any(
+        number not in rules for number in value["rules"]
+    ):
+        raise ReviewWebError("unavailable")
+    return {
+        "verdict_id": verdict_id,
+        "version": value["version"],
+        "version_in_use": in_use,
+        "candidate_reference": value["candidate_reference"],
+        "strength": "strong"
+        if value["confidence"] >= TASTE_STRONG_CONFIDENCE
+        else "likely",
+        "rules": [
+            {
+                "number": number,
+                "section": rules[number].section,
+                "text": rules[number].text,
+            }
+            for number in value["rules"]
+        ],
+    }
 
 
 class InspectCurrentReviewCase:
@@ -959,6 +1920,19 @@ class InspectCurrentReviewCase:
     def _read(
         self, review_case_id: str, history_limit: int | None = None
     ) -> tuple[dict[str, object], MetadataReport, CurrentReviewCaseSnapshot]:
+        detail, report, snapshot, _ = self._read_cited(review_case_id, history_limit)
+        return detail, report, snapshot
+
+    def _read_cited(
+        self, review_case_id: str, history_limit: int | None = None
+    ) -> tuple[
+        dict[str, object],
+        MetadataReport,
+        CurrentReviewCaseSnapshot,
+        dict[str, tuple[str, ...]],
+    ]:
+        """The case detail, with each automatic source outcome's citations
+        as it read them, so History never parses them again (#2003)."""
         try:
             snapshot = self._repository.read_current_review_case(
                 review_case_id, history_limit
@@ -977,17 +1951,7 @@ class InspectCurrentReviewCase:
             decisions: dict[str, HumanDecision] = {}
             automatic: dict[str, dict[str, object]] = {}
             automatic_source_outcome_ids: dict[str, str] = {}
-            automatic_sources: dict[str, tuple[str, ...]] = {}
-            for document in snapshot.automatic_source_outcome_documents:
-                outcome_set = ShadowOutcomeSet.from_json(document)
-                if outcome_set.review_case_id != review_case_id:
-                    raise ReviewWebError("unavailable")
-                for outcome in outcome_set.outcomes:
-                    previous = automatic_sources.setdefault(
-                        outcome.outcome_id, outcome.citation_ids
-                    )
-                    if previous != outcome.citation_ids:
-                        raise ReviewWebError("unavailable")
+            automatic_sources = _automatic_citations(snapshot, review_case_id)
             # Declared once: the parse loop below binds a decision, while the
             # per-field projection later looks one up and may find none.
             decision: HumanDecision | None
@@ -1001,10 +1965,17 @@ class InspectCurrentReviewCase:
                 projected = _automatic_decision_projection(document)
                 if projected is None:
                     decision = HumanDecision.from_json(document)
+                    if decision.outcome in {"pin", "unpin"}:
+                        # Never a field's latest decision: a pin acts through
+                        # its hold, and the answer under it stands (ADR-0085,
+                        # Amendment 2).
+                        continue
                     decisions[decision.destination] = decision
                     if decision.outcome == "withdraw":
-                        # A withdrawn field is undecided again (ADR-0085).
-                        del decisions[decision.destination]
+                        # A withdrawn field is undecided again (ADR-0085). A
+                        # Book matching cause row reads the same way: no
+                        # human decision (#1355, AC2).
+                        decisions.pop(decision.destination, None)
                 else:
                     destination = str(projected["destination"])
                     if (
@@ -1063,8 +2034,16 @@ class InspectCurrentReviewCase:
         # of the report, so rebuilding it inside the loop multiplied the only
         # cost on that path by the number of fields under review.
         evidence = _evidence_by_reference(report)
-        # Projected once: each `case.proposals` re-parses the proposal set (#1215).
+        # Projected once: each `case.proposals` re-parses the proposal set
+        # (#1215). Each field shows its current offer: its live proposal, or
+        # the case's level offer where Book matching substitutes it (#1355).
         proposals = case.proposals
+        try:
+            proposals = compose_offer(
+                case.review_case_id, proposals, snapshot.level_offer_document
+            )
+        except Exception as error:
+            raise ReviewWebError("unavailable") from error
         publication_date_present = any(
             value["destination"] == "publishedDate" for value in proposals
         )
@@ -1085,6 +2064,7 @@ class InspectCurrentReviewCase:
             cover_is_current=cover_is_current,
             cover_refresh_required=cover_refresh_required,
             cover_undecided=cover_undecided,
+            ask_destinations=_ask_destinations(snapshot, proposals),
         )
         for proposal in proposals:
             projected = self._field(context, proposal)
@@ -1095,6 +2075,11 @@ class InspectCurrentReviewCase:
             {
                 "comparison_notices": _provider_comparison_notices(report),
                 "current": True,
+                # The case waits for its Book matching check: choices are
+                # refused and owner writes wait until it is reconciled at the
+                # configured level (#1355, S10).
+                "checking": snapshot.checking,
+                "check_given_up": snapshot.check_given_up,
                 "fields": fields,
                 # An admitted audiobook opens its case, not its report, so the
                 # media-health section has to reach the owner here too -- and
@@ -1105,7 +2090,7 @@ class InspectCurrentReviewCase:
                 "recording_admission_basis": recording_admission_basis(report),
                 "audiobook_review_scope": audiobook_review_scope(report),
                 "review_case_id": case.review_case_id,
-                "schema_version": "review-case-detail-v7",
+                "schema_version": REVIEW_CASE_DETAIL_SCHEMA,
                 # Read models never learn write authority. The composition root
                 # stamps the truth before the view leaves the application, and
                 # the default keeps a surface that never asks honest.
@@ -1121,13 +2106,13 @@ class InspectCurrentReviewCase:
             },
             report,
             snapshot,
+            automatic_sources,
         )
 
     def _field(
         self, context: _ReviewCaseReadContext, proposal: dict[str, object]
     ) -> dict[str, object] | None:
         """Project one proposal into its review field, or None when omitted."""
-        case = context.case
         report = context.report
         snapshot = context.snapshot
         decisions = context.decisions
@@ -1135,7 +2120,6 @@ class InspectCurrentReviewCase:
         evidence = context.evidence
         proposals = context.proposals
         publication_date_present = context.publication_date_present
-        current_cover_consideration = context.current_cover_consideration
         result = proposal["result"]
         assert type(result) is dict
         destination = cast(str, proposal["destination"])
@@ -1156,7 +2140,32 @@ class InspectCurrentReviewCase:
         )
         reasons = result["reasons"]
         assert type(reasons) is list
-        decision = decisions.get(destination)
+        # A decision a completed Resume took back decides nothing now; only
+        # its owner control keeps the recorded line (D3, ADR-0108).
+        recorded = decisions.get(destination)
+        decision = (
+            None
+            if recorded is not None
+            and recorded.decision_id in snapshot.covered_decision_ids
+            else recorded
+        )
+        # A pin on the record and the value it keeps, as the current
+        # value is shown: in force, waiting for the owner's standing answer
+        # to be read back, or changed (ADR-0085, Amendment 2).
+        pin = next((row[1:] for row in snapshot.pins if row[0] == destination), None)
+        pin_state: Literal["in_force", "waiting", "changed"] | None = (
+            None
+            if pin is None
+            else "in_force"
+            if pin[0]
+            else "changed"
+            if decision is None
+            else "waiting"
+        )
+        pinned_field: dict[str, object] | None = None
+        if pin is not None:
+            pinned_field = json.loads(pin[1])
+            pinned_field.pop("restorable", None)
         automatic_decision, automatic_selection_sources = _automatic_field_decision(
             context, destination, alternatives
         )
@@ -1177,20 +2186,9 @@ class InspectCurrentReviewCase:
             target_fields[destination],
             automatic_decision,
             evidence,
+            cast("dict[str, object]", proposal.get("lineage", {})),
         )
-        selected_advice = (
-            snapshot.description_advice.get("selected_advice")
-            if snapshot.description_advice is not None
-            else None
-        )
-        authored_selection = (
-            snapshot.description_advice.get("selection")
-            if destination == "description"
-            and snapshot.description_advice is not None
-            and isinstance(selected_advice, dict)
-            and selected_advice.get("current") is True
-            else None
-        )
+        authored_selection = _authored_description_selection(snapshot, destination)
         if authored_selection is not None:
             automatic_decision = None
         cover_admits, cover_preparation_available = _cover_admission(
@@ -1200,49 +2198,70 @@ class InspectCurrentReviewCase:
             preparation_possible=self._cover_considerations is not None,
         )
         actions = () if cover_preparation_available else decision_actions(proposal)
+        if (
+            not actions
+            and preserved_description(proposal)
+            and _description_advice_offers(snapshot)
+        ):
+            # Its sources all repeat it, so only advice offers a change: the
+            # adviser's text (an accept) and Keep current (#1905).
+            actions = ("keep_current", "accept")
         owner_control = _owner_control(
             proposal,
             target_fields,
             proposals,
-            decision,
+            recorded,
             automatic_decision is not None,
             snapshot,
+            context.case.media_kind,
+            None
+            if pinned_field is None or pin_state != "changed"
+            else pinned_field["value"],
         )
-        # The owner's hold follows the work: a successor case holds the
-        # field as the owner's decision on the earlier case left it, once
-        # it has an automatic decision to hold, a description's automatic
-        # authored selection among them.
-        carried_hold = (
-            decision is None
-            and (
-                automatic_decision is not None
-                or isinstance(authored_selection, dict)
-                and authored_selection.get("origin") == "automatic_policy"
-            )
-            and destination in snapshot.held_destinations
+        # Automatic's decision, or its authored description, decides nothing
+        # while the record holds the field's answer against it (ADR-0108,
+        # Attention); the page still shows it as the held choice.
+        settles = _automatic_settles(snapshot, destination)
+        # Automatic decided the field on this case, an automatic authored
+        # description among them: main's condition for carrying the owner's
+        # hold, which a case's own answer with no decision of the case to show
+        # (a pin taken back) needs to decide the field (C2b-27).
+        automatic_decides = automatic_decision is not None or (
+            type(authored_selection) is dict
+            and authored_selection.get("origin") == "automatic_policy"
         )
-        owner_entry = owner_control is not None and (
-            owner_control["entry"] is not None or owner_control["subset"] is not None
+        owner_entry = owner_control is not None and any(
+            owner_control[part] is not None for part in ("entry", "subset", "names")
         )
-        classification = _classify_field(
+        classify = partial(
+            _classify_field,
             context,
             proposal,
             decision=decision,
-            automatic_decision=automatic_decision,
-            authored_selection=authored_selection,
-            carried_hold=carried_hold,
+            automatic_decision=automatic_decision if settles else None,
+            authored_selection=authored_selection
+            if settles or _owner_authored(authored_selection)
+            else None,
             cover_admits=cover_admits,
             cover_preparation_available=cover_preparation_available,
             actions=actions,
             owner_entry=owner_entry,
+            automatic_decides=automatic_decides,
         )
+        # A waiting pin leaves the field as its answer reads.
+        classification = classify(pin=None if pin_state == "waiting" else pin_state)
         # Classification retains the field's owner context. Action
         # availability is a separate exact-proposal contract; an empty
         # action list is context-only, never an implied choice envelope.
-        has_owner_action = bool(actions) or cover_preparation_available
+        has_owner_action = (
+            bool(actions) or cover_preparation_available or pin_state == "changed"
+        )
         needs_attention = classification.needs_attention and has_owner_action
+        # A pinned field sits where it would sit without the pin (#1346).
         inventory_role = _field_inventory_role(
-            classification.state,
+            classify(pin=None).state
+            if pin_state == "in_force"
+            else classification.state,
             destination,
             report.file.format,
             alternatives,
@@ -1252,11 +2271,76 @@ class InspectCurrentReviewCase:
             return None
         if inventory_role == "contextual":
             owner_control = None
-        # Held only while the hold row is in force: Return to automatic
-        # releases it on the deciding case too (#1358).
-        manual_hold = destination in snapshot.held_destinations and (
-            carried_hold or (decision is not None and automatic_decision is not None)
+        return self._field_document(
+            context,
+            proposal,
+            destination=destination,
+            result=result,
+            reasons=reasons,
+            references=references,
+            eligible_alternatives=eligible_alternatives,
+            choice_contexts=choice_contexts,
+            decision=decision,
+            automatic_decision=automatic_decision,
+            automatic_selection_sources=automatic_selection_sources,
+            classification=classification,
+            actions=actions,
+            owner_control=owner_control,
+            inventory_role=inventory_role,
+            # Such an answer that Automatic never decided is no hold Resume
+            # releases, as on main (C2b-27).
+            manual_hold=pin_state is None
+            and _resume_offered(snapshot, destination)
+            and (
+                automatic_decides
+                or decision is not None
+                or destination not in snapshot.own_answer_destinations
+                or destination in snapshot.return_requested_destinations
+            ),
+            has_owner_action=has_owner_action,
+            needs_attention=needs_attention,
+            pin=None
+            if pin_state is None
+            else {"state": pin_state, "value": pinned_field},
+            pin_control=_pin_control(
+                context.case,
+                destination,
+                pin_state,
+                change_waiting=destination in snapshot.change_waiting_destinations,
+            ),
         )
+
+    def _field_document(
+        self,
+        context: _ReviewCaseReadContext,
+        proposal: dict[str, object],
+        *,
+        destination: str,
+        result: dict[Any, Any],
+        reasons: list[Any],
+        references: list[Any],
+        eligible_alternatives: list[Any],
+        choice_contexts: list[dict[str, object]],
+        decision: HumanDecision | None,
+        automatic_decision: dict[str, object] | None,
+        automatic_selection_sources: list[str],
+        classification: ReviewFieldClassification,
+        actions: tuple[HumanDecisionAction, ...],
+        owner_control: dict[str, object] | None,
+        inventory_role: str,
+        manual_hold: bool,
+        has_owner_action: bool,
+        needs_attention: bool,
+        pin: dict[str, object] | None,
+        pin_control: dict[str, object] | None,
+    ) -> dict[str, object]:
+        """The field's wire document, kept apart from the decisions above it."""
+        case = context.case
+        report = context.report
+        snapshot = context.snapshot
+        target_fields = context.target_fields
+        proposals = context.proposals
+        current_cover_consideration = context.current_cover_consideration
         field = {
             "current": target_fields[destination],
             "deterministic_disposition": result["outcome"],
@@ -1269,7 +2353,9 @@ class InspectCurrentReviewCase:
             "automatic_withheld_reason": None,
             "automatic_withheld_condition": None,
             # Shown only on a field that reads No change with no decision of
-            # its own; the earlier choice decides nothing now (#1575).
+            # its own; the earlier choice decides nothing now (#1575). Its
+            # line says turning Automatic on decides the field again, so the
+            # store leaves out one the owner keeps Automatic off (#1996).
             "earlier_automatic_value": (
                 dict(snapshot.earlier_automatic_values).get(destination)
                 if automatic_decision is None
@@ -1286,6 +2372,20 @@ class InspectCurrentReviewCase:
             and destination in snapshot.return_requested_destinations,
             "manual_return_failed": manual_hold
             and destination in snapshot.return_failed_destinations,
+            # The record's open Resume for the field failed, offered or not:
+            # outside the offer the field says so with no control (C2b-21).
+            # A new request, a completion or a supersession closes it.
+            "resume_failed": destination in snapshot.return_failed_destinations,
+            # Why the record's earlier answer is asked again, and that answer,
+            # on a field asked for that reason (contract #2039 3.2).
+            "asked_again": _with_earlier_picture(
+                asked_again_projection(snapshot.asked_again_answers, destination),
+                context.case.review_case_id
+                if destination == "cover" and snapshot.earlier_cover_picture
+                else None,
+            )
+            if classification.cause == "asked_again"
+            else None,
             "classification": classification.state,
             "classification_cause": classification.cause,
             "classification_reason": classification.reason,
@@ -1299,6 +2399,18 @@ class InspectCurrentReviewCase:
             "proposed_values": [
                 alternative["value"] for alternative in eligible_alternatives
             ],
+            # Each proposed description's formatted copy, beside its value
+            # (#1995, ADR-0107); every other field's are null.
+            "proposed_formatted": [
+                alternative_formatted(
+                    report,
+                    alternative["evidence_references"],
+                    alternative["value"].get("value"),
+                )
+                if destination == "description"
+                else None
+                for alternative in eligible_alternatives
+            ],
             "choice_contexts": choice_contexts,
             "provenance": references,
             "corroboration_sources": _corroboration_source_labels(
@@ -1307,6 +2419,25 @@ class InspectCurrentReviewCase:
                 reasons,
             ),
             "owner_control": owner_control,
+            # This case's own write set the field in its episode, so what it
+            # read before is no longer the library's value (#1523).
+            "written_by_case": destination in dict(snapshot.written_values),
+            # What it wrote over is a description stored with formatting a
+            # restore from here would lose, so it can't be gone back to and a
+            # keep is refused (#1424).
+            "restore_unavailable": destination == "description"
+            and destination in dict(snapshot.written_values)
+            and description_unrestorable(case),
+            "pin": pin,
+            "pin_control": pin_control,
+            "no_change_required": decision is not None
+            and decision.decision_id in snapshot.no_change_decisions,
+            # A refused pin waits only for the next scan to read the written
+            # value back: the field's change is written (#1984).
+            "change_written": destination in snapshot.change_waiting_destinations
+            and destination not in snapshot.write_waiting_destinations,
+            # The offer a choice binds: its value, proposal and rule (#1355).
+            "offer_digest": offer_digest(proposals, destination),
             "proposal_id": proposal["proposal_id"],
             "target_fingerprint": case.target_fingerprint,
             "uncertainty": (
@@ -1328,6 +2459,11 @@ class InspectCurrentReviewCase:
                 if snapshot.current_cover_selection is None
                 else snapshot.current_cover_selection[2]
             )
+            field["cover_taste_suggestion"] = (
+                _cover_taste_suggestion(snapshot.cover_taste_verdict)
+                if context.cover_is_current
+                else None
+            )
         if destination == "description":
             field["description_advice"] = snapshot.description_advice
         return field
@@ -1344,6 +2480,9 @@ class InspectCurrentReviewCase:
         if snapshot.resolved_policy_document is None:
             return detail
         try:
+            # The fields Book matching's level offer substitutes: the offer
+            # `_read` composed and validated from this snapshot (#1355).
+            substituted = level_offer_destinations(snapshot.level_offer_document)
             policy = ResolvedMetadataPolicy.from_data(
                 json.loads(snapshot.resolved_policy_document)
             )
@@ -1375,17 +2514,7 @@ class InspectCurrentReviewCase:
                 assert type(field) is dict
                 destination = str(field["destination"])
                 outcome = recorded.get(destination)
-                category = {
-                    "description": "description_fill",
-                    "isbn": "isbn_form",
-                    "title": "title_layout",
-                    "authors": "contributor_names",
-                    "narrators": "contributor_names",
-                    "language": "language_rendering",
-                    "publishedDate": "date_precision",
-                    "publisher": "publisher_preference",
-                    "cover": "cover_order",
-                }.get(destination, destination)
+                category = _POLICY_CATEGORY_BY_DESTINATION.get(destination, destination)
                 if outcome is not None and outcome.policy_category is not None:
                     category = (
                         "title_layout"
@@ -1411,6 +2540,15 @@ class InspectCurrentReviewCase:
                     "manual",
                     "unsupported",
                 }:
+                    continue
+                # A field the level offer substitutes and makes choosable
+                # offers a value; why Automatic withheld the live one is
+                # untrue beside it, so the field gives its own reason (#1355).
+                if (
+                    destination in substituted
+                    and field["manual_required"] is True
+                    and field["decision_actions"]
+                ):
                     continue
                 (
                     field["automatic_withheld_reason"],
@@ -1459,6 +2597,14 @@ class InspectCurrentReviewCase:
         wanted = set(destinations_by_reference)
         evidence = _evidence_by_reference(report)
         missing_lineage_count = len(wanted.difference(evidence, observations))
+        # A series name states its paired position, as on the choice cards,
+        # so the position is listed only when its name is not.
+        series = _series_observations(evidence)
+        absorbed = {
+            position
+            for name, (_, position) in series.items()
+            if name in wanted and position is not None
+        }
         reference_set_digest = hashlib.sha256(
             json.dumps(
                 sorted(
@@ -1472,7 +2618,8 @@ class InspectCurrentReviewCase:
         ordered = [
             reference
             for reference in sorted(wanted)
-            if reference in evidence or reference in observations
+            if (reference in evidence or reference in observations)
+            and reference not in absorbed
         ]
         bounded_limit = min(max(limit, 1), 50)
         offset = _decode_cursor(
@@ -1487,7 +2634,7 @@ class InspectCurrentReviewCase:
                 observations[reference]
                 if reference in observations
                 else _choice_evidence(
-                    evidence[reference], destinations_by_reference[reference]
+                    evidence[reference], destinations_by_reference[reference], series
                 )
                 for reference in bounded
             ],
@@ -1503,16 +2650,22 @@ class InspectCurrentReviewCase:
                 else None
             ),
             "review_case_id": review_case_id,
-            "schema_version": "review-case-evidence-v5",
+            "schema_version": REVIEW_CASE_EVIDENCE_SCHEMA,
             "source_ledger": _provider_outcomes(provider_lane_facts(report)),
         }
 
     def history(self, review_case_id: str, limit: int = 50) -> dict[str, object]:
-        _detail, report, snapshot = self._read(review_case_id, limit)
+        _detail, report, snapshot, citations = self._read_cited(review_case_id, limit)
         case = ReviewCase.create_from_data(json.loads(snapshot.case_document)["case"])
         target_fields = canonical_target_fields(report.target.fields)
         automatic_values: dict[
-            str, tuple[dict[str, object] | None, dict[str, object] | None]
+            str,
+            tuple[
+                dict[str, object] | None,
+                dict[str, object] | None,
+                str | None,
+                str | None,
+            ],
         ] = {}
         decisions: dict[str, dict[str, object]] = {}
         for document in snapshot.decision_documents:
@@ -1572,7 +2725,23 @@ class InspectCurrentReviewCase:
                 )
                 if historical_decision.outcome == "candidate" and selected is None:
                     continue
-                automatic_values[decision_id] = (previous, selected)
+                # Each description value's own copy: the report's, or the one
+                # the decision's own citations agree on (#2003).
+                previous_formatted = current.get("formatted") if previous else None
+                automatic_values[decision_id] = (
+                    previous,
+                    selected,
+                    cast("str | None", previous_formatted),
+                    alternative_formatted(
+                        report,
+                        citations.get(historical_decision.source_outcome_id, ()),
+                        selected.get("value"),
+                    )
+                    if historical_decision.outcome == "candidate" and selected
+                    else cast("str | None", previous_formatted)
+                    if selected
+                    else None,
+                )
                 continue
             try:
                 decision = HumanDecision.from_json(document)
@@ -1582,7 +2751,7 @@ class InspectCurrentReviewCase:
         history_items = []
         for raw in snapshot.history:
             item = dict(raw)
-            if item.get("kind") == "human_decision_recorded":
+            if item.get("kind") in HUMAN_DECISION_EVENT_KINDS:
                 decision_id = item.get("decision_id")
                 projected = (
                     decisions.get(decision_id) if type(decision_id) is str else None
@@ -1608,10 +2777,17 @@ class InspectCurrentReviewCase:
                     == decisions.get(decision_id, {}).get("destination")
                     else None
                 )
-                item["previous_value"], item["selected_value"] = joined or (
+                previous, selected, previous_formatted, selected_formatted = joined or (
+                    None,
+                    None,
                     None,
                     None,
                 )
+                item["previous_value"], item["selected_value"] = previous, selected
+                if previous_formatted is not None:
+                    item["previous_formatted"] = previous_formatted
+                if selected_formatted is not None:
+                    item["selected_formatted"] = selected_formatted
             history_items.append(item)
         cover_history = []
         for raw in snapshot.cover_history:
@@ -1639,7 +2815,7 @@ class InspectCurrentReviewCase:
             "items": list(items),
             "next_cursor": None,
             "review_case_id": review_case_id,
-            "schema_version": "review-case-history-v3",
+            "schema_version": REVIEW_CASE_HISTORY_SCHEMA,
         }
 
 
@@ -1693,12 +2869,41 @@ class RecordHumanDecision:
             document = self._repository.record_authored_description_decision(
                 candidate_id, binding, digest, self._clock()
             )
+        except HumanDecisionError as error:
+            # `link_changed` (#1477 L9) keeps its own code; every other
+            # refusal of the selection is a stale binding, as before.
+            raise ReviewWebError(
+                "link_changed" if error.code == "link_changed" else "stale"
+            ) from error
         except ValueError as error:
             raise ReviewWebError("stale") from error
         except Exception as error:
             raise ReviewWebError("persistence") from error
         decision = AuthoredDescriptionDecision.from_json(document)
         return {"decision_id": decision.decision_id, "advised": True}
+
+    def _keep_refused(
+        self,
+        review_case_id: str,
+        offer: tuple[dict[str, object], ...],
+        proposal_id: str,
+    ) -> bool:
+        """Whether a keep binds a description every source repeats while its
+        field, as advice decides, does not offer Keep current (#1905).
+
+        Only that shape reads the page; the store's own checks follow.
+        """
+        proposal = next(value for value in offer if value["proposal_id"] == proposal_id)
+        return preserved_description(proposal) and not any(
+            field["destination"] == "description"
+            and "keep_current" in cast("list[str]", field["decision_actions"])
+            for field in cast(
+                "list[dict[str, object]]",
+                InspectCurrentReviewCase(self._repository).run(review_case_id)[
+                    "fields"
+                ],
+            )
+        )
 
     def run(
         self,
@@ -1713,6 +2918,7 @@ class RecordHumanDecision:
         idempotency_key: str,
         consideration_id: str | None = None,
         cover_confirmation: dict[str, object] | None = None,
+        offered_alternatives_digest: str | None = None,
     ) -> dict[str, object]:
         try:
             idempotency_digest = HumanDecision.idempotency_digest_for(idempotency_key)
@@ -1737,6 +2943,7 @@ class RecordHumanDecision:
                     outcome=outcome,
                     selected_value=selected_value,
                     idempotency_key=idempotency_key,
+                    offered_alternatives_digest=offered_alternatives_digest,
                 ):
                     raise ReviewWebError("idempotency_conflict")
                 try:
@@ -1753,7 +2960,7 @@ class RecordHumanDecision:
                     raise ReviewWebError("persistence") from error
                 return {
                     **_decision_projection(stored_replay),
-                    "schema_version": "human-decision-ack-v1",
+                    "schema_version": HUMAN_DECISION_ACK_SCHEMA,
                 }
             try:
                 case_document = self._repository.get_review_case(review_case_id)
@@ -1777,6 +2984,17 @@ class RecordHumanDecision:
             ):
                 raise ReviewWebError("stale")
             case = ReviewCase.create_from_data(raw["case"])
+            # A case waiting for its Book matching check refuses every
+            # decision, cover included, and asks for that check again (#1355,
+            # amendments 4 and 15); the store checks again inside the write.
+            # The clock is this layer's own, so its fault is not the store's.
+            refused_at = self._clock()
+            try:
+                self._repository.require_reconciled_case(review_case_id, refused_at)
+            except HumanDecisionError:
+                raise
+            except Exception as error:
+                raise ReviewWebError("persistence") from error
             try:
                 ready_at = self._repository.review_case_ready_at(review_case_id)
             except Exception:
@@ -1786,6 +3004,7 @@ class RecordHumanDecision:
                 # only consequence is that no ``human_wait`` sample is recorded.
                 ready_at = None
             previous = None
+            written: tuple[object] | None = None
             if outcome == "owner_entered":
                 # A contextual row offers no owner entry, so it takes none.
                 if any(
@@ -1808,10 +3027,25 @@ class RecordHumanDecision:
                             str(target["item"]),
                         )
                     ).get(destination)
+                    written_values = dict(
+                        self._repository.written_field_values(review_case_id)
+                    )
                 except Exception as error:
                     raise ReviewWebError("persistence") from error
+                if destination in written_values:
+                    written = (written_values[destination],)
+            try:
+                # The field's offer as it stands now; the store reads it again
+                # inside the write (#1355, S10).
+                offer = current_offer(
+                    case, self._repository.review_case_level_offer(review_case_id)
+                )
+            except Exception as error:
+                raise ReviewWebError("persistence") from error
             decision = HumanDecision.create(
                 case,
+                offer=offer,
+                offered_alternatives_digest=offered_alternatives_digest,
                 proposal_id=proposal_id,
                 target_fingerprint=target_fingerprint,
                 destination=destination,
@@ -1821,7 +3055,12 @@ class RecordHumanDecision:
                 idempotency_key=idempotency_key,
                 occurred_at=self._clock(),
                 previous=previous,
+                written=written,
             )
+            if outcome == "keep_current" and self._keep_refused(
+                review_case_id, offer, proposal_id
+            ):
+                raise HumanDecisionError("unsupported")
             try:
                 stored = HumanDecision.from_json(
                     self._repository.record_human_decision(
@@ -1849,12 +3088,12 @@ class RecordHumanDecision:
                 )
             return {
                 **_decision_projection(stored),
-                "schema_version": "human-decision-ack-v1",
+                "schema_version": HUMAN_DECISION_ACK_SCHEMA,
             }
         except ReviewWebError:
             raise
         except HumanDecisionError as error:
-            raise ReviewWebError(error.code) from None
+            raise ReviewWebError(error.code, error.reason) from None
         except Exception as error:
             # Last resort over the whole command. Every store call now carries
             # its own ``persistence`` handler, so what reaches here touched no
@@ -1899,7 +3138,14 @@ class BrowseReviewLibrary:
         limit: int,
         cursor: str | None,
         library_labels: LibraryLabels = (),
+        now: int = 0,
+        find_offer: FindOffer | None = None,
     ) -> dict[str, object]:
+        """One Library page. `now` is the clock the visit boundary is read at:
+        a caller with no clock reads the boundary of the visit in progress.
+        `find_offer` says whether Find this book is offered on a row; with
+        none, it is offered on no row (#1477).
+        """
         normalized = _review_search(search)
         if type(lens) is not str or lens not in _LIBRARY_LENSES:
             raise ReviewWebError("request")
@@ -1913,9 +3159,11 @@ class BrowseReviewLibrary:
                 _LIBRARY_LENSES[lens],
                 library_labels,
                 self._validated,
+                now,
             )
             items = []
             scopes = snapshot.decision_scopes or (None,) * len(snapshot.rows)
+            links = snapshot.links or (None,) * len(snapshot.rows)
             visible = tuple(
                 zip(snapshot.rows, scopes, snapshot.match_reasons, strict=True)
             )[:bounded_limit]
@@ -1956,6 +3204,7 @@ class BrowseReviewLibrary:
                     shadow_abstention_destinations,
                     terminal_document,
                     attention_count,
+                    pinned_count,
                 ) = row
                 items.append(
                     _library_item(
@@ -1967,6 +3216,7 @@ class BrowseReviewLibrary:
                         shadow_abstention_destinations,
                         terminal_document,
                         attention_count,
+                        pinned_count,
                         decision_scope=scope,
                         validated=self._validated,
                         match_state=(
@@ -1975,6 +3225,8 @@ class BrowseReviewLibrary:
                             else match_reason
                         ),
                         report_facts=unavailable.get(index),
+                        link=_library_link(links[index], terminal_document is not None),
+                        find_offer=find_offer,
                     )
                 )
         except Exception as error:
@@ -1984,18 +3236,23 @@ class BrowseReviewLibrary:
             # the page rather than silently dropping a work from the library.
             raise ReviewWebError("unavailable") from error
         return {
-            "counts": {
-                "all": snapshot.total,
-                "needs_attention": snapshot.attention_total,
-                "no_attention_needed": snapshot.total
-                - snapshot.attention_total
-                - snapshot.not_matched_total
-                - snapshot.preparation_failed_total,
-                "not_matched": snapshot.not_matched_total,
-                "preparation_failed": snapshot.preparation_failed_total,
-            },
+            "counts": _library_counts(
+                snapshot.total,
+                snapshot.attention_total,
+                snapshot.not_matched_total,
+                snapshot.preparation_failed_total,
+                snapshot.flagged_total,
+                snapshot.new_total,
+            ),
             "items": items,
             "lens": lens,
+            # How far the listing had got at this read (#1351): what the
+            # browser hands back when it has shown the New lens.
+            "listing": {
+                "packages": snapshot.listing.packages,
+                "reports": snapshot.listing.reports,
+                "works": snapshot.listing.works,
+            },
             "next_cursor": (
                 _encode_cursor(offset + bounded_limit, "library", lens, normalized)
                 if len(snapshot.rows) > bounded_limit
@@ -2014,7 +3271,62 @@ class BrowseReviewLibrary:
             ),
             "page": offset // bounded_limit + 1,
             "query": normalized,
-            "schema_version": "review-library-v5",
+            "schema_version": REVIEW_LIBRARY_SCHEMA,
+        }
+
+    def progress(
+        self, library_labels: LibraryLabels = (), now: int = 0
+    ) -> dict[str, object]:
+        """Library's counts in total and per library, and Attention's fields.
+
+        Libraries follow the active settings, then any stable name they no
+        longer configure alphabetically. Fields come most-needed first.
+        """
+        try:
+            snapshot = self._repository.read_review_library_progress(
+                library_labels, now
+            )
+        except Exception as error:
+            raise ReviewWebError("unavailable") from error
+        order = {
+            (connection, library): index
+            for index, (connection, library, _label) in enumerate(library_labels)
+        }
+        labels = {
+            (connection, library): label
+            for connection, library, label in library_labels
+        }
+        libraries = sorted(
+            snapshot.libraries,
+            key=lambda row: (order.get((row[0], row[1]), len(order)), row[1], row[0]),
+        )
+        fields: dict[str, int] = {}
+        for _connection, _library, destination, works in snapshot.fields:
+            fields[destination] = fields.get(destination, 0) + works
+        return {
+            "totals": _library_counts(
+                sum(row[2] for row in libraries),
+                sum(row[3] for row in libraries),
+                sum(row[4] for row in libraries),
+                sum(row[5] for row in libraries),
+                sum(row[6] for row in libraries),
+                sum(row[7] for row in libraries),
+            ),
+            "libraries": [
+                {
+                    "connection": connection,
+                    "library": library,
+                    "library_display_name": labels.get((connection, library), library),
+                    "counts": _library_counts(*counts),
+                }
+                for connection, library, *counts in libraries
+            ],
+            "fields": [
+                {"destination": destination, "need_you": works}
+                for destination, works in sorted(
+                    fields.items(), key=lambda item: (-item[1], item[0])
+                )
+            ],
         }
 
     def attention(
@@ -2057,6 +3369,8 @@ class BrowseReviewLibrary:
                         automatic_outcome,
                         cause,
                         policy_attention,
+                        pin_changed,
+                        asked_again,
                     ) = row
                     if (
                         parsed is None
@@ -2079,6 +3393,8 @@ class BrowseReviewLibrary:
                         automatic_outcome=automatic_outcome,
                         cause=cause,
                         policy_attention=policy_attention,
+                        pin_changed=pin_changed,
+                        asked_again=asked_again,
                     )
                     if len(items) < bounded_limit:
                         consumed += 1
@@ -2124,7 +3440,7 @@ class BrowseReviewLibrary:
                 else None
             ),
             "query": normalized,
-            "schema_version": "review-attention-v1",
+            "schema_version": REVIEW_ATTENTION_SCHEMA,
             "total": raw_total,
         }
 
@@ -2366,7 +3682,7 @@ def _report_detail(
         "provider_evidence": provider_claims[:_EVIDENCE_CEILING],
         "provider_evidence_truncated": len(provider_claims) > _EVIDENCE_CEILING,
         "report_id": report["report_id"],
-        "schema_version": "review-report-detail-v6",
+        "schema_version": REVIEW_REPORT_DETAIL_SCHEMA,
         "title": _report_title(report),
     }
 
@@ -2393,7 +3709,7 @@ def _report_detail_provider_claims(
         if type(provider) is not dict or provider.get("provider") not in evidence:
             continue
         authority = provider.get("authority")
-        label = _provider_label(authority if type(authority) is str else None)
+        label = provider_label(authority if type(authority) is str else None)
         candidates = provider.get("candidates")
         if type(candidates) is not list:
             continue
@@ -2465,13 +3781,15 @@ def _automatic_withheld(
     outcome: ShadowFieldOutcome | None,
     destination: str,
     paused: bool,
-) -> tuple[str, AutomaticWithheldCondition | None]:
+) -> tuple[str | None, AutomaticWithheldCondition | None]:
     """Say why a field was not changed for you, and which condition that states.
 
     A paused field still states the condition after its prefix, so its notice
-    is not repeated either (#1802).
+    is not repeated either (#1802). A field whose every source value matches
+    its current one has no disagreement to state (#2012).
     """
     condition: AutomaticWithheldCondition | None = None
+    message: str | None
     if outcome is None:
         message = "No recorded automatic evaluation is available for this field."
     elif (
@@ -2485,19 +3803,25 @@ def _automatic_withheld(
         and outcome.reason_code in _CURRENT_VALUE_REFUSAL_TEXT
     ):
         message = _CURRENT_VALUE_REFUSAL_TEXT[outcome.reason_code]
+    elif outcome.reason_code == "ambiguous_evidence" and not field["proposed_values"]:
+        # No source offered a value other than the current one, so there is
+        # no disagreement to state (#2012).
+        message = None
     elif outcome.reason_code == "ambiguous_evidence" and _lone_candidate_for_empty(
         field
     ):
         message, condition = _UNOFFERED_DISSENT_TEXT, "competing_evidence"
     else:
-        message = _AUTOMATIC_REFUSAL_TEXT.get(
+        message = AUTOMATIC_REFUSAL_TEXT.get(
             outcome.reason_code,
             "No value was chosen for you, and no more specific reason is known.",
         )
         if outcome.reason_code == "isbn_title_material_conflict":
             condition = "isbn_title_material_conflict"
     if paused:
-        message = "Changes made for you are paused for this field. " + message
+        message = "Changes made for you are paused for this field." + (
+            "" if message is None else " " + message
+        )
     return message, condition
 
 
@@ -2505,7 +3829,8 @@ def _presented_field(field: TargetField) -> dict[str, object]:
     """One current field as review shows it, without the store's restore flag.
 
     Whether a description can be written back is decided where a restore is
-    planned (#1424); the owner reads the value, not that flag.
+    planned (#1424); the owner reads the value, not that flag. A description
+    keeps its formatted copy, which its card shows (#1995).
     """
     data = field.to_data()
     data.pop("restorable", None)
@@ -2541,25 +3866,33 @@ def _owner_control(
     decision: HumanDecision | None,
     automatic: bool,
     snapshot: CurrentReviewCaseSnapshot,
+    media_kind: str,
+    pinned: object,
 ) -> dict[str, object] | None:
     """Project F59's owner controls for one field, or ``None`` when it has none.
 
     Each part is offered only where the store would accept that command now;
     the store still decides, and refuses a stale panel inline (ADR-0085).
+    ``pinned`` is the value a changed pin keeps, suggested like the previous
+    one (ADR-0085, Amendment 2). Names entry reaches authors, and narrators on
+    an audiobook; a clearable field also takes an empty value (ADR-0105).
     """
     destination = cast(str, proposal["destination"])
-    current = target_fields[destination]["value"]
+    # On the case that wrote the field, what it wrote is current (#1523, S5).
+    written = dict(snapshot.written_values)
+    current = (
+        written[destination]
+        if destination in written
+        else target_fields[destination]["value"]
+    )
     previous = dict(snapshot.previous_values).get(destination)
     open_ = (
         destination not in snapshot.suspended_destinations
         and destination not in snapshot.override_blocked_destinations
+        and owner_entry_admitted(proposal, media_kind)
     )
     entry = None
-    if (
-        open_
-        and destination in OWNER_TEXT_DESTINATIONS
-        and owner_value_admitted(proposal)
-    ):
+    if open_ and destination in OWNER_TEXT_DESTINATIONS:
         # The union of current and eligible proposed authors, which is what
         # `split_author` may recognise beside a title (ADR-0085).
         authors = next(
@@ -2590,8 +3923,27 @@ def _owner_control(
             and all(previous != item["value"] for item in suggestions)
         ):
             suggestions.append({"rule": "previous", "value": previous})
+        if (
+            type(pinned) is str
+            and owner_text(pinned)
+            and pinned != current
+            and all(pinned != item["value"] for item in suggestions)
+        ):
+            suggestions.append({"rule": "pinned", "value": pinned})
         entry = {"max_characters": OWNER_TEXT_MAXIMUM, "suggestions": suggestions}
     subset = None
+    names = None
+    if open_ and destination in OWNER_NAMES_DESTINATIONS:
+        names = {
+            "max_items": OWNER_NAMES_MAXIMUM,
+            "max_characters": OWNER_TEXT_MAXIMUM,
+            "previous": previous
+            if type(previous) is list
+            and previous != current
+            and 1 <= len(previous) <= OWNER_NAMES_MAXIMUM
+            and all(owner_text(item) for item in previous)
+            else None,
+        }
     if (
         open_
         and destination == OWNER_SUBSET_DESTINATION
@@ -2611,20 +3963,41 @@ def _owner_control(
                 )
             ],
         }
+    # An answer cannot be withdrawn while its field is pinned (ADR-0085,
+    # Amendment 2), nor beside an automatic decision that settles the field,
+    # as the store refuses it: once Resume is asked or done, or with no answer
+    # held. Beside one the record's answer holds, it follows its write as
+    # anywhere else (ADR-0108). A decision a completed Resume took back offers
+    # no withdraw either (D3). Either way the field still shows the owner's
+    # recorded value with its controls.
     withdraw = None
+    resumed = False
     if (
         decision is not None
         and decision.outcome != "reject"
         and destination not in UNREVERSIBLE_DESTINATIONS
+        and all(row[0] != destination for row in snapshot.pins)
     ):
-        withdraw = (
-            "automatic_hold"
-            if automatic
-            else dict(snapshot.decision_effect_states).get(destination, "available")
-        )
-    if (entry, subset, withdraw) == (None, None, None):
+        if decision.decision_id not in snapshot.covered_decision_ids and not (
+            automatic and _automatic_settles(snapshot, destination)
+        ):
+            withdraw = dict(snapshot.decision_effect_states).get(
+                destination, "available"
+            )
+        else:
+            # Only an entered value has a recorded line to keep showing.
+            resumed = decision.outcome == "owner_entered"
+    entered = (entry, subset, names) != (None, None, None)
+    if not entered and withdraw is None and not resumed:
         return None
-    return {"entry": entry, "subset": subset, "withdraw": withdraw}
+    return {
+        "entry": entry,
+        "subset": subset,
+        "names": names,
+        "clear": entered and destination in CLEARABLE_DESTINATIONS,
+        "current": current if entered else None,
+        "withdraw": withdraw,
+    }
 
 
 def _corroboration_source_labels(
@@ -2635,29 +4008,7 @@ def _corroboration_source_labels(
     """Project only closed provider authorities for #416 creator corroboration."""
     if reasons != ["explicit_author_corroborates_untyped_creator"]:
         return []
-    return _provider_source_labels(report, references)
-
-
-def _provider_source_labels(
-    report: MetadataReport,
-    references: list[str],
-) -> list[str]:
-    """Project provider labels for exact evidence references."""
-    by_reference = {
-        claim.reference: _provider_label(provider.authority)
-        for provider in report.providers
-        for candidate in (*provider.candidates, *provider.recording_lookup_candidates)
-        for claim in candidate.claims
-    } | {
-        claim.reference: _audio_edition_label(provider.authority)
-        for provider in report.providers
-        for edition in provider.audio_editions
-        for claim in edition.claims
-    }
-    labels = {
-        by_reference[reference] for reference in references if reference in by_reference
-    }
-    return sorted(labels)
+    return provider_source_labels(report, references)
 
 
 def _choice_contexts(
@@ -2667,8 +4018,14 @@ def _choice_contexts(
     target: dict[str, object],
     automatic_decision: dict[str, object] | None = None,
     evidence: dict[str, dict[str, str | None]] | None = None,
+    lineage: Mapping[str, object] | None = None,
 ) -> list[dict[str, object]]:
-    """Project retained proposal lineage into owner-readable choice context."""
+    """Project retained proposal lineage into owner-readable choice context.
+
+    ``lineage`` names the alternatives Book matching offers (#1355): their
+    ``match_basis`` is ``title_and_author``, and every other choice's is null.
+    """
+    lineage = {} if lineage is None else lineage
     local_value_present = target.get("state") == "value" and _current_value_present(
         target.get("value")
     )
@@ -2676,13 +4033,48 @@ def _choice_contexts(
         item for item in alternatives if item.get("assessment") == "preserves_target"
     ]
     evidence = _evidence_by_reference(report) if evidence is None else evidence
-    current_rows = [
-        _choice_evidence(row)
-        for item in preserves
-        for reference in cast("list[object]", item.get("evidence_references", []))
-        if type(reference) is str and reference in evidence
-        for row in [evidence[reference]]
-    ]
+    # Only a field citing a series name pairs positions.
+    series = (
+        _series_observations(evidence)
+        if any(
+            evidence[reference]["kind"] == ClaimKind.SERIES
+            for item in alternatives
+            for reference in cast("list[object]", item.get("evidence_references", []))
+            if type(reference) is str and reference in evidence
+        )
+        else {}
+    )
+
+    def rows_for(references: list[object]) -> list[dict[str, object]]:
+        """Each cited fact once, a series name carrying its paired position."""
+        cited = [
+            reference
+            for reference in references
+            if type(reference) is str and reference in evidence
+        ]
+        absorbed = {
+            position
+            for reference in cited
+            if reference in series
+            for position in [series[reference][1]]
+            if position is not None
+        }
+        rows: list[dict[str, object]] = []
+        for reference in cited:
+            if reference in absorbed:
+                continue
+            row = _choice_evidence(evidence[reference], series=series)
+            if row not in rows:
+                rows.append(row)
+        return rows
+
+    current_rows = rows_for(
+        [
+            reference
+            for item in preserves
+            for reference in cast("list[object]", item.get("evidence_references", []))
+        ]
+    )
     current_recommended = automatic_decision is not None and automatic_decision.get(
         "outcome"
     ) in {"keep_current", "preserves_target"}
@@ -2714,16 +4106,13 @@ def _choice_contexts(
                 "Your settings keep the current value." if current_recommended else ""
             ),
             "selection": "current",
+            "match_basis": None,
         }
     ]
     for alternative in alternatives:
         references = alternative["evidence_references"]
         assert type(references) is list
-        rows = [
-            _choice_evidence(evidence[reference])
-            for reference in references
-            if reference in evidence
-        ]
+        rows = rows_for(references)
         alternative_id = alternative["alternative_id"]
         assert type(alternative_id) is str
         automatic_candidate = (
@@ -2744,9 +4133,59 @@ def _choice_contexts(
                     "Your settings choose this value." if recommended else ""
                 ),
                 "selection": "proposed",
+                "match_basis": "title_and_author"
+                if alternative_id in lineage
+                else None,
             }
         )
     return contexts
+
+
+def _series_observations(
+    evidence: dict[str, dict[str, str | None]],
+) -> dict[str, tuple[str, str | None]]:
+    """Each valid provider series name as one sentence with its position.
+
+    A name's position is the sequence claim the domain pairs with it among its
+    candidate's claims in raw order (``series_claim_pairs``); its reference is
+    returned so the card does not state it again. An unreadable position keeps
+    a row of its own. Local claims carry no raw order and keep their rows.
+    """
+    by_candidate: dict[tuple[str | None, str | None], list[dict[str, object]]] = {}
+    for row in evidence.values():
+        if row["source"] != "provider_claim" or row["kind"] not in {
+            ClaimKind.SERIES,
+            ClaimKind.SERIES_SEQUENCE,
+        }:
+            continue
+        fact = json.loads(row["fact"] or "{}")
+        if type(fact) is dict and type(fact.get("raw_order")) is int:
+            by_candidate.setdefault((row["provider"], row["candidate"]), []).append(
+                fact
+            )
+    sentences: dict[str, tuple[str, str | None]] = {}
+    for facts in by_candidate.values():
+        facts.sort(key=lambda fact: cast(int, fact["raw_order"]))
+        for name_index, position_index in series_claim_pairs(
+            tuple(ClaimKind(cast(str, fact["kind"])) for fact in facts)
+        ):
+            name = facts[name_index]
+            position = None if position_index is None else facts[position_index]
+            if name["state"] != FieldState.VALID or type(name["value"]) is not str:
+                continue
+            text = f"Series: {_choice_text(name['value'])}"
+            if (
+                position is None
+                or position["state"] != FieldState.VALID
+                or type(position["value"]) is not str
+            ):
+                sentences[cast(str, name["reference"])] = (text, None)
+                continue
+            sentences[cast(str, name["reference"])] = (
+                f"{text} ({_choice_text(position['value'])})",
+                cast(str, position["reference"]),
+            )
+    return sentences
 
 
 def _choice_limitations(
@@ -2787,7 +4226,7 @@ def _current_value_present(value: object) -> bool:
 def _choice_rationale(rows: list[dict[str, object]]) -> str:
     """Name the sources an alternative came from, or nothing when none is known (#1519)."""
     named = set(PROVIDER_LABELS.values()) | {
-        _audio_edition_label(authority) for authority in PROVIDER_LABELS
+        audio_edition_label(authority) for authority in PROVIDER_LABELS
     }
     return ", ".join(
         sorted(
@@ -2803,9 +4242,15 @@ def _choice_rationale(rows: list[dict[str, object]]) -> str:
 
 
 def _choice_evidence(
-    evidence: dict[str, str | None], destinations: list[str] | None = None
+    evidence: dict[str, str | None],
+    destinations: list[str] | None = None,
+    series: dict[str, tuple[str, str | None]] | None = None,
 ) -> dict[str, object]:
+    """One evidence row; a series name reads as its ``_series_observations``
+    sentence, so a card and the work's evidence state it alike."""
     observation, language = _choice_observation(evidence)
+    if series is not None and evidence["reference"] in series:
+        observation = series[evidence["reference"]][0]
     return {
         **({"destinations": sorted(destinations)} if destinations is not None else {}),
         "language": language,
@@ -2819,11 +4264,6 @@ def _choice_evidence(
         else "external_corroboration",
         "source": _choice_source_label(evidence),
     }
-
-
-def _audio_edition_label(authority: str | None) -> str:
-    """Name a provider's audio edition as such, never as its book (#1642)."""
-    return _provider_label(authority) + " audio edition"
 
 
 def _audio_edition_note(edition: dict[str, object]) -> str:
@@ -2858,7 +4298,7 @@ def _audio_edition_note(edition: dict[str, object]) -> str:
 def _choice_source_label(evidence: dict[str, str | None]) -> str:
     provider = evidence["provider"]
     if provider in PROVIDER_LABELS and evidence["source"] == "audio_edition":
-        return _audio_edition_label(provider)
+        return audio_edition_label(provider)
     if provider in PROVIDER_LABELS:
         return PROVIDER_LABELS[cast("str", provider)]
     if _choice_is_local(evidence):
@@ -3093,7 +4533,7 @@ def _review_unselectable_evidence(
                         "destinations": [destination],
                         "language": value if language else None,
                         "role": "external_observation",
-                        "source": _provider_label(provider.authority),
+                        "source": provider_label(provider.authority),
                         "observation": (
                             f"{label}: {value}. Not offered as a choice. {reason}"
                             + (
@@ -3167,6 +4607,9 @@ def _evidence_by_reference(
         for candidate in [
             *provider["recording_lookup_candidates"],
             *provider["candidates"],
+            # A level alternative cites a refused answer's claims; only a
+            # level offer names them, so live fields never find these (#1355).
+            *provider["identity_refused_candidates"],
         ]:
             assert type(candidate) is dict
             candidate_identity = candidate["identity"]
@@ -3360,6 +4803,40 @@ def _report_facts(report_document: str) -> LibraryReportFacts:
         raise ReviewWebError("unavailable") from error
 
 
+def _cover_stage_outcome(
+    destination: str, consideration: dict[str, object] | None
+) -> str | None:
+    """The measured stage's outcome over a cover's current comparison, if any."""
+    if destination != "cover" or consideration is None:
+        return None
+    policy = consideration.get("policy")
+    if type(policy) is not dict:
+        return None
+    stage = policy.get("stage")
+    return cast("str", stage["outcome"]) if type(stage) is dict else None
+
+
+def _cover_stage_kept(
+    destination: str, consideration: dict[str, object] | None
+) -> bool:
+    """Whether the measured stage kept the current cover with no fault.
+
+    Read or not, such a cover never asks: a read that settled nothing keeps
+    the cover until the next scan, and the owner has no keep to record for an
+    image nobody could read (#1362, R1 as amended). `_COVER_SUGGESTED_SQL`
+    reads the same stage facts.
+    """
+    if destination != "cover" or consideration is None:
+        return False
+    policy = consideration.get("policy")
+    stage = policy.get("stage") if type(policy) is dict else None
+    return (
+        type(stage) is dict
+        and stage.get("outcome") == "keep"
+        and stage.get("reason") is None
+    )
+
+
 def _kept_cover(proposal: dict[str, object]) -> bool:
     """A readable current cover is kept without asking (#1310).
 
@@ -3403,6 +4880,7 @@ def _needs_attention(
     *,
     policy_attention_destinations: tuple[str, ...] = (),
     settled_choice_destinations: tuple[str, ...] = (),
+    cover_suggested: bool = False,
 ) -> bool:
     """Whether one proposal is the owner's to answer rather than settled.
 
@@ -3431,6 +4909,7 @@ def _needs_attention(
             and not _kept_cover(proposal)
             and not _single_source_choice(proposal)
             and proposal["destination"] not in settled_choice_destinations
+            and not cover_suggested
         )
         or proposal["manual_required"] is True
         or "no_safe_bibliographic_combination" in reasons
@@ -3515,6 +4994,26 @@ _COVER_ONLY_FAILURE_REASON = (
 )
 
 
+# The lanes an owner link was read through (#1477) say what that read found:
+# by the link's outcome where the lane found nothing, and that it read the
+# record where the lane kept one. A link the source could not answer keeps the
+# generic failure reason, which already says so.
+_LINK_LANE_REASONS = {
+    ("admitted", "candidates"): "Read the linked record.",
+    ("missing", "no_match"): "No longer has the linked record.",
+    ("merged", "no_match"): "Merged the linked record into another one.",
+    ("contradicted", "no_match"): (
+        "The linked record no longer matches this work's edition."
+    ),
+}
+# The WORK lane asked with the linked record's title and authors (#1477).
+_ANCHORED_WORK_REASONS = {
+    "candidates": (
+        "Returned possible matches for the linked record's title and authors."
+    ),
+}
+
+
 def _provider_outcomes(lanes: tuple[ProviderLaneFacts, ...]) -> list[dict[str, object]]:
     """Expose only bounded lane state, never diagnostics or queries.
 
@@ -3526,11 +5025,16 @@ def _provider_outcomes(lanes: tuple[ProviderLaneFacts, ...]) -> list[dict[str, o
         {
             "provider_requests": lane.logical_requests,
             "lane_kind": lane.kind,
-            "provider": _provider_label(lane.authority),
+            "provider": provider_label(lane.authority),
             "reason": _ADAPTER_FAULT_REASON
             if lane.adapter_fault
             else _REFUSED_PROVIDER_REASON
             if lane.dispatch == "refused" or lane.identity_refused
+            else _LINK_LANE_REASONS[(lane.link_outcome, lane.status)]
+            if lane.link_outcome is not None
+            and (lane.link_outcome, lane.status) in _LINK_LANE_REASONS
+            else _ANCHORED_WORK_REASONS[lane.status]
+            if lane.anchored and lane.status in _ANCHORED_WORK_REASONS
             else _COVER_ONLY_REASONS.get(lane.status, _COVER_ONLY_FAILURE_REASON)
             if lane.cover_only
             and (
@@ -3550,15 +5054,12 @@ def _provider_outcomes(lanes: tuple[ProviderLaneFacts, ...]) -> list[dict[str, o
             # A cover-only lane, which Sources labels by its cover and Library
             # leaves out of a work's match and limit (#1779).
             "cover_only": lane.cover_only,
+            # A WORK lane asked with the owner link's anchor, which Sources
+            # labels by the linked record (#1477).
+            "anchored": lane.anchored,
         }
         for lane in lanes
     ]
-
-
-def _provider_label(authority: str | None) -> str:
-    if authority is None or authority not in PROVIDER_LABELS:
-        return "Provider (name unavailable)"
-    return PROVIDER_LABELS[authority]
 
 
 def _provider_comparison_notices(report: MetadataReport) -> list[str]:
@@ -3617,8 +5118,8 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Replace the file, then scan this library again.",
     ),
     "multi_file_budget_exceeded": (
-        "This audiobook has more audio than Mechanical Librarian reads as one book.",
-        "Use fewer or smaller audio files, then scan this library again.",
+        "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one book.",
+        "Use fewer or smaller files, or shorten their tags, then scan this library again.",
     ),
     "missing_required_input": (
         "Something this book needs for preparation is missing.",
@@ -3631,6 +5132,21 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
     "internal_failure": (
         "Preparation stopped before the review was ready.",
         _SCAN_AGAIN,
+    ),
+    # #2013: Audiobookshelf listed the book but could not give it usably.
+    "item_no_media": (
+        "Audiobookshelf has no audio or ebook file for this book.",
+        "Add its file in Audiobookshelf, then scan this library again.",
+    ),
+    "item_unreadable": (
+        "Mechanical Librarian could not read this book’s details from Audiobookshelf.",
+        "Check this book in Audiobookshelf, then scan this library again.",
+    ),
+    "item_oversized": (
+        "This book’s details from Audiobookshelf are over the Audiobookshelf "
+        "response limit.",
+        "Raise it in Settings → Background work, or check this book in "
+        "Audiobookshelf, then scan this library again.",
     ),
     "unknown": (
         "Preparation stopped, and no more detail can be shown.",
@@ -3656,6 +5172,9 @@ _TRACK_ROOT_STATUSES = frozenset(
 # the writer emits and the refusing-file sentence and the media-health
 # observation agree by construction.
 _TRACK_ROOT = re.compile(r"track_([1-9]\d{0,2})")
+# Statuses whose recorded track is only where reading stopped, not the cause:
+# an oversized audiobook is too large as a whole, so no track is named.
+_UNNAMED_TRACK_STATUSES = frozenset(("multi_file_budget_exceeded",))
 
 
 def _refusing_track_sentence(status: str, root: str | None) -> str:
@@ -3666,7 +5185,11 @@ def _refusing_track_sentence(status: str, root: str | None) -> str:
     a file they can open. A single-file item records no root and reads
     exactly as it did before.
     """
-    if status not in _TRACK_ROOT_STATUSES or root is None:
+    if (
+        status not in _TRACK_ROOT_STATUSES
+        or status in _UNNAMED_TRACK_STATUSES
+        or root is None
+    ):
         return ""
     matched = _TRACK_ROOT.fullmatch(root)
     if matched is None:
@@ -3708,132 +5231,127 @@ _NOT_MATCHED_STATES = frozenset(
 )
 
 
-def _library_item(
-    case_document: str | None,
-    report_document: str,
-    decision_documents: tuple[str, ...],
-    automatic_attention_destinations: tuple[str, ...] = (),
-    suspended_destinations: tuple[str, ...] = (),
-    shadow_abstention_destinations: tuple[str, ...] = (),
-    terminal_document: str | None = None,
-    attention_count: int | None = None,
-    *,
-    decision_scope: DecisionScope | None = None,
-    validated: ValidatedDocumentCache | None = None,
-    match_state: str | None = None,
-    report_facts: LibraryReportFacts | None = None,
-) -> dict[str, object]:
-    if case_document is None:
-        try:
-            terminal = json.loads(report_document)
+def _terminal_library_item(document: str) -> dict[str, object] | None:
+    """The Library row of a work that stopped before a report.
+
+    None for any other document, which is a report and is read as one.
+    """
+    try:
+        terminal = json.loads(document)
+        if (
+            type(terminal) is dict
+            and terminal.get("schema_version") == "review-terminal-work-v1"
+        ):
+            status = terminal["status"]
+            lane = terminal["lane"]
+            root = terminal["failure_root"]
             if (
-                type(terminal) is dict
-                and terminal.get("schema_version") == "review-terminal-work-v1"
+                type(status) is not str
+                or type(lane) is not str
+                or (root is not None and type(root) is not str)
             ):
-                status = terminal["status"]
-                lane = terminal["lane"]
-                root = terminal["failure_root"]
-                if (
-                    type(status) is not str
-                    or type(lane) is not str
-                    or (root is not None and type(root) is not str)
-                ):
-                    raise ValueError
-                guidance = _TERMINAL_PREPARATION_GUIDANCE.get(status)
-                if guidance is None:
-                    raise ValueError
-                reason, recovery = guidance
-                reason += _refusing_track_sentence(status, root)
-                media_health = _terminal_media_health(status, root)
-                work_id, item, library = (
-                    terminal["work_id"],
-                    terminal["item"],
-                    terminal["library"],
-                )
-                if (
-                    type(work_id) is not str
-                    or type(item) is not str
-                    or type(library) is not str
-                ):
-                    raise ValueError
-                title = terminal.get("title", "Preparation unavailable")
-                authors = terminal.get("authors", [])
-                media_kind = terminal.get("media_kind", "unknown")
-                if (
-                    type(title) is not str
-                    or type(authors) is not list
-                    or any(type(author) is not str for author in authors)
-                    or type(media_kind) is not str
-                ):
-                    raise ValueError
-                return {
-                    "authors": authors,
-                    "attention_count": 0,
-                    # Failed is its own lens, never counted as needing no
-                    # attention (#1413).
-                    "attention_state": "preparation_failed",
-                    # A work that stopped before a report has no retained cover.
-                    "cover": None,
-                    "detail_url": None,
-                    "detail_kind": None,
-                    "dispositions": ["terminal_failure"],
-                    "item": item,
-                    "library": library,
-                    "media_kind": media_kind,
-                    "review_case_id": None,
-                    "title": title,
-                    "work_id": work_id,
-                    "preparation": {
-                        "attempt": terminal["attempt"],
-                        "diagnostic_reference": preparation_failure_reference(
-                            work_id,
-                            lane,
-                            terminal["attempt"],
-                            terminal["recovery_attempt"],
-                            status,
-                        ),
-                        # The same closed shape the report detail carries, so
-                        # a reader holds one media-health vocabulary whether
-                        # the item produced a report or stopped before one.
-                        "media_health": media_health,
-                        "provider": (
-                            "provider"
-                            if status in _TRACK_ROOT_STATUSES
-                            else (root or "provider")
-                        ),
-                        "reason": reason,
-                        "recovery": recovery,
-                        "recovery_attempt": terminal["recovery_attempt"],
-                        "stage": lane,
-                        "status": status,
-                    },
-                    "preparation_outcomes": [],
-                    "summary": {
-                        "fields": [],
-                        "reason": reason,
-                        "state": "preparation_failed",
-                    },
-                }
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
-            raise ReviewWebError("unavailable") from error
-    case: CaseBrowseFacts | None
-    if match_state is not None and (
-        case_document is not None or match_state not in _NOT_MATCHED_STATES
-    ):
-        raise ReviewWebError("unavailable")
-    if case_document is None:
-        report, case = (
-            (_report_facts(report_document) if report_facts is None else report_facts),
-            None,
-        )
-    else:
-        case, report = _reused_or_parsed(
-            validated,
-            BROWSE_FACTS_REUSE,
-            partial(_case_and_report, case_document, report_document),
-            case_document,
-            report_document,
-        )
+                raise ValueError
+            guidance = _TERMINAL_PREPARATION_GUIDANCE.get(status)
+            if guidance is None:
+                raise ValueError
+            reason, recovery = guidance
+            reason += _refusing_track_sentence(status, root)
+            # Set by the store on a case's row whose Book matching check
+            # gave up, by the rule Policy counts it with (#1355).
+            check_given_up = terminal.get("check_given_up", False)
+            if type(check_given_up) is not bool:
+                raise ValueError
+            media_health = _terminal_media_health(status, root)
+            work_id, item, library = (
+                terminal["work_id"],
+                terminal["item"],
+                terminal["library"],
+            )
+            if (
+                type(work_id) is not str
+                or type(item) is not str
+                or type(library) is not str
+            ):
+                raise ValueError
+            title = terminal.get("title", "Preparation unavailable")
+            authors = terminal.get("authors", [])
+            media_kind = terminal.get("media_kind", "unknown")
+            if (
+                type(title) is not str
+                or type(authors) is not list
+                or any(type(author) is not str for author in authors)
+                or type(media_kind) is not str
+            ):
+                raise ValueError
+            return {
+                "authors": authors,
+                "attention_count": 0,
+                "pinned_count": 0,
+                # Failed is its own lens, never counted as needing no
+                # attention (#1413).
+                "attention_state": "preparation_failed",
+                # A work that stopped before a report has no retained cover.
+                "cover": None,
+                "detail_url": None,
+                "detail_kind": None,
+                "dispositions": ["terminal_failure"],
+                "item": item,
+                "library": library,
+                # A work with no report could not finish and cannot be
+                # searched (S7, L4).
+                "find_offered": False,
+                # A work with no report was never searched, so never linked.
+                "link": None,
+                "media_kind": media_kind,
+                "review_case_id": None,
+                "title": title,
+                "work_id": work_id,
+                "preparation": {
+                    "attempt": terminal["attempt"],
+                    "check_given_up": check_given_up,
+                    "diagnostic_reference": preparation_failure_reference(
+                        work_id,
+                        lane,
+                        terminal["attempt"],
+                        terminal["recovery_attempt"],
+                        status,
+                    ),
+                    # The same closed shape the report detail carries, so
+                    # a reader holds one media-health vocabulary whether
+                    # the item produced a report or stopped before one.
+                    "media_health": media_health,
+                    "provider": (
+                        "provider"
+                        if status in _TRACK_ROOT_STATUSES
+                        else (root or "provider")
+                    ),
+                    "reason": reason,
+                    "recovery": recovery,
+                    "recovery_attempt": terminal["recovery_attempt"],
+                    "stage": lane,
+                    "status": status,
+                },
+                "preparation_outcomes": [],
+                "summary": {
+                    "fields": [],
+                    "reason": reason,
+                    "state": "preparation_failed",
+                },
+                # A work with no report has no current value to flag.
+                "value_flags": [],
+            }
+        return None
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+        raise ReviewWebError("unavailable") from error
+
+
+def _decided_destinations(
+    case_document: str | None,
+    decision_documents: tuple[str, ...],
+    decision_scope: DecisionScope | None,
+    validated: ValidatedDocumentCache | None,
+) -> tuple[set[str], dict[str, str]]:
+    """The destinations a recorded decision settles, and each automatic outcome."""
     decisions: set[str] = set()
     automatic_outcomes: dict[str, str] = {}
     scope: DecisionScope | None = None
@@ -3876,13 +5394,139 @@ def _library_item(
             decision.validate_in(scope)
             if decision.outcome == "withdraw":
                 decisions.discard(decision.destination)
-            else:
+            elif decision.outcome not in {"pin", "unpin"}:
                 decisions.add(decision.destination)
         else:
             destination = str(automatic["destination"])
             automatic_outcomes[destination] = str(automatic["outcome"])
             if automatic["outcome"] != "abstention":
                 decisions.add(destination)
+    return decisions, automatic_outcomes
+
+
+# v2: a file link (#1478) names no source and keeps no title.
+OwnerLinkViewSchemaVersion = Literal["owner-link-view-v3"]
+OWNER_LINK_VIEW_SCHEMA: Final[OwnerLinkViewSchemaVersion] = "owner-link-view-v3"
+
+
+def owner_link_view(
+    offer: dict[str, object],
+    inputs: tuple[OwnerLink, OwnerLinkTarget, dict[str, object] | None, bool] | None,
+    *,
+    paused: bool,
+    next_retry_at: int | None,
+) -> dict[str, object]:
+    """The selected work's link view (`owner-link-view-v3`, S7, S29, L4).
+
+    `offer` says whether Find this book is offered, from which sources and
+    with what prefill; a Could not finish work is not offered but still
+    shows its link, so it can be withdrawn. `inputs` is the current link,
+    its display snapshot, the current report's link facts and whether the
+    work's latest preparation could not finish. A file link (#1478) has no
+    source and no snapshot: `provider` and `title` are null.
+    """
+    link: dict[str, object] | None = None
+    if inputs is not None:
+        current, target, facts, preparation_failed = inputs
+        try:
+            state = link_state(
+                current,
+                owner_link_facts_from_data(facts),
+                paused=paused,
+                preparation_failed=preparation_failed,
+                next_retry_at=next_retry_at,
+            )
+        except (OwnerLinkError, ReportValueError) as error:
+            raise ReviewWebError("unavailable") from error
+        link = {
+            "creators": list(target.display_creators),
+            "identifier": None
+            if target.scope is OwnerLinkScope.WORK
+            else target.identity,
+            "link_row_id": current.row_id,
+            "paused": state.paused,
+            "provider": target.provider,
+            "reason": state.reason,
+            "retry_at": state.retry_at,
+            "scope": target.scope.value,
+            "source": target.source,
+            "state": state.state,
+            "title": target.display_title,
+        }
+    return {**offer, "link": link, "schema_version": OWNER_LINK_VIEW_SCHEMA}
+
+
+def _library_link(
+    entry: LibraryRowLink | None, preparation_failed: bool
+) -> dict[str, object] | None:
+    """A row's `link: {state, source, provider}` from its current link (S29).
+
+    The row says only the state, how the link was made and the linked source
+    (none for a file link, #1478); the selected work reads the full view.
+    `preparation_failed` is the row's own Could not finish, so the two never
+    disagree (#1941).
+    """
+    if entry is None:
+        return None
+    link, facts = entry
+    try:
+        return {
+            "state": link_state(
+                link,
+                owner_link_facts_from_data(facts),
+                paused=False,
+                preparation_failed=preparation_failed,
+            ).state,
+            "source": link.source,
+            "provider": link.provider,
+        }
+    except (OwnerLinkError, ReportValueError) as error:
+        raise ReviewWebError("unavailable") from error
+
+
+def _library_item(
+    case_document: str | None,
+    report_document: str,
+    decision_documents: tuple[str, ...],
+    automatic_attention_destinations: tuple[str, ...] = (),
+    suspended_destinations: tuple[str, ...] = (),
+    shadow_abstention_destinations: tuple[str, ...] = (),
+    terminal_document: str | None = None,
+    attention_count: int | None = None,
+    pinned_count: int = 0,
+    *,
+    decision_scope: DecisionScope | None = None,
+    validated: ValidatedDocumentCache | None = None,
+    match_state: str | None = None,
+    report_facts: LibraryReportFacts | None = None,
+    link: dict[str, object] | None = None,
+    find_offer: FindOffer | None = None,
+) -> dict[str, object]:
+    if case_document is None:
+        stopped = _terminal_library_item(report_document)
+        if stopped is not None:
+            return stopped
+    case: CaseBrowseFacts | None
+    if match_state is not None and (
+        case_document is not None or match_state not in _NOT_MATCHED_STATES
+    ):
+        raise ReviewWebError("unavailable")
+    if case_document is None:
+        report, case = (
+            (_report_facts(report_document) if report_facts is None else report_facts),
+            None,
+        )
+    else:
+        case, report = _reused_or_parsed(
+            validated,
+            BROWSE_FACTS_REUSE,
+            partial(_case_and_report, case_document, report_document),
+            case_document,
+            report_document,
+        )
+    decisions, automatic_outcomes = _decided_destinations(
+        case_document, decision_documents, decision_scope, validated
+    )
     proposals = () if case is None else case.proposals
     attention = (
         []
@@ -3940,6 +5584,8 @@ def _library_item(
     value = {
         "authors": _report_authors(report.target),
         "attention_count": current_attention_count,
+        # The fields an owner pin holds on this case (ADR-0085, Amendment 2).
+        "pinned_count": pinned_count,
         # The cover the library holds, retained by this report, so the row can
         # show the book it stands for; `library_cover` serves only this preview
         # (#1290). The row names no connection, so the server states the
@@ -3982,6 +5628,17 @@ def _library_item(
         "dispositions": outcomes,
         "item": report.target.item,
         "library": report.target.library,
+        # Whether the header offers Find this book, so it shows its final
+        # entry with the row rather than when the link view answers (#1477).
+        "find_offered": find_offer is not None
+        and find_offer(
+            report.target.connection,
+            report.target.library,
+            report.file.format,
+            terminal_document is not None,
+        ),
+        # The work's book link state, or None when it has none (#1477, S29).
+        "link": link,
         "media_kind": report.file.format,
         "review_case_id": None if case is None else case.review_case_id,
         "title": report.target.current_title or "Untitled",
@@ -4008,6 +5665,14 @@ def _library_item(
             if match_state is None
             else "not_matched_" + match_state,
         },
+        # The rule the stored flags were derived by, over the same report, so
+        # Looks wrong and the row name the same findings (#1334).
+        "value_flags": [
+            {"destination": destination, "rule": rule}
+            for destination, rule in value_flags(
+                report.target.fields, report.source_titles
+            )
+        ],
     }
     return value
 
@@ -4042,6 +5707,8 @@ def _attention_item(
     automatic_outcome: str | None = None,
     cause: ReviewFieldCause | None = None,
     policy_attention: bool = False,
+    pin_changed: bool = False,
+    asked_again: str | None = None,
 ) -> dict[str, object] | None:
     if _omitted_for_epub(destination, report.file.format):
         return None
@@ -4064,6 +5731,7 @@ def _attention_item(
             # disposition would page short of the count the same query
             # reports (#967).
             _needs_attention(proposal)
+            # The policy's Ask me, or the record's answer from elsewhere.
             or policy_attention
             or cause == "automatic_safety_suspended"
             or (destination == "cover" and work_attention_count > 0)
@@ -4074,6 +5742,7 @@ def _attention_item(
         cause=cause,
         current_value=None,
         proposed_values=(),
+        pin="changed" if pin_changed else None,
     )
     if not classification.needs_attention:
         # Query membership can race a durable automatic or human decision.  A
@@ -4082,6 +5751,7 @@ def _attention_item(
     result = proposal["result"]
     assert type(result) is dict
     return {
+        "asked_again": asked_again_projection((asked_again,), destination),
         "authors": _report_authors(report.target),
         "classification_reason": classification.reason,
         "destination": destination,

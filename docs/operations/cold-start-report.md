@@ -2,7 +2,8 @@
 
 `scripts/cold_start_report.py` measures preparation on a real library. It is
 a workbench tool, not part of the installed product. Run it from a checkout
-against the configuration and copies of the databases:
+against copies of the databases and of the install's settings. If the install
+has `/data/config.json`, give a copy of it with `--config`:
 
 ```
 uv run python scripts/cold_start_report.py \
@@ -14,12 +15,30 @@ uv run python scripts/cold_start_report.py \
     --recovery-database /copy/provider-recovery.sqlite
 ```
 
-It writes nothing, can run at any time, and prints one
-`cold-start-report-v10` JSON document.
+If the settings are saved in the app, give a copy of the `review-bootstrap.json`
+beside `compose.yaml` with `--bootstrap` instead. The report reads the saved
+settings from the `--database` copy and the media mounts from the bootstrap:
+
+```
+uv run python scripts/cold_start_report.py \
+    --bootstrap /copy/review-bootstrap.json \
+    --database /copy/application.sqlite3 \
+    --catalogue /copy/catalogue.sqlite3
+```
+
+It changes none of the copies, can run at any time, and prints one
+`cold-start-report-v10` JSON document. Reading a catalogue copy can leave
+`catalogue.sqlite3-shm` and `catalogue.sqlite3-wal` beside it. Give `--config`
+or `--bootstrap`, not both. With `--bootstrap`, a copy that holds no finished
+setup, or a library whose media mount the bootstrap does not list, stops the
+report.
+
+[Rebuild checks](rebuild-checks.md) runs this report and the other read-only
+checks over one folder of copies.
 
 - `--mount-root NAME=PATH` (optional, repeatable) maps a configured mount to a
-  host path, because the configuration records container paths; without it
-  the container path is walked.
+  host path, because the configuration or bootstrap records container paths;
+  without it the container path is walked.
 - `--stage-timings` (optional) is a copy of the diagnostic stage-timing file,
   mode 0600 in a 0700 directory owned by the user running the report.
 - `--recovery-database` (optional) is a copy of the provider recovery
@@ -34,6 +53,10 @@ The report is aggregate-only: configured names, destinations, reason codes,
 file extensions and counts. It never holds a title, author, filename, media
 path or item identifier. Attention reuses the Attention surface's own SQL, so
 the report agrees with the interface.
+
+With `--bootstrap`, the application database copy also holds the keys saved in
+the app. The report never prints them. Keep the copy owner-only and delete it
+after the run.
 
 ## Per-library blocks
 
@@ -57,7 +80,7 @@ Each library carries these blocks, defined fully in the script's docstrings.
 | `audiobook_outcomes` | Audiobook reports split into `recording_admitted`, `work_only` and `evidence_only`; `hardcover_witness` counts what Hardcover's audio editions say about each ([ADR-0090](../architecture/decisions/0090-hardcover-audio-edition-witness.md)); `companion` counts reports whose item holds an EPUB (`reports`, `unreadable`), and how that EPUB was used: `isbn_lane_kept_book`, `linked_edition`, `title_alternative`, `work_fallback`, and `recording_admitted` for those whose recording was admitted by any route (#1468); `recording_admission_bases` counts, library-wide, the reports a stated runtime admitted a recording for by how it was found: `target` on the audiobook's own title and authors, otherwise `companion_isbn_work`, `companion_work`, `companion_title`, `path_leaf` or `title_tag`, the route the owner is told of; a report whose read names no route, because a product was kept on the target or none was left once the carried edition's precedence applied, counts as `target` (#1723). |
 | `audiobook_cover_reads` | Audiobookshelf cover read states; `without_read` counts reports with none. |
 | `audiobook_sidecars` | Audiobook sidecar manifests, closed codes only: `reports` with any entry; `entries` by `kind` and `binding`; documents by `refusals`; documents by field withheld as `echoed` or `disputed` (#1481); and `byte_order_mark`: documents that start with a byte-order mark by `kind`, how many would belong if read without the mark, their recorded values by field as `agree`, `differ` or `no_tag` against the audio file's own tags, and entries whose values were omitted for size (#1796). |
-| `dispatches` | Initial, retry and replayed provider requests, per item and per provider, and `never_dispatched`. |
+| `dispatches` | Initial, retry and replayed provider requests, per item and per provider, and `never_dispatched`. A [held answer](metadata-report.md#held-provider-answers) served in place of a request counts as one. |
 
 The offline report has no live cover policy. A library with a current cover
 consideration reports its attention figures, and the top-level ones, as `null`

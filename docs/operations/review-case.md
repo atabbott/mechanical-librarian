@@ -23,6 +23,30 @@ Admission returns one typed result:
 A ProposalSet is actionable when any result is `propose_change`,
 `acceptable_choice` or `unresolved_choice`.
 
+A work written recently keeps its case. When preparation admits a work with
+nothing actionable whose latest verified write, of any field and origin, is
+under 30 days old, the result is `admitted` or `superseded` with the
+transition reason `recent_write`, and your answers and pins apply as on any
+case. Only preparation passes the time; the `case-admit` scenario retires as
+before. A kept case adds no Attention fact except a pinned field whose value
+changed: a field you made a choice on in an earlier case reads as decided there, and
+preparation asks no cover or description advice for it. An
+actionable result replaces it as usual. The first scan of the unchanged work
+once the write is 30 days old sends it back to admission, which retires the
+case ([ADR-0105](../architecture/decisions/0105-going-back-after-a-write.md)).
+A pinned field whose value changed also keeps the work's case while nothing
+is actionable, on any admission, so the change is asked instead of retiring
+with the case. Without a recent write the reason is `actionable`; a case kept
+for its write and a changed pin replays after the 30 days until the pin no
+longer reads changed (ADR-0105, Amendment 1).
+A re-preparation that identifies nothing retires a kept case like any other
+(below); if the work is identified again while the write is under 30 days
+old, admission keeps its case again.
+
+A scheduled search whose proposals equal the current case's, that fails at a
+provider, or that now identifies nothing never reaches admission
+([metadata report](metadata-report.md#after-the-report)).
+
 Failures are redacted to `invalid`, `incompatible`, `currentness` (including
 an unavailable currentness check) or `persistence`.
 
@@ -44,6 +68,11 @@ bound report. Any other ProposalSet is `incompatible` and publishes nothing.
 Admission makes no decision, plan or write.
 
 A newer report makes an earlier case historical without rewriting it.
+A re-preparation whose report identifies no book retires the work's case: the
+work shows as unmatched, its case is no longer current, and once the book is
+identified again its case opens afresh. A scheduled search that identifies
+nothing keeps the case instead
+([ADR-0102](../architecture/decisions/0102-search-every-finished-book-again.md)).
 When preparation admits or retires a work past a case, a write still waiting
 for Audiobookshelf to come back on that case closes, and a cover's restore
 point is removed.
@@ -82,12 +111,15 @@ Library, Attention and case detail share one closed field classification:
 - `needs_attention` and `manual_fallback` are the only states that join
   Attention and that Next visits. An automatic abstention is `manual_fallback`.
 - `automatic_recorded` stays inspectable and editable but is not owner work.
-- `human_recorded` is a recorded owner decision.
+- `human_recorded` is a recorded owner decision or a pin in force. A pinned
+  field whose library value changed is `needs_attention` until the owner pins
+  it again, unpins it or chooses another value. A pin on a chosen value that
+  is not yet written leaves the field as its decision reads.
 - `unsupported` explains the missing capability without offering an empty
   value.
 - `owner_choosable` is an editable settled fill that is neither queued nor
-  counted, such as a tag or ASIN fill, or narrators outside "Authors and
-  narrators: Ask me".
+  counted, such as a tag or ASIN fill under Ask me, or a recording's narrators
+  outside "Authors and narrators: Ask me".
 
 The list and both counts always agree.
 
@@ -108,17 +140,23 @@ decision, plan, write or deletion.
   serialize catalogue publication and share provider pacing.
 - **Reuse.** An unchanged work is reused; a changed source or producer
   restarts at extraction; a partial work resumes at its first missing stage.
+  Each scan takes over every work in its library.
 - **Publication.** The report, ProposalSet, case (or no-case disposition) and
   projection publish together as one package, only after projection succeeds.
   During a refresh the last package stays browseable; failed or stale work
   never replaces it.
 - **Restart.** Claims are persisted before work. A restart returns running
   work to the queue, or marks it failed once its attempts are spent, and
-  invents no result.
+  invents no result. Work queued again by a Settings or Policy change joins
+  its library's latest scan, and queued work a finished scan left behind is
+  picked up at the next claim or restart. If that library's discovery failed,
+  the change lists the library again first, as Retry does.
 - **New libraries.** A library added in Settings joins scans once the new
   runtime is published, and waits visibly while preparation is paused.
 - **Absences.** Missing or ineligible items retire current lineages only if
-  the whole scan completes and a confirming discovery agrees. The catalogue
+  the whole scan completes and a confirming discovery agrees. An item
+  Audiobookshelf lists but cannot give is present, never absent
+  ([catalogue](catalogue.md#items-that-cannot-be-read)). The catalogue
   baseline builds one library at a time, so an unavailable library does not
   block healthy ones.
 - **Drift.** An item that disappears, or a file that appears during
@@ -128,10 +166,22 @@ decision, plan, write or deletion.
   other evidence or delaying other work
   ([provider recovery](provider-recovery.md)).
 - **Failures.** An item that fails before a package exists appears in Library
-  only, with recovery guidance and no automatic retry. Requesting description
-  advice, or resuming preparation while advice waits, starts a scan that also
-  retries that library's failed items. Fix the cause and use Retry; never edit
-  SQLite.
+  only, with recovery guidance and no automatic retry. An unread item is
+  enrolled as such a failure: `item_no_media`, `item_unreadable` or
+  `item_oversized`, or `stale` for a changed one, which rediscovers. Any other
+  failed item ends its library's scan with failures, which stops polling that
+  library until Retry or Scan now. An `item_no_media` failure does not, so the
+  library keeps polling and Background activity still says it needs
+  attention; adding the file in Audiobookshelf and the next scan recover it. A library whose
+  discovery fails keeps its reason, shown in Background activity. Requesting
+  description advice, or resuming preparation while advice waits, starts a scan
+  that also retries that library's failed items. Advice requested while a scan
+  runs, or left waiting by a Book matching check, gets one more scan once that
+  scan ends, even one that ended with failures, as long as the run has not
+  already scanned the library three times. So does a Current covers save made
+  while a scan runs, while a finished book's cover still waits to be compared
+  under the new setting. Fix the cause and use Retry;
+  never edit SQLite.
 - **Pause** stops new admissions without cancelling committed work.
 
 A target connection failure (TLS, authentication, authorization or
@@ -170,7 +220,11 @@ contract.
 
 A field decision names the displayed proposal ID and target fingerprint and
 one outcome: `accept` (with the exact proposed value), `keep_current`,
-`reject`, `owner_entered` (with the owner's value) or `withdraw`. It needs a
+`reject`, `owner_entered` (with the owner's value), `withdraw`, `pin` or
+`unpin`. The owner's value is text for a title, subtitle or publisher, a genre
+subset, 1 to 32 names for authors or an audiobook's narrators, or
+`{"kind":"empty","value":null}`, which clears a subtitle, publisher, genres or
+narrators and is sent to Audiobookshelf as `null` or `[]`. It needs a
 16–128 character `Idempotency-Key` and the session CSRF token. A
 field-decision body is capped at 8 KiB and a sign-in body at 2 KiB; a larger
 body is refused before parsing.
@@ -178,7 +232,35 @@ body is refused before parsing.
 - A retry with the same key and payload returns the original decision.
   Conflicts and stale state fail with no partial decision or event.
 - Errors: `404` for an absent case, `401` for an invalid session, `403` for a
-  CSRF mismatch, `503` for a persistence outage.
+  CSRF mismatch, `503` for a persistence outage. An owner value is refused
+  with `422`: `owner_value_required` for an empty title or authors,
+  `owner_value_invalid` for a value outside its bounds and
+  `owner_value_unchanged` for the field's current value, which on the case
+  that wrote the field is the written value. An accept of the value the
+  case's latest write holds is refused the same way while the owner decision
+  that made that write is still the field's answer and no Resume automatic
+  handling is open over it. Otherwise, except for a cover,
+  it is recorded with nothing to write: it holds the field, is never
+  pending, and Activity lists it as kept. A second such accept is refused
+  the same way. On the case that wrote the field, `keep_current` writes back
+  the value the case read; where that was empty, a clearable field goes back
+  to empty and any other field is refused as `owner_value_required`. Where
+  it read a description with formatting that can't be written, such as a
+  link, the keep is refused with `409 restore_unavailable`, and the field's
+  `restore_unavailable` is true. Where the case's latest write already holds
+  that value, the keep is recorded as a plain keep and writes nothing.
+- "Use previous value" and the names entry's previous names are offered only
+  while the field reads its latest verified write's value, and never when the
+  value that write replaced was empty: emptying the field is that choice.
+- A pin is refused with `409 pin_change_waiting` while a change to the field
+  that is not the owner's standing answer waits to be written or was written
+  and not yet read back by a scan, or while the owner's choice of the advised
+  description stands; the field's `change_written` is true while the refusal
+  waits only for that scan, because nothing of the change is still to be
+  written. A pin is refused with
+  `409 already_pinned` when the field is already pinned at this value; an
+  unpin is refused with `409 not_pinned`, and a withdrawal with `409 pinned`
+  while the field is pinned.
 - The response's `confirmation` is `confirmed` with the current case, or
   `unavailable` if readback failed after commit. Unavailable is still
   recorded; the browser offers a reload and never resubmits.
@@ -200,15 +282,20 @@ authority.
 Activation is one transaction: it stores the resolved per-library policy,
 retires every current unapplied old-policy case, fixes the transition total and
 switches the active generation. Successors return through ordinary preparation
-from retained evidence, with no new provider lookup, decision transfer or
-write. Once an automatic decision has been recorded, leaving Automatic
-reactivates the unchanged policy. A current automatic cover selection or a
-current automatic description decision counts as one; a description counts
+from retained evidence, with no decision transfer or write. The exception is a
+work whose report predates a write the product verified: that report no longer
+says what Audiobookshelf holds, so the work is read again, after a discovery
+of its library when its scan is idle, and its new case starts from the written
+value. Its transition item counts as checked on the new report. Once an
+automatic decision has been recorded, leaving Automatic reactivates the
+unchanged policy. A current automatic cover selection or a current automatic
+description decision counts as one; a description counts
 even under a policy with no automatic destination, since its admission
 depends on the description advice setting, not on the policy. Each work
 then returns as its same case, which continues its episode: the owner's
 answers, holds and queued writes on it stay current, since no decision moves
-to a successor case. A work still
+to a successor case. A work written since its report is read again instead,
+and gets a new case. A work still
 retired by an earlier change of policy when that happens starts a new episode
 on return, as any case does after a policy change. An automatic
 decision writes only in the Automatic posture, and one from an earlier policy
@@ -226,9 +313,10 @@ preparation could not bring back closes at the next activation.
 
 The transition status survives restart. `completed_with_failures` keeps typed
 diagnostics and a retry. Retry restarts failed items whose evidence is still
-current, shows items that moved to a newer report as reconciled, and leaves an
-item with no preparation work failed. Work prepared after activation uses the
-new policy at once; the transition total stays fixed. Acknowledging a finished
+current, reads a work written since its report again as activation does, shows
+items that moved to a newer report as reconciled, and leaves an item with no
+preparation work failed. Work prepared after activation uses the new policy at
+once; the transition total stays fixed. Acknowledging a finished
 transition only dismisses its notice, and a new activation acknowledges any
 undismissed one. Activations cannot overlap. A retry after a lost response
 returns the original transition.

@@ -1,17 +1,32 @@
 import { queryWorkClass } from '../queryWork'
+import { KeyBadge } from './ReviewKeys'
+import {
+  FormattedDescription,
+  formattedLength,
+  readFormatting,
+  wasCut,
+} from '../descriptionFormatting'
 import { descriptionAdviceStatus } from '../descriptionAdviceStatus'
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 
 import { BuildMismatchError } from '../api/http'
 import type { ChoiceContextView, EvidenceView } from '../api/http'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import type { choiceRadios } from '../choiceGroup'
 import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
-import { evidenceRoleLabel, observationText, materialReasonLabel } from '../labels'
+import {
+  destinationLabel,
+  evidenceRoleLabel,
+  fieldObservationText,
+  observationText,
+  materialReasonLabel,
+} from '../labels'
 import { useReviewContext } from '../router'
 
 import type { ReviewField } from '../fieldDecision'
+import type { PinControl } from '../fieldPin'
+import { PinButton } from './FieldDecisionPin'
 // A limitation is a comparison condition, which reads as a sentence, or the
 // server's own sentence; an unnamed condition code is never shown.
 const limitationText = (limitation: string) => {
@@ -19,22 +34,66 @@ const limitationText = (limitation: string) => {
   if (label !== undefined) return `${label}.`
   return /^[a-z0-9_]+$/u.test(limitation) ? 'Another comparison condition applies.' : limitation
 }
+// A source record offered for the book's title and author, not a confirmed
+// match, says so beside its name (#1355). The library's own value never does.
+const sourceBasis = (
+  context: ChoiceContextView,
+  role: ChoiceContextView['evidence'][number]['role'],
+) =>
+  context.matchBasis === 'title_and_author' && role !== 'local_presence'
+    ? ' · same title and author'
+    : ''
+// A source's value as a paragraph; a description's shows its formatting.
+// A source value over 160 characters arrives as its first 160 and `…`.
+export const ObservationValue = ({ text, description }: { text: string; description: boolean }) =>
+  description ? (
+    <FormattedDescription value={text} cut={wasCut(text, 161, 161)}>
+      <p>{text}</p>
+    </FormattedDescription>
+  ) : (
+    <p>{text}</p>
+  )
+// A description observation, which the server writes as `Description: ` and
+// the value, shows its formatting under that name; any other is a line of text.
+function EvidenceObservation({ text }: { text: string }) {
+  const prefix = `${destinationLabel('description')}: `
+  const value = text.startsWith(prefix) ? text.slice(prefix.length) : null
+  const nodes = useMemo(
+    () => (value === null ? null : readFormatting(value, wasCut(value, 161, 161))),
+    [value],
+  )
+  if (!nodes) return <p>{text}</p>
+  return (
+    <>
+      <p>{prefix.trimEnd()}</p>
+      <FormattedDescription nodes={nodes} />
+    </>
+  )
+}
 export function ChoiceEvidencePanel({
   context,
   evidenceId,
   label,
+  name,
 }: {
   context: ChoiceContextView | undefined
   evidenceId: string
   label: string
+  /** The region's name when it should match the Evidence control that opens it. */
+  name?: string
 }) {
-  const corroboratingSources = new Set(
-    context?.evidence
-      .filter((row) => row.role === 'external_corroboration')
-      .map((row) => row.source),
-  ).size
+  // A record offered for the book's title and author offers its value; it
+  // confirms nothing, so it counts toward no "sources confirm" line (#1355).
+  const offered = context?.matchBasis === 'title_and_author'
+  const corroboratingSources = offered
+    ? 0
+    : new Set(
+        context?.evidence
+          .filter((row) => row.role === 'external_corroboration')
+          .map((row) => row.source),
+      ).size
   return (
-    <section className="choice-evidence" id={evidenceId} aria-label={`${label} evidence`}>
+    <section className="choice-evidence" id={evidenceId} aria-label={name ?? `${label} evidence`}>
       {corroboratingSources ? (
         <p>
           {corroboratingSources}{' '}
@@ -45,9 +104,16 @@ export function ChoiceEvidencePanel({
         <ul>
           {context.evidence.map((row, index) => (
             <li key={`${row.source}:${row.observation}:${String(index)}`}>
-              <strong>{row.source}</strong>
-              <span>{evidenceRoleLabel(row.role)}</span>
-              <p>{observationText(row)}</p>
+              <strong>
+                {row.source}
+                {sourceBasis(context, row.role)}
+              </strong>
+              <span>
+                {offered && row.role === 'external_corroboration'
+                  ? 'Offers this value'
+                  : evidenceRoleLabel(row.role)}
+              </span>
+              <EvidenceObservation text={observationText(row)} />
             </li>
           ))}
         </ul>
@@ -65,12 +131,20 @@ export function ChoiceEvidencePanel({
     </section>
   )
 }
-export function DescriptionText({ value }: { value: string }) {
+export function DescriptionText({ value, plain = false }: { value: string; plain?: boolean }) {
   const [expanded, setExpanded] = useState(false)
-  const long = value.length > 280
+  // One reading per value, shared by the length and the content. Text that is
+  // already visible text reads as itself, never as markup (#1995).
+  const nodes = useMemo(() => (plain ? null : readFormatting(value)), [value, plain])
+  const long = formattedLength(value, nodes) > 280
+  const limit = long && !expanded ? 240 : undefined
   return (
     <div className="description-value">
-      <p>{long && !expanded ? `${value.slice(0, 240)}…` : value}</p>
+      {nodes ? (
+        <FormattedDescription nodes={nodes} limit={limit} />
+      ) : (
+        <p>{limit === undefined ? value : `${value.slice(0, limit)}…`}</p>
+      )}
       {long ? (
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? 'Show less description' : 'Read full description'}
@@ -135,7 +209,10 @@ export function RecordedFieldObservations({
         <ul className="evidence-values" ref={list}>
           {observations.map((item, index) => (
             <li key={`${item.source}:${item.observation}:${String(index)}`} tabIndex={-1}>
-              <p>{observationText(item)}</p>
+              <ObservationValue
+                text={fieldObservationText(item, field.destination)}
+                description={field.destination === 'description'}
+              />
               <small>
                 {item.source} · {evidenceRoleLabel(item.role)}
               </small>
@@ -204,15 +281,20 @@ export function RecordedFieldObservations({
 export function MetadataChoice({
   advice,
   automatic = false,
+  beforeChange = false,
   retainedAdvice = false,
   context,
   current,
   disabled,
   evidenceName,
   expanded,
+  formatted = null,
+  plainText = false,
   label,
   longDescription,
   onChoose,
+  pin,
+  pinned = false,
   radio,
   recording,
   selected,
@@ -222,6 +304,8 @@ export function MetadataChoice({
   advice?: ReviewField['descriptionAdvice']
   // The selected badge names Automatic when the pick is Automatic's (#1765).
   automatic?: boolean
+  // The value the case read before its own write, never called current (#1523).
+  beforeChange?: boolean
   retainedAdvice?: boolean
   context: ChoiceContextView | undefined
   current: boolean
@@ -229,9 +313,18 @@ export function MetadataChoice({
   // The Evidence control's name when the card has no visible label (#1519).
   evidenceName?: string
   expanded: boolean
+  // A description's formatted copy, shown in place of its visible text; the
+  // card's name keeps the visible text (#1995).
+  formatted?: string | null
+  // The value is the visible text the server read, shown as text (#1995).
+  plainText?: boolean
   label: string
   longDescription: boolean
   onChoose: () => void
+  // The pin at the card's foot, where the field offers one (#1346).
+  pin?: PinControl | undefined
+  // The card carries the field's pin: it reads as chosen and says Pinned.
+  pinned?: boolean
   radio: ReturnType<typeof choiceRadios>[number]['radio']
   recording: boolean
   selected: boolean
@@ -242,11 +335,16 @@ export function MetadataChoice({
     retainedAdvice && advice?.selected_advice ? advice.selected_advice.candidate : advice
   const evidenceId = `choice-evidence-${current ? 'current' : (context?.alternativeId ?? 'alternative')}`
   const evidenceLabel =
-    evidenceName ??
-    (longDescription ? `Evidence for ${label} description` : `Evidence for ${label}: ${value}`)
+    beforeChange && longDescription
+      ? 'Evidence for the description before your change'
+      : (evidenceName ??
+        (longDescription ? `Evidence for ${label} description` : `Evidence for ${label}: ${value}`))
+  // The card's source line says a title-and-author value as Evidence does.
   const rationale = adviceSource
     ? `${adviceSource.engine} · ${adviceSource.model}`
-    : context?.rationale
+    : context?.rationale && !current && context.matchBasis === 'title_and_author'
+      ? `${context.rationale} · same title and author`
+      : context?.rationale
   const recommendation = recording
     ? 'Recording…'
     : advice
@@ -255,53 +353,116 @@ export function MetadataChoice({
         ? context.recommendationReason
         : ''
   const hasEvidence = Boolean(context && (context.evidence.length || context.limitations.length))
+  const valueId = useId()
+  const kind = advice ? 'advised' : current ? 'current' : 'proposed'
+  const choiceName = beforeChange
+    ? `Choose the ${longDescription ? 'description before your change' : `value before your change: ${value}`}`
+    : `Choose ${kind} ${longDescription ? 'description' : `value: ${value}`}`
+  // A card Automatic chose says so once: its badge, not a Recommended eyebrow too.
+  const eyebrow = `${label}${context?.recommendation === 'recommended' && !(selected && automatic) ? `${label ? ' · ' : ''}Recommended` : ''}`
+  // A pin carried from an earlier case marks a card no decision of this case chose.
+  const badge = selected
+    ? `${automatic ? 'Chosen automatically' : 'Your choice'}${pinned ? ' · Pinned' : ''}`
+    : pinned
+      ? 'Pinned'
+      : null
+  // The name says what pressing does; the description says what a sighted
+  // owner reads on the card besides the value the name already carries: its
+  // eyebrow, who chose it or that it is pinned, and its source and
+  // recommendation lines, as cover cards do (#1837). Only shown lines are named.
+  const describedIds = {
+    eyebrow: `${valueId}-eyebrow`,
+    badge: `${valueId}-badge`,
+    rationale: `${valueId}-rationale`,
+    recommendation: `${valueId}-recommendation`,
+  }
+  const describedBy =
+    [
+      eyebrow ? describedIds.eyebrow : null,
+      badge ? describedIds.badge : null,
+      rationale ? describedIds.rationale : null,
+      recommendation ? describedIds.recommendation : null,
+    ]
+      .filter((id) => id !== null)
+      .join(' ') || undefined
   return (
     <article
-      className={`metadata-choice${current ? ' is-current' : ''}${context?.recommendation === 'recommended' ? ' is-recommended' : ''}${selected ? ' is-selected' : ''}${expanded ? ' is-evidence-open' : ''}`}
+      className={`metadata-choice${current ? ' is-current' : ''}${context?.recommendation === 'recommended' ? ' is-recommended' : ''}${selected || pinned ? ' is-selected' : ''}${expanded ? ' is-evidence-open' : ''}`}
     >
       {longDescription ? (
         <div className="description-choice-content">
           {label ? <small>{label}</small> : null}
-          <DescriptionText key={value} value={value} />
+          <DescriptionText
+            key={value}
+            value={formatted ?? value}
+            plain={formatted === null && plainText}
+          />
         </div>
       ) : null}
       <button
         type="button"
         className="value-choice choice-select"
-        aria-label={`Choose ${advice ? 'advised' : current ? 'current' : 'proposed'} ${longDescription ? 'description' : `value: ${value}`}`}
+        aria-label={choiceName}
+        aria-describedby={describedBy}
         {...radio}
         disabled={disabled}
-        onClick={onChoose}
+        // Choosing the pinned value again would record a new decision and end the pin.
+        onClick={pinned ? undefined : onChoose}
       >
+        <KeyBadge position={radio['aria-posinset']} />
         <small>
-          {label}
-          {context?.recommendation === 'recommended' ? `${label ? ' · ' : ''}Recommended` : ''}
-          {selected ? (
-            <b className="choice-chosen">{automatic ? 'Automatic’s choice' : 'Your choice'}</b>
+          {eyebrow ? (
+            <span id={describedIds.eyebrow} className="choice-eyebrow">
+              {eyebrow}
+            </span>
+          ) : null}
+          {badge ? (
+            <b id={describedIds.badge} className="choice-chosen">
+              {badge}
+            </b>
           ) : null}
         </small>
-        <strong>
+        <strong id={valueId}>
+          {/* Keeps the first line clear of the key badge (styles.css). */}
+          <i className="review-key-space" />
+          <wbr className="review-key-break" />
           {longDescription
-            ? `Choose ${advice ? 'advised' : current ? 'current' : 'proposed'} description`
+            ? beforeChange
+              ? 'Choose the description before your change'
+              : `Choose ${kind} description`
             : value}
         </strong>
-        {rationale ? <span>{rationale}</span> : null}
-        {recommendation ? <span className="choice-recommendation">{recommendation}</span> : null}
+        {rationale ? <span id={describedIds.rationale}>{rationale}</span> : null}
+        {recommendation ? (
+          <span id={describedIds.recommendation} className="choice-recommendation">
+            {recommendation}
+          </span>
+        ) : null}
       </button>
-      {hasEvidence ? (
-        <button
-          type="button"
-          className="choice-evidence-toggle"
-          aria-controls={evidenceId}
-          aria-expanded={expanded}
-          aria-label={evidenceLabel}
-          onClick={toggle}
-        >
-          {expanded ? 'Hide evidence' : 'Evidence'}
-        </button>
+      {hasEvidence || pin ? (
+        <div className="choice-foot">
+          {hasEvidence ? (
+            <button
+              type="button"
+              className="choice-evidence-toggle"
+              aria-controls={evidenceId}
+              aria-expanded={expanded}
+              aria-label={evidenceLabel}
+              onClick={toggle}
+            >
+              {expanded ? 'Hide evidence' : 'Evidence'}
+            </button>
+          ) : null}
+          {pin ? <PinButton {...pin} describedBy={valueId} /> : null}
+        </div>
       ) : null}
       {expanded ? (
-        <ChoiceEvidencePanel context={context} evidenceId={evidenceId} label={label} />
+        <ChoiceEvidencePanel
+          context={context}
+          evidenceId={evidenceId}
+          label={label}
+          name={evidenceLabel}
+        />
       ) : null}
     </article>
   )

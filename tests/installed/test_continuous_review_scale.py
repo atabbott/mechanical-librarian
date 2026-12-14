@@ -14,12 +14,14 @@ from tests.support.continuous_review_scale import (
 from tests.support.inventaire_preparation import InventairePreparationFixture
 from tests.support.report_schema_version import CURRENT_REPORT_SCHEMA
 
+from mechanical_librarian.application.review_web import OWNER_LINK_VIEW_SCHEMA
 from mechanical_librarian.domain.cover_evidence import CoverSourceState
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     TargetDestination,
 )
 from mechanical_librarian.domain.proposal_set import ProposalSet
+from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
 
 
 def test_installed_owner_decision_activity_smoke() -> None:
@@ -240,10 +242,16 @@ def test_current_authority_and_predecessor_refusal_without_history(
         PRIOR_ATTENTION_FACT_OBJECTS,
         PRIOR_ATTENTION_FACT_SOURCE_SQL,
         PRIOR_AUTOMATIC_DECISIONS_SQL,
+        PRIOR_CURRENT_REVIEW_PACKAGES_SQL,
         PRIOR_HUMAN_DECISIONS_SQL,
         PRIOR_REVIEW_CASE_FIELD_FACTS_INSERT_SQL,
         PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL,
+        PRIOR_REVIEW_SCANS_SQL,
+        PRIOR_REVIEW_TRANSITIONS_SQL,
         PRIOR_REVIEW_WORK_SQL,
+        pre_2038_attention_objects,
+        set_pre_2038_schema,
+        undo_2038_tables,
     )
 
     from mechanical_librarian.adapters.persistence import schema
@@ -260,6 +268,7 @@ def test_current_authority_and_predecessor_refusal_without_history(
     )
     old_path = tmp_path / "prior.sqlite"
     with monkeypatch.context() as old_schema:
+        set_pre_2038_schema(old_schema)
         old_schema.setattr(
             schema,
             "_COVER_CONSIDERATIONS_SQL",
@@ -279,11 +288,6 @@ def test_current_authority_and_predecessor_refusal_without_history(
         )
         old_schema.setattr(
             schema,
-            "_COVER_SELECTION_AUTHORITIES_SQL",
-            cover_fixture["cover_selection_authorities_sql"],
-        )
-        old_schema.setattr(
-            schema,
             "_SHADOW_DECISION_OUTCOMES_SQL",
             fixture["shadow_decision_outcomes_sql"],
         )
@@ -296,6 +300,9 @@ def test_current_authority_and_predecessor_refusal_without_history(
             PRIOR_REVIEW_CASE_FIELD_FACTS_INSERT_SQL,
         )
         old_schema.setattr(schema, "_HUMAN_DECISIONS_SQL", PRIOR_HUMAN_DECISIONS_SQL)
+        old_schema.setattr(
+            schema, "_REVIEW_TRANSITIONS_SQL", PRIOR_REVIEW_TRANSITIONS_SQL
+        )
         old_schema.setattr(
             schema, "_AUTOMATIC_DECISIONS_SQL", PRIOR_AUTOMATIC_DECISIONS_SQL
         )
@@ -311,6 +318,19 @@ def test_current_authority_and_predecessor_refusal_without_history(
             schema, "_ATTENTION_FACT_SOURCE_SQL", PRIOR_ATTENTION_FACT_SOURCE_SQL
         )
         old_schema.setattr(schema, "_REVIEW_WORK_SQL", PRIOR_REVIEW_WORK_SQL)
+        old_schema.setattr(schema, "_REVIEW_SCANS_SQL", PRIOR_REVIEW_SCANS_SQL)
+        old_schema.setattr(
+            schema, "_CURRENT_REVIEW_PACKAGES_SQL", PRIOR_CURRENT_REVIEW_PACKAGES_SQL
+        )
+        old_schema.setattr(schema, "_PACKAGE_POSITION_OBJECTS", ())
+        # The frozen producer's reviewer access CHECK names v3 (#1372 moved it).
+        old_schema.setattr(
+            schema,
+            "_REVIEWER_ACCESS_SQL",
+            schema._REVIEWER_ACCESS_SQL.replace(
+                f"'{REVIEWER_ACCESS_SCHEMA}'", "'reviewer-access-v3'"
+            ),
+        )
         # The producer predates #1245's report discriminator.
         old_schema.setattr(
             schema,
@@ -320,19 +340,37 @@ def test_current_authority_and_predecessor_refusal_without_history(
             ),
         )
         with closing(open_repository(old_path)) as repository:
+            undo_2038_tables(
+                repository._connection, cover_fixture["cover_selection_authorities_sql"]
+            )
             # The producer predates #1199's report browse facts, #1202's
             # history indexes, #1204's indexes, #1211's case indexes, #1232's
-            # attention facts and #1363's retained cover tables.
+            # attention facts, #1363's retained cover tables, #1355's level
+            # storage, #1372's taste tables and #1937's owner links.
             repository._connection.executescript(
                 "".join(
                     f"DROP {kind.upper()} {name};"
-                    for kind, name, _ in reversed(schema._ATTENTION_FACT_OBJECTS)
+                    for kind, name, _ in reversed(
+                        pre_2038_attention_objects(schema._ATTENTION_FACT_OBJECTS)
+                    )
                 )
-                + "DROP TABLE retained_cover_listings;"
+                + "DROP VIEW current_owner_links;"
+                "DROP TABLE owner_links;"
+                "DROP TABLE identifier_import_events;"
+                "DROP TABLE identifier_imports;"
+                "DROP TABLE retained_cover_listings;"
                 "DROP TABLE retained_cover_removals;"
                 "DROP TABLE retained_cover_bindings;"
+                "DROP TABLE cover_automatic_held;"
+                "DROP TABLE cover_taste_verdicts;"
+                "DROP TABLE cover_taste_judgements;"
+                "DROP TABLE cover_taste_profile_versions;"
+                "DROP TABLE cover_taste_builds;"
+                "DROP TABLE reviewer_task_requests;"
+                "DROP TABLE library_visit;"
                 "DROP TRIGGER metadata_reports_project_browse_facts;"
                 "DROP TABLE metadata_report_browse_authors;"
+                "DROP TABLE metadata_report_value_flags;"
                 "DROP TABLE metadata_report_browse_facts;"
                 "DROP TRIGGER proposal_sets_project_browse_facts;"
                 "DROP TABLE proposal_set_browse_facts;"
@@ -347,10 +385,20 @@ def test_current_authority_and_predecessor_refusal_without_history(
                 "DROP INDEX description_decisions_case;"
                 "DROP INDEX current_review_case_lineages_case;"
                 "DROP INDEX current_review_packages_case;"
+                "DROP INDEX review_cases_listing;"
+                "DROP INDEX cover_considerations_case;"
+                "DROP INDEX cover_considerations_currentness;"
+                "DROP INDEX cover_consideration_events_consideration_kind;"
+                "DROP INDEX description_advice_candidates_attempt;"
                 "DROP TABLE review_case_episodes;"
+                "DROP TABLE review_case_level_offers;"
+                "DROP TABLE level_decision_notes;"
+                "DROP TABLE level_proposal_sets;"
+                "DROP TABLE review_case_level_reconciliation;"
+                "ALTER TABLE review_preparation_control DROP COLUMN work_identity_level;"
             )
             rows = repository._connection.execute(
-                "SELECT type,name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+                "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
             ).fetchall()
             assert len(rows) == 104
             assert (
@@ -397,3 +445,39 @@ def test_current_authority_and_predecessor_refusal_without_history(
             == "No source offered a value that can be used here."
         )
         assert repository._connection.total_changes == 0
+
+
+def test_installed_selected_work_reads_its_find_this_book_view() -> None:
+    """The harness serves the link view the Library reads for a selected work.
+
+    The slow browser qualification selects `fiction-0000` and fails on any
+    5xx answer, so a harness composed without owner search failed only there,
+    in a tier hosted CI does not run (#2029).
+    """
+    with harness._installed_qualification_environment(
+        {"fiction": 1, "history": 1, "science": 1}, 3
+    ) as environment:
+        with environment.running_preparation() as run:
+            run.release_discovery()
+            run.wait_until_terminal()
+            with harness._review_client() as client:
+                assert (
+                    client.post(
+                        environment.origin + "/api/v1/session/login",
+                        headers={"Origin": environment.origin},
+                        json={"password": "synthetic password"},
+                    ).status_code
+                    == 200
+                )
+                response = client.get(
+                    environment.origin + "/api/v1/library/link",
+                    params={
+                        "connection": "primary",
+                        "library": "fiction",
+                        "item": "fiction-0000",
+                    },
+                )
+    assert response.status_code == 200, response.text
+    view = response.json()
+    assert view["schema_version"] == OWNER_LINK_VIEW_SCHEMA
+    assert view["link"] is None

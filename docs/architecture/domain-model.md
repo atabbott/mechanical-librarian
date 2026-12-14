@@ -34,7 +34,8 @@ entry has the connection, library and item identity, display title and
 authors, separate ebook and audio facets, and one classification: `none`,
 `singular-supported` (one EPUB, or one mounted audio file set) or
 `needs-attention`. Only a `singular-supported` entry carries an opaque file
-identity.
+identity. A `needs-attention` entry may be `unread`: listed by the service but
+not given usably, with a closed reason and nothing to prepare.
 
 A generation becomes current only when it is complete; the previous one stays
 readable until then. Eligibility is an observation. It grants no authority to
@@ -138,8 +139,19 @@ and file identity, and keeps all 16 results. `propose_change`,
 context. A case records no decision and no write authority.
 
 Each lineage change is an append-only transition: `admitted`, `superseded`,
-`no_case`, `retired` or `tombstoned`. Admitting the same ProposalSet again is
-reported as `replayed` and records nothing new. A newer report makes an
+`no_case`, `retired` or `tombstoned`, with a closed reason. An admitted or
+superseded case is `actionable`, or `recent_write`: nothing is actionable but
+the work's latest verified write is under 30 days old, so the case is kept
+for going back ([ADR-0105](decisions/0105-going-back-after-a-write.md)).
+A pin on the work whose value changed also keeps a case with nothing
+actionable, as `recent_write` beside a recent write and as `actionable`
+otherwise (ADR-0105, Amendment 1).
+`nonactionable` retires a case or makes none, `absent` tombstones one, and
+`ineligible`, `unidentified` (a new report admits no work identity) and
+`policy_changed` retire one. Admitting the same ProposalSet
+again is reported as `replayed` and records nothing new, except that a kept
+case whose write has turned 30 days old retires instead unless a pin on it
+reads changed. A newer report makes an
 older case historical without rewriting it. An audiobook whose recording is
 not admitted gets at most a work-only case (series, title, description,
 genre, publication date, cover and edition narrator choices, with no automatic
@@ -175,13 +187,21 @@ Rationale: [ADR-0031](decisions/0031-persisted-review-preparation.md),
 
 A `HumanDecision` is one immutable owner fact for one case, proposal and
 destination. Its outcome is `accept` (a retained alternative), `keep_current`,
-`owner_entered` (typed text for title, subtitle or publisher, or an in-order
-genre subset), `withdraw` (the field is undecided again) or `reject`, which
-only a cover's "no action" records. Choosing an earlier value again is a new
-decision. The latest decision for a case and destination counts unless it is
-a withdrawal. Covers and descriptions have their own decision lineages and
-cannot be withdrawn this way
-([ADR-0085](decisions/0085-owner-entered-values-withdrawal-and-reselection.md)).
+`owner_entered` (typed text for title, subtitle or publisher, an in-order
+genre subset, names for authors or an audiobook's narrators, or the valueless
+`empty` kind that clears a subtitle, publisher, genres or narrators),
+`withdraw` (the field is undecided again), `pin` or `unpin` (a
+standing instruction to keep the library's value, which writes nothing), or
+`reject`, which only a cover's "no action" records. Choosing an earlier value
+again is a new decision. Pin and unpin rows are never a field's latest
+decision; the latest other decision counts unless it is a withdrawal. A pin
+acts through the record of the owner's answer for the field, which is kept per
+work, and can stand on
+a chosen value before it is written. Covers and descriptions have their own
+decision lineages and cannot be withdrawn this way, and a cover cannot be
+pinned
+([ADR-0085](decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
+[ADR-0105](decisions/0105-going-back-after-a-write.md)).
 
 ### Policy and automatic decisions
 
@@ -201,6 +221,11 @@ posture, deterministic shadow decisions and outcomes record what policy would
 do without deciding. Which options are qualified is in
 [automation policy](../product/automation-policy.md).
 
+The conditions under which Automatic may act are named once in
+`domain/automatic_decision.py`, and each place that decides or shows it
+declares which of them it checks. The SQL that reads the posture and the
+safety state shares that definition's posture value and category lanes.
+
 ### Cover considerations
 
 A cover consideration is an immutable, owner-facing record over one current
@@ -217,8 +242,10 @@ one exact consideration
 A description advice attempt sends deduplicated provider descriptions to the
 selected reviewer and stores one authored candidate. An
 `AuthoredDescriptionDecision` (human or automatic) accepts a stored candidate
-by reference for guarded application. The model chooses nothing; see
-[AI trust boundary](ai-boundary.md).
+by reference for guarded application. An automatic one also needs a shipped
+qualification record naming the candidate's adviser
+([ADR-0099](decisions/0099-qualify-automatic-description-advice.md)). The
+model chooses nothing; see [AI trust boundary](ai-boundary.md).
 
 ## Guarded field effects
 

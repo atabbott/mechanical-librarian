@@ -31,14 +31,12 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
     ReviewerAccessRepositoryError,
 )
-from mechanical_librarian.application.reviewer_contracts import CodexDeviceAuthState
 from mechanical_librarian.application.setup_connection import SetupConnectionError
 from mechanical_librarian.application.setup_journey import (
     SetupJourneyError,
     SetupJourneyOperation,
 )
 from mechanical_librarian.domain.owner_settings import LibrarySettings, ProviderSettings
-from mechanical_librarian.domain.reviewer_access import OpenRouterModelId
 from mechanical_librarian.domain.setup_state import (
     SetupStateDocument,
     claim_token_matches,
@@ -86,10 +84,8 @@ _SETUP_BODY_LIMITS = {
     "/api/setup/libraries": 262_144,
     "/api/setup/mounts": 262_144,
     "/api/setup/reviewer": 2_048,
-    "/api/setup/reviewer/openrouter": 16_384,
+    "/api/setup/reviewer/key": 4_096,
     "/api/setup/reviewer/selection": 2_048,
-    "/api/setup/reviewer/codex/device": 2_048,
-    "/api/setup/reviewer/codex/device/cancel": 2_048,
     "/api/setup/change": 16_384,
     "/api/setup/kick-off": 16_384,
 }
@@ -180,13 +176,15 @@ class _ProvidersRequest(BaseModel):
 class _LibraryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     name: StrictStr = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
-    display_name: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    # A library keeps its Audiobookshelf name, so a sent name is refused.
+    display_name: None = None
     library_id: StrictStr = Field(min_length=1, max_length=128)
     # Audiobookshelf's `book` collection already represents its combined
     # ebook/audiobook kind. The setup owner selects a library, never a media
     # interpretation that can contradict the service.
     media_kind: Literal["book", "ebook", "audiobook"] = "book"
-    provider_connections: list[StrictStr] = Field(default_factory=list, max_length=32)
+    # Sources are chosen after libraries, so none can be named here.
+    provider_connections: list[StrictStr] = Field(default_factory=list, max_length=0)
 
 
 class _LibrariesRequest(BaseModel):
@@ -220,13 +218,13 @@ class _ReviewerRevisionRequest(BaseModel):
 
 class _ReviewerSelectionRequest(_ReviewerRevisionRequest):
     task: Literal["cover_observation", "description_rewrite"] = "cover_observation"
-    engine: Literal["codex"] | None
+    # Only turning the reviewer off is chosen here (ADR-0109).
+    engine: None
 
 
-class _OpenRouterWriteRequest(_ReviewerRevisionRequest):
-    task: Literal["cover_observation", "description_rewrite"] = "cover_observation"
+class _ReviewerKeyRequest(_ReviewerRevisionRequest):
+    # The service is recognised from the key, never named here.
     api_key: SecretStr = Field(json_schema_extra={"writeOnly": True})
-    model: OpenRouterModelId
 
 
 class _KickOffRequest(BaseModel):
@@ -319,8 +317,6 @@ def create_setup_app(
     app.add_middleware(
         BodyLimitMiddleware,
         hsts=canonical_origin.startswith("https://"),
-        maximum_bytes=2_048,
-        decision_maximum_bytes=16_384,
         path_limits=_SETUP_BODY_LIMITS,
     )
     app.state.setup_complete = False
@@ -532,7 +528,7 @@ def create_setup_app(
             tokens.session_token,
             httponly=True,
             secure=canonical_origin.startswith("https://"),
-            samesite="strict",
+            samesite="lax",
             path="/",
             max_age=session_lifetime_seconds,
         )
@@ -774,25 +770,35 @@ def create_setup_app(
             status, code = reviewer_failure_response(error)
             return HTTPException(status, {"error": code})
 
-        @app.post("/api/setup/reviewer/openrouter")
-        def configure_openrouter(
-            request: _OpenRouterWriteRequest,
+        @app.get("/api/setup/reviewer-access/labs")
+        def reviewer_lab_access_state(
+            ml_session: str | None = Cookie(default=None),
+        ) -> object:
+            authorize_read(ml_session)
+            try:
+                return reviewer_authority().read_labs()
+            except (
+                ReviewerAccessRepositoryError,
+                ReviewerAccessApplicationError,
+            ) as error:
+                raise reviewer_problem(error) from None
+
+        @app.post("/api/setup/reviewer/key")
+        def configure_reviewer_key(
+            request: _ReviewerKeyRequest,
             ml_session: str | None = Cookie(default=None),
             x_csrf_token: str | None = Header(default=None),
             origin: str | None = Header(default=None),
         ) -> object:
             authorize_mutation(ml_session, x_csrf_token, origin)
             try:
-                return reviewer_authority().configure_openrouter(
+                return reviewer_authority().configure_setup(
                     expected_revision=request.expected_revision,
                     api_key=request.api_key.get_secret_value(),
-                    model=request.model,
-                    task=request.task,
                 )
             except (
                 ReviewerAccessApplicationError,
                 ReviewerAccessRepositoryError,
-                ValueError,
             ) as error:
                 raise reviewer_problem(error) from None
 
@@ -806,75 +812,9 @@ def create_setup_app(
             authorize_mutation(ml_session, x_csrf_token, origin)
             operations = reviewer_authority()
             try:
-                if request.engine == "codex":
-                    return operations.select_codex(
-                        expected_revision=request.expected_revision
-                    )
                 return operations.select_none(
                     expected_revision=request.expected_revision
                 )
-            except (
-                ReviewerAccessApplicationError,
-                ReviewerAccessRepositoryError,
-            ) as error:
-                raise reviewer_problem(error) from None
-
-        @app.post("/api/setup/reviewer/codex/device")
-        def start_codex_device(
-            request: _ReviewerRevisionRequest,
-            ml_session: str | None = Cookie(default=None),
-            x_csrf_token: str | None = Header(default=None),
-            origin: str | None = Header(default=None),
-        ) -> object:
-            authorize_mutation(ml_session, x_csrf_token, origin)
-            try:
-                access, device = reviewer_authority().start_codex(
-                    expected_revision=request.expected_revision
-                )
-                return {"access": access, "device": device}
-            except (
-                ReviewerAccessApplicationError,
-                ReviewerAccessRepositoryError,
-            ) as error:
-                raise reviewer_problem(error) from None
-
-        @app.get("/api/setup/reviewer/codex/device")
-        def codex_device_status(
-            ml_session: str | None = Cookie(default=None),
-        ) -> CodexDeviceAuthState:
-            authorize_read(ml_session)
-            try:
-                return reviewer_authority().codex_status()
-            except (
-                ReviewerAccessApplicationError,
-                ReviewerAccessRepositoryError,
-            ) as error:
-                raise reviewer_problem(error) from None
-
-        @app.post("/api/setup/reviewer/codex/recheck")
-        def recheck_codex(
-            ml_session: str | None = Cookie(default=None),
-            x_csrf_token: str | None = Header(default=None),
-            origin: str | None = Header(default=None),
-        ) -> CodexDeviceAuthState:
-            authorize_mutation(ml_session, x_csrf_token, origin)
-            try:
-                return reviewer_authority().recheck_codex()
-            except (
-                ReviewerAccessApplicationError,
-                ReviewerAccessRepositoryError,
-            ) as error:
-                raise reviewer_problem(error) from None
-
-        @app.post("/api/setup/reviewer/codex/device/cancel")
-        def cancel_codex_device(
-            ml_session: str | None = Cookie(default=None),
-            x_csrf_token: str | None = Header(default=None),
-            origin: str | None = Header(default=None),
-        ) -> CodexDeviceAuthState:
-            authorize_mutation(ml_session, x_csrf_token, origin)
-            try:
-                return reviewer_authority().cancel_codex()
             except (
                 ReviewerAccessApplicationError,
                 ReviewerAccessRepositoryError,
@@ -892,18 +832,18 @@ def create_setup_app(
             if reviewer_access is None:
                 raise HTTPException(409, {"error": "reviewer_unconfigured"})
             try:
-                current = reviewer_access.read()
+                revision, selected = reviewer_access.setup_reviewer_state()
             except (
                 ReviewerAccessRepositoryError,
                 ReviewerAccessApplicationError,
             ) as error:
                 raise reviewer_problem(error) from None
-            if request.outcome == "configured" and current.mapping is None:
+            if request.outcome == "configured" and not selected:
                 raise HTTPException(409, {"error": "reviewer_unconfigured"})
             try:
                 return state_response(
                     journey.reviewer(
-                        request.expected_revision, current.revision, request.outcome
+                        request.expected_revision, revision, request.outcome
                     )
                 )
             except SetupJourneyError as error:
@@ -927,6 +867,7 @@ def create_setup_app(
         @app.post("/api/setup/kick-off", status_code=202)
         def kick_off(
             request: _KickOffRequest,
+            response: Response,
             ml_session: str | None = Cookie(default=None),
             x_csrf_token: str | None = Header(default=None),
             origin: str | None = Header(default=None),
@@ -942,6 +883,17 @@ def create_setup_app(
             except Exception as error:
                 raise HTTPException(503, {"error": "activation_failed"}) from error
             app.state.setup_complete = True
+            # Not a credential: it tells this browser's Library that the first
+            # review guide is owed. The guide reads and clears it in the page.
+            response.set_cookie(
+                "ml_first_review",
+                "owed",
+                httponly=False,
+                secure=canonical_origin.startswith("https://"),
+                samesite="strict",
+                path="/",
+                max_age=2_592_000,
+            )
             return {
                 "status": "active",
                 "message": "Nothing in your library changes. Writes stay off until you turn them on in Activity.",

@@ -17,6 +17,7 @@ class EbookLocation:
     relative_path: str
     format: str
     identity: str
+    size: int
 
 
 def normalize_ebook_location(
@@ -91,7 +92,7 @@ def normalize_ebook_location(
             {"format": format_value, "inode": inode, "relative": relative, "size": size}
         ).encode()
     ).hexdigest()
-    return EbookLocation(relative, format_value, identity)
+    return EbookLocation(relative, format_value, identity, size)
 
 
 def _item_coordinates(
@@ -118,6 +119,15 @@ def _item_coordinates(
     if item_relative is not None and item_is_file is None:
         raise ValueError("ebook item mapping is invalid")
     return item_relative, item_is_file
+
+
+def item_relative_path(item: object, service_path: str | None) -> str | None:
+    """The item's own path within its library, or `None` when it states none.
+
+    Raises `ValueError` when the item's coordinates disagree, as preparation's
+    own reading does.
+    """
+    return _item_coordinates(item, service_path)[0]
 
 
 def _canonical_relative(
@@ -169,4 +179,9 @@ def relative_service_path(path: str, service_path: str) -> str:
     return path[len(prefix) :]
 
 
-__all__ = ["EbookLocation", "is_safe_relative_path", "normalize_ebook_location"]
+__all__ = [
+    "EbookLocation",
+    "is_safe_relative_path",
+    "item_relative_path",
+    "normalize_ebook_location",
+]

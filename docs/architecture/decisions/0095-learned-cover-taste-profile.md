@@ -1,6 +1,6 @@
 # ADR-0095: Learn the owner's cover taste as a readable profile and let a closed judge verdict choose covers
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-07
 - Owners: project maintainers
 - Issues: #1372, with the cover review section #1633
@@ -321,3 +321,160 @@ They cost more at this size and scored 3.6 points lower than a full rebuild.
 - The owner-run qualification held by #1418 before Automatic can decide.
 - Live switch precision per medium, from confirmations and reviewed automatic
   decisions, is shown to the owner.
+
+## Note (builder, #1372 PR 1)
+
+The first slice writes and shows the profile and
+nothing reads it. Three decisions made while building it amend the text above:
+
+- **Transport (R1).** The builder receives each normalised 320×480 preview as
+  a deterministic JPEG at quality 90, flattened on white, derived inside the
+  sealed packet and re-derived and compared byte for byte before sending. A
+  build request is at most 24 MB and 100 images. The judge keeps PNG, as the
+  cover observer does.
+- **One engine (Amendment 1, revised for ADR-0109).** The builder is one
+  task mapping that the owner points at an Anthropic, OpenAI or OpenRouter
+  model, one at a time with no fallback. A build is one attempt and one
+  counted request, and is scheduled only while a model is mapped to the
+  builder. A request whose charge cannot be known ends the build
+  `unknown_charge` and stops building for the day, whatever the engine.
+- **Closed facts (S5).** Per image: the original's decoded width and height,
+  shape `fits` or `wrong_shape` against the medium, an opaque same-art group
+  letter, role `chosen` or `passed_over` and the current marker; per decision,
+  its medium, `ebook` or `audiobook`. The medium is the one closed value this
+  adds to what a model may receive
+  ([AI trust boundary](../ai-boundary.md#taste-profile-builder)).
+
+## Note: owner edits (#1372 PR 2)
+
+- **Edits are versions (Q15).** Each owner edit, addition or removal is one
+  new append-only version at once, with no draft. An edit version's base is
+  always the version before it; it keeps that version's build, model, inputs
+  and time, is never a build and sends nothing to a model.
+- **Owner rules survive rebuilds (S7).** A rebuild keeps the owner's and
+  edited rules word for word, ahead of the model's in each section, and leaves
+  out a model rule whose key equals a kept or removed text. The merge runs in
+  code against the newest version as the build is written, so an edit landing
+  during a build is kept; a merge over a bound ends the build as an unusable
+  reply does.
+- **The builder sees them as data (S8).** The packet carries the kept rules,
+  the removed texts (at most 100 and 16,384 code points) and the budget they
+  leave; the pinned instruction says not to repeat, reword or contradict
+  them. Owner text is held to the same rule-text rule as model output.
+- **Numbers.** A rule keeps its number through edits; an added rule takes the
+  next number above the highest, or the lowest free number once that would
+  pass 9,999, so numbers may have gaps. A build numbers its rules from 1 again.
+- **Body cap.** The edit route takes at most 8 KiB, under the same session,
+  CSRF, Origin and build-identity checks as the profile's Try again, and
+  answers a version that is no longer newest as `stale`.
+
+## Note: the judge (#1372 PR 4)
+
+The judge runs and stores its verdicts, and since
+PR 4b a `choose` verdict is a suggestion the owner sees.
+
+- **One engine.** The judge is its own task mapping, an Anthropic, OpenAI or
+  OpenRouter model chosen apart from the builder. Each request is one attempt
+  and one counted request.
+- **Where it is asked (Q9).** Besides a fault-free kept cover beside another
+  art, the judge is asked where the stage would cure a fault of the current
+  cover (`wrong_shape`, `below_floor`, `edition_language`, `sharper_copy`,
+  `unreadable`). The judge picks an art and the stage picks its copy: each
+  other art is sent as its group's representative, and the current art only
+  as a resolution fault's cure. A field with fewer than two alternatives, a
+  same-art sharper copy alone, a fill and an open choice stay deterministic;
+  an open choice with two arts is not reachable once ADR-0093's stage runs.
+- **Packet.** The rules of one profile version as data; per cover an opaque,
+  per-request reference in shuffled order, the original's decoded size and
+  the current marker; the medium. Previews are the normalised PNGs, each
+  re-checked against the digest its comparison recorded.
+- **Admission.** In order: one JSON object; the closed schema; `choose` names
+  a sent alternative; no candidate without `choose`; no `keep_current`
+  without a current cover; every rule number in the bound version. Nothing is
+  repaired. The current marker is kept and stored on each verdict.
+- **Ceiling and cadence.** `review.cover_taste_judge_daily_requests`, 1–50,000
+  and 5,000 by default, counted before dispatch. One judgement per runner
+  wake, after the builder; a new version is judged once it has stood 120
+  seconds, its pending `choose` verdicts first, and a field whose verdict
+  kept the current cover or abstained is not judged again. An engine failure
+  pauses judging for 10 minutes; a failed field waits for the owner's Try
+  again or a new version.
+- **Suggestions (PR 4b).** The newest verdict on a current comparison that
+  chose a cover, with no owner selection answering the work, is a suggestion:
+  Strong at a confidence of 90 or more, otherwise Likely (Q11, Q12). Strength
+  orders To decide and never changes Attention (Q14). A verdict under an older
+  version is shown with that version's rule texts until the work is judged
+  again (Q4); the suggestion carries each rule's section and the version in
+  use. Try again asks again for the failed fields under the version in use
+  that could still be judged, as a requested attempt the next wake takes up;
+  a repeat with nothing failed succeeds, so a lost answer is never stale.
+- **Confirmations.** The verdict in force for an owner selection is the
+  newest stored in an earlier second (times are whole seconds, so one stored
+  in the selection's own second may have come after it). A selection under a
+  `choose` counts toward
+  "Confirmed {n} of {m}", and toward n when it took that candidate; one total
+  is shown, not one per medium. A selection that differs from a `choose` or
+  `keep_current` verdict in force is a correction: the builder sends up to 25,
+  newest first, ahead of its sample.
+
+## Note: automatic switching (#1372 PR 5)
+
+A `choose` verdict can become an automatic
+decision once switching by taste is qualified; until #1418 records that
+qualification, every verdict stays a suggestion.
+
+- **One identity (K1).** `cover_order:fixed_source_order:taste_replacement`
+  covers both a confirmed and an unconfirmed current cover. Its record is
+  `None` until the owner-run qualification sets it. The decision binds the
+  target state it saw, and the write checks it again.
+- **The decision (K2).** `cover-automatic-decision-v6` names the verdict and
+  the profile version. A taste decision must name both; any other decision
+  names neither. The write reads the stored verdict row, not the decision's
+  copy. The row must bind the same comparison, candidate and version, and the
+  stage must give the same reason as at admission.
+- **Switching (K3).** Owner settings `cover_preferences.taste_switching`
+  (`suggest_only` by default, or `automatic`), mirrored as
+  `review.cover_taste_switching`. Switching is not part of the cover policy,
+  so changing it prepares nothing again. Each runtime generation binds it when
+  it is composed. Under Automatic one control, "Only covers with a fault",
+  sets the protection: ticked is `protected`, cleared is `unprotected`.
+- **Admission order (K4).** The first gate that fails stores nothing, and the
+  gates run in this order:
+  1. Switching is Automatic.
+  2. The record exists.
+  3. The stage's admission basis holds.
+  4. The verdict is the comparison's newest, under the version in use, and
+     chooses a selectable candidate that is not the current cover and has a
+     rank and citations.
+  5. Either the stage kept a fault-free cover under `unprotected`, or it
+     would replace a fault the judge may cure.
+  6. The target state is one the identity covers.
+  7. There is room to keep the original.
+  8. No hold.
+  9. The mint, which refuses over an owner's choice.
+- **Retirement (K6).** Each wake of lane 1 first revokes an unwritten taste
+  switch (up to 50) whose version is no longer the one in use, or every
+  unwritten switch while Switching is Suggest only. A write that started
+  stays. An unwritten switch under an older version no longer answers its
+  comparison, so the judge judges it again first. Lane 1 then runs build,
+  then switching, then judge.
+- **Preview (K7).** A read over stored verdicts only. Under the version in
+  use it walks the newest verdict on each work's current case, oldest first,
+  through `cover_taste_verdicts_version`. Each verdict is one checked cover, up
+  to 100 in all. A switch is a `choose` that meets gates 4-6 under the protection
+  asked about. The walk stops at the fifth switch. Posture, record, room and
+  holds are not asked. An owner answer since the verdict shows as Looks right
+  (the same candidate) or Keep current; any other answer takes the switch out.
+  It reads `checking` while a field is still due under the version, a
+  waiting Try again included, or a judgement under it is in flight, and
+  `done` otherwise.
+- **Looks right (K8)** is the work's ordinary `accept` of that candidate,
+  and Keep current its `keep_current`.
+- **Cover Resume (K9).** See ADR-0085, Amendment 3. Taste alone never offers
+  Resume, because the judge never looks at a cover the owner chose.
+- **Cost (C4).** Changing the protection gives every work a new comparison,
+  and a new comparison is judged again. One change can spend up to a library's
+  worth of judge requests against the daily ceiling. The preview stays honest
+  because it reads only what has been judged.
+- **What the owner sees.** Switched names the version and the cited rules as
+  that version holds them. Activity names only the version.

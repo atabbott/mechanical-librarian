@@ -7,6 +7,7 @@ import json
 import sqlite3
 import tempfile
 import threading
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -28,7 +29,11 @@ from mechanical_librarian.adapters.field_effect_fakes import (
     PrivateCoverRecoveryStore,
 )
 from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
+from mechanical_librarian.adapters.persistence import activity_documents, schema
 from mechanical_librarian.adapters.persistence import metadata_reports as metadata
+from mechanical_librarian.adapters.persistence.activity_documents import (
+    ActivityDocuments,
+)
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     compact_cover_consideration,
@@ -38,19 +43,23 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _cover_automatic_decision_value,
     _validate_automatic_decision_authority,
 )
+from mechanical_librarian.adapters.persistence.level_reconciliation import (
+    HUMAN_DECISION_INSERT_SQL,
+    decision_copies,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     MetadataReportError,
     SQLiteMetadataReportRepository,
     open_repository,
 )
+from mechanical_librarian.adapters.persistence.owner_field_answers import next_ordinal
 from mechanical_librarian.adapters.persistence.review_sql import (
     _ATTENTION_FACT_SOURCE_SQL,
     _COVER_UNRESOLVED_OUTCOME_SQL,
     _CURRENT_COVER_ATTENTION_AUTHORITY_SQL,
 )
-from mechanical_librarian.adapters.reviewers.contained_reviewer import (
-    cover_reviewer_profile_contract_mismatch,
-)
+from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccountStatus
+from mechanical_librarian.application import cover_policy as cover_policy_module
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.configuration import (
     ApplicationConfiguration,
@@ -58,9 +67,11 @@ from mechanical_librarian.application.configuration import (
     ReviewWebConfiguration,
     TargetConnectionConfiguration,
 )
-from mechanical_librarian.application.contained_reviewer_contract import COVER_MODEL
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
+)
+from mechanical_librarian.application.cover_consideration import (
+    SCHEMA_VERSION as COVER_CONSIDERATION_SCHEMA,
 )
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
@@ -89,11 +100,6 @@ from mechanical_librarian.application.review_web import (
     RecordHumanDecision,
 )
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
-from mechanical_librarian.application.reviewer_contracts import (
-    CodexDeviceAuthState,
-    ReviewerProvisioningStatus,
-)
-from mechanical_librarian.application.reviewer_host import ReviewerHostStatus
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
@@ -167,10 +173,6 @@ from mechanical_librarian.domain.proposal_set import (
     evaluate_report,
 )
 from mechanical_librarian.domain.review_case import ReviewCase, ReviewTransition
-from mechanical_librarian.domain.reviewer_access import (
-    CodexTaskSelection,
-    ReviewerAccessDocument,
-)
 from mechanical_librarian.domain.rich_metadata_preview import (
     RichMetadataPreviewError,
     compile_rich_metadata_preview,
@@ -193,7 +195,14 @@ from tests.support.audiobook_reports import (
 )
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
-from tests.support.cover_producers import _qualified_cover_report
+from tests.support.cover_producers import _qualified_cover_report, held_measured_stage
+from tests.support.cover_selections import ALL_COVER_POINTERS, ALL_COVER_SELECTIONS
+from tests.support.owner_field_record import (
+    hold_context,
+    hold_token,
+    insert_record_row,
+    resume,
+)
 from tests.support.proposal_evidence import (
     _claim,
     _exact_edition_cover,
@@ -241,72 +250,71 @@ from tests.unit.test_rich_metadata_preview import (
 )
 from tests.unit.test_series_work_applicability import _isbn_series_report
 
+# The OpenRouter vision model a synthetic cover reviewer runs on, and the key
+# its selection is saved with.
+_COVER_REVIEWER_MODEL = "synthetic/cover-reviewer"
+_COVER_REVIEWER_KEY = "synthetic-openrouter-key-0000"
 
-class _UsableCodexAuth:
-    def activate_lease(self) -> None:
-        return None
 
-    def _usable(self) -> CodexDeviceAuthState:
-        return CodexDeviceAuthState("usable")
+class _CoverOpenRouter:
+    """An OpenRouter client that reports a vision model and answers each cover
+    request with ``runner``."""
 
-    start = status = passive_status = current_credential_status = _usable
-    recheck_credential_status = _usable
+    def __init__(self, model: str, runner) -> None:
+        self._model = model
+        self._runner = runner
 
-    def cancel(self) -> CodexDeviceAuthState:
-        return CodexDeviceAuthState("cancelled")
+    def probe(self) -> OpenRouterAccountStatus:
+        return OpenRouterAccountStatus(
+            tier="paid",
+            model=self._model,
+            input_modalities=("text", "image"),
+            output_modalities=("text",),
+            structured_outputs=True,
+            observed_at=1,
+        )
 
-    def clear(self) -> CodexDeviceAuthState:
-        return CodexDeviceAuthState("ready")
+    def run(self, profile, instruction, packet, schema, images) -> str:
+        return self._runner(profile, instruction, packet, schema, images)
 
     def close(self) -> None:
         return None
 
 
+def _measured_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mechanical_librarian.domain import cover_qualification_policy
+    from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+
+
 def _test_reviewer_access(
-    repository, review: ReviewWebConfiguration | None = None
+    repository, runner=None, model: str = _COVER_REVIEWER_MODEL
 ) -> ReviewerAccessOperations:
-    selected_review = review or _pipeline_configuration().review
-    assert selected_review is not None
-    if selected_review.cover_reviewer_profile_file is None:
-        return composition._compose_reviewer_access(repository, selected_review)
-    store = repository.reviewer_access_store()
-    document, _configured = store.read()
-    if document.cover_observation is None:
-        store.replace(
-            ReviewerAccessDocument(
-                schema_version="reviewer-access-v3",
-                revision=document.revision + 1,
-                cover_observation=CodexTaskSelection(engine="codex"),
-            ),
-            document.revision,
+    """The composed reviewer access, or, given ``runner``, one with OpenRouter
+    selected for cover review whose requests ``runner`` answers."""
+    if runner is None:
+        return composition._compose_reviewer_access(
+            repository, _pipeline_configuration().review
         )
-
-    def identity() -> tuple[str, bytes]:
-        payload = composition.read_required_contained_reviewer_profile(
-            Path(selected_review.cover_reviewer_profile_file)
-        )
-        mismatch = cover_reviewer_profile_contract_mismatch(payload)
-        if mismatch is not None:
-            raise RuntimeError(mismatch)
-        return COVER_MODEL, payload
-
-    def binding():
-        model, payload = identity()
-        return model, payload, composition.run_cover_packet_reviewer
-
-    return ReviewerAccessOperations(
-        store,
-        codex_auth=_UsableCodexAuth(),
-        codex_provisioning=lambda _refresh: ReviewerProvisioningStatus(
-            True, None, model="gpt-5.6-sol"
-        ),
-        codex_host=lambda: ReviewerHostStatus(True, None, 2 * 1024**3),
-        codex_identity=identity,
-        codex_binding=binding,
-        openrouter_factory=lambda _key, _model: (_ for _ in ()).throw(
-            AssertionError("OpenRouter is not selected")
+    access = ReviewerAccessOperations(
+        repository.reviewer_access_store(),
+        openrouter_factory=lambda _key, selected: cast(
+            Any, _CoverOpenRouter(selected, runner)
         ),
     )
+    view = access.read()
+    if view.mapping is None or view.mapping.model != model:
+        access.configure_openrouter(
+            expected_revision=view.revision,
+            api_key=_COVER_REVIEWER_KEY,
+            model=model,
+        )
+    return access
 
 
 def _case(repository):
@@ -399,12 +407,9 @@ def test_only_a_retained_recorded_decision_is_kept_out_of_pending_work() -> None
         # since F47 that refuses `recorded_only` outright, so the retained row
         # is seeded exactly as F45 wrote it.
         repository._connection.execute(
-            "INSERT INTO human_decisions("
-            "decision_id,review_case_id,proposal_id,target_fingerprint,"
-            "destination,actor,outcome,selected_value_document,"
-            "idempotency_digest,request_digest,occurred_at,document) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            HUMAN_DECISION_INSERT_SQL,
             (
+                next_ordinal(repository._connection),
                 retained.decision_id,
                 retained.review_case_id,
                 retained.proposal_id,
@@ -417,6 +422,11 @@ def test_only_a_retained_recorded_decision_is_kept_out_of_pending_work() -> None
                 retained.request_digest,
                 retained.occurred_at,
                 retained.to_json(),
+                *decision_copies(case, retained.destination),
+                None,
+                None,
+                None,
+                None,
             ),
         )
         repository._connection.commit()
@@ -674,9 +684,7 @@ def _preview_automatic_profile() -> MetadataPolicyProfile:
     )
 
 
-def _pipeline_configuration(
-    *, cover_reviewer_profile_file: str | None = None
-) -> ApplicationConfiguration:
+def _pipeline_configuration() -> ApplicationConfiguration:
     return ApplicationConfiguration(
         (
             TargetConnectionConfiguration(
@@ -691,7 +699,6 @@ def _pipeline_configuration(
             "/run/owner-password",
             tls_certificate_file="/synthetic/review.crt",
             tls_private_key_file="/synthetic/review.key",
-            cover_reviewer_profile_file=cover_reviewer_profile_file,
         ),
     )
 
@@ -821,6 +828,9 @@ def _run_qualified_cover_pipeline(
     supervisor,
     *,
     repository_factory=None,
+    cover_policy_reference: str | None = None,
+    first_boot: bool = False,
+    clock: Callable[[], int] = lambda: 10,
 ) -> ReviewPreparationPipeline:
     database = root / "reports.sqlite"
 
@@ -888,7 +898,9 @@ def _run_qualified_cover_pipeline(
         project=project,
         before_projection=supervisor._pipeline._before_projection,
         after_advance=supervisor._pipeline._after_advance,
-        clock=lambda: 10,
+        clock=clock,
+        cover_policy_reference=cover_policy_reference,
+        first_boot=first_boot,
     )
     pipeline.request("primary", "ebooks")
     return pipeline
@@ -1096,7 +1108,7 @@ def test_first_automatic_cover_compares_the_actual_target_after_typed_timeout(
             else {"source_timeout"}
         )
         assert repository._connection.execute(
-            "SELECT count(*) FROM cover_selection_authorities"
+            "SELECT count(*) FROM " + ALL_COVER_SELECTIONS
         ).fetchone() == (expected_rows,)
         repository.close()
 
@@ -1124,11 +1136,10 @@ def _assert_manual_cover_surface(
     assert cover["editable"]
     # A readable current cover is kept without asking: its field fact is no
     # unresolved choice, and its choice stays editable on the work's page.
-    # Without one, the cover asks as before (#1310).
-    assert cover["needs_attention"] is not readable_current
-    assert cover["classification"] == (
-        "owner_choosable" if readable_current else "needs_attention"
-    )
+    # Without one the measured rules suggest a readable candidate, which is
+    # optional work in Covers, not attention (#1310, #1363 S9).
+    assert cover["needs_attention"] is False
+    assert cover["classification"] == "owner_choosable"
     assert (int(not readable_current), 1) == repository._connection.execute(
         "SELECT unresolved_choice,has_owner_decision_actions "
         "FROM review_case_field_facts WHERE review_case_id=? AND destination='cover'",
@@ -1677,7 +1688,7 @@ def test_atomic_cover_preparation_excludes_sibling_drift_and_rolls_back_every_po
                     (report_id,),
                 ).fetchone()[0],
                 "review_case_id": review_case_id,
-                "schema_version": "cover-consideration-v6",
+                "schema_version": COVER_CONSIDERATION_SCHEMA,
                 "supersedes_id": None,
             },
             separators=(",", ":"),
@@ -1773,7 +1784,7 @@ def test_manual_cover_predecessor_drift_rolls_back_and_releases_the_writer_lock(
                         (report_id,),
                     ).fetchone()[0],
                     "review_case_id": review_case_id,
-                    "schema_version": "cover-consideration-v6",
+                    "schema_version": COVER_CONSIDERATION_SCHEMA,
                     "supersedes_id": supersedes_id,
                 },
                 separators=(",", ":"),
@@ -3188,9 +3199,14 @@ def test_rich_no_change_rejects_corrupted_explicit_proof(
         repository.close()
 
 
-def test_rich_no_change_rejects_a_superseded_report(tmp_path: Path) -> None:
+@pytest.mark.parametrize("held", [False, True], ids=["canonical", "held"])
+def test_rich_no_change_rejects_a_superseded_report(tmp_path: Path, held: bool) -> None:
+    """A writer whose store resolved the decision before still reads fresh."""
     report, category, option, _ = _automatic_no_change_inputs("series_source_order")
-    repository = open_repository(tmp_path / "reports.sqlite")
+    repository = open_repository(
+        tmp_path / "reports.sqlite",
+        activity_documents=ActivityDocuments() if held else None,
+    )
     try:
         (decision,) = _automatic_decisions(
             SimpleNamespace(repository=repository),
@@ -3199,6 +3215,8 @@ def test_rich_no_change_rejects_a_superseded_report(tmp_path: Path) -> None:
             option,
             qualified=True,
         )
+        if held:
+            repository.field_effect_authority_source(decision)
         replacement = _proposal_report(
             fields=_fields("Changed title"), providers=report.providers
         )
@@ -3210,6 +3228,127 @@ def test_rich_no_change_rejects_a_superseded_report(tmp_path: Path) -> None:
         ).fetchone() == (0,)
     finally:
         repository.close()
+
+
+def _worker_decisions(path: Path) -> tuple[AutomaticDecision, ...]:
+    """One case with a keep_current decision and two candidates (#2115)."""
+    report, category, option, _ = _automatic_no_change_inputs("genres_fill_empty")
+    repository = open_repository(path)
+    try:
+        return _automatic_decisions(
+            SimpleNamespace(repository=repository),
+            report,
+            category,
+            option,
+            qualified=True,
+            also=(("description_fill", "safe_plain_text"), ("tags", "fill_empty")),
+        )
+    finally:
+        repository.close()
+
+
+def _examine(
+    repository: SQLiteMetadataReportRepository, decision: AutomaticDecision
+) -> None:
+    """What the worker does with one waiting automatic decision."""
+    if not repository.record_current_field_effect_no_change(decision, 5):
+        PersistedFieldEffectAuthority(repository).resolve(decision)
+
+
+@pytest.mark.parametrize("outcome", ["keep_current", "candidate"])
+def test_one_worker_examination_parses_each_document_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    """Each stored text parses once and the case's evaluation runs once (#2115).
+
+    A candidate is resolved twice: inside the no-change transaction and again
+    for its plan. A second decision on the same case adds nothing.
+    """
+    path = tmp_path / "reports.sqlite"
+    decisions = _worker_decisions(path)
+    assert {value.outcome for value in decisions} == {"keep_current", "candidate"}
+    first, *others = sorted(
+        decisions, key=lambda value: (value.outcome != outcome, value.destination)
+    )
+    second = next(value for value in others if value.outcome == "candidate")
+    parsed: Counter[tuple[str, str]] = Counter()
+    for kind in (MetadataReport, ReviewCase, ProposalSet, ShadowOutcomeSet):
+        parse = kind.from_json
+
+        def counted(
+            document: str, *options: object, _kind: str = kind.__name__, _parse=parse
+        ) -> object:
+            parsed[(_kind, document)] += 1
+            return _parse(document, *options)
+
+        monkeypatch.setattr(kind, "from_json", counted)
+    evaluated: list[str] = []
+    evaluate = activity_documents.evaluate_report
+
+    def counted_evaluation(report: MetadataReport, *args: Any, **kwargs: Any) -> Any:
+        evaluated.append(report.report_id)
+        return evaluate(report, *args, **kwargs)
+
+    monkeypatch.setattr(activity_documents, "evaluate_report", counted_evaluation)
+    repository = open_repository(path, activity_documents=ActivityDocuments())
+    try:
+        parsed.clear()
+        _examine(repository, first)
+        assert {kind for kind, _ in parsed} == {
+            "MetadataReport",
+            "ReviewCase",
+            "ProposalSet",
+            "ShadowOutcomeSet",
+        }
+        assert set(parsed.values()) == {1}
+        assert len(evaluated) == 1
+        examined = dict(parsed)
+        _examine(repository, second)
+        assert dict(parsed) == examined
+        assert len(evaluated) == 1
+    finally:
+        repository.close()
+
+
+def test_a_held_report_still_answers_to_its_row(tmp_path: Path) -> None:
+    """A warm store refuses a tampered digest exactly as no store does (#2115)."""
+    path = tmp_path / "reports.sqlite"
+    decision = next(
+        value for value in _worker_decisions(path) if value.outcome == "candidate"
+    )
+    held = open_repository(path, activity_documents=ActivityDocuments())
+    canonical = open_repository(path, create=False, authority=held.authority)
+    try:
+        _examine(held, decision)
+        assert held._documents._reports.entries
+        connection = held._connection
+        (trigger,) = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' "
+            "AND name='metadata_reports_no_update'"
+        ).fetchone()
+        connection.execute("DROP TRIGGER metadata_reports_no_update")
+        connection.execute("UPDATE metadata_reports SET document_digest=?", ("0" * 64,))
+        connection.execute(trigger)
+        connection.commit()
+        refusals = []
+        for repository in (held, canonical):
+            with pytest.raises(MetadataReportError) as refused:
+                repository.get_review_case(decision.review_case_id)
+            with pytest.raises(Exception) as resolved:
+                repository.field_effect_authority_source(decision)
+            refusals.append(
+                (
+                    type(refused.value),
+                    str(refused.value),
+                    type(refused.value.__cause__),
+                    type(resolved.value),
+                    str(resolved.value),
+                )
+            )
+        assert refusals[0] == refusals[1]
+    finally:
+        canonical.close()
+        held.close()
 
 
 @pytest.mark.parametrize(
@@ -3916,135 +4055,114 @@ def test_composed_projection_prepares_one_qualified_cover_advice_before_f22() ->
             calls.append(args)
             return _cover_observer_result(*args)
 
-        with (
-            patch.object(
-                composition,
-                "read_required_contained_reviewer_profile",
-                return_value=b"synthetic-profile",
-            ),
-            patch(
-                "tests.unit.test_shadow_outcome_persistence.cover_reviewer_profile_contract_mismatch",
-                return_value=None,
-            ),
-            patch.object(
-                composition, "run_cover_packet_reviewer", side_effect=reviewer
-            ),
-        ):
-            supervisor = composition.create_review_pipeline(
-                _pipeline_configuration(
-                    cover_reviewer_profile_file="/run/synthetic-profile"
-                ),
-                database,
-                root / "catalogue.sqlite",
-                root / "artifacts",
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/synthetic-profile"
-                    ).review,
-                ),
-                database_authority=repository.authority,
-                provider_recovery=recovery,
-            )
+        supervisor = composition.create_review_pipeline(
+            _pipeline_configuration(),
+            database,
+            root / "catalogue.sqlite",
+            root / "artifacts",
+            _test_reviewer_access(repository, reviewer),
+            database_authority=repository.authority,
+            provider_recovery=recovery,
+        )
 
-            def extract(bound, action, claim_next):
-                bound.publish(
-                    report,
-                    lambda: True,
-                    after_publication=lambda current, published: (
-                        current.complete_review_extraction_publication(
-                            action, published.report_id, 10, 0, None, claim_next, None
-                        )
-                    ),
-                )
-                return report.report_id, True
-
-            def project(bound, action):
-                assert (0,) == bound._connection.execute(
-                    "SELECT count(*) FROM current_review_packages"
-                ).fetchone()
-                document = bound.current_cover_consideration_document(
-                    action.review_case_id or ""
-                )
-                assert document is not None
-                assert document is not None
-                assert "completed" == json.loads(document)["reviewer_status"]
-                outcome = bound.persist_shadow_outcome(
-                    action.review_case_id or "", 10, staged_action=action
-                )
-                return "stale" if outcome == "stale" else "complete"
-
-            pipeline = ReviewPreparationPipeline(
-                repository_factory=lambda: open_repository(
-                    database, authority=repository.authority
+        def extract(bound, action, claim_next):
+            bound.publish(
+                report,
+                lambda: True,
+                after_publication=lambda current, published: (
+                    current.complete_review_extraction_publication(
+                        action, published.report_id, 10, 0, None, claim_next, None
+                    )
                 ),
-                libraries=(("primary", "ebooks", "lib-1", "f" * 64),),
-                discover=lambda *_: (
-                    1,
-                    report.file.content_digest,
-                    (
-                        CatalogueEntry(
-                            "primary",
-                            "ebooks",
-                            "lib-1",
-                            "item-1",
-                            1,
-                            "Synthetic cover",
-                            (),
-                            True,
-                            False,
-                            "singular-supported",
-                            report.file.identity,
-                            "/item-1.epub",
-                            "epub",
-                            "books",
-                        ),
-                    ),
-                ),
-                extract=extract,
-                providers=lambda *_: (),
-                propose=lambda bound, _: (
-                    bound.publish_proposal(proposal),
-                    proposal.proposal_set_id,
-                )[1],
-                admit=lambda bound, _: (
-                    lambda value: (value["status"], value.get("review_case_id"))
-                )(json.loads(bound.admit_review_case(proposal))),
-                project=project,
-                before_projection=supervisor._pipeline._before_projection,
-                after_advance=supervisor._pipeline._after_advance,
-                clock=lambda: 10,
             )
-            pipeline.request("primary", "ebooks")
-            advanced = [pipeline.run_next(1) for _ in range(6)]
-            assert [True, True, True, True, True, False] == advanced, (
-                repository._connection.execute(
-                    "SELECT stage,state,failure_code FROM review_preparation_work"
-                ).fetchone()
-            )
-            case_id = repository._connection.execute(
-                "SELECT review_case_id FROM current_review_packages"
-            ).fetchone()[0]
-            first = repository.current_cover_consideration_document(case_id)
-            assert first is not None
-            assert (1,) == repository._connection.execute(
+            return report.report_id, True
+
+        def project(bound, action):
+            assert (0,) == bound._connection.execute(
                 "SELECT count(*) FROM current_review_packages"
             ).fetchone()
-            assert (1,) == repository._connection.execute(
-                "SELECT count(*) FROM provider_recovery_outbox"
-            ).fetchone()
-            assert "completed" == json.loads(first)["reviewer_status"]
-            assert 1 == len(calls)
-            assert not pipeline.run_next(1)
-            assert first == repository.current_cover_consideration_document(case_id)
-            assert 1 == len(calls)
-            assert (
-                0
-                == repository._connection.execute(
-                    "SELECT count(*) FROM field_effects"
-                ).fetchone()[0]
+            document = bound.current_cover_consideration_document(
+                action.review_case_id or ""
             )
-            supervisor.stop()
+            assert document is not None
+            assert document is not None
+            assert "completed" == json.loads(document)["reviewer_status"]
+            outcome = bound.persist_shadow_outcome(
+                action.review_case_id or "", 10, staged_action=action
+            )
+            return "stale" if outcome == "stale" else "complete"
+
+        pipeline = ReviewPreparationPipeline(
+            repository_factory=lambda: open_repository(
+                database, authority=repository.authority
+            ),
+            libraries=(("primary", "ebooks", "lib-1", "f" * 64),),
+            discover=lambda *_: (
+                1,
+                report.file.content_digest,
+                (
+                    CatalogueEntry(
+                        "primary",
+                        "ebooks",
+                        "lib-1",
+                        "item-1",
+                        1,
+                        "Synthetic cover",
+                        (),
+                        True,
+                        False,
+                        "singular-supported",
+                        report.file.identity,
+                        "/item-1.epub",
+                        "epub",
+                        "books",
+                    ),
+                ),
+            ),
+            extract=extract,
+            providers=lambda *_: (),
+            propose=lambda bound, _: (
+                bound.publish_proposal(proposal),
+                proposal.proposal_set_id,
+            )[1],
+            admit=lambda bound, _: (
+                lambda value: (value["status"], value.get("review_case_id"))
+            )(json.loads(bound.admit_review_case(proposal))),
+            project=project,
+            before_projection=supervisor._pipeline._before_projection,
+            after_advance=supervisor._pipeline._after_advance,
+            clock=lambda: 10,
+        )
+        pipeline.request("primary", "ebooks")
+        advanced = [pipeline.run_next(1) for _ in range(6)]
+        assert [True, True, True, True, True, False] == advanced, (
+            repository._connection.execute(
+                "SELECT stage,state,failure_code FROM review_preparation_work"
+            ).fetchone()
+        )
+        case_id = repository._connection.execute(
+            "SELECT review_case_id FROM current_review_packages"
+        ).fetchone()[0]
+        first = repository.current_cover_consideration_document(case_id)
+        assert first is not None
+        assert (1,) == repository._connection.execute(
+            "SELECT count(*) FROM current_review_packages"
+        ).fetchone()
+        assert (1,) == repository._connection.execute(
+            "SELECT count(*) FROM provider_recovery_outbox"
+        ).fetchone()
+        assert "completed" == json.loads(first)["reviewer_status"]
+        assert 1 == len(calls)
+        assert not pipeline.run_next(1)
+        assert first == repository.current_cover_consideration_document(case_id)
+        assert 1 == len(calls)
+        assert (
+            0
+            == repository._connection.execute(
+                "SELECT count(*) FROM field_effects"
+            ).fetchone()[0]
+        )
+        supervisor.stop()
         repository.close()
 
 
@@ -4056,8 +4174,12 @@ def test_composed_projection_without_reviewer_persists_unavailable_before_f22(
         root = Path(temporary)
         database = root / "reports.sqlite"
         repository = open_repository(database)
+        # An unread current cover is one the decoder refused without a bound
+        # digest: the stage only suggests a switch (#1362 S4).
         report, proposal = _qualified_cover_report(
-            root, readable_current=readable_current
+            root,
+            readable_current=readable_current,
+            abs_state=None if readable_current else CoverSourceState.DECODE_FAILED,
         )
         recovery = composition.SQLiteProviderRecoveryStore.open(
             root / "provider-recovery.sqlite"
@@ -4075,7 +4197,7 @@ def test_composed_projection_without_reviewer_persists_unavailable_before_f22(
             patch.object(
                 recovery, "cover_fetching", wraps=recovery.cover_fetching
             ) as cover_fetching,
-            patch.object(composition, "run_cover_packet_reviewer") as dispatch,
+            patch.object(composition, "OpenRouterReviewer") as dispatch,
         ):
             pipeline = _run_qualified_cover_pipeline(
                 repository, root, report, proposal, supervisor
@@ -4115,15 +4237,18 @@ def test_composed_projection_without_reviewer_persists_unavailable_before_f22(
 
 @pytest.mark.parametrize("effect_state", ("planned", "claimed", "applying", "applied"))
 def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
-    effect_state: str,
+    effect_state: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The incumbent is under the floor, so the measured rules replace it; a
+    # synthetic record stands in for the qualification that admits it (#1363).
+    _measured_record(monkeypatch)
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         database = root / "reports.sqlite"
         repository = open_repository(database)
         report, _ = _qualified_cover_report(
             root,
-            incumbent_size=(300, 450),
+            incumbent_size=(200, 300),
             incumbent_duplicate_size=(2_000, 3_000),
             candidate_size=(1_000, 1_500),
         )
@@ -4157,7 +4282,7 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
             database_authority=repository.authority,
             provider_recovery=recovery,
         )
-        with patch.object(composition, "run_cover_packet_reviewer") as dispatch:
+        with patch.object(composition, "OpenRouterReviewer") as dispatch:
             pipeline = _run_qualified_cover_pipeline(
                 repository, root, report, proposal, supervisor
             )
@@ -4166,8 +4291,10 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
             ]
         dispatch.assert_not_called()
         selection_rows = repository._connection.execute(
-            "SELECT selection.document FROM current_cover_selection_authorities current "
-            "JOIN cover_selection_authorities selection ON selection.selection_id=current.selection_id"
+            "SELECT selection.document FROM " + ALL_COVER_POINTERS + " current "
+            "JOIN "
+            + ALL_COVER_SELECTIONS
+            + " selection ON selection.selection_id=current.selection_id"
         ).fetchall()
         assert 1 == len(selection_rows)
         selection = json.loads(selection_rows[0][0])
@@ -4187,6 +4314,9 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
         )
         repository.close()
         repository = open_repository(database)
+        # The pipeline wrote under the default Current covers; this process
+        # binds the same live cover policy, as composition does (#1363).
+        repository.bind_current_cover_policy(CoverPolicy().reference)
         library = BrowseReviewLibrary(repository).library(
             lens="all", search=None, limit=50, cursor=None
         )
@@ -4370,7 +4500,7 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
         )
         confirmation = {
             "expected_selection_id": repository._connection.execute(
-                "SELECT selection_id FROM current_cover_selection_authorities"
+                "SELECT selection_id FROM " + ALL_COVER_POINTERS
             ).fetchone()[0],
             "confirm_unverified_match": False,
         }
@@ -4390,18 +4520,61 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
             cover_confirmation=confirmation,
         )
         assert not authority_adapter.current(operation.plan.authority)
-        assert repository.field_effect_manual_hold_context(
-            automatic.review_case_id, "cover"
-        ) == (snapshot.connection, snapshot.library)
+        held = hold_context(repository, automatic.review_case_id, "cover")
+        assert held == (snapshot.connection, snapshot.library)
         current = repository._connection.execute(
-            "SELECT selection.kind FROM current_cover_selection_authorities current "
-            "JOIN cover_selection_authorities selection ON selection.selection_id=current.selection_id"
+            "SELECT selection.kind FROM " + ALL_COVER_POINTERS + " current "
+            "JOIN "
+            + ALL_COVER_SELECTIONS
+            + " selection ON selection.selection_id=current.selection_id"
         ).fetchone()
         assert current == ("owner",)
+        # The owner's choice took the work from Automatic in its own
+        # transaction: only the owner's pointer is left (ADR-0108).
+        assert repository._connection.execute(
+            "SELECT (SELECT count(*) FROM owner_cover_pointers),"
+            "(SELECT count(*) FROM automatic_cover_pointers)"
+        ).fetchone() == (1, 0)
+        # Automatic never points at a work the owner's choice holds, and open
+        # refuses a store where both pointers name one work.
+        automatic_pointer = repository._connection.execute(
+            "SELECT connection_name,library_name,item_id,selection_id "
+            "FROM automatic_cover_selections"
+        ).fetchone()
+        with pytest.raises(
+            sqlite3.IntegrityError, match="^cover selection is the owner's$"
+        ):
+            repository._connection.execute(
+                "INSERT INTO automatic_cover_pointers VALUES(?,?,?,?)",
+                automatic_pointer,
+            )
+        repository._connection.rollback()
+        (root / "both-pointers").mkdir(mode=0o700)
+        both_pointers = root / "both-pointers" / "reports.sqlite"
+        hostile = sqlite3.connect(both_pointers)
+        # A writer of an Attention input reads the record's pins (ADR-0108).
+        schema._register_casefold(hostile)
+        repository._connection.backup(hostile)
+        (guard,) = hostile.execute(
+            "SELECT sql FROM sqlite_schema "
+            "WHERE name='automatic_cover_pointers_owner_insert'"
+        ).fetchone()
+        hostile.execute("DROP TRIGGER automatic_cover_pointers_owner_insert")
+        hostile.execute(
+            "INSERT INTO automatic_cover_pointers VALUES(?,?,?,?)", automatic_pointer
+        )
+        hostile.execute(guard)
+        hostile.commit()
+        hostile.close()
+        both_pointers.chmod(0o600)
+        with pytest.raises(
+            MetadataReportError, match="database is unavailable or incompatible"
+        ):
+            open_repository(both_pointers)
         assert (
             2
             == repository._connection.execute(
-                "SELECT count(*) FROM cover_selection_authorities"
+                "SELECT count(*) FROM " + ALL_COVER_SELECTIONS
             ).fetchone()[0]
         )
         repository.close()
@@ -4485,7 +4658,7 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
         assert (
             2
             == repository._connection.execute(
-                "SELECT count(*) FROM cover_selection_authorities"
+                "SELECT count(*) FROM " + ALL_COVER_SELECTIONS
             ).fetchone()[0]
         )
         pending = repository.pending_field_effect_decision_documents(1)
@@ -4507,7 +4680,7 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
                 cover_consideration_id=consideration["consideration_id"],
                 cover_confirmation={
                     "expected_selection_id": repository._connection.execute(
-                        "SELECT selection_id FROM current_cover_selection_authorities"
+                        "SELECT selection_id FROM " + ALL_COVER_POINTERS
                     ).fetchone()[0],
                     "confirm_unverified_match": False,
                 },
@@ -4516,7 +4689,7 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
         repository.close()
         reopened = open_repository(database)
         assert reopened._connection.execute(
-            "SELECT count(*) FROM cover_selection_authorities"
+            "SELECT count(*) FROM " + ALL_COVER_SELECTIONS
         ).fetchone() == (4,)
         reopened.close()
         lineage_database = root / "lineage.sqlite"
@@ -4526,13 +4699,13 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
         source.close()
         destination.close()
         hostile = sqlite3.connect(lineage_database)
-        hostile.execute("DROP TRIGGER cover_selection_authorities_no_update")
+        hostile.execute("DROP TRIGGER automatic_cover_selections_no_update")
         automatic_row = hostile.execute(
-            "SELECT selection_id,document FROM cover_selection_authorities "
+            "SELECT selection_id,document FROM " + ALL_COVER_SELECTIONS + " "
             "WHERE kind='automatic'"
         ).fetchone()
         owner_row = hostile.execute(
-            "SELECT selection_id FROM cover_selection_authorities "
+            "SELECT selection_id FROM " + ALL_COVER_SELECTIONS + " "
             "WHERE kind='owner' ORDER BY occurred_at DESC LIMIT 1"
         ).fetchone()
         assert automatic_row is not None
@@ -4540,7 +4713,7 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
         authority_document = json.loads(automatic_row[1])
         authority_document["supersedes_selection_id"] = owner_row[0]
         hostile.execute(
-            "UPDATE cover_selection_authorities SET supersedes_selection_id=?,document=? "
+            "UPDATE automatic_cover_selections SET supersedes_selection_id=?,document=? "
             "WHERE selection_id=?",
             (
                 owner_row[0],
@@ -4555,10 +4728,9 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
         ):
             open_repository(lineage_database)
         hostile = sqlite3.connect(database)
-        hostile.execute("DROP TRIGGER cover_selection_authorities_no_update")
+        hostile.execute("DROP TRIGGER automatic_cover_selections_no_update")
         hostile.execute(
-            "UPDATE cover_selection_authorities SET occurred_at=occurred_at+1 "
-            "WHERE kind='automatic'"
+            "UPDATE automatic_cover_selections SET occurred_at=occurred_at+1"
         )
         hostile.commit()
         hostile.close()
@@ -4570,15 +4742,15 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
 
 @pytest.mark.parametrize("authority_change", ("policy", "replay", "malformed"))
 def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
-    authority_change: str,
+    authority_change: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # An undersized incumbent is replaced by the measured rules (#1363).
+    _measured_record(monkeypatch)
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         database = root / "reports.sqlite"
-        profile_reader = None
-        profile_contract = None
         repository = open_repository(database)
-        report, _ = _qualified_cover_report(root)
+        report, _ = _qualified_cover_report(root, incumbent_size=(200, 300))
         options = dict(DEFAULT_OPTIONS)
         options["cover_order"] = "fixed_source_order"
         destinations = {
@@ -4610,7 +4782,7 @@ def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
             provider_recovery=recovery,
         )
         try:
-            with patch.object(composition, "run_cover_packet_reviewer") as dispatch:
+            with patch.object(composition, "OpenRouterReviewer") as dispatch:
                 pipeline = _run_qualified_cover_pipeline(
                     repository, root, report, proposal, supervisor
                 )
@@ -4620,8 +4792,8 @@ def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
                     assert advances < 10
             dispatch.assert_not_called()
             selected = repository._connection.execute(
-                "SELECT selection.document FROM current_cover_selection_authorities current "
-                "JOIN cover_selection_authorities selection "
+                "SELECT selection.document FROM " + ALL_COVER_POINTERS + " current "
+                "JOIN " + ALL_COVER_SELECTIONS + " selection "
                 "ON selection.selection_id=current.selection_id"
             ).fetchone()
             assert selected is not None
@@ -4636,6 +4808,12 @@ def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
                 and source.artifact.artifact_id == automatic.artifact_id
             )
             assert len(candidate_sources) == 1
+            # The successor's cover is held, as for a title naming another
+            # book, so it asks the owner: a suggestion would not be attention
+            # (#1363 S9), and this test is about attention's currentness.
+            monkeypatch.setattr(
+                cover_policy_module, "elect_measured_covers", held_measured_stage
+            )
             successor_report = MetadataReport.create(
                 target=report.target,
                 file=FileFacts(1, "c" * 64, "d" * 64),
@@ -4649,7 +4827,7 @@ def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
                 resolved.resolved_id,
                 human_review_destinations(resolved),
             )
-            with patch.object(composition, "run_cover_packet_reviewer") as dispatch:
+            with patch.object(composition, "OpenRouterReviewer") as dispatch:
                 pipeline = _run_qualified_cover_pipeline(
                     repository,
                     root,
@@ -4664,7 +4842,7 @@ def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
             dispatch.assert_not_called()
 
             assert repository._connection.execute(
-                "SELECT count(*) FROM cover_selection_authorities"
+                "SELECT count(*) FROM " + ALL_COVER_SELECTIONS
             ).fetchone() == (1,)
             reviewer_access = _test_reviewer_access(repository)
             cover_considerations = composition._compose_cover_considerations(
@@ -4706,7 +4884,7 @@ def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
             assert cover["cover_consideration"]["ready"] is True
             assert cover["cover_consideration"]["policy"]["status"] == "abstained"
             assert cover["cover_consideration"]["policy"]["reasons"] == [
-                "actual_target_unverified"
+                "title_names_other_work"
             ]
 
             provider_fetching_calls: list[MetadataReport] = []
@@ -4715,22 +4893,10 @@ def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
                     CoverPolicy(avoid_promotional_text=True)
                 )
             elif authority_change == "replay":
-                profile_reader = patch.object(
-                    composition,
-                    "read_required_contained_reviewer_profile",
-                    return_value=b"profile-1",
-                )
-                profile_contract = patch(
-                    "tests.unit.test_shadow_outcome_persistence.cover_reviewer_profile_contract_mismatch",
-                    return_value=None,
-                )
-                profile_reader.start()
-                profile_contract.start()
-                replay_configuration = _pipeline_configuration(
-                    cover_reviewer_profile_file="/run/synthetic-profile"
-                )
+                # Choosing a cover reviewer changes the replay identity.
+                replay_configuration = _pipeline_configuration()
                 reviewer_access = _test_reviewer_access(
-                    repository, replay_configuration.review
+                    repository, _cover_observer_result
                 )
                 cover_considerations = composition._compose_cover_considerations(
                     repository,
@@ -4976,15 +5142,16 @@ def test_new_owner_ready_cover_case_is_attentive_after_automatic_predecessor(
         finally:
             supervisor.stop()
             repository.close()
-            if profile_contract is not None:
-                profile_contract.stop()
-            if profile_reader is not None:
-                profile_reader.stop()
 
 
-def test_live_cover_fetching_currentness_drives_attention_without_lock_inversion() -> (
-    None
-):
+def test_live_cover_fetching_currentness_drives_attention_without_lock_inversion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An unread cover with a candidate is only a suggestion (#1363 S9); held,
+    # it asks, which is the attention this test follows.
+    monkeypatch.setattr(
+        cover_policy_module, "elect_measured_covers", held_measured_stage
+    )
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         repository = open_repository(root / "reports.sqlite", cross_thread=True)
@@ -5176,29 +5343,29 @@ def test_live_cover_fetching_currentness_drives_attention_without_lock_inversion
 
 
 @pytest.mark.parametrize(
-    ("later_candidate_index", "owner_final", "expected_kind", "expected_rows"),
+    ("later_faulty", "owner_final", "expected_kind", "expected_rows"),
     (
-        (3, False, "automatic", 2),
-        # A later candidate must be better on the technical vector to
-        # supersede. Two reports of one item never share a rank key -- its last
-        # component is a reference derived from the report id -- so the
-        # not-better case has to be a genuinely smaller cover rather than an
-        # equal one, whose order would rest on report-id hashing alone.
-        (1, False, "automatic", 1),
-        (3, True, "owner", 2),
+        # A later case supersedes an automatic choice only when the measured
+        # rules replace its cover again; a cover with no fault is kept, and an
+        # owner's choice is final (#1363, Q5).
+        (True, False, "automatic", 2),
+        (False, False, "automatic", 1),
+        (True, True, "owner", 2),
     ),
 )
-def test_later_cover_case_only_supersedes_automatic_with_a_strictly_better_rank(
-    later_candidate_index: int,
+def test_later_cover_case_supersedes_automatic_only_with_a_measured_replacement(
+    later_faulty: bool,
     owner_final: bool,
     expected_kind: str,
     expected_rows: int,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _measured_record(monkeypatch)
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         database = root / "reports.sqlite"
         repository = open_repository(database)
-        first_report, _ = _qualified_cover_report(root)
+        first_report, _ = _qualified_cover_report(root, incumbent_size=(200, 300))
         options = dict(DEFAULT_OPTIONS)
         options["cover_order"] = "fixed_source_order"
         destinations = {
@@ -5228,7 +5395,7 @@ def test_later_cover_case_only_supersedes_automatic_with_a_strictly_better_rank(
             database_authority=repository.authority,
             provider_recovery=recovery,
         )
-        with patch.object(composition, "run_cover_packet_reviewer") as dispatch:
+        with patch.object(composition, "OpenRouterReviewer") as dispatch:
             pipeline = _run_qualified_cover_pipeline(
                 repository, root, first_report, first_proposal, supervisor
             )
@@ -5243,8 +5410,10 @@ def test_later_cover_case_only_supersedes_automatic_with_a_strictly_better_rank(
             _test_reviewer_access(repository),
         )
         prior_document = repository._connection.execute(
-            "SELECT selection.document FROM current_cover_selection_authorities current "
-            "JOIN cover_selection_authorities selection ON selection.selection_id=current.selection_id"
+            "SELECT selection.document FROM " + ALL_COVER_POINTERS + " current "
+            "JOIN "
+            + ALL_COVER_SELECTIONS
+            + " selection ON selection.selection_id=current.selection_id"
         ).fetchone()
         assert prior_document is not None
         prior_selection = json.loads(prior_document[0])
@@ -5286,7 +5455,10 @@ def test_later_cover_case_only_supersedes_automatic_with_a_strictly_better_rank(
             owner_decision_id = owner.decision_id
 
         later_report, _ = _qualified_cover_report(
-            root, incumbent_index=2, candidate_index=later_candidate_index
+            root,
+            incumbent_index=2,
+            candidate_index=3,
+            incumbent_size=(250, 375) if later_faulty else None,
         )
         later_proposal = evaluate_report(
             later_report, resolved.resolved_id, human_review_destinations(resolved)
@@ -5316,26 +5488,28 @@ def test_later_cover_case_only_supersedes_automatic_with_a_strictly_better_rank(
         )
 
         current_document = repository._connection.execute(
-            "SELECT selection.document FROM current_cover_selection_authorities current "
-            "JOIN cover_selection_authorities selection ON selection.selection_id=current.selection_id"
+            "SELECT selection.document FROM " + ALL_COVER_POINTERS + " current "
+            "JOIN "
+            + ALL_COVER_SELECTIONS
+            + " selection ON selection.selection_id=current.selection_id"
         ).fetchone()
         assert current_document is not None
         current = json.loads(current_document[0])
         assert current["kind"] == expected_kind
         assert repository._connection.execute(
-            "SELECT count(*) FROM cover_selection_authorities"
+            "SELECT count(*) FROM " + ALL_COVER_SELECTIONS
         ).fetchone() == (expected_rows,)
         pending = repository.pending_field_effect_decision_documents(1)
 
         if owner_final:
             assert pending == (current["decision_document"],)
             assert current["decision_id"] == owner_decision_id
-        elif later_candidate_index == 3:
+        elif later_faulty:
             assert pending == (current["decision_document"],)
             successor = CoverAutomaticDecision.from_json(current["decision_document"])
             assert successor.review_case_id == later_case_id
             assert successor.supersedes_decision_id == prior.decision_id
-            assert tuple(current["rank_key"]) < prior.rank_key
+            assert successor.reason == "below_floor"
             assert current["supersedes_selection_id"] == prior_selection["selection_id"]
             automatic_history = next(
                 item
@@ -5356,11 +5530,11 @@ def test_later_cover_case_only_supersedes_automatic_with_a_strictly_better_rank(
 
         supervisor.stop()
         repository.close()
-        if later_candidate_index == 3 and not owner_final:
+        if later_faulty and not owner_final:
             reopened = open_repository(database)
             reopened_document = reopened._connection.execute(
-                "SELECT selection.document FROM current_cover_selection_authorities current "
-                "JOIN cover_selection_authorities selection "
+                "SELECT selection.document FROM " + ALL_COVER_POINTERS + " current "
+                "JOIN " + ALL_COVER_SELECTIONS + " selection "
                 "ON selection.selection_id=current.selection_id"
             ).fetchone()
             assert reopened_document is not None
@@ -5461,100 +5635,8 @@ def test_cover_automatic_admission_abstains_before_unready_authority() -> None:
             1,
         )
         assert repository._connection.execute(
-            "SELECT count(*) FROM cover_selection_authorities"
+            "SELECT count(*) FROM " + ALL_COVER_SELECTIONS
         ).fetchone() == (0,)
-        repository.close()
-
-
-def test_composed_projection_reports_selected_profile_refusal_before_dispatch() -> None:
-    with tempfile.TemporaryDirectory() as temporary:
-        root = Path(temporary)
-        profile = root / "profile.json"
-        profile.write_text(
-            json.dumps(
-                {
-                    "auth_store_path": str(root / "auth"),
-                    "codex": {
-                        "path": str(root / "codex"),
-                        "sha256": "a" * 64,
-                        "version": "1",
-                    },
-                    "job_root_path": str(root / "jobs"),
-                    "limits": {
-                        "file_bytes": 131_072,
-                        "memory_bytes": 536_870_912,
-                        "output_bytes": 65_536,
-                        "processes": 32,
-                        "timeout_seconds": 30,
-                    },
-                    "model": COVER_MODEL,
-                    "reasoning": "medium",
-                    "sandbox": {
-                        "path": str(root / "sandbox"),
-                        "sha256": "b" * 64,
-                        "version": "1",
-                    },
-                    "schema_version": "contained-reviewer-profile-v1",
-                },
-                separators=(",", ":"),
-                sort_keys=True,
-            ),
-            encoding="utf-8",
-        )
-        profile.chmod(0o600)
-        database = root / "reports.sqlite"
-        repository = open_repository(database)
-        report, proposal = _qualified_cover_report(root)
-        recovery = composition.SQLiteProviderRecoveryStore.open(
-            root / "provider-recovery.sqlite"
-        )
-        supervisor = composition.create_review_pipeline(
-            _pipeline_configuration(cover_reviewer_profile_file=str(profile)),
-            database,
-            root / "catalogue.sqlite",
-            root / "artifacts",
-            _test_reviewer_access(
-                repository,
-                _pipeline_configuration(
-                    cover_reviewer_profile_file=str(profile)
-                ).review,
-            ),
-            database_authority=repository.authority,
-            provider_recovery=recovery,
-        )
-        with patch.object(composition, "run_cover_packet_reviewer") as dispatch:
-            pipeline = _run_qualified_cover_pipeline(
-                repository, root, report, proposal, supervisor
-            )
-            assert [True, True, True, True, True, False] == [
-                pipeline.run_next(1) for _ in range(6)
-            ]
-        case_id = repository._connection.execute(
-            "SELECT review_case_id FROM current_review_packages"
-        ).fetchone()[0]
-        document = repository.current_cover_consideration_document(case_id)
-        assert document is not None
-        value = json.loads(document)
-        assert value["reviewer_status"] == "unavailable"
-        assert value["reviewer_failure"] == {
-            "attempts": [],
-            "code": "credential_unavailable",
-        }
-        projected = composition._compose_cover_considerations(
-            repository,
-            root / "artifacts",
-            _pipeline_configuration(cover_reviewer_profile_file=str(profile)).review,
-            _test_reviewer_access(
-                repository,
-                _pipeline_configuration(
-                    cover_reviewer_profile_file=str(profile)
-                ).review,
-            ),
-        ).current(case_id)
-        assert projected is not None
-        assert projected["reviewer_status"] == "unavailable"
-        dispatch.assert_not_called()
-        supervisor.stop()
         repository.close()
 
 
@@ -5584,40 +5666,21 @@ def test_composed_projection_contains_reviewer_failures_before_f22(reviewer) -> 
             calls.append(args)
             return reviewer(*args)
 
-        with (
-            patch.object(
-                composition,
-                "read_required_contained_reviewer_profile",
-                return_value=b"profile",
-            ),
-            patch(
-                "tests.unit.test_shadow_outcome_persistence.cover_reviewer_profile_contract_mismatch",
-                return_value=None,
-            ),
-            patch.object(
-                composition, "run_cover_packet_reviewer", side_effect=dispatch
-            ),
-        ):
-            supervisor = composition.create_review_pipeline(
-                _pipeline_configuration(cover_reviewer_profile_file="/run/profile"),
-                database,
-                root / "catalogue.sqlite",
-                root / "artifacts",
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/profile"
-                    ).review,
-                ),
-                database_authority=repository.authority,
-                provider_recovery=recovery,
-            )
-            pipeline = _run_qualified_cover_pipeline(
-                repository, root, report, proposal, supervisor
-            )
-            assert [True, True, True, True, True, False] == [
-                pipeline.run_next(1) for _ in range(6)
-            ]
+        supervisor = composition.create_review_pipeline(
+            _pipeline_configuration(),
+            database,
+            root / "catalogue.sqlite",
+            root / "artifacts",
+            _test_reviewer_access(repository, dispatch),
+            database_authority=repository.authority,
+            provider_recovery=recovery,
+        )
+        pipeline = _run_qualified_cover_pipeline(
+            repository, root, report, proposal, supervisor
+        )
+        assert [True, True, True, True, True, False] == [
+            pipeline.run_next(1) for _ in range(6)
+        ]
         case_id = repository._connection.execute(
             "SELECT review_case_id FROM current_review_packages"
         ).fetchone()[0]
@@ -5625,31 +5688,13 @@ def test_composed_projection_contains_reviewer_failures_before_f22(reviewer) -> 
         assert document is not None
         assert "failed" == json.loads(document)["reviewer_status"]
         assert 1 == len(calls)
-        with (
-            patch.object(
-                composition,
-                "read_required_contained_reviewer_profile",
-                return_value=b"profile",
-            ),
-            patch(
-                "tests.unit.test_shadow_outcome_persistence.cover_reviewer_profile_contract_mismatch",
-                return_value=None,
-            ),
-        ):
-            considerations = composition._compose_cover_considerations(
-                repository,
-                root / "artifacts",
-                _pipeline_configuration(
-                    cover_reviewer_profile_file="/run/profile"
-                ).review,
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/profile"
-                    ).review,
-                ),
-            )
-            _assert_manual_cover_surface(repository, case_id, considerations, "failed")
+        considerations = composition._compose_cover_considerations(
+            repository,
+            root / "artifacts",
+            _pipeline_configuration().review,
+            _test_reviewer_access(repository, dispatch),
+        )
+        _assert_manual_cover_surface(repository, case_id, considerations, "failed")
         assert (1,) == repository._connection.execute(
             "SELECT count(*) FROM provider_recovery_outbox"
         ).fetchone()
@@ -5675,37 +5720,20 @@ def test_composed_projection_stale_after_observation_does_not_publish() -> None:
             repository._connection.commit()
             return _cover_observer_result(*_args)
 
-        with (
-            patch.object(
-                composition,
-                "read_required_contained_reviewer_profile",
-                return_value=b"profile",
-            ),
-            patch(
-                "tests.unit.test_shadow_outcome_persistence.cover_reviewer_profile_contract_mismatch",
-                return_value=None,
-            ),
-            patch.object(composition, "run_cover_packet_reviewer", side_effect=drift),
-        ):
-            supervisor = composition.create_review_pipeline(
-                _pipeline_configuration(cover_reviewer_profile_file="/run/profile"),
-                database,
-                root / "catalogue.sqlite",
-                root / "artifacts",
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/profile"
-                    ).review,
-                ),
-                database_authority=repository.authority,
-                provider_recovery=recovery,
-            )
-            pipeline = _run_qualified_cover_pipeline(
-                repository, root, report, proposal, supervisor
-            )
-            assert [True, True, True, True] == [pipeline.run_next(1) for _ in range(4)]
-            assert pipeline.run_next(1)
+        supervisor = composition.create_review_pipeline(
+            _pipeline_configuration(),
+            database,
+            root / "catalogue.sqlite",
+            root / "artifacts",
+            _test_reviewer_access(repository, drift),
+            database_authority=repository.authority,
+            provider_recovery=recovery,
+        )
+        pipeline = _run_qualified_cover_pipeline(
+            repository, root, report, proposal, supervisor
+        )
+        assert [True, True, True, True] == [pipeline.run_next(1) for _ in range(4)]
+        assert pipeline.run_next(1)
         assert ("queued", "stale") == repository._connection.execute(
             "SELECT state,failure_code FROM review_preparation_work "
             "WHERE stage='projection'"
@@ -5832,7 +5860,7 @@ def test_composed_projection_records_a_broken_factory_without_cover_effects() ->
         repository.close()
 
 
-def test_composed_cover_replay_reuses_exact_binding_and_profile_change_supersedes_once() -> (
+def test_composed_cover_replay_reuses_exact_binding_and_model_change_supersedes_once() -> (
     None
 ):
     with tempfile.TemporaryDirectory() as temporary:
@@ -5844,78 +5872,43 @@ def test_composed_cover_replay_reuses_exact_binding_and_profile_change_supersede
             root / "provider-recovery.sqlite"
         )
         calls: list[object] = []
-        profile_payload = [b"profile-1"]
 
         def reviewer(*args):
             calls.append(args)
             return _cover_observer_result(*args)
 
-        with (
-            patch.object(
-                composition,
-                "read_required_contained_reviewer_profile",
-                side_effect=lambda _path: profile_payload[0],
-            ),
-            patch(
-                "tests.unit.test_shadow_outcome_persistence.cover_reviewer_profile_contract_mismatch",
-                return_value=None,
-            ),
-            patch.object(
-                composition, "run_cover_packet_reviewer", side_effect=reviewer
-            ),
-        ):
-            supervisor = composition.create_review_pipeline(
-                _pipeline_configuration(cover_reviewer_profile_file="/run/profile-1"),
-                database,
-                root / "catalogue.sqlite",
-                root / "artifacts",
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/profile-1"
-                    ).review,
-                ),
-                database_authority=repository.authority,
-                provider_recovery=recovery,
-            )
-            pipeline = _run_qualified_cover_pipeline(
-                repository, root, report, proposal, supervisor
-            )
-            assert [True, True, True, True, True, False] == [
-                pipeline.run_next(1) for _ in range(6)
-            ]
-            case_id = repository._connection.execute(
-                "SELECT review_case_id FROM current_review_packages"
-            ).fetchone()[0]
-            first = repository.current_cover_consideration_document(case_id)
-            cover_proposal_id = json.loads(first)["proposal_id"]
-            replay = composition._compose_cover_considerations(
-                repository,
-                root / "artifacts",
-                _pipeline_configuration(
-                    cover_reviewer_profile_file="/run/profile-1"
-                ).review,
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/profile-1"
-                    ).review,
-                ),
-            ).ensure(case_id, report.to_json(), {"proposal_id": cover_proposal_id})
-            profile_payload[0] = b"profile-2"
-            successor = composition._compose_cover_considerations(
-                repository,
-                root / "artifacts",
-                _pipeline_configuration(
-                    cover_reviewer_profile_file="/run/profile-2"
-                ).review,
-                _test_reviewer_access(
-                    repository,
-                    _pipeline_configuration(
-                        cover_reviewer_profile_file="/run/profile-2"
-                    ).review,
-                ),
-            ).ensure(case_id, report.to_json(), {"proposal_id": cover_proposal_id})
+        supervisor = composition.create_review_pipeline(
+            _pipeline_configuration(),
+            database,
+            root / "catalogue.sqlite",
+            root / "artifacts",
+            _test_reviewer_access(repository, reviewer),
+            database_authority=repository.authority,
+            provider_recovery=recovery,
+        )
+        pipeline = _run_qualified_cover_pipeline(
+            repository, root, report, proposal, supervisor
+        )
+        assert [True, True, True, True, True, False] == [
+            pipeline.run_next(1) for _ in range(6)
+        ]
+        case_id = repository._connection.execute(
+            "SELECT review_case_id FROM current_review_packages"
+        ).fetchone()[0]
+        first = repository.current_cover_consideration_document(case_id)
+        cover_proposal_id = json.loads(first)["proposal_id"]
+        replay = composition._compose_cover_considerations(
+            repository,
+            root / "artifacts",
+            _pipeline_configuration().review,
+            _test_reviewer_access(repository, reviewer),
+        ).ensure(case_id, report.to_json(), {"proposal_id": cover_proposal_id})
+        successor = composition._compose_cover_considerations(
+            repository,
+            root / "artifacts",
+            _pipeline_configuration().review,
+            _test_reviewer_access(repository, reviewer, "synthetic/cover-reviewer-2"),
+        ).ensure(case_id, report.to_json(), {"proposal_id": cover_proposal_id})
         assert 2 == len(calls)
         assert json.loads(first)["consideration_id"] == replay["consideration_id"]
         assert json.loads(first)["consideration_id"] == successor["supersedes_id"]
@@ -5938,7 +5931,7 @@ def test_composed_projection_without_cover_skips_advice_and_completes_f22() -> N
             root / "provider-recovery.sqlite"
         )
         supervisor = composition.create_review_pipeline(
-            _pipeline_configuration(cover_reviewer_profile_file="/run/profile"),
+            _pipeline_configuration(),
             database,
             root / "catalogue.sqlite",
             root / "artifacts",
@@ -6641,9 +6634,7 @@ def test_human_authority_supersedes_automatic_without_global_suspension() -> Non
                 "SELECT (SELECT COUNT(*) FROM human_decisions),(SELECT COUNT(*) FROM automatic_decisions)"
             ).fetchone()
         )
-        assert ("primary", "ebooks") == repository.field_effect_manual_hold_context(
-            case_id, "title"
-        )
+        assert ("primary", "ebooks") == hold_context(repository, case_id, "title")
         assert (
             AutomaticSafetyState(False, None, ()) == repository.automatic_safety_state()
         )
@@ -6756,6 +6747,98 @@ def test_automatic_tuple_replay_is_exact_and_date_and_title_bundles_are_atomic()
             for value in reopened.get_review_case_decisions(case_id)
         )
         reopened.close()
+
+
+def test_a_pinned_destination_blocks_its_automatic_bundle() -> None:
+    """A pin on a bundle's field mints none of the bundle (#1346, AC7)."""
+    with tempfile.TemporaryDirectory() as temporary:
+        repository = open_repository(Path(temporary) / "reports.sqlite")
+        case_id = _case(repository)
+        title = _synthetic_automatic_tuple(repository, case_id, "title_layout")
+        dates = _synthetic_automatic_tuple(repository, case_id, "date_precision")
+        # The title tuple forms one bundle, so the pin removes it through the
+        # bundle check rather than by skipping a single decision.
+        assert {field.destination for field in title.outcomes} == {"title"}
+        assert all(field.combination_ids for field in title.outcomes)
+        # A pin on the record of the owner's answers (ADR-0108).
+        insert_record_row(
+            repository._connection, case_id, "title", pin_fingerprint="2" * 64
+        )
+        repository._record_automatic_outcomes(title, 7)
+        repository._record_automatic_outcomes(dates, 8)
+        documents = [
+            json.loads(value) for value in repository.get_review_case_decisions(case_id)
+        ]
+        assert [value["destination"] for value in documents] == ["publishedDate"]
+        assert documents[0]["bundle_id"] is not None
+        # A hold without a pin does not refuse the decision (ADR-0085).
+        repository._connection.execute(
+            "UPDATE owner_field_answers SET pin_fingerprint=NULL"
+        )
+        repository._record_automatic_outcomes(title, 9)
+        assert sorted(
+            json.loads(value)["destination"]
+            for value in repository.get_review_case_decisions(case_id)
+        ) == ["publishedDate", "title"]
+        repository.close()
+
+
+def test_a_pinned_subtitle_blocks_the_corroborated_split_bundle() -> None:
+    """A pin on the split's subtitle mints no title either (#1346, AC7)."""
+    with tempfile.TemporaryDirectory() as temporary:
+        repository = open_repository(Path(temporary) / "reports.sqlite")
+        case_id = _case(repository)
+        packet = _synthetic_automatic_tuple(repository, case_id, "title_layout")
+        (title,) = packet.outcomes
+
+        def replace_namespace(value: SimpleNamespace, **changes: object):
+            return SimpleNamespace(**{**vars(value), **changes})
+
+        # The corroborated split binds the title and the subtitle into one
+        # bundle over the same combination.
+        split = replace_namespace(
+            packet,
+            outcomes=(
+                replace_namespace(
+                    title, policy_option="title_and_subtitle:audiobook_title_replace"
+                ),
+                replace_namespace(
+                    title,
+                    destination="subtitle",
+                    policy_category="subtitle",
+                    policy_option="corroborated_split:audiobook_subtitle_fill",
+                    proposal_id="review_proposal_" + "e" * 64,
+                    candidate_id="alternative_" + "e" * 64,
+                    rule_id="shadow_rule_" + "e" * 64,
+                    outcome_id="shadow_outcome_" + "e" * 64,
+                ),
+            ),
+        )
+        dates = _synthetic_automatic_tuple(repository, case_id, "date_precision")
+        # A pin on the record of the owner's answers (ADR-0108).
+        insert_record_row(
+            repository._connection, case_id, "subtitle", pin_fingerprint="2" * 64
+        )
+        repository._record_automatic_outcomes(split, 7)
+        repository._record_automatic_outcomes(dates, 8)
+        documents = [
+            json.loads(value) for value in repository.get_review_case_decisions(case_id)
+        ]
+        assert [value["destination"] for value in documents] == ["publishedDate"]
+        # Without the pin the same split records both members as one bundle.
+        repository._connection.execute(
+            "UPDATE owner_field_answers SET pin_fingerprint=NULL"
+        )
+        repository._record_automatic_outcomes(split, 9)
+        recorded = [
+            json.loads(value) for value in repository.get_review_case_decisions(case_id)
+        ]
+        bundle = [
+            value for value in recorded if value["destination"] in {"title", "subtitle"}
+        ]
+        assert sorted(value["destination"] for value in bundle) == ["subtitle", "title"]
+        assert len({value["bundle_id"] for value in bundle}) == 1
+        repository.close()
 
 
 def _decision_generations(repository) -> list[tuple[str, int]]:
@@ -9078,9 +9161,7 @@ def test_title_recovery_reprojects_a_successor_that_carries_the_owners_hold(
         occurred_at=5,
     )
     repository.record_human_decision(owner)
-    assert repository.field_effect_manual_hold_token(held_case, "title") == (
-        owner.decision_id
-    )
+    assert hold_token(repository, held_case, "title") == (owner.decision_id)
     repository.set_automatic_safety_state(
         AutomaticSafetyState(
             False, None, (("title_layout", "automatic_admission_failed"),)
@@ -9103,9 +9184,7 @@ def test_title_recovery_reprojects_a_successor_that_carries_the_owners_hold(
         successor_of=silent,
     )
     assert successor != held_case
-    assert repository.field_effect_manual_hold_token(successor, "title") == (
-        owner.decision_id
-    )
+    assert hold_token(repository, successor, "title") == (owner.decision_id)
     assert _automatic_titles(repository, successor) == []
     AutomaticSafetyControls(repository).recover(30, "title_layout")
     action = repository.claim_review_pipeline_action(32)
@@ -9128,9 +9207,7 @@ def test_title_recovery_reprojects_a_successor_that_carries_the_owners_hold(
     assert repository.claim_review_pipeline_action(36) is None
     assert _automatic_titles(repository, successor) == automatic
     # Resume releases the hold, and the automatic decision is then planned.
-    assert repository.clear_field_effect_manual_hold(
-        successor, "title", 40, owner.decision_id
-    )
+    assert resume(repository, successor, "title", 40)
     assert _pending_titles(repository, successor) == automatic
     repository.close()
 
@@ -9942,8 +10019,8 @@ def test_image_unavailable_isbn_persists_exact_owner_authority(
     assert field.policy_destination == mode
     assert (
         repository._connection.execute(
-            "SELECT (SELECT count(*) FROM cover_selection_authorities) + "
-            "(SELECT count(*) FROM current_cover_selection_authorities)"
+            "SELECT (SELECT count(*) FROM " + ALL_COVER_SELECTIONS + ") + "
+            "(SELECT count(*) FROM " + ALL_COVER_POINTERS + ")"
         ).fetchone()[0]
         == 0
     )
@@ -10654,8 +10731,10 @@ def test_policy_default_sample_route_reads_retained_ordinary_asin(
             "/api/v1/metadata-policy/preview-mode/outcomes?limit=10"
         )
         assert response.status_code == 200
-        assert response.json()["items"] == [
-            {**json.loads(row[-1]), "evaluated_at": row[-2]}
-        ]
+        # The stored outcome set reaches the browser without its storage
+        # version (#1847).
+        stored = json.loads(row[-1])
+        del stored["schema_version"]
+        assert response.json()["items"] == [{**stored, "evaluated_at": row[-2]}]
     finally:
         next(context, None)

@@ -25,16 +25,21 @@ from mechanical_librarian.application.batch import (
     catalogue_fingerprint as batch_catalogue_fingerprint,
 )
 from mechanical_librarian.application.catalogue import (
+    CatalogueBusyError,
     CatalogueError,
+    CatalogueLibraryError,
     CatalogueReader,
     CatalogueRepository,
+    CatalogueStaleError,
     RefreshCurrentCatalogue,
     TargetConnectionError,
 )
+from mechanical_librarian.application.cover_policy import cover_policy_of
 from mechanical_librarian.application.metadata_report import (
     CredentialError,
     CurrentnessError,
     ItemInspectionError,
+    ReportStorageError,
     TargetNotFoundError,
     UnsupportedMediaError,
 )
@@ -63,6 +68,7 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPipelineError,
     ReviewPipelineRepository,
     ReviewPreparationPipeline,
+    _log_storage_failure,
     audio_inspection_failure_code,
     inspection_failure_code,
 )
@@ -96,14 +102,29 @@ if TYPE_CHECKING:
     from mechanical_librarian.application.cover_consideration import (
         CoverConsiderationService,
     )
+    from mechanical_librarian.application.description_advice import (
+        DescriptionAdviceStore,
+    )
     from mechanical_librarian.application.operations import StageTimer
     from mechanical_librarian.application.review_application import SerializedGate
 
 __all__ = ["ReviewPipelineStages", "ReviewStageRepository"]
 
 
+class DescriptionPreparation(Protocol):
+    """Prepares description advice; reuse_only binds earlier attempts and starts none."""
+
+    def __call__(
+        self,
+        repository: ReviewPipelineRepository,
+        action: PipelineAction,
+        *,
+        reuse_only: bool = False,
+    ) -> None: ...
+
+
 class ReviewStageRepository(ReviewPipelineRepository, Protocol):
-    """``ReviewPipelineRepository`` plus the three reads the stages also perform.
+    """``ReviewPipelineRepository`` plus the reads and store the stages also use.
 
     The pipeline hands every stage callback back exactly the repository the
     composition root's own factory created, so this states the capabilities that
@@ -117,6 +138,12 @@ class ReviewStageRepository(ReviewPipelineRepository, Protocol):
     ) -> tuple[str, str, bool] | None: ...
 
     def atomic_cover_preparation(self, call: Callable[[], object]) -> object: ...
+
+    def current_cover_consideration_level(self, review_case_id: str) -> str | None: ...
+
+    def review_case_kept(self, review_case_id: str) -> bool: ...
+
+    def description_advice_store(self) -> DescriptionAdviceStore: ...
 
 
 class ReviewPipelineStages:
@@ -136,7 +163,7 @@ class ReviewPipelineStages:
             [PipelineAction, bool, ReviewPipelineRepository], str
         ],
         create_proposal_set: Callable[[str, ReviewPipelineRepository], str],
-        admit_review_case: Callable[[str, ReviewPipelineRepository], str],
+        admit_review_case: Callable[[str, ReviewPipelineRepository, int], str],
         cover_considerations: Callable[
             [ReviewPipelineRepository], CoverConsiderationService
         ],
@@ -147,8 +174,7 @@ class ReviewPipelineStages:
         google_burst_remaining: Callable[[], int | None] | None = None,
         admit_description: Callable[[ReviewPipelineRepository, PipelineAction], None]
         | None = None,
-        prepare_description: Callable[[ReviewPipelineRepository, PipelineAction], None]
-        | None = None,
+        prepare_description: DescriptionPreparation | None = None,
         observation_repository_factory: Callable[[], ReviewPipelineRepository]
         | None = None,
     ) -> None:
@@ -212,6 +238,11 @@ class ReviewPipelineStages:
             propose=self.propose,
             admit=self.admit,
             first_boot=first_boot,
+            cover_policy_reference=(
+                None
+                if self._configuration.review is None
+                else cover_policy_of(self._configuration.review).reference
+            ),
             project=self.project,
             before_projection=self.prepare_advice,
             after_advance=self.after_advance,
@@ -233,8 +264,12 @@ class ReviewPipelineStages:
                 return snapshot.generation, snapshot.fingerprint, snapshot.entries
             except TargetConnectionError:
                 raise
+            except CatalogueLibraryError as error:
+                # The library itself could not be read; its reason is kept
+                # and shown (#2013).
+                raise ReviewPipelineError(error.code) from error
             except CatalogueError as error:
-                raise ReviewPipelineError("transient") from error
+                raise ReviewPipelineError("catalogue_unavailable") from error
             finally:
                 repository.close()
 
@@ -254,6 +289,12 @@ class ReviewPipelineStages:
             raise self._credential_failure(error, action) from error
         except (CurrentnessError, TargetNotFoundError) as error:
             raise ReviewPipelineError("stale") from error
+        except ReportStorageError as error:
+            # A briefly busy application database retries the work later; any
+            # other storage failure is lasting (#2024).
+            code = "transient" if error.busy else "persistence"
+            _log_storage_failure(action, code, "reports", error)
+            raise ReviewPipelineError(code) from error
         except ItemInspectionError as error:
             if type(error.outcome) is EpubInspectionOutcome:
                 raise ReviewPipelineError(
@@ -294,21 +335,30 @@ class ReviewPipelineStages:
         )
 
     def _require_eligible_entry(self, action: PipelineAction) -> None:
-        catalogue = self._catalogue(False)
         try:
-            entry = catalogue.latest_entry(
-                action.catalogue_fingerprint or "",
-                (
-                    action.connection,
-                    action.library,
-                    action.library_id,
-                    action.item_id or "",
-                ),
-            )
-        except CatalogueError as error:
+            catalogue = self._catalogue(False)
+            try:
+                entry = catalogue.latest_entry(
+                    action.catalogue_fingerprint or "",
+                    (
+                        action.connection,
+                        action.library,
+                        action.library_id,
+                        action.item_id or "",
+                    ),
+                )
+            finally:
+                catalogue.close()
+        except CatalogueStaleError as error:
             raise ReviewPipelineError("stale") from error
-        finally:
-            catalogue.close()
+        except CatalogueError as error:
+            # Busy waits for the stage's ordinary retry; anything else means
+            # the catalogue cannot be read and will not recover alone (#2024).
+            code = (
+                "transient" if isinstance(error, CatalogueBusyError) else "persistence"
+            )
+            _log_storage_failure(action, code, "catalogue", error)
+            raise ReviewPipelineError(code) from error
         if (
             entry is None
             or entry.file_identity != action.file_identity
@@ -382,7 +432,9 @@ class ReviewPipelineStages:
         self, pipeline_repository: ReviewPipelineRepository, proposal_set_id: str
     ) -> tuple[str, str | None]:
         result = ReviewAdmissionResult.from_json(
-            self._admit_review_case(proposal_set_id, pipeline_repository)
+            # Only the pipeline supplies the time, which keeps a recently
+            # written work's case open (#1523).
+            self._admit_review_case(proposal_set_id, pipeline_repository, self._clock())
         )
         if result.status == "stale":
             raise ReviewPipelineError("stale")
@@ -394,7 +446,11 @@ class ReviewPipelineStages:
         action: PipelineAction | str,
     ) -> str:
         try:
+            # The case is reconciled to Book matching's configured level first,
+            # from stored data only, whatever the posture (#1355, S10); a
+            # failure fails the projection, so the case stays gated.
             if type(action) is str:
+                pipeline_repository.reconcile_case_level(action, self._clock())
                 outcome = pipeline_repository.persist_shadow_outcome(
                     action, self._clock()
                 )
@@ -405,6 +461,9 @@ class ReviewPipelineStages:
             staged = cast("PipelineAction", action)
             if staged.review_case_id is None:
                 raise ReviewPipelineError("state")
+            pipeline_repository.reconcile_case_level(
+                staged.review_case_id, self._clock()
+            )
             outcome = pipeline_repository.persist_shadow_outcome(
                 staged.review_case_id, self._clock(), staged_action=staged
             )
@@ -423,19 +482,52 @@ class ReviewPipelineStages:
     def prepare_advice(
         self, repository: ReviewPipelineRepository, action: PipelineAction
     ) -> None:
-        if action.report_id is not None:
-            report = MetadataReport.from_json(
-                cast("ReviewStageRepository", repository).get(action.report_id)
+        # A case kept only because its work was just written has nothing to
+        # decide, so it spends no model request on a cover or description
+        # (#1523). Its shadow outcome and level are projected as for any case.
+        # A description request for a case with nothing to advise is removed,
+        # since no preparation could serve it (#2062).
+        stage_repository = cast("ReviewStageRepository", repository)
+        if action.review_case_id is not None and stage_repository.review_case_kept(
+            action.review_case_id
+        ):
+            stage_repository.description_advice_store().discard_pending(
+                action.review_case_id
             )
+            return
+        if action.report_id is not None:
+            report = MetadataReport.from_json(stage_repository.get(action.report_id))
             if report.audio is not None and not admitted_audiobook_identity(report):
                 # The work route may offer a cover, never description advice
                 # (#1642).
+                if action.review_case_id is not None:
+                    stage_repository.description_advice_store().discard_pending(
+                        action.review_case_id
+                    )
                 if work_route_cover_offered(report):
                     self.prepare_cover(repository, action)
                 return
+        # A projection that finds the case's cover comparison made under
+        # another Book matching level is a matching check (#1355). Description
+        # advice does not depend on the level, so it reuses any earlier
+        # attempt and starts none: a matching check makes no model request.
+        # A request it leaves waiting asks for the library's next scan,
+        # whose ordinary projection serves it (#2062).
+        matching_check = self._matching_check(repository, action)
         self.prepare_cover(repository, action)
         if self._prepare_description is not None:
-            self._prepare_description(repository, action)
+            self._prepare_description(repository, action, reuse_only=matching_check)
+
+    def _matching_check(
+        self, repository: ReviewPipelineRepository, action: PipelineAction
+    ) -> bool:
+        review = self._configuration.review
+        if action.review_case_id is None or review is None:
+            return False
+        level = cast(
+            "ReviewStageRepository", repository
+        ).current_cover_consideration_level(action.review_case_id)
+        return level is not None and level != review.work_identity.value
 
     def prepare_cover(
         self, pipeline_repository: ReviewPipelineRepository, action: PipelineAction

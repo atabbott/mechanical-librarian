@@ -4,8 +4,10 @@ Back up the complete `/data` volume while the container is stopped, together
 with your deploy-side files. The application database and the cover artifact
 store are a pair: always back up and restore them together.
 
-There is no import, selective restore, per-record purge, repair or migration
-command. To recover, you restore a matching backup or start clean. Never edit
+There is no import, selective restore, per-record purge or repair command. To
+recover, you restore a matching backup, which the container
+[regenerates or migrates](upgrades.md#upgrading) when it starts if it is from
+another build, or start clean. Never edit
 database rows, pointers or artifact files to force a store open.
 
 ## What to keep
@@ -15,9 +17,13 @@ database rows, pointers or artifact files to force a store open.
 | Application database | `/data/application.sqlite3` | Reports, proposals, decisions, policy, consent, write history. In store mode also owner settings and secrets. |
 | Cover artifact store | `/data/artifacts/` | Must match the database. Files are named by the SHA-256 of their content. |
 | Provider-recovery database | `/data/private/provider-recovery.sqlite` | Restore it from the same backup as the application database. Startup refuses a recovery store whose generation is newer than the configuration. |
+| Provider-response database | `/data/private/provider-responses.sqlite` | Optional. Losing it means providers are asked again. Holds provider answers that name your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
+| Reviewer-answer database | `/data/private/reviewer-answers.sqlite` | Optional. Losing it means the reviewer is asked again, and paid again. Holds rewritten descriptions of your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
+| Cover-download database | `/data/private/cover-downloads.sqlite` | Optional, up to 8 GiB. Losing it means covers are downloaded again. Delete it to free the space; it does not shrink on its own. Holds covers of your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
 | Session database | `/data/private/review-sessions.sqlite` | Optional. Losing it costs one sign-in. Holds only token and client digests. |
 | Catalogue database | `/data/catalogue.sqlite3` | Optional; regenerable. |
-| Codex sign-in | `/data/reviewer/auth/` | Present only if you use the contained Codex reviewer. A credential. |
+| Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated, migrated or updated the indexes, until the next run replaces it or you delete it in Settings: a verified copy of the application database from before the run, secrets included in store mode. While it holds anything, cover files are not removed. See [the restore point](upgrades.md#the-restore-point). |
+| Retired reviewer directory | `/data/reviewer/` | Left by builds that ran the contained Codex reviewer, and may hold its sign-in. No reviewer uses it now; delete it rather than back it up. |
 | Deploy-side files | outside `/data` | Store mode: `review-bootstrap.json` and its TLS files. File mode: `/data/config.json` and every secret, password-hash and TLS file it names. |
 
 Where each store's schema and recovery rules are defined is in
@@ -72,19 +78,33 @@ of them is a way to export credentials.
 2. Restore the application database and artifact store from the same backup.
    Never pair a database with another backup's or another install's
    artifacts: on start the runtime deletes artifacts the database does not
-   reference.
+   reference, unless a regeneration restore point is kept.
 3. Restore the matching deploy-side files. They must pass the same validation
    as at any start.
-4. Start the container.
+4. Start the container. If you checked out another version to match the
+   backup, build it as you start it: `docker compose up --build -d`.
 
 Restore only into a build whose schemas match the backup. Otherwise startup
-refuses the stores without changing them, and you need a clean rebuild; see
-[upgrades](upgrades.md). Remove any `/data/config.json` left over from earlier
+refuses the stores without changing them. When only what preparation makes
+differs, or your answers and settings are in an earlier format this build
+converts, the container regenerates or migrates the database when it starts,
+taking the restore point first; otherwise you need a clean rebuild. Both are in [upgrades](upgrades.md). To go back to the build before
+a regeneration, restore its
+[restore point](upgrades.md#the-restore-point) instead. Remove any `/data/config.json` left over from earlier
 use before you restore a store-mode backup. If that file is present, even if it
 is invalid, the container runs in file mode and ignores the restored settings.
 
 Restore the whole database, never parts of it: records such as cover
 considerations are refused if the reports and artifacts they cite are missing.
+
+Restoring brings back the backup's owner password: in store mode it is in the
+application database, in file mode in the restored hash file. A restored
+session database also brings back every unexpired session issued under that
+password, including sessions signed out since the backup. After such a
+restore, press Sign out other browsers
+([owner sessions](deployment.md#owner-sessions)), or change the password
+([changing the owner password](deployment.md#changing-the-owner-password)),
+which ends every other session too.
 
 Restoring does not change Audiobookshelf. On restart, consent, pause and
 authority are reloaded from the restored state, and interrupted writes recover
