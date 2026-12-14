@@ -86,5 +86,8 @@ page with the session only at the top level: framing stays denied and the
 opener is severed. Such a navigation rotates the session's CSRF digest as a
 reload does, so another open tab's in-flight write fails once with
 `403 csrf`: a side-effect-free or idempotency-keyed one is renewed and resent,
-any other is not resent. That is bounded and is not a forgery path.
-Configuration, schemas and APIs are unchanged.
+any other is not resent. That is bounded and is not a forgery path. The
+write-plan export, which streams an attachment, refuses a request another site
+starts.
+Configuration and stored schemas are unchanged; the write-plan export's API
+now declares its `403 origin`.

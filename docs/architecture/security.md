@@ -145,8 +145,8 @@ verification every three seconds.
   route needs more (`413 body_too_large`).
 - Every unsafe request needs the session, the CSRF token and an
   `x-ml-build-identity` header matching the installed build.
-- The build identity is a non-secret version gate. It is sent only as a
-  response header to session-authenticated `/api/v1` requests, never in asset
+- The build identity, a non-secret version gate, is sent only as a response
+  header to session-authenticated `/api/v1` requests, never in asset
   recovery ([ADR-0091](decisions/0091-decode-browser-responses-and-report-uncertain-writes.md)).
 - No `GET` or `HEAD` changes owner state; serving a page rotates only the
   session's CSRF digest. Its raw token lives only in no-store HTML and page
@@ -229,16 +229,17 @@ search sends one request in the source's existing shape
 ([provider egress](provider-egress.md#owner-search)), on a worker thread.
 
 Search state is held only in process memory, keyed by a digest of the session
-token, under a 256-bit random search ID, for 15 minutes. A new search replaces
-it, and logout, a settings change or a restart discards it. Foreign and expired
+token, under a 256-bit random search ID, for 15 minutes. A new search, logout, a
+settings change or a restart discards it. Foreign and expired
 searches get the same `search_not_found`. Results are text only.
-The per-session and per-source limits survive a settings change; only a
-restart clears them.
+The per-session and per-source limits survive a settings change, not a
+restart.
 
 A preview is served only to the session that owns the search, only for a
-position on that search's cards, and refused when `Sec-Fetch-Site` is present
-and not `same-origin`. It is fetched only from the cover URL the source's
-adapter admits, only while the connection's cover switch is on, and
+position on that search's cards, and refused, as the write-plan export is,
+when `Sec-Fetch-Site` is present and not `same-origin`. It is fetched only
+from the cover URL the source's adapter admits, only while the connection's
+cover switch is on, and
 decoded and re-encoded to a bounded PNG in the cover child. It is kept with the
 search, served `private, no-store`, never written to disk or the artifact
 store, and never a cover candidate.

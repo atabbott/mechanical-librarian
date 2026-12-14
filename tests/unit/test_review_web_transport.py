@@ -1550,8 +1550,22 @@ def test_a_link_from_another_site_opens_the_workspace_page_signed_in(
     assert (root.status_code, root.headers["location"]) == (303, "/library")
 
 
+@pytest.mark.parametrize(
+    ("origin", "csrf", "build", "refusal"),
+    [
+        ("https://elsewhere.invalid", True, True, (403, "origin")),
+        ("null", True, True, (403, "origin")),
+        ("https://review.test", False, True, (403, "csrf")),
+        ("https://review.test", True, False, (409, "browser_build_mismatch")),
+    ],
+    ids=["foreign-origin", "null-origin", "wrong-csrf", "no-build-identity"],
+)
 def test_a_cross_site_write_carrying_the_session_is_still_refused(
     web: ReviewWebContext[FakeReviewRepository],
+    origin: str,
+    csrf: bool,
+    build: bool,
+    refusal: tuple[int, str],
 ) -> None:
     # #2109: Lax sends the cookie on a cross-site top-level GET only, and no
     # forgery defence relies on SameSite: Origin, the CSRF token and the build
@@ -1560,24 +1574,19 @@ def test_a_cross_site_write_carrying_the_session_is_still_refused(
     del web.client.headers["x-ml-build-identity"]
     sessions = set(web.repository.sessions)
     assert len(sessions) == 1
-    csrf = str(login["csrf_token"])
-    build = {"x-ml-build-identity": TEST_REACT_BUILD_IDENTITY}
-    for headers, refusal in (
-        (
-            {"Origin": "https://elsewhere.invalid", "X-CSRF-Token": csrf, **build},
-            (403, "origin"),
-        ),
-        ({"Origin": "null", "X-CSRF-Token": csrf, **build}, (403, "origin")),
-        ({**web.origin, "X-CSRF-Token": "x" * 32, **build}, (403, "csrf")),
-        ({**web.origin, "X-CSRF-Token": csrf}, (409, "browser_build_mismatch")),
-    ):
-        refused = web.client.post(
-            "/api/v1/session/logout",
-            headers={**_CROSS_SITE_NAVIGATION, "Sec-Fetch-Mode": "cors", **headers},
-        )
-        assert (refused.status_code, refused.json()["error"]["code"]) == refusal
-        assert set(web.repository.sessions) == sessions
-        assert web.client.get("/api/v1/library").status_code == 200
+    refused = web.client.post(
+        "/api/v1/session/logout",
+        headers={
+            **_CROSS_SITE_NAVIGATION,
+            "Sec-Fetch-Mode": "cors",
+            "Origin": origin,
+            "X-CSRF-Token": str(login["csrf_token"]) if csrf else "x" * 32,
+            **({"x-ml-build-identity": TEST_REACT_BUILD_IDENTITY} if build else {}),
+        },
+    )
+    assert (refused.status_code, refused.json()["error"]["code"]) == refusal
+    assert set(web.repository.sessions) == sessions
+    assert web.client.get("/api/v1/library").status_code == 200
 
 
 def test_case_detail_orders_selectable_contexts_before_preservation_contexts(

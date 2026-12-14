@@ -4767,7 +4767,7 @@ def _register_write_plan_route(
                     "application/json": {},
                 }
             },
-            **{status: {"model": _ErrorResponse} for status in (401, 422, 503)},
+            **{status: {"model": _ErrorResponse} for status in (401, 403, 422, 503)},
         },
     )
     def activity_write_plan(
@@ -4782,6 +4782,12 @@ def _register_write_plan_route(
         received as a complete one.
         """
         _require_session(application, ml_session)
+        # The workspace fetches this file from its own page. The session cookie
+        # is Lax (#2109), so another site could otherwise start the download
+        # and hold the export reader; a browser marks that request's site.
+        fetch_site = request.headers.get("sec-fetch-site")
+        if fetch_site is not None and fetch_site != "same-origin":
+            raise HTTPException(403, detail={"code": "origin"})
         stream = None
         try:
             stream = application.activity_write_plan_file(format)
