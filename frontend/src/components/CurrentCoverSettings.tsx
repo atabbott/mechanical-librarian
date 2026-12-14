@@ -132,7 +132,9 @@ const Editor = ({ http, view }: { http: ReviewHttp; view: SettingsView }) => {
     },
   })
   const locked = view.authority === 'file'
-  const stale = view.document.revision !== base.revision
+  // Another save moved the server past this editor's base. After this editor's
+  // own save the base leads the cached view for a render; that is not stale.
+  const stale = view.document.revision > base.revision
   const changed = JSON.stringify(draft) !== JSON.stringify(draftOf(base.cover_preferences))
   const reload = useMutation<SettingsView, Error, 'owner' | 'unconfirmed'>({
     mutationFn: () => http.getSettings(),

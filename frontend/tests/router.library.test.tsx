@@ -5639,6 +5639,16 @@ describe('Library route', () => {
       (selector) => selector === ':focus-visible' || matches(selector),
     )
   }
+  // jsdom 31 matches :focus-visible on every focus, so pointer focus is stubbed
+  // the same way keyboard focus is.
+  const pointerFocus = (card: HTMLElement) => {
+    const matches = card.matches.bind(card)
+    const spy = vi
+      .spyOn(card, 'matches')
+      .mockImplementation((selector) => selector !== ':focus-visible' && matches(selector))
+    card.focus()
+    spy.mockRestore()
+  }
   // Six retained covers with complete visual checks, shared by the cover
   // check and one-tap tests.
   const coverChecks = () => {
@@ -6096,7 +6106,7 @@ describe('Library route', () => {
     } as DOMRect)
     // Focus from a pointer arrives on mousedown and must not move the card
     // from under the press; only keyboard focus reveals it (#1290).
-    forwardCard.focus()
+    pointerFocus(forwardCard)
     expect(pinnedTrack.scrollLeft).toBe(0)
     forwardCard.blur()
     keyboardFocus(forwardCard)
@@ -19348,12 +19358,13 @@ describe('New since the last visit (#1351)', () => {
       width: 92 + under,
     } as DOMRect)
     const computed = window.getComputedStyle.bind(window)
+    // A computed declaration is read-only, so the row and lens get stand-ins
+    // holding only what the reveal reads.
     vi.spyOn(window, 'getComputedStyle').mockImplementation((node, pseudo) => {
-      const style = computed(node, pseudo)
-      if (node === row) return Object.assign(style, { scrollPaddingInlineStart: '32px' })
+      if (node === row) return { scrollPaddingInlineStart: '32px' } as CSSStyleDeclaration
       if (node === looksWrong)
-        return Object.assign(style, { paddingInlineStart: '8.8px', paddingInlineEnd: '8.8px' })
-      return style
+        return { paddingInlineStart: '8.8px', paddingInlineEnd: '8.8px' } as CSSStyleDeclaration
+      return computed(node, pseudo)
     })
     onTestFinished(() => void vi.restoreAllMocks())
     act(() => looksWrong.focus())

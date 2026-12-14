@@ -131,7 +131,9 @@ const Editor = ({ http, view }: { http: ReviewHttp; view: SettingsView }) => {
     },
   })
   const locked = view.authority === 'file'
-  const stale = view.document.revision !== base.revision
+  // Another save moved the server past this editor's base. After this editor's
+  // own save the base leads the cached view for a render; that is not stale.
+  const stale = view.document.revision > base.revision
   const changed = draft !== base.matching.work_identity
   // Saving the same value again retries every work whose check gave up.
   const retryable = (view.matching_check?.failed ?? 0) > 0
