@@ -177,7 +177,9 @@ response, for a while. Suspensions survive restart.
   the last such response, and each later hold on the same field lasts twice as
   long, up to a day; a written change to the field starts it at an hour again.
   That field's waiting changes wait unsent until it lifts. A `413` (request
-  too large) holds nothing: only that change stops, after its retries.
+  too large) answer to the write itself holds nothing: only that change
+  stops, after its retries. A `413` to the read of the item or cover before
+  it is an unexpected response like any other and holds the field.
 
 A denied readiness probe immediately removes that destination from Library and
 Attention. Before you grant or extend consent, Activity lists every included
