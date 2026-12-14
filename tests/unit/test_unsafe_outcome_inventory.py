@@ -519,6 +519,15 @@ INVENTORY: dict[tuple[str, str], Row] = {
         (409, "stale"): "pre-commit",
         (503, "persistence"): "post-commit",
     },
+    # --- restore point (#2164) ----------------------------------------------------
+    # `delete_restore_point`: a changed or unsafe restore point is refused
+    # before the first unlink (`regeneration_backup.delete_restore_point`); a
+    # failure once removal began answers 503, and older copies may be gone.
+    ("DELETE", "/api/v1/restore-point"): {
+        (409, "restore_point_changed"): "pre-commit",
+        (409, "restore_point_unsafe"): "pre-commit",
+        (503, "unavailable"): "post-commit",
+    },
     # --- review preparation -----------------------------------------------------
     ("POST", "/api/v1/review-preparation/dismiss"): _PREPARATION,
     ("POST", "/api/v1/review-preparation/first-boot/acknowledge"): {

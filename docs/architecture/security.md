@@ -110,8 +110,8 @@ to compare with mount mappings, and those checks never read media.
   one, which spends a sign-in attempt. One transaction stores the new verifier
   only while the stored one is the one checked. The changing browser gets a
   new session and every other session ends. File mode answers `409`.
-- In either mode, Sign out other browsers checks this session's CSRF token and
-  deletes every other session in one transaction, clearing no attempts.
+- In either mode, Sign out other browsers deletes every other session in one
+  transaction, clearing no attempts.
 - A workspace page opened without a session sends the browser to sign-in with
   that page as `next`. Sign-in returns only to a workspace page on this
   origin: the server matches `next` against the workspace routes and a
@@ -139,8 +139,8 @@ verification every three seconds.
 ### Requests and CSRF
 
 - Exact Host is enforced on every request, exact Origin on every unsafe one.
-  Forwarded Host or scheme is honoured only from a trusted proxy; Uvicorn's
-  proxy handling is off.
+  Forwarded Host or scheme is honoured only from a trusted proxy, not by
+  Uvicorn.
 - Every request but `GET`, `HEAD` and `OPTIONS` has its body bounded before
   routing, at 2 KiB unless its route needs more (`413 body_too_large`).
 - Every unsafe request needs the session, the CSRF token and an
@@ -160,11 +160,10 @@ verification every three seconds.
 
 The React workspace uses no browser storage, inline script, external origin,
 worker or source map. The loader verifies every asset's path, size, digest
-and build identity before serving an authenticated shell. Setup's Start sets
-a cookie, `ml_first_review`, holding no credential. The workspace clears it
-when the first review guide closes. Covers' walkthrough sets
-`ml_covers_intro=seen` when it closes, and its Hide sets `ml_covers_picks=hidden`;
-neither holds a credential.
+and build identity before serving an authenticated shell. Three cookies hold
+no credential: Setup's Start sets `ml_first_review`, cleared when the first
+review guide closes; Covers' walkthrough sets `ml_covers_intro=seen`, and its
+Hide `ml_covers_picks=hidden`.
 
 A description's formatting is read in the browser without handing markup
 to the page: a strict reader rebuilds a closed set of tags (bold, italic,
@@ -204,7 +203,9 @@ revision check and the settings and secret update are one transaction. A
 secret is 1 to 2,048 printable non-whitespace ASCII characters with no scheme
 prefix; reads show only presence and, from eight characters, the last four.
 Reviewer paths are never browser fields. When `/data/config.json` exists,
-covered writes are refused and the store is not read.
+covered writes are refused and the store is not read. Delete restore point
+removes only `regenerate-derived`'s private copies, via the bound `/data`,
+following no link, and writes no database.
 
 New settings start a dormant successor runtime under one cutover lock. A
 commit failure keeps the predecessor; a fault after commit stops the server

@@ -2989,6 +2989,15 @@ class _UpgradeNoticeResponse(_ClosedModel):
     schema_version: UpgradeNoticeSchemaVersion = UPGRADE_NOTICE_SCHEMA
 
 
+class _RestorePointResponse(_ClosedModel):
+    # An opaque digest, or None when no restore point is kept (#2164).
+    revision: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")] | None
+
+
+class _RestorePointDeleteRequest(_ClosedModel):
+    expected_revision: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class _PreparationDismissRequest(_ClosedModel):
     run_id: StrictStr = Field(pattern=r"^preparation_run_[0-9a-f]{64}$")
 
@@ -4136,6 +4145,9 @@ def _register_routes(
         app, application, session_cookie, authenticated_session_cookie, _require_session
     )
     _register_upgrade_notice_routes(
+        app, application, session_cookie, authenticated_session_cookie
+    )
+    _register_restore_point_routes(
         app, application, session_cookie, authenticated_session_cookie
     )
     _register_taste_routes(
@@ -6542,6 +6554,56 @@ def _register_upgrade_notice_routes(
             raise HTTPException(503, detail={"code": "persistence"}) from None
         except Exception:
             raise HTTPException(503, detail={"code": "persistence"}) from None
+        return Response(status_code=204)
+
+
+def _register_restore_point_routes(
+    app: FastAPI,
+    application: ReviewApplication,
+    session_cookie: APIKeyCookie,
+    authenticated_session_cookie: _SessionDependency,
+) -> None:
+    """Whether a restore point is kept, and its delete from Settings (#2164)."""
+    sessions = application
+
+    @app.get(
+        "/api/v1/restore-point",
+        response_model=_RestorePointResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 503)},
+    )
+    def restore_point(
+        ml_session: str | None = Security(session_cookie),
+    ) -> _RestorePointResponse:
+        _require_session(sessions, ml_session)
+        try:
+            revision = application.restore_point()
+        except Exception:
+            raise HTTPException(503, detail={"code": "unavailable"}) from None
+        return _RestorePointResponse(revision=revision)
+
+    @app.delete(
+        "/api/v1/restore-point",
+        status_code=204,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 409, 413, 422, 503)
+        },
+    )
+    def delete_restore_point(
+        request: _RestorePointDeleteRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> Response:
+        _require_session(sessions, ml_session, x_csrf_token)
+        try:
+            # Deleted and none kept are both done: a second press is the same.
+            application.delete_restore_point(request.expected_revision)
+        except ReviewApplicationError as error:
+            if error.code in {"restore_point_changed", "restore_point_unsafe"}:
+                raise HTTPException(409, detail={"code": error.code}) from None
+            raise HTTPException(503, detail={"code": "unavailable"}) from None
+        except Exception:
+            raise HTTPException(503, detail={"code": "unavailable"}) from None
         return Response(status_code=204)
 
 

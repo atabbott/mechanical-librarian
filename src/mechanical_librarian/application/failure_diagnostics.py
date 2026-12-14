@@ -684,6 +684,21 @@ def emit_upgrade_waiting(reason: str) -> None:
     _emit_events(_UPGRADE_WAITING_EVENT_FIELDS, lambda: (event,), {})
 
 
+# Delete restore point in Settings (#2164) has its own allow-list: what the
+# one handled request did, as no database record keeps it. Never a count,
+# path, epoch or size.
+_RESTORE_POINT_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("restore_point_delete"),
+    "outcome": one_of("deleted", "absent", "changed", "unsafe", "failed"),
+}
+
+
+def emit_restore_point_delete(outcome: str) -> None:
+    """One line for one delete the server handled."""
+    event = {"event": "restore_point_delete", "outcome": outcome}
+    _emit_events(_RESTORE_POINT_EVENT_FIELDS, lambda: (event,), {})
+
+
 # The reviewer-answer store (#2150, ADR-0112) has its own allow-list: which
 # task, when known, and what kept it from serving or keeping an answer. Never
 # a key, digest, answer text, path or exception.

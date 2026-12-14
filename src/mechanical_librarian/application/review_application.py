@@ -26,6 +26,7 @@ from mechanical_librarian.application.cover_taste_build import (
 from mechanical_librarian.application.duplicate_works import DuplicateWorks
 from mechanical_librarian.application.failure_diagnostics import (
     emit_owner_events,
+    emit_restore_point_delete,
     owner_link_event,
 )
 from mechanical_librarian.application.field_effects import (
@@ -69,6 +70,11 @@ from mechanical_librarian.application.owner_search import (
     OwnerSearchService,
 )
 from mechanical_librarian.application.owner_settings import OwnerSettingsOperations
+from mechanical_librarian.application.regenerate_derived import (
+    Refusal,
+    RegenerationRefusal,
+    RestorePointChanged,
+)
 from mechanical_librarian.application.regeneration_notice import (
     RegenerationNoticeDismissalInvalid,
     RegenerationNoticeStore,
@@ -203,6 +209,12 @@ class BrowserStateOwner(IdentifierImportStore, Protocol):
     # The upgrade notice (#2039): the latest regeneration of the derived rows
     # and its one dismissal, both in the ledger (#2040).
     def regeneration_notice_store(self) -> RegenerationNoticeStore: ...
+
+    # The restore point `regenerate-derived` keeps (#2164): its opaque
+    # revision, None when none is kept, and its delete under that revision.
+    def restore_point_revision(self) -> str | None: ...
+
+    def delete_restore_point(self, expected_revision: str) -> bool: ...
 
     def record_library_visit(
         self, listing: ListingPositions | None, now: int
@@ -2385,6 +2397,39 @@ class ReviewApplication:
             # Any other store failure is a plain MetadataReportError: the
             # store is unavailable.
             raise ReviewApplicationError("stale") from error
+
+    def restore_point(self) -> str | None:
+        """The kept restore point's revision, or None when none is kept."""
+        try:
+            return self.serialized(self._state_owner.restore_point_revision)
+        except ReviewApplicationError:
+            raise
+        except Exception as error:
+            raise ReviewApplicationError("unavailable") from error
+
+    def delete_restore_point(self, expected: str) -> None:
+        """Delete the restore point read as `expected`; none kept is done
+        already. It changes nothing in the database or Audiobookshelf."""
+        outcome = "failed"
+        try:
+            deleted = self.serialized(
+                lambda: self._state_owner.delete_restore_point(expected)
+            )
+            outcome = "deleted" if deleted else "absent"
+        except RestorePointChanged as error:
+            outcome = "changed"
+            raise ReviewApplicationError("restore_point_changed") from error
+        except RegenerationRefusal as error:
+            if error.refusal is not Refusal.BACKUP_UNSAFE:
+                raise ReviewApplicationError("unavailable") from error
+            outcome = "unsafe"
+            raise ReviewApplicationError("restore_point_unsafe") from error
+        except ReviewApplicationError:
+            raise
+        except Exception as error:
+            raise ReviewApplicationError("unavailable") from error
+        finally:
+            emit_restore_point_delete(outcome)
 
     def acknowledge_first_boot_preparation(self) -> PreparationView:
         if self._acknowledge_first_boot is None:

@@ -659,6 +659,37 @@ describe('owner settings route', () => {
     expect(http.writeSettings).not.toHaveBeenCalled()
   })
 
+  it('shows Restore point after Other browsers in Access only while one is kept', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    http.getRestorePoint = vi.fn(async () => ({ revision: 'a'.repeat(64) }))
+    renderRoute('/settings?group=access', http)
+    await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
+    const rows = [...window.document.querySelectorAll('.settings-sheet .settings-field-title')]
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'Owner password',
+      'Other browsers',
+      'Restore point',
+      'Sign-in length',
+      'Diagnostic timings',
+    ])
+    // Its question is not a settings change.
+    expect(screen.getByText('Delete the restore point? It cannot be undone.')).toBeVisible()
+    expect(screen.queryByRole('region', { name: 'Unsaved settings' })).not.toBeInTheDocument()
+    expect(http.deleteRestorePoint).not.toHaveBeenCalled()
+  })
+
+  it('shows no Restore point row while none is kept', async () => {
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    renderRoute('/settings?group=access', http)
+    expect(await screen.findByRole('button', { name: 'Sign out other browsers' })).toBeVisible()
+    await waitFor(() => expect(http.getRestorePoint).toHaveBeenCalled())
+    expect(screen.queryByText('Restore point')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete restore point' })).not.toBeInTheDocument()
+  })
+
   it('keeps an open Owner password form through a Settings save', async () => {
     const user = userEvent.setup()
     const http = createHttp()

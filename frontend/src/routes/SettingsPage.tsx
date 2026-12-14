@@ -21,6 +21,8 @@ import { IdentifierImportEntry, IdentifierImportSheet } from '../components/Iden
 import { OtherBrowsersSettings } from '../components/OtherBrowsersSettings'
 import type { OtherBrowsersState } from '../components/OtherBrowsersSettings'
 import { OwnerPasswordSettings } from '../components/OwnerPasswordSettings'
+import { RestorePointSettings } from '../components/RestorePointSettings'
+import type { RestorePointState } from '../components/RestorePointSettings'
 import { ReviewerAccessPanel } from '../components/ReviewerAccessPanel'
 import { SegmentedControl } from '../components/SegmentedControl'
 import { ReloadApplication, StaleBuildRead } from '../components/StaleBuildRead'
@@ -314,6 +316,7 @@ export default function SettingsPage() {
   // Held here because the editor below remounts on every save.
   const passwordForm = useOwnerPasswordForm()
   const otherBrowsers = useState<OtherBrowsersState>({ kind: 'idle' })
+  const restorePoint = useState<RestorePointState>({ kind: 'idle' })
   // `stale`: the reload met a newer build, so only reloading the tab can show the settings.
   const [reconciliation, setReconciliation] = useState<
     'idle' | 'checking' | 'failed' | 'stale' | 'checked'
@@ -395,6 +398,7 @@ export default function SettingsPage() {
         view={query.data}
         passwordForm={passwordForm}
         otherBrowsers={otherBrowsers}
+        restorePoint={restorePoint}
         saveBlocked={
           reconciliation === 'checking' || reconciliation === 'failed' || reconciliation === 'stale'
         }
@@ -423,6 +427,7 @@ const SettingsEditor = ({
   view,
   passwordForm,
   otherBrowsers,
+  restorePoint,
   saveBlocked,
   reloadEnded,
   onSaved,
@@ -433,6 +438,7 @@ const SettingsEditor = ({
   view: SettingsView
   passwordForm: ReturnType<typeof useOwnerPasswordForm>
   otherBrowsers: [OtherBrowsersState, Dispatch<SetStateAction<OtherBrowsersState>>]
+  restorePoint: [RestorePointState, Dispatch<SetStateAction<RestorePointState>>]
   saveBlocked: boolean
   /** The reload after an uncertain save failed or met a newer build: nothing is still coming. */
   reloadEnded: boolean
@@ -1171,6 +1177,7 @@ const SettingsEditor = ({
               <>
                 {locked ? null : <OwnerPasswordSettings http={http} form={passwordForm} />}
                 <OtherBrowsersSettings http={http} state={otherBrowsers} />
+                <RestorePointSettings http={http} state={restorePoint} />
                 {sectionNumbers('access', false)}
                 <FieldRow
                   {...recordRow('server.diagnostic_timings_enabled')}

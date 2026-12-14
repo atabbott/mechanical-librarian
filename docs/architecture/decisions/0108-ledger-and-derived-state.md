@@ -1254,8 +1254,8 @@ regeneration or a ledger migration, an index update that would go on as
 one included, shows the waiting page and names the command. Decision 7
 lands with its own change (#2154), before or after; decision 10 lands with
 #2153. Decision 7 landed with #2154 (ledger format 4). Decisions 4 and 11
-landed with #2163. Decision 8 is permitted now and built with the first
-change that needs it.
+landed with #2163. Decision 6's Settings control landed with #2164.
+Decision 8 is permitted now and built with the first change that needs it.
 
 ### Consequences
 

@@ -71,6 +71,13 @@ class RegenerationRefusal(MetadataReportError):
         self.refusal = refusal
 
 
+class RestorePointChanged(MetadataReportError):
+    """The restore point is not the one the page read; nothing was deleted."""
+
+    def __init__(self) -> None:
+        super().__init__("restore point changed")
+
+
 class InsufficientSpace(MetadataReportError):
     """The volume cannot hold what the run writes: found before a write, or
     a write that met a full volume. Nothing was changed."""

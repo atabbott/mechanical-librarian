@@ -1156,6 +1156,9 @@ export type PreparationView = ResponseSchema<'_PreparationResponse'>
 // its notice was dismissed.
 export type UpgradeNoticeView = ResponseSchema<'_UpgradeNoticeResponse'>
 export type UpgradeNotice = NonNullable<UpgradeNoticeView['notice']>
+// The restore point an upgrade keeps (#2164): an opaque revision, or null
+// when none is kept.
+export type RestorePointView = ResponseSchema<'_RestorePointResponse'>
 // The preparation controls `preparationAction` sends, under
 // `/api/v1/review-preparation/`; each segment hole is one encoded name.
 export type PreparationActionPath =
@@ -1515,6 +1518,8 @@ export interface ReviewHttp {
   recordLibraryVisit(listing: LibraryListing | null, signal?: AbortSignal): Promise<void>
   getUpgradeNotice(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<UpgradeNoticeView>
   dismissUpgradeNotice(regenerationId: string, signal?: AbortSignal): Promise<void>
+  getRestorePoint(signal?: AbortSignal, workClass?: ReadWorkClass): Promise<RestorePointView>
+  deleteRestorePoint(expectedRevision: string, signal?: AbortSignal): Promise<void>
   getReportDetail(
     detailUrl: string,
     signal?: AbortSignal,
@@ -2677,6 +2682,23 @@ export class ReviewApiClient implements ReviewHttp {
       signal,
       undefined,
       'POST',
+      true,
+    )
+  }
+
+  async getRestorePoint(signal?: AbortSignal, workClass: ReadWorkClass = 'foreground') {
+    return await this.read('/api/v1/restore-point', signal, workClass)
+  }
+  // The delete names the revision it read, and a second one finds none kept,
+  // so a CSRF renewal sends it again; a changed or unsafe restore point is a
+  // 409 refusal.
+  async deleteRestorePoint(expectedRevision: string, signal?: AbortSignal) {
+    await this.mutate(
+      '/api/v1/restore-point',
+      { expected_revision: expectedRevision },
+      signal,
+      undefined,
+      'DELETE',
       true,
     )
   }

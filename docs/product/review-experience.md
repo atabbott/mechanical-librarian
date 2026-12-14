@@ -580,10 +580,10 @@ says so.
 ## Settings
 
 Settings has seven sections: Audiobookshelf, Libraries, Metadata sources,
-Reviewer, Background work, Access and diagnostics, and Appearance. The section
-is the `?group=` URL value. A message naming Settings → Reviewer or Settings →
+Reviewer, Background work, Access and diagnostics, and Appearance, each its
+own `?group=` URL value. A message naming Settings → Reviewer or Settings →
 Audiobookshelf links there. A section index sits beside the page above 760
-pixels; otherwise a selector replaces it.
+pixels, a selector below.
 
 The page edits one draft of all settings; each section counts its changes,
 indirect ones too. While anything is unsaved, a bottom tray shared with Policy
@@ -613,8 +613,9 @@ Reviewer advice allows no write
 ([ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md)).
 
 In Access and diagnostics, Sign out other browsers and, in store mode, Owner
-password (given the current one) apply at once and sign out every other
-browser ([deployment](../operations/deployment.md#owner-sessions)).
+password sign out every other browser at once
+([deployment](../operations/deployment.md#owner-sessions)); Delete restore
+point shows only while one is kept.
 
 In Appearance, Theme (Follow system, Light or Dark) applies at once and stays
 in this browser, in a file-managed deployment too.

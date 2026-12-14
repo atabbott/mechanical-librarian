@@ -927,3 +927,20 @@ def test_upgrade_notice(tmp_path: Path) -> None:
     finally:
         repository.close()
     _expect_wire("get-upgrade-notice", capture, {})
+
+
+def test_restore_point(tmp_path: Path) -> None:
+    """#2164: the read while `regenerate-derived` keeps a restore point."""
+    path = tmp_path / "reports.sqlite"
+    repository = open_repository(path, cross_thread=True)
+    try:
+        folder = tmp_path / "regeneration-backup"
+        folder.mkdir(mode=0o700)
+        (folder / "epoch-0.sqlite3").write_bytes(b"a verified copy")
+        revision = repository.restore_point_revision()
+        assert revision is not None
+        with _signed_in(tmp_path, repository) as live:
+            capture = live.call("GET", "/api/v1/restore-point")
+    finally:
+        repository.close()
+    _expect_wire("get-restore-point", capture, {"f" * 64: revision})

@@ -106,6 +106,11 @@ from mechanical_librarian.adapters.persistence.question_check_runner import (
 from mechanical_librarian.adapters.persistence.recovery_outbox import (
     SQLiteRecoveryOutboxRepository,
 )
+from mechanical_librarian.adapters.persistence.regeneration_backup import (
+    database_parent,
+    delete_restore_point,
+    restore_point_revision,
+)
 from mechanical_librarian.adapters.persistence.regeneration_notice import (
     SQLiteRegenerationNoticeStore,
 )
@@ -3286,6 +3291,21 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def regeneration_notice_store(self) -> SQLiteRegenerationNoticeStore:
         """The upgrade notice's state for C3 (#2039; contract S14)."""
         return self._regeneration_notice
+
+    # The restore point `regenerate-derived` keeps beside the database, and
+    # its delete from Settings (#2164). Neither touches the database.
+    def restore_point_revision(self) -> str | None:
+        with database_parent(self._connection, self._binding) as parent:
+            return None if parent is None else restore_point_revision(parent)
+
+    def delete_restore_point(self, expected_revision: str) -> bool:
+        binding = self._binding
+        with database_parent(self._connection, binding) as parent:
+            return parent is not None and delete_restore_point(
+                parent,
+                expected_revision,
+                (lambda: None) if binding is None else binding.require_current,
+            )
 
     def setup_state_store(self) -> SetupStateStore:
         """The setup-only composition is the sole caller of this incomplete-state port."""

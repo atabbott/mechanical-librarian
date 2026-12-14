@@ -755,6 +755,28 @@ def test_setup_app_does_not_sign_out_other_browsers() -> None:
     )
 
 
+def test_setup_app_has_no_restore_point() -> None:
+    client, _state, _connection = _client()
+    login = _claim(client)
+
+    refused = client.request(
+        "DELETE",
+        "/api/v1/restore-point",
+        headers={
+            "cookie": _session_cookie(login),
+            "origin": "https://setup.invalid",
+            "x-csrf-token": "x" * 32,
+        },
+        json={"expected_revision": "0" * 64},
+    )
+
+    assert refused.status_code == 404
+    assert not any(
+        isinstance(route, APIRoute) and route.path == "/api/v1/restore-point"
+        for route in cast(Any, client.app).routes
+    )
+
+
 def test_wrong_setup_password_is_rate_limited() -> None:
     client, _state, _connection = _client()
     _claim(client)
