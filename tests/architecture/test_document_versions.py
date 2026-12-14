@@ -375,6 +375,11 @@ PINS: tuple[tuple[str, str, str], ...] = (
         "CONTAINER_LIFECYCLE_EVIDENCE_SCHEMA",
         "container-lifecycle-evidence-v6",
     ),
+    (
+        "mechanical_librarian.domain.upgrade_notice",
+        "UPGRADE_NOTICE_SCHEMA",
+        "upgrade-notice-v2",
+    ),
 )
 
 

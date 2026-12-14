@@ -1418,3 +1418,33 @@ def test_a_kept_verdict_naming_a_picture_not_sent_is_refused_and_judged_again(
     assert replaced is not None and json.loads(replaced)["decision"] == "keep_current"
     library.repository.close()
     answers.close()
+
+
+def _reviewer_requests(library) -> list[tuple[str, int]]:
+    return library.repository._connection.execute(
+        "SELECT task,requests FROM reviewer_requests"
+    ).fetchall()
+
+
+def test_the_upgrade_notice_counts_a_first_attempt_but_not_a_try_again(
+    library,
+) -> None:
+    """A claim the cadence makes is a question the reviewer had not answered;
+    the owner's Try again of a failed check is not (#2155)."""
+    version = _version(library.repository)
+    store = library.repository.cover_taste_judge_store()
+    due = store.due_one(store.due(version, 1)[0], version)
+    assert due is not None
+    assert store.claim(due.consideration_id, version, NOW, "example/vision", 50)
+    assert _reviewer_requests(library) == [("cover_taste_judge", 1)]
+    service, _access = _service(library, _Client(library), _Clock())
+    assert service.wake(NOW + 5)
+    assert _rows(library)[0][2:] == ("failed", "interrupted")
+    # The wake's own first attempt at the next field counts too.
+    counted = _reviewer_requests(library)
+    assert counted == [("cover_taste_judge", 2)]
+    assert library.repository.cover_taste_store().request_judge_retry(version, NOW + 6)
+    again = store.due_one(store.due(version, 1)[0], version)
+    assert again is not None and again.consideration_id == due.consideration_id
+    assert store.claim(again.consideration_id, version, NOW + 7, "example/vision", 50)
+    assert _reviewer_requests(library) == counted

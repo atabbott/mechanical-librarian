@@ -80,6 +80,7 @@ class DescriptionAdviceRepository(Protocol):
         case_current: Callable[[], bool],
         *,
         failure: Literal["unavailable", "invalid_output"] | None = None,
+        asked: bool = False,
     ) -> bool: ...
 
     def consume_pending_if_unconfigured(self, review_case_id: str) -> None: ...
@@ -279,6 +280,9 @@ class DescriptionAdviceService:
         failure: Literal["unavailable", "invalid_output"] | None = (
             None if candidate is not None else "unavailable"
         )
+        # A question with no kept answer, sent live and not as a retry, is
+        # counted for the upgrade notice (#2155).
+        asked = False
         try:
             if candidate is None:
                 dispatch = self._access.dispatch_description_rewrite()
@@ -290,6 +294,7 @@ class DescriptionAdviceService:
                         dispatch.profile,
                     ) != identity:
                         raise ValueError("description dispatch changed")
+                    asked = not retried
                     document = dispatch.runner(
                         profile,
                         request.instruction.encode(),
@@ -323,7 +328,12 @@ class DescriptionAdviceService:
             # Only the bounded phase/error identity enters history, never raw errors.
             candidate = None
         admitted = self._repository.finish(
-            attempt_id, candidate, self._clock(), case_current, failure=failure
+            attempt_id,
+            candidate,
+            self._clock(),
+            case_current,
+            failure=failure,
+            asked=asked,
         )
         return candidate if admitted else None
 

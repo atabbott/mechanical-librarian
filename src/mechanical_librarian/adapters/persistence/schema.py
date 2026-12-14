@@ -2253,11 +2253,12 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 
 # --- The ledger's own record (ADR-0108, #2040) -------------------------------
 # `ledger_meta` names the ledger's format and the derived partition it sits
-# beside; `derived_regenerations` audits each `regenerate-derived` run; and
-# `regeneration_notice_dismissals` holds the owner's one dismissal of each
-# run's upgrade notice. All three are ledger.
-LEDGER_FORMAT_VERSION = 4
-DERIVED_VERSION = 9
+# beside; `derived_regenerations` audits each `regenerate-derived` run;
+# `regeneration_set_aside` lists what each run set aside, in order, by key
+# only (#2155); and `regeneration_notice_dismissals` holds the owner's one
+# dismissal of each run's upgrade notice. All four are ledger.
+LEDGER_FORMAT_VERSION = 5
+DERIVED_VERSION = 10
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2305,6 +2306,28 @@ _DERIVED_REGENERATIONS_SQL = (
     "length(CAST(counts_document AS BLOB)) BETWEEN 2 AND 65536 AND "
     "json_valid(counts_document) AND json_type(counts_document)='object'))"
 )
+# What one run set aside (#2155): each Resume request it closed and its
+# field, a policy check it settled, and each description chosen before ledger
+# format 3 and each Put back or larger cover copy not yet written, which the
+# next reading asks again. Keys only; the notice reads each title from the
+# record.
+REGENERATION_SET_ASIDE_SQL = (
+    "CREATE TABLE regeneration_set_aside ("
+    "regeneration_id INTEGER NOT NULL "
+    "REFERENCES derived_regenerations(regeneration_id), "
+    f"{_whole('position', 1)}, "
+    "kind TEXT NOT NULL CHECK(kind IN ('resume_closed','policy_settled',"
+    "'description_asked','cover_asked')), "
+    "connection_name TEXT, library_name TEXT, item_id TEXT, "
+    "destination TEXT CHECK(length(destination) BETWEEN 1 AND 64), "
+    "CHECK((kind='policy_settled')=(connection_name IS NULL) AND "
+    "(connection_name IS NULL)=(library_name IS NULL) AND "
+    "(connection_name IS NULL)=(item_id IS NULL) AND "
+    "(connection_name IS NULL)=(destination IS NULL)), "
+    "CHECK(kind<>'description_asked' OR destination='description'), "
+    "CHECK(kind<>'cover_asked' OR destination='cover'), "
+    "PRIMARY KEY(regeneration_id,position)) WITHOUT ROWID"
+)
 _REGENERATION_NOTICE_DISMISSALS_SQL = (
     "CREATE TABLE regeneration_notice_dismissals ("
     "regeneration_id INTEGER PRIMARY KEY NOT NULL "
@@ -2319,6 +2342,7 @@ _LEDGER_STATE_TRIGGERS = {
     for table, noun in (
         ("derived_regenerations", "derived regenerations"),
         ("regeneration_notice_dismissals", "regeneration notice dismissals"),
+        ("regeneration_set_aside", "set-aside lists"),
     )
     for operation in ("update", "delete")
 }
@@ -2340,6 +2364,7 @@ def _create_ledger_state(connection: sqlite3.Connection) -> None:
         _LEDGER_META_SQL,
         _DERIVED_REGENERATIONS_SQL,
         _REGENERATION_NOTICE_DISMISSALS_SQL,
+        REGENERATION_SET_ASIDE_SQL,
         *_LEDGER_STATE_TRIGGERS.values(),
     ):
         connection.execute(statement)
@@ -2353,6 +2378,16 @@ def _create_ledger_state(connection: sqlite3.Connection) -> None:
 
 
 # --- end of the ledger's own record ------------------------------------------
+
+# The reviewer requests preparation sent since the latest regeneration for a
+# question with no kept answer, by task (#2155). Derived, so each
+# regeneration starts it empty; a kept answer and a retry add nothing.
+REVIEWER_REQUESTS_SQL = (
+    "CREATE TABLE reviewer_requests ("
+    "task TEXT PRIMARY KEY NOT NULL CHECK(task IN ('description_rewrite',"
+    "'cover_observation','cover_taste_judge')), "
+    f"{_whole('requests', 0)})"
+)
 
 
 def _create_schema(connection: sqlite3.Connection) -> None:
@@ -2575,6 +2610,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_OWNER_LINK_NO_DELETE_SQL)
     connection.execute(_OWNER_LINKS_IMPORT_INDEX_SQL)
     connection.execute(_CURRENT_OWNER_LINKS_SQL)
+    connection.execute(REVIEWER_REQUESTS_SQL)
     _create_ledger_state(connection)
     connection.commit()
 
@@ -3223,6 +3259,7 @@ LEDGER_TABLES = frozenset(
         "derived_regenerations",
         "ledger_meta",
         "regeneration_notice_dismissals",
+        "regeneration_set_aside",
         # C4' question check (#2040).
         "carry_outcomes",
     }
@@ -3574,6 +3611,7 @@ def _ledger_state_objects() -> tuple[tuple[str, str, str | None], ...]:
             "regeneration_notice_dismissals",
             _REGENERATION_NOTICE_DISMISSALS_SQL,
         ),
+        ("table", "regeneration_set_aside", REGENERATION_SET_ASIDE_SQL),
         *_named_objects("trigger", _LEDGER_STATE_TRIGGERS),
     )
 
@@ -3595,6 +3633,8 @@ def _expected_schema_objects() -> list[tuple[str, str, str | None]]:
             *_ATTENTION_FACT_OBJECTS,
             *_ledger_state_objects(),
             *_question_check_objects(),
+            ("table", "reviewer_requests", REVIEWER_REQUESTS_SQL),
+            ("index", "sqlite_autoindex_reviewer_requests_1", None),
         )
     )
 

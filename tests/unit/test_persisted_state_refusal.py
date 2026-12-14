@@ -23,6 +23,10 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
     open_shadow_preview_repository,
 )
+from mechanical_librarian.adapters.persistence.regeneration import (
+    SQLiteRegenerationStore,
+)
+from mechanical_librarian.application.configuration import ApplicationConfiguration
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
@@ -32,6 +36,7 @@ from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
     PersistedStateRefusal,
 )
+from mechanical_librarian.application.regenerate_derived import upgrade_on_start
 from tests.support.ledger_chain import chain, identity
 from tests.support.ledger_partition import (
     _derived_setup,
@@ -476,3 +481,54 @@ def test_setup_admits_only_the_fresh_ledger_record(store: Path) -> None:
         assert not repository.setup_state_store().is_exact_schema_only()
     finally:
         repository.close()
+
+
+def _setup_admits(path: Path) -> bool:
+    repository = open_repository(path, create=False)
+    try:
+        return repository.setup_state_store().is_exact_schema_only()
+    finally:
+        repository.close()
+
+
+def test_setup_admits_a_store_a_run_regenerated(tmp_path: Path) -> None:
+    """A store left before setup that a start regenerates is still that
+    store: its epoch counts its own regenerations, and nothing else moved
+    (#2155). An epoch without its record, or a record without its epoch,
+    is not."""
+    folder = tmp_path / "data"
+    folder.mkdir(mode=0o700)
+    path = folder / "application.sqlite3"
+    open_repository(path).close()
+    rewrite(
+        path, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
+    )
+    assert (
+        upgrade_on_start(
+            SQLiteRegenerationStore(path, lambda: 1_700_000_000),
+            configuration=_no_configuration_file,
+            grace_seconds=0,
+        )
+        is None
+    )
+    assert _setup_admits(path)
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute(
+            "SELECT derived_epoch, (SELECT COUNT(*) FROM derived_regenerations) "
+            "FROM ledger_meta"
+        ).fetchone() == (1, 1)
+    finally:
+        connection.close()
+    # Negative controls: the epoch moved without a record, or the record
+    # stands beside the seeded epoch.
+    rewrite(path, "UPDATE ledger_meta SET derived_epoch=2")
+    assert not _setup_admits(path)
+    rewrite(path, "UPDATE ledger_meta SET derived_epoch=0")
+    assert not _setup_admits(path)
+    rewrite(path, "UPDATE ledger_meta SET derived_epoch=1")
+    assert _setup_admits(path)
+
+
+def _no_configuration_file() -> ApplicationConfiguration:
+    raise FileNotFoundError
