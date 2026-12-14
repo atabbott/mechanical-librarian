@@ -2258,13 +2258,16 @@ class ReviewApplication:
                 self._preparation.libraries, progress_values, strict=True
             )
         )
-        connections = tuple(
+        connections: tuple[dict[str, object], ...] = tuple(
             {
                 "connection": condition.connection,
                 "code": condition.code,
                 "state": condition.state,
                 "affected": condition.affected,
                 "updated_at": condition.updated_at,
+                "next_check_at": None
+                if paused
+                else self._preparation.next_connection_check_at(condition),
             }
             for condition in conditions
         )

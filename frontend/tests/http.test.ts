@@ -2909,28 +2909,39 @@ describe('ReviewApiClient', () => {
             state,
             affected: state === 'recovered' ? 0 : 2,
             updated_at: 1,
+            next_check_at: state === 'paused' ? 61 : null,
           },
         ],
       })
       expect(view.connections[0]?.state).toBe(state)
+    }
+    const condition = {
+      connection: 'primary',
+      code: 'unavailable',
+      state: 'paused',
+      affected: 1,
+      updated_at: 1,
     }
     for (const [invalid, failure] of [
       [{ ...base, connections: undefined }, 'required@/connections'],
       [
         {
           ...base,
-          connections: [
-            { connection: 'primary', code: 'unknown', state: 'paused', affected: 1, updated_at: 1 },
-          ],
+          connections: [{ ...condition, code: 'unknown', next_check_at: null }],
         },
         'enum@/connections/0/code',
       ],
       [
         {
           ...base,
-          connections: [{ connection: 'primary', code: 'tls', state: 'paused', affected: 1 }],
+          connections: [{ ...condition, code: 'tls', updated_at: undefined, next_check_at: null }],
         },
         'required@/connections/0/updated_at',
+      ],
+      [{ ...base, connections: [condition] }, 'required@/connections/0/next_check_at'],
+      [
+        { ...base, connections: [{ ...condition, next_check_at: -1 }] },
+        'min@/connections/0/next_check_at',
       ],
     ] as const)
       await expect(readPreparation(invalid)).rejects.toMatchObject(refused(failure))

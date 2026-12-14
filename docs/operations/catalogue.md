@@ -107,11 +107,14 @@ availability failure, it records a value-free condition for that connection
 and pauses only that connection's queued work. Completed review packages stay
 visible.
 
-After fixing the cause, the owner selects **Check connection again**. The probe
-uses the configured TLS client, requires a bounded Audiobookshelf JSON
-response, and shows no endpoint, credential, path or raw transport error. A
-restart returns an interrupted check to the paused state; an abandoned check is
-never treated as recovery.
+When Audiobookshelf does not answer, preparation checks the connection again
+by itself 1, 5 and 15 minutes after the failure, then every hour, and the
+notice says when the next check is due. **Check connection again** checks at
+once. A refused certificate, key or access waits until you fix it and select
+**Check connection again**. The probe uses the configured TLS client, requires
+a bounded Audiobookshelf JSON response, and shows no endpoint, credential, path
+or raw transport error. A restart returns an interrupted check to paused, never to
+recovered, and checks an unavailable connection again within a minute.
 
 ## Batches
 

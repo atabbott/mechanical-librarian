@@ -55,6 +55,11 @@ _STAGES = (
 
 _COOPERATIVE_ACTION_DWELL_SECONDS = 0.01
 
+# Seconds from an unavailable connection's last change to its next automatic
+# check, by how many automatic checks this process has made; the last repeats
+# (#2186).
+_CONNECTION_CHECK_DELAYS = (60, 300, 900, 3600)
+
 # Why a whole library's discovery stopped (#2013). The scans table's CHECK
 # repeats this list and a read-back test holds the two equal.
 DISCOVERY_FAILURE_CODES = (
@@ -848,6 +853,10 @@ class ReviewPreparationPipeline:
     @property
     def recovery_required(self) -> bool:
         return self._recovery_stop.is_set()
+
+    @property
+    def draining(self) -> bool:
+        return self._draining.is_set()
 
     @property
     def recovery_incidents(self) -> tuple[Incident, ...]:
@@ -1699,6 +1708,8 @@ class ReviewPreparationSupervisor:
         self._threads: tuple[threading.Thread, ...] = ()
         self._on_stop = on_stop
         self._observation_open = False
+        self._connection_check_lock = threading.Lock()
+        self._connection_checks: dict[str, int] = {}
 
     @property
     def libraries(self) -> tuple[tuple[str, str, str], ...]:
@@ -1940,6 +1951,79 @@ class ReviewPreparationSupervisor:
         self._pipeline.hold_connection(connection, code)
         self._wake.set()
 
+    def next_connection_check_at(
+        self, condition: TargetConnectionCondition
+    ) -> int | None:
+        """When preparation checks this held connection again by itself, if it will.
+
+        Only a paused `unavailable` condition is checked again: a refused
+        certificate, key or access does not pass with time. The owner's pause
+        needs a database read, so callers apply it themselves.
+        """
+        if condition.code != "unavailable" or condition.state != "paused":
+            return None
+        if (
+            self._dormant_start
+            or self._stop.is_set()
+            or self._pipeline.recovery_required
+            or self._pipeline.draining
+        ):
+            return None
+        with self._connection_check_lock:
+            count = self._connection_checks.get(condition.connection, 0)
+        return (
+            condition.updated_at
+            + _CONNECTION_CHECK_DELAYS[min(count, len(_CONNECTION_CHECK_DELAYS) - 1)]
+        )
+
+    def _check_connection_due(self) -> None:
+        """Check the earliest due unavailable connection again through the owner's path.
+
+        The count lives in this supervisor only, so a restart or a settings
+        save starts the schedule again (#2186). A failed owner check moves the
+        condition's update time and so the wait, never the count; a condition
+        that recovered or changed to a refusal drops it.
+        """
+        try:
+            conditions = self._pipeline.connection_conditions()
+            held = {
+                condition.connection
+                for condition in conditions
+                if condition.code == "unavailable"
+                and condition.state in {"paused", "checking"}
+            }
+            with self._connection_check_lock:
+                for connection in tuple(self._connection_checks):
+                    if connection not in held:
+                        del self._connection_checks[connection]
+            now = self._clock()
+            due = [
+                (due_at, condition.connection)
+                for condition in conditions
+                if (due_at := self.next_connection_check_at(condition)) is not None
+                and due_at <= now
+            ]
+            if not due or self._pipeline.paused():
+                return
+            connection = min(due)[1]
+            with self._connection_check_lock:
+                count = self._connection_checks.get(connection, 0)
+                # Counted before the check, so the view its finish announces
+                # already says when the next one is due.
+                self._connection_checks[connection] = count + 1
+            if not self.check_connection(connection):
+                # An owner check is in flight and its finish moves the wait.
+                with self._connection_check_lock:
+                    self._connection_checks[connection] = count
+        except Exception:
+            # Contained like provider recovery in `_run`: the owner's check
+            # reports its own failure, while losing lane 0 would stop
+            # scheduling. A failed begin or finish leaves the condition as the
+            # owner's path would and the count already taken makes the next
+            # try wait longer; a failed read retries at the next wake. Nothing
+            # here needs a channel of its own.
+            pass
+
     def recover_provider_once(self) -> None:
         """Use the same durable claim path for an explicit owner invocation."""
         if self._recovery_wake is None:
@@ -2083,6 +2167,7 @@ class ReviewPreparationSupervisor:
                         advanced = self._pipeline.run_next()
                         if lane == 0:
                             self._schedule_due()
+                            self._check_connection_due()
                         if not advanced:
                             break
                 except Exception:

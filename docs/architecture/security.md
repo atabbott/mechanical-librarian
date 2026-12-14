@@ -291,8 +291,10 @@ operation uses: library and item reads, the capability probe, and the
 guarded write and upload. An `http://` endpoint is plaintext, under the
 [transport](#transport) rule. Target TLS, authentication, authorization and
 availability failures become durable connection conditions with a closed
-code only; owner recovery is a CSRF-bound probe that echoes no endpoint or
-transport detail.
+code only. Recovery is the same bounded probe to the configured origin, run by
+the owner's CSRF-bound action or, for an availability failure only, by
+preparation on a fixed backoff of 1, 5, 15 and 60 minutes, then hourly; it
+echoes no endpoint or transport detail.
 
 ### Providers and recovery
 
