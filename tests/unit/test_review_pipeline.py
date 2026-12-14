@@ -14606,16 +14606,22 @@ def test_a_claim_whose_release_failed_is_put_back_unprobed(
 ) -> None:
     _held_repository(application_path, 0)
     clock = [100]
-    opened = [0]
+    # Opens counted from the check, so a foreground read that opens its own
+    # repository (the shipped SQLite tier does) is never the one that fails.
+    opened: list[int] = []
     probes: list[str] = []
 
     def factory() -> ReviewPipelineRepository:
-        opened[0] += 1
         repository = open_repository(application_path)
-        return _ReleaseFails(repository) if opened[0] == 1 else repository  # type: ignore[return-value]
+        if opened:
+            opened[0] += 1
+            if opened[0] == 1:
+                return _ReleaseFails(repository)  # type: ignore[return-value]
+        return repository
 
     pipeline = _connection_pipeline(application_path, clock, probes.append, factory)
     before = pipeline.connection_conditions()[0]
+    opened.append(0)
     with pytest.raises(ReviewPipelineError, match="persistence"):
         pipeline.check_connection("primary")
     assert probes == []
@@ -14633,18 +14639,23 @@ def test_a_saved_finish_whose_release_failed_is_still_heard(
 ) -> None:
     _held_repository(application_path, 0)
     clock = [100]
-    opened = [0]
+    opened: list[int] = []
     announced: list[str] = []
 
     def factory() -> ReviewPipelineRepository:
-        opened[0] += 1
         repository = open_repository(application_path)
-        return _ReleaseFails(repository) if opened[0] == 2 else repository  # type: ignore[return-value]
+        if opened:
+            # The check's begin is the first open, its finish the second.
+            opened[0] += 1
+            if opened[0] == 2:
+                return _ReleaseFails(repository)  # type: ignore[return-value]
+        return repository
 
     pipeline = _connection_pipeline(application_path, clock, lambda _: None, factory)
     pipeline.attach_updates(lambda topic, _: announced.append(topic))
     supervisor = ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
     supervisor._connection_checks["primary"] = 2
+    opened.append(0)
     with pytest.raises(ReviewPipelineError, match="persistence"):
         supervisor.check_connection("primary")
     assert pipeline.connection_conditions()[0].state == "recovered"
