@@ -12,6 +12,8 @@ connection staled is planned again within a bound. Issue #1415 extends that to
 cover plans.
 Issues #1599 and #1657 amend policy activation for waiting plans, and #1658
 amends preparation.
+Issue #2188 amends capability suspension: see
+[Server errors around a write](#server-errors-around-a-write).
 
 ## Context
 
@@ -167,6 +169,48 @@ library's write permission and the product then showed writes as calm.
    current one, since such a case can return only as a new episode (#1658).
    A waiting plan whose case returns as itself keeps waiting and is planned
    again into the same plan.
+
+### Server errors around a write
+
+Amended by #2188, because one `5xx` answer around a write, often a reverse
+proxy's 502 while Audiobookshelf restarts, recorded
+`unexpected_effect_behavior` for that field on the whole connection, and
+nothing lifted it.
+
+1. A `5xx`, `408` or `429` answer to the read before a write, the cover read,
+   the write itself or its read-back is a lost connection, as a timeout or
+   dropped connection already is (#1382). It records the connection-scoped
+   `connection_unavailable` suspension, never a field one, and is waited out
+   as above. A write that may have reached the service is still reconciled by
+   reading the destination back and is never sent again blind.
+2. A `413` answer to the write refuses that one request as too large. It
+   records no suspension: the read-back decides the change, which takes its
+   own bounded retries and then stops as not written, while the field's other
+   changes, smaller covers among them, carry on.
+3. Any other unexpected answer still records `unexpected_effect_behavior` for
+   that field on that connection, but as a hold that lifts, not for good. The
+   first lasts an hour from the last such answer; each later one on the same
+   field lasts twice as long as the one before, up to a day, and the field is
+   then tried once a day for as long as the answers continue. A verified write
+   to the field starts its next hold at an hour again. The field's step is
+   ledger state (`field_effect_hold_steps`, ledger migration), kept across
+   the hold's lift and across restarts and upgrades. A write verified while a
+   hold still runs leaves that hold its recorded length.
+4. While a hold lasts, the field's ready plans wait unclaimed, as a plan
+   deferred for its posture does (#1568), and its pending decisions are not
+   planned. A plan whose read before the write meets the answer sent nothing,
+   so it waits the same way instead of becoming stale. A read-only
+   observation still never clears a hold.
+5. When a hold's time has passed, the scheduler lifts it and starts the
+   schedule over, so the field's waiting plans meet every guard again and its
+   pending decisions are planned. Each change keeps its three tries, counted
+   at the claim as before this amendment, so a try whose last read before the
+   write fails still counts; the hold only spaces them out, and only one
+   change is tried per lift while the answers continue.
+6. A hold recorded before this amendment reads as the first step and lifts an
+   hour after its last answer, on the first pass after the upgrade. A plan
+   that a hold had already made stale before this amendment stays stale.
+7. Activity says the field waits before trying again.
 
 ## Consequences
 
