@@ -4624,12 +4624,15 @@ def _register_session_routes(
                 "throttled": 429,
             }.get(error.code, 500)
             raise HTTPException(status_code, detail={"code": error.code}) from None
+        # Lax, so a link opened from another site arrives signed in (#2109).
+        # No forgery defence relies on SameSite: every unsafe request needs
+        # the exact Origin, and every signed-in one the session's CSRF token.
         response.set_cookie(
             _COOKIE_NAME,
             tokens.session_token,
             httponly=True,
             secure=configuration.canonical_origin.startswith("https://"),
-            samesite="strict",
+            samesite="lax",
             max_age=configuration.session_lifetime_seconds,
             path="/",
         )
@@ -4666,7 +4669,7 @@ def _register_session_routes(
             path="/",
             secure=configuration.canonical_origin.startswith("https://"),
             httponly=True,
-            samesite="strict",
+            samesite="lax",
         )
         response.status_code = 204
         return response
@@ -4742,7 +4745,7 @@ def _register_session_routes(
             tokens.session_token,
             httponly=True,
             secure=configuration.canonical_origin.startswith("https://"),
-            samesite="strict",
+            samesite="lax",
             max_age=configuration.session_lifetime_seconds,
             path="/",
         )

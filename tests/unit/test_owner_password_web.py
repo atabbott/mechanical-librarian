@@ -109,7 +109,7 @@ def test_change_keeps_this_browser_on_a_new_session_and_refuses_its_old_cookie(
         "httponly",
         "max-age=600",
         "path=/",
-        "samesite=strict",
+        "samesite=lax",
         "secure",
     }
     new_cookie = web.client.cookies["ml_session"]

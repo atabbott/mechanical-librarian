@@ -59,3 +59,29 @@ readiness provisions of [ADR-0038](0038-bounded-single-container-operations.md),
 and the required bootstrap TLS fields of
 [ADR-0058](0058-settings-authority-and-first-boot.md). Their remaining authority,
 security and first-boot provisions continue to apply.
+
+## Amendment: the session cookie is SameSite Lax (#2109)
+
+Accepted 2026-12-14.
+
+**Context.** A browser withholds a SameSite Strict cookie on every top-level
+navigation another site starts, including a link in a chat, a note or a local
+file. Each such link opened sign-in instead of the page, although the browser
+held a valid session.
+
+**Decision.** `ml_session` is issued, replaced and deleted with SameSite Lax:
+at sign-in, at setup's first session, at a password change and at logout. Lax
+sends it on a cross-site top-level `GET` and still withholds it from
+cross-site frames, subresources and unsafe requests. The setup claim nonce and
+the cookies that hold no credential stay Strict. No forgery defence relies on
+SameSite: exact Host is checked on every request and exact Origin on every
+unsafe one, every signed-in unsafe request needs the session's CSRF token, and
+every unsafe `/api/v1` request but sign-in needs the build identity. No `GET`
+or `HEAD` changes owner state; serving a page rotates only its CSRF digest.
+
+**Consequences.** A workspace link opened from another site, a local file or
+a chat opens signed in. Another site can make the browser open a workspace
+page with the session only at the top level: framing stays denied and the
+opener is severed. The page it opens rotates the CSRF digest as a reload
+does, and another open tab renews its token on its next `403 csrf`.
+Configuration, schemas and APIs are unchanged.
