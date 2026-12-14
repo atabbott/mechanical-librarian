@@ -150,6 +150,8 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
             "scripts.qualify_container_lifecycle",
             "CONTAINER_LIFECYCLE_EVIDENCE_SCHEMA",
         ),
+        # A wire document read from ledger rows; nothing stores it (#2155).
+        ("mechanical_librarian.domain.upgrade_notice", "UPGRADE_NOTICE_SCHEMA"),
     }
 )
 
