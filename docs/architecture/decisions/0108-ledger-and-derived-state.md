@@ -1327,8 +1327,9 @@ consent basis kinds, so a change to any of them takes a new format.
 
 **Effect on this record.** "A resolution a migration rewrites lapses that
 library's consents" becomes "is carried by the run". Decision 5 of the
-upgrade-on-start amendment lists the fields the new build writes for the
-first time, in place of the libraries whose consents lapsed. Its negative
+upgrade-on-start amendment lists the fields each build since the notice was
+last dismissed writes for the first time, in place of the libraries whose
+consents lapsed. Its negative
 consequence "an upgrade can lapse consent" no longer holds.
 
 **Validation.** A run over a ledger whose envelope moved carries every current

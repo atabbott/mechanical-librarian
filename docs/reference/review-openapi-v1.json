@@ -16395,7 +16395,7 @@
       },
       "_UpgradeNotice": {
         "additionalProperties": false,
-        "description": "The answers a regeneration kept and asked again, and the fields its\nbuild writes for the first time, until dismissed.",
+        "description": "The answers a regeneration kept and asked again, and the fields a\nbuild since the last dismissed notice writes for the first time, until\ndismissed.",
         "properties": {
           "added_destinations": {
             "items": {

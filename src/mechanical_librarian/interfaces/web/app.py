@@ -2973,8 +2973,9 @@ class _PreparationPresentation(_ClosedModel):
 
 
 class _UpgradeNotice(_ClosedModel):
-    """The answers a regeneration kept and asked again, and the fields its
-    build writes for the first time, until dismissed."""
+    """The answers a regeneration kept and asked again, and the fields a
+    build since the last dismissed notice writes for the first time, until
+    dismissed."""
 
     regeneration_id: StrictStr = Field(min_length=1, max_length=128)
     # The first new cases are still being checked; the counts are so far.
@@ -2983,7 +2984,8 @@ class _UpgradeNotice(_ClosedModel):
     asked_again: int = Field(ge=0)
     # Answers no new case has checked yet; some can stay so for good.
     not_yet_checked: int = Field(ge=0)
-    # Fields the new build writes for the first time (#2184).
+    # Fields a build since the last dismissed notice writes for the first
+    # time (#2184).
     added_destinations: Annotated[
         list[_TargetDestination],
         Field(max_length=16, json_schema_extra={"uniqueItems": True}),

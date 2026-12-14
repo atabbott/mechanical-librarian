@@ -15,9 +15,10 @@ that ended without a case (nothing to decide, only evidence, or a failure it
 does not retry), has no new case to check, so the answer stops counting; a
 later scan that makes a case runs the check then, and its outcome is final.
 The one dismissal per regeneration is `regeneration_notice_dismissals`.
-The destinations the regeneration's build writes for the first time are
-those its consent carry added (#2184), whatever has happened to the consents
-since.
+The destinations a build writes for the first time are those a consent
+carry added at any regeneration since the last dismissed one, up to the
+latest (#2184), whatever has happened to the consents since: a later carry
+retires the added row and keeps it.
 """
 
 from __future__ import annotations
@@ -114,12 +115,18 @@ _NOT_YET_CHECKED_SQL = (
 )
 
 
-# The destinations a regeneration granted because its build adds them.
+# The destinations granted because a build added them, by any regeneration
+# after the last dismissed one, up to the latest.
 _ADDED_DESTINATIONS_SQL = (
     "SELECT DISTINCT json_extract(document,'$.consent.destination') "
     "FROM field_effect_consents "
     "WHERE json_extract(document,'$.basis.kind')='upgrade_added' "
-    "AND json_extract(document,'$.basis.derived_epoch')=:epoch ORDER BY 1"
+    "AND json_extract(document,'$.basis.derived_epoch')>COALESCE(("
+    "SELECT MAX(regeneration.derived_epoch_after) "
+    "FROM derived_regenerations regeneration "
+    "JOIN regeneration_notice_dismissals dismissal "
+    "ON dismissal.regeneration_id=regeneration.regeneration_id),0) "
+    "AND json_extract(document,'$.basis.derived_epoch')<=:epoch ORDER BY 1"
 )
 
 

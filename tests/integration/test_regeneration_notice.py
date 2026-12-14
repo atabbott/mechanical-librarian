@@ -687,12 +687,14 @@ def test_a_cover_choice_counts_as_kept_or_asked_again(
         ) == expected
 
 
-def test_the_notice_names_the_fields_the_latest_regeneration_added(
+def test_the_notice_names_the_fields_added_since_the_last_dismissal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The destinations the latest regeneration granted because its build
-    adds them, distinct and sorted, whether or not their consent is still
-    current; a later regeneration that adds none names none (#2184)."""
+    """The destinations any regeneration since the last dismissed one
+    granted because its build adds them, distinct and sorted, whether or not
+    their consent is still current: a later regeneration that adds none,
+    before the owner dismisses, still names them; once the latest is
+    dismissed, the next names none (#2184)."""
     # An earlier format that wrote neither `explicit` nor `tags`, with two
     # libraries holding consent under it.
     earlier = consent_upgrade.EARLIER - {"tags"}
@@ -711,7 +713,7 @@ def test_the_notice_names_the_fields_the_latest_regeneration_added(
     ledger_partition.regenerate(path, at=_FIRST_FINISHED)
     assert consent_upgrade.consent_counts(path)[-1] == (3, 4)
 
-    def added() -> tuple[str, ...]:
+    def read() -> RegenerationNotice:
         repository = open_repository(path, create=False)
         try:
             notice = repository.regeneration_notice_store().read_regeneration_notice(
@@ -720,7 +722,10 @@ def test_the_notice_names_the_fields_the_latest_regeneration_added(
         finally:
             repository.close()
         assert notice is not None
-        return notice.added_destinations
+        return notice
+
+    def added() -> tuple[str, ...]:
+        return read().added_destinations
 
     assert added() == ("explicit", "tags")
     repository = open_repository(path, create=False)
@@ -730,4 +735,16 @@ def test_the_notice_names_the_fields_the_latest_regeneration_added(
         repository.close()
     assert added() == ("explicit", "tags")
     _regenerate(path, _SECOND_FINISHED)
+    assert added() == ("explicit", "tags")
+    second = read().regeneration_id
+    repository = open_repository(path, create=False)
+    try:
+        assert repository.regeneration_notice_store().dismiss_regeneration_notice(
+            second, _SECOND_FINISHED
+        )
+    finally:
+        repository.close()
+    assert read().dismissed
+    _regenerate(path, _SECOND_FINISHED + 500)
+    assert not read().dismissed
     assert added() == ()

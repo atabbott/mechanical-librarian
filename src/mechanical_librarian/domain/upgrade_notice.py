@@ -26,8 +26,9 @@ class UpgradeNotice:
     dismissal's path names it; `preparing` says review preparation is running
     now, so the counts are so far. `not_yet_checked` counts the answers no
     new case has checked yet, so an idle notice that still has some says
-    no total. `added_destinations` names the fields the new build writes
-    for the first time in each library with write permission.
+    no total. `added_destinations` names the fields a build since the last
+    dismissed notice writes for the first time in each library with write
+    permission.
     """
 
     regeneration_id: str
