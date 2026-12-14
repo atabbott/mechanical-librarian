@@ -258,8 +258,9 @@ with its work and field; a policy change it stopped, which reads as finished
 with failures; and each description chosen before 0.40.0 and each Put back or
 larger cover copy it asks again. It also says how many questions the reviewer
 was asked that it had not answered before, which write permissions lapsed,
-and that the restore point is kept, with a link to delete it in Settings. The
-Attention rail shows its first sentence.
+and that the restore point is kept, with a link to delete it in Settings. A
+listed work that has been read again links to the field it asks again in
+Library, as Attention does. The Attention rail shows its first sentence.
 
 ## Clean rebuild
 
