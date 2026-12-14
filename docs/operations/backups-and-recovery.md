@@ -162,18 +162,24 @@ and not an undo. A failed or invalid capture blocks only that cover.
 
 ### Suspended destinations
 
-Some failures suspend writes until they are resolved. Suspensions survive
-restart.
+Some failures suspend writes until they are resolved or, for an unexpected
+response, for a while. Suspensions survive restart.
 
 - **Connection suspension.** Expired credentials, an inactive account, loss of
-  library or item access, or a timeout or dropped connection during a guarded
-  read or write. A later successful capability check clears it, and retried
-  plans proceed.
+  library or item access, or a timeout, dropped connection, `5xx`, `408` or
+  `429` answer during a guarded read or write. A later successful capability
+  check clears it, and retried plans proceed.
 - **Destination suspension.** A permission failure, an incompatible field
   shape, or an unexpected write response. Other destinations stay eligible. A
   fresh successful capability check clears it if it disproves the cause.
-- **`unexpected_effect_behavior`.** Any other non-success response, such as a
-  proxy's 5xx, or an HTTP protocol error. A capability check never clears it.
+- **`unexpected_effect_behavior`.** Any other non-success response, or an HTTP
+  protocol error. A capability check never clears it. It lifts an hour after
+  the last such response, and each later hold on the same field lasts twice as
+  long, up to a day; a written change to the field starts it at an hour again.
+  That field's waiting changes wait unsent until it lifts. A `413` (request
+  too large) answer to the write itself holds nothing: only that change
+  stops, after its retries. A `413` to the read of the item or cover before
+  it is an unexpected response like any other and holds the field.
 
 A denied readiness probe immediately removes that destination from Library and
 Attention. Before you grant or extend consent, Activity lists every included

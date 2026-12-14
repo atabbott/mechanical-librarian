@@ -33,6 +33,7 @@ from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
 )
 from mechanical_librarian.domain.field_effect import (
+    FIELD_HOLD_FIRST_SECONDS,
     SUPPORTED_DESTINATIONS,
     EffectAuthority,
     EffectConsent,
@@ -390,6 +391,19 @@ class _PagedRepository:
         current = self.suspensions.get(key)
         if current is not None and current[0] == reason and current[1] < observed_at:
             del self.suspensions[key]
+
+    def lift_field_effect_holds(self, now):
+        # Every hold here is at its field's first step; the steps themselves
+        # are the repository's (tests/unit/test_field_effects.py).
+        lifted = [
+            key
+            for key, (reason, changed_at) in self.suspensions.items()
+            if reason == "unexpected_effect_behavior"
+            and now - changed_at > FIELD_HOLD_FIRST_SECONDS
+        ]
+        for key in lifted:
+            del self.suspensions[key]
+        return len(lifted)
 
     def field_effect_capability_suspension(self, connection, destination):
         connection_value = self.suspensions.get(("connection", connection, ""))
@@ -3866,3 +3880,40 @@ def test_the_schedule_sweeps_waiting_question_checks_beside_resume(
     )
     service.schedule()
     assert repository.retries == ([(None, 7, True)] if beside_preparation else [])
+
+
+def test_each_pass_lifts_a_field_hold_once_its_time_has_passed() -> None:
+    """The worker's own pass lifts a hold and starts the walk over (#2188)."""
+    service, repository, _, _, now = _walk_service([])
+    announced: list[tuple[str, str | None]] = []
+    service.attach_updates(lambda topic, case: announced.append((topic, case)))
+    now[0] = 1_000
+    repository.suspensions[("destination", "primary", "cover")] = (
+        "unexpected_effect_behavior",
+        1_000,
+    )
+    repository.suspensions[("destination", "primary", "title")] = (
+        "field_unavailable",
+        1_000,
+    )
+    service._run_until_idle()
+    generation = service._schedule_generation
+    announced.clear()
+    # The hold's whole hour after the answer is not yet past it.
+    now[0] = 1_000 + FIELD_HOLD_FIRST_SECONDS
+    service._run_until_idle()
+    assert ("destination", "primary", "cover") in repository.suspensions
+    assert service._schedule_generation == generation
+    assert announced == []
+    now[0] += 1
+    service._run_until_idle()
+    assert ("destination", "primary", "cover") not in repository.suspensions
+    # Only the hold lifts; a refusal waits for an observation that disproves it.
+    assert ("destination", "primary", "title") in repository.suspensions
+    assert service._schedule_generation == generation + 1
+    assert service._walk_cause == "wake"
+    assert ("activity", None) in announced and ("library", None) in announced
+    announced.clear()
+    service._run_until_idle()
+    assert service._schedule_generation == generation + 1
+    assert announced == []

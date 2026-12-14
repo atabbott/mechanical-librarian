@@ -12,7 +12,7 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from unittest.mock import patch
 
 import httpx
@@ -56,6 +56,7 @@ from mechanical_librarian.application.cover_consideration import (
 from mechanical_librarian.application.field_effects import (
     GuardedApplicationError,
     GuardedFieldApplication,
+    TargetServiceUnavailable,
 )
 from mechanical_librarian.application.operations import StageTimer, aggregate_incidents
 from mechanical_librarian.application.write_plan import inline_row, plan_reason
@@ -71,6 +72,8 @@ from mechanical_librarian.domain.cover_evidence import (
     cover_source_id,
 )
 from mechanical_librarian.domain.field_effect import (
+    FIELD_HOLD_FIRST_SECONDS,
+    FIELD_HOLD_LAST_STEP,
     SUPPORTED_DESTINATIONS,
     EffectAuthority,
     EffectConsent,
@@ -78,6 +81,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectNoChange,
     FieldEffectOperation,
     FieldEffectPlan,
+    field_hold_seconds,
 )
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import (
@@ -3496,6 +3500,304 @@ def test_atomic_claim_and_unexpected_effect_behavior_honor_durable_suspension(
     )
 
 
+def test_an_unexpected_answer_holds_its_field_and_its_plans_wait_unsent(
+    effects: _EffectEnvironment,
+) -> None:
+    """A held field's plans wait unclaimed until the hold lifts (#2188)."""
+    held = _plan(effects, suffix="e")
+    other = _plan(effects, destination="subtitle", suffix="f")
+    effects.repository.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="title",
+        reason="unexpected_effect_behavior",
+        changed_at=effects.clock(),
+    )
+    recorded_at = effects.clock.value
+
+    def ready() -> object:
+        return effects.repository.field_effect_activity_data(50)["counts"]
+
+    # Activity never presents a held plan as about to write (#1568).
+    assert ready() == {"planned": 1}
+    assert effects.repository.field_effect_deferred(held.plan.plan_id)
+    assert not effects.repository.field_effect_deferred(other.plan.plan_id)
+    assert effects.repository.next_field_effect_plan_id(None) == (
+        other.plan.plan_id,
+        "books",
+    )
+    with pytest.raises(GuardedApplicationError, match="deferred"):
+        effects.service.apply(held.plan.plan_id)
+    assert effects.service.status(held.plan.plan_id).state == "planned"
+    # A later answer of another kind never replaces the hold, and a lift
+    # takes only a hold last renewed before its bound.
+    effects.repository.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="title",
+        reason="field_unavailable",
+        changed_at=effects.clock(),
+    )
+    first_hold = recorded_at + FIELD_HOLD_FIRST_SECONDS
+    assert effects.repository.lift_field_effect_holds(first_hold) == 0
+    assert (
+        effects.repository.field_effect_capability_suspension("primary", "title")
+        == "unexpected_effect_behavior"
+    )
+    assert effects.repository.lift_field_effect_holds(first_hold + 1) == 1
+    assert (
+        effects.repository.field_effect_capability_suspension("primary", "title")
+        is None
+    )
+    assert not effects.repository.field_effect_deferred(held.plan.plan_id)
+    assert ready() == {"planned": 2}
+    assert effects.service.apply(held.plan.plan_id).state == "verified"
+    with pytest.raises(FieldEffectError, match="invalid_suspension"):
+        effects.repository.lift_field_effect_holds(-1)
+
+
+def test_an_unexpected_answer_to_the_pre_read_leaves_the_plan_waiting(
+    effects: _EffectEnvironment,
+) -> None:
+    """Nothing was sent, so the plan waits behind its field's hold rather
+    than staling, and is sent once the hold lifts (#2188)."""
+    operation = _plan(effects, suffix="a")
+    effects.target.unavailable_scope_next = "destination"
+    effects.target.unavailable_reason_next = "unexpected_effect_behavior"
+    waiting = effects.service.apply(operation.plan.plan_id)
+    assert (waiting.state, waiting.failure, waiting.attempt) == ("planned", None, 0)
+    assert effects.repository.field_effect_deferred(operation.plan.plan_id)
+    assert _hold_steps(effects) == [("primary", "title", 1, 0)]
+    assert (
+        effects.repository.lift_field_effect_holds(
+            effects.clock.value + FIELD_HOLD_FIRST_SECONDS + 1
+        )
+        == 1
+    )
+    assert effects.service.apply(operation.plan.plan_id).state == "verified"
+    assert _hold_steps(effects) == [("primary", "title", 1, 1)]
+
+
+def _hold_steps(effects: _EffectEnvironment) -> list[tuple[str, str, int, int]]:
+    return effects.repository._connection.execute(
+        "SELECT connection_name,destination,step,written FROM field_effect_hold_steps "
+        "ORDER BY connection_name,destination"
+    ).fetchall()
+
+
+def test_each_further_hold_on_a_field_lasts_twice_as_long_up_to_a_day(
+    effects: _EffectEnvironment,
+) -> None:
+    """A field's holds go 1, 2, 4, 8, 16 hours, then a day each, and a
+    verified write to the field starts the next one at an hour (#2188)."""
+
+    def hold(destination: str = "title") -> None:
+        effects.repository.suspend_field_effect_capability(
+            scope="destination",
+            connection="primary",
+            destination=destination,
+            reason="unexpected_effect_behavior",
+            changed_at=effects.clock.value,
+        )
+
+    def held() -> bool:
+        return (
+            effects.repository.field_effect_capability_suspension("primary", "title")
+            == "unexpected_effect_behavior"
+        )
+
+    for hours in (1, 2, 4, 8, 16, 24, 24, 24):
+        hold()
+        # An answer while the field is still held renews the hold at its own
+        # step; it never takes the next one.
+        effects.clock.value += 60
+        hold()
+        lasts = effects.clock.value + hours * 3_600
+        assert effects.repository.lift_field_effect_holds(lasts) == 0
+        assert held()
+        assert effects.repository.lift_field_effect_holds(lasts + 1) == 1
+        assert not held()
+        effects.clock.value = lasts + 1
+    assert _hold_steps(effects) == [("primary", "title", FIELD_HOLD_LAST_STEP, 0)]
+    # Another field keeps its own steps.
+    hold("subtitle")
+    assert _hold_steps(effects) == [
+        ("primary", "subtitle", 1, 0),
+        ("primary", "title", FIELD_HOLD_LAST_STEP, 0),
+    ]
+    # A verified write to the field starts its next hold at the first step.
+    operation = _plan(effects, suffix="9")
+    assert effects.service.apply(operation.plan.plan_id).state == "verified"
+    assert _hold_steps(effects) == [
+        ("primary", "subtitle", 1, 0),
+        ("primary", "title", FIELD_HOLD_LAST_STEP, 1),
+    ]
+    effects.clock.value += 1
+    hold()
+    assert _hold_steps(effects)[1] == ("primary", "title", 1, 0)
+    lasts = effects.clock.value + FIELD_HOLD_FIRST_SECONDS
+    assert effects.repository.lift_field_effect_holds(lasts) == 1  # the subtitle's
+    assert held()
+    assert effects.repository.lift_field_effect_holds(lasts + 1) == 1
+    assert not held()
+    with pytest.raises(FieldEffectError, match="invalid_suspension"):
+        field_hold_seconds(FIELD_HOLD_LAST_STEP + 1)
+
+
+def test_a_hold_recorded_before_steps_counts_as_the_first(
+    effects: _EffectEnvironment,
+) -> None:
+    """A hold an earlier build left has no step: it lifts after an hour and
+    the field's next hold lasts two (#2188)."""
+    effects.repository.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="title",
+        reason="unexpected_effect_behavior",
+        changed_at=effects.clock.value,
+    )
+    effects.repository._connection.execute("DELETE FROM field_effect_hold_steps")
+    lasts = effects.clock.value + FIELD_HOLD_FIRST_SECONDS
+    assert effects.repository.lift_field_effect_holds(lasts) == 0
+    assert effects.repository.lift_field_effect_holds(lasts + 1) == 1
+    assert _hold_steps(effects) == [("primary", "title", 1, 0)]
+    effects.clock.value = lasts + 1
+    effects.repository.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="title",
+        reason="unexpected_effect_behavior",
+        changed_at=effects.clock.value,
+    )
+    assert _hold_steps(effects) == [("primary", "title", 2, 0)]
+
+
+def test_a_write_verified_while_its_hold_runs_keeps_that_hold_and_resets_the_next(
+    effects: _EffectEnvironment,
+) -> None:
+    """An unexpected answer to a write that landed holds the field at its
+    step; the read-back that verifies it leaves that hold its length and
+    starts the next one at an hour (#2188)."""
+
+    def hold() -> None:
+        effects.repository.suspend_field_effect_capability(
+            scope="destination",
+            connection="primary",
+            destination="title",
+            reason="unexpected_effect_behavior",
+            changed_at=effects.clock.value,
+        )
+
+    def held() -> bool:
+        return (
+            effects.repository.field_effect_capability_suspension("primary", "title")
+            == "unexpected_effect_behavior"
+        )
+
+    for hours in (1, 2):
+        hold()
+        effects.clock.value += hours * 3_600 + 1
+        assert effects.repository.lift_field_effect_holds(effects.clock.value) == 1
+    operation = _plan(effects, suffix="b")
+    effects.target.ambiguous_next = "desired"
+    effects.target.suspension_scope_next = "destination"
+    assert effects.service.apply(operation.plan.plan_id).state == "verified"
+    assert held()
+    assert _hold_steps(effects) == [("primary", "title", 3, 1)]
+    (recorded_at,) = effects.repository._connection.execute(
+        "SELECT updated_at FROM field_effect_suspensions WHERE destination='title'"
+    ).fetchone()
+    four_hours = recorded_at + 4 * 3_600
+    assert (
+        effects.repository.lift_field_effect_holds(
+            recorded_at + FIELD_HOLD_FIRST_SECONDS + 1
+        )
+        == 0
+    )
+    assert effects.repository.lift_field_effect_holds(four_hours) == 0
+    assert held()
+    assert effects.repository.lift_field_effect_holds(four_hours + 1) == 1
+    assert _hold_steps(effects) == [("primary", "title", 3, 1)]
+    effects.clock.value = four_hours + 1
+    hold()
+    assert _hold_steps(effects) == [("primary", "title", 1, 0)]
+    lasts = effects.clock.value + FIELD_HOLD_FIRST_SECONDS
+    assert effects.repository.lift_field_effect_holds(lasts) == 0
+    assert effects.repository.lift_field_effect_holds(lasts + 1) == 1
+
+
+def test_a_write_verified_while_an_earlier_builds_hold_runs_resets_the_next(
+    effects: _EffectEnvironment,
+) -> None:
+    """A hold with no step that outlives a verified write still lifts after
+    an hour, and the field's next hold lasts an hour, not two (#2188)."""
+    operation = _plan(effects, suffix="c")
+    effects.target.ambiguous_next = "desired"
+    effects.target.suspension_scope_next = "destination"
+    assert effects.service.apply(operation.plan.plan_id).state == "verified"
+    # Seen as an earlier build left it: the hold runs with no step.
+    effects.repository._connection.execute("DELETE FROM field_effect_hold_steps")
+    # The write is verified again, with the earlier build's hold running.
+    verified = effects.repository.get_field_effect(operation.plan.plan_id)
+    effects.repository._field_effects._forget_field_hold_steps(verified)
+    assert _hold_steps(effects) == [("primary", "title", 1, 1)]
+    lasts = effects.clock.value + FIELD_HOLD_FIRST_SECONDS
+    assert effects.repository.lift_field_effect_holds(lasts + 1) == 1
+    effects.clock.value = lasts + 1
+    effects.repository.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="title",
+        reason="unexpected_effect_behavior",
+        changed_at=effects.clock.value,
+    )
+    assert _hold_steps(effects) == [("primary", "title", 1, 0)]
+
+
+@pytest.mark.parametrize(
+    ("scope", "reason", "state", "failure", "suspension"),
+    (
+        (
+            "connection",
+            "connection_unavailable",
+            "stale",
+            "connection",
+            "connection_unavailable",
+        ),
+        (
+            "destination",
+            "unexpected_effect_behavior",
+            "planned",
+            None,
+            "unexpected_effect_behavior",
+        ),
+    ),
+)
+def test_a_refused_recovery_cover_read_is_recorded_as_the_read_before_the_write(
+    effects: _EffectEnvironment,
+    scope: Literal["connection", "destination"],
+    reason: Literal["connection_unavailable", "unexpected_effect_behavior"],
+    state: str,
+    failure: str | None,
+    suspension: str,
+) -> None:
+    """The cover read that keeps a restore point sent nothing: an outage is
+    waited out and an unexpected answer holds the field (#2188)."""
+    cover = _plan(effects, "cover", None, "cover_" + "5" * 64, "e")
+
+    def refuse(_: object) -> bytes:
+        raise TargetServiceUnavailable(scope, reason)
+
+    effects.recovery._reader = refuse
+    result = effects.service.apply(cover.plan.plan_id)
+    assert (result.state, result.failure, result.attempt) == (state, failure, 0)
+    assert (
+        effects.repository.field_effect_capability_suspension("primary", "cover")
+        == suspension
+    )
+    assert not effects.recovery.exists(cover.plan.plan_id)
+
+
 def test_final_target_read_persists_typed_connection_unavailability(
     effects: _EffectEnvironment,
 ) -> None:
@@ -5959,6 +6261,53 @@ def test_audiobook_pair_recovery_preserves_remaining_guards(audiobook_pair, boun
     assert pair.repo._connection.execute(
         "SELECT count(*) FROM field_effects WHERE state='verified'"
     ).fetchone() == (0,)
+
+
+def test_a_held_subtitle_defers_its_paired_title_until_the_hold_lifts(audiobook_pair):
+    """A held field's pending decisions plan once the hold lifts (#2188)."""
+    pair = audiobook_pair
+    lane = ContinuousGuardedApplication(
+        pair.repo,
+        {("primary", "audio"): pair.service},
+        {("primary", "audio"): pair.env.capabilities},
+        pair.authority,
+        (("primary", "audio"),),
+        pair.env.clock,
+        lambda *_: None,
+    )
+    pair.repo.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="subtitle",
+        reason="unexpected_effect_behavior",
+        changed_at=pair.env.clock(),
+    )
+    assert lane.schedule() == 0
+    lane._lift_expired_holds()
+    assert (
+        pair.repo.field_effect_capability_suspension("primary", "subtitle")
+        == "unexpected_effect_behavior"
+    )
+    pair.env.clock.value += FIELD_HOLD_FIRST_SECONDS + 1
+    lane._lift_expired_holds()
+    assert pair.repo.field_effect_capability_suspension("primary", "subtitle") is None
+    assert lane.schedule() == 1
+    row = pair.repo._connection.execute(
+        "SELECT plan_id FROM field_effects WHERE destination='title'"
+    ).fetchone()
+    assert row is not None
+    # Held again before it is claimed, the paired title waits with it.
+    pair.repo.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="subtitle",
+        reason="unexpected_effect_behavior",
+        changed_at=pair.env.clock(),
+    )
+    assert pair.repo.field_effect_deferred(row[0])
+    assert pair.repo.next_field_effect_plan_id(None) is None
+    assert pair.repo.field_effect_activity_data(50)["counts"] == {}
+    assert pair.patches() == []
 
 
 def test_audiobook_pair_binds_the_subtitle_of_its_own_generation(audiobook_pair):

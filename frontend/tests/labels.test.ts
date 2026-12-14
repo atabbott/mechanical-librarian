@@ -32,6 +32,7 @@ import {
   coverSourceLabels,
   destinationLabel,
   destinationPhrase,
+  writeHoldSubject,
   fieldStateLabels,
   fieldObservationText,
   languageName,
@@ -150,6 +151,13 @@ describe('owner labels (#1286)', () => {
     expect(`Which ${destinationPhrase('isbn')} should this work use?`).toBe(
       'Which ISBN should this work use?',
     )
+  })
+
+  it('names the field a write hold stops, or every write for a connection hold (#2188)', () => {
+    expect(writeHoldSubject('cover')).toBe('Writes to the cover')
+    expect(writeHoldSubject('isbn')).toBe('Writes to the ISBN')
+    expect(writeHoldSubject(null)).toBe('Writes')
+    expect(writeHoldSubject('unknown')).toBe('Writes')
   })
 
   it('names a provider reference by its provider and leaves other text as it is', () => {
