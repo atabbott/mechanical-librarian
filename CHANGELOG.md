@@ -932,6 +932,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Focus stays on Save after description, matching or current-cover
+  preferences are saved, and Show more covers always moves it to the first
+  book it adds (#2199).
 - Starting an earlier build over a database a newer build upgraded now says
   so: "This database was upgraded by a newer build. Start that build again, or
   put back the restore point." It no longer asks for a clean rebuild (#2152).

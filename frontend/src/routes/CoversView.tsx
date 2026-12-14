@@ -900,15 +900,22 @@ function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: strin
     if (inList && !selectedId && (tab === 'decide' || tab === 'kept') && firstOpen && wide())
       select(firstOpen.review_case_id, true)
   })
+  // The first book Show more added takes focus once the list holds it: the
+  // fetch can settle before the new page reaches the list.
+  const focusAdded = useRef<number | null>(null)
+  useEffect(() => {
+    const index = focusAdded.current
+    if (index === null || works.length <= index) return
+    focusAdded.current = null
+    focusLater(() =>
+      document.querySelector<HTMLElement>(`.covers-list [data-cover-index="${String(index)}"]`),
+    )
+  }, [works.length])
   const showMore = () => {
-    const first = works.length
-    void pages
-      .fetchNextPage()
-      .then(() =>
-        focusLater(() =>
-          document.querySelector<HTMLElement>(`.covers-list [data-cover-index="${String(first)}"]`),
-        ),
-      )
+    focusAdded.current = works.length
+    void pages.fetchNextPage().then((result) => {
+      if (result.isError) focusAdded.current = null
+    })
   }
   return {
     pages,
