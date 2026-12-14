@@ -3511,6 +3511,12 @@ def test_an_unexpected_answer_holds_its_field_and_its_plans_wait_unsent(
         changed_at=effects.clock(),
     )
     recorded_at = effects.clock.value
+
+    def ready() -> object:
+        return effects.repository.field_effect_activity_data(50)["counts"]
+
+    # Activity never presents a held plan as about to write (#1568).
+    assert ready() == {"planned": 1}
     assert effects.repository.field_effect_deferred(held.plan.plan_id)
     assert not effects.repository.field_effect_deferred(other.plan.plan_id)
     assert effects.repository.next_field_effect_plan_id(None) == (
@@ -3540,6 +3546,7 @@ def test_an_unexpected_answer_holds_its_field_and_its_plans_wait_unsent(
         is None
     )
     assert not effects.repository.field_effect_deferred(held.plan.plan_id)
+    assert ready() == {"planned": 2}
     assert effects.service.apply(held.plan.plan_id).state == "verified"
     with pytest.raises(FieldEffectError, match="invalid_suspension"):
         effects.repository.lift_field_effect_holds(-1)
@@ -6053,6 +6060,7 @@ def test_a_held_subtitle_defers_its_paired_title_until_the_day_passes(audiobook_
     )
     assert pair.repo.field_effect_deferred(row[0])
     assert pair.repo.next_field_effect_plan_id(None) is None
+    assert pair.repo.field_effect_activity_data(50)["counts"] == {}
     assert pair.patches() == []
 
 

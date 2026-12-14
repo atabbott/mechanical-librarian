@@ -34,6 +34,7 @@ from mechanical_librarian.domain.automatic_decision import (
 )
 from mechanical_librarian.domain.field_effect import (
     SUPPORTED_DESTINATIONS,
+    UNEXPECTED_EFFECT_HOLD_SECONDS,
     EffectAuthority,
     EffectConsent,
     FieldEffectError,
@@ -3876,3 +3877,40 @@ def test_the_schedule_sweeps_waiting_question_checks_beside_resume(
     )
     service.schedule()
     assert repository.retries == ([(None, 7, True)] if beside_preparation else [])
+
+
+def test_each_pass_lifts_a_field_hold_once_its_day_has_passed() -> None:
+    """The worker's own pass lifts a hold and starts the walk over (#2188)."""
+    service, repository, _, _, now = _walk_service([])
+    announced: list[tuple[str, str | None]] = []
+    service.attach_updates(lambda topic, case: announced.append((topic, case)))
+    now[0] = 1_000
+    repository.suspensions[("destination", "primary", "cover")] = (
+        "unexpected_effect_behavior",
+        1_000,
+    )
+    repository.suspensions[("destination", "primary", "title")] = (
+        "field_unavailable",
+        1_000,
+    )
+    service._run_until_idle()
+    generation = service._schedule_generation
+    announced.clear()
+    # A full day after the answer is not yet past it.
+    now[0] = 1_000 + UNEXPECTED_EFFECT_HOLD_SECONDS
+    service._run_until_idle()
+    assert ("destination", "primary", "cover") in repository.suspensions
+    assert service._schedule_generation == generation
+    assert announced == []
+    now[0] += 1
+    service._run_until_idle()
+    assert ("destination", "primary", "cover") not in repository.suspensions
+    # Only the hold lifts; a refusal waits for an observation that disproves it.
+    assert ("destination", "primary", "title") in repository.suspensions
+    assert service._schedule_generation == generation + 1
+    assert service._walk_cause == "wake"
+    assert ("activity", None) in announced and ("library", None) in announced
+    announced.clear()
+    service._run_until_idle()
+    assert service._schedule_generation == generation + 1
+    assert announced == []

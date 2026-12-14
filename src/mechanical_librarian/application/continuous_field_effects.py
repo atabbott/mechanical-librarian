@@ -769,7 +769,10 @@ class ContinuousGuardedApplication:
         before = self._clock() - UNEXPECTED_EFFECT_HOLD_SECONDS
         if before > 0 and self._repository.lift_field_effect_holds(before):
             self.wake()
+            # The field returns to Library and Attention, which a hold took it
+            # out of, as well as to Activity's write holds.
             self._announce("activity", None)
+            self._announce("library", None)
 
     def _advance_schedule_cursor(
         self,
