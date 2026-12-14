@@ -2900,6 +2900,9 @@ class _PreparationConnection(_ClosedModel):
     state: Literal["paused", "checking", "recovered"]
     affected: int = Field(ge=0)
     updated_at: int = Field(ge=0)
+    # When preparation checks an unavailable connection again by itself
+    # (#2186); null when no automatic check will run.
+    next_check_at: int | None = Field(default=None, ge=0)
 
 
 class _PreparationTriggerRecord(_ClosedModel):

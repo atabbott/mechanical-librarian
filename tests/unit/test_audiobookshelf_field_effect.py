@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -542,15 +543,39 @@ def test_success_without_body_is_accepted_and_write_refusals_are_ambiguous(
         "destination",
         "insufficient_permission",
     )
+    for status in (500, 502, 503, 504, 408, 429):
+        case.detail["media"]["metadata"]["title"] = "Before"
+        case.detail["updatedAt"] = 7
+        case.write_status = status
+        lost = case.target.apply(_plan("title", "Before", "After"))
+        # The service not answering for now holds the connection, never the
+        # field, and the sent request's outcome stays unknown (#2188).
+        assert (lost.outcome, lost.suspension_scope, lost.suspension_reason) == (
+            "ambiguous",
+            "connection",
+            "connection_unavailable",
+        ), status
     case.detail["media"]["metadata"]["title"] = "Before"
     case.detail["updatedAt"] = 7
-    case.write_status = 500
-    failed = case.target.apply(_plan("title", "Before", "After"))
-    assert (failed.outcome, failed.suspension_scope, failed.suspension_reason) == (
-        "ambiguous",
-        "destination",
-        "unexpected_effect_behavior",
-    )
+    case.write_status = 413
+    too_large = case.target.apply(_plan("title", "Before", "After"))
+    # One request refused as too large holds nothing: the read-back decides
+    # it, and the field's other changes carry on (#2188).
+    assert (
+        too_large.outcome,
+        too_large.suspension_scope,
+        too_large.suspension_reason,
+    ) == ("ambiguous", None, None)
+    for status in (400, 409, 422):
+        case.detail["media"]["metadata"]["title"] = "Before"
+        case.detail["updatedAt"] = 7
+        case.write_status = status
+        failed = case.target.apply(_plan("title", "Before", "After"))
+        assert (failed.outcome, failed.suspension_scope, failed.suspension_reason) == (
+            "ambiguous",
+            "destination",
+            "unexpected_effect_behavior",
+        ), status
 
     case.requests.clear()
     changed = _plan("title", "Elsewhere", "After")
@@ -760,7 +785,14 @@ def test_streamed_reads_reject_encoded_or_oversized_responses(case: _Case) -> No
     (
         (401, ("connection", "connection_unavailable")),
         (403, ("destination", "insufficient_permission")),
-        (500, ("destination", "unexpected_effect_behavior")),
+        (500, ("connection", "connection_unavailable")),
+        (502, ("connection", "connection_unavailable")),
+        (503, ("connection", "connection_unavailable")),
+        (504, ("connection", "connection_unavailable")),
+        (408, ("connection", "connection_unavailable")),
+        (429, ("connection", "connection_unavailable")),
+        (400, ("destination", "unexpected_effect_behavior")),
+        (410, ("destination", "unexpected_effect_behavior")),
     ),
 )
 def test_target_read_failures_preserve_connection_permission_and_unexpected_scope(
@@ -925,7 +957,9 @@ def test_oversized_cover_reads_suspend_the_destination_before_and_after_write(
     repository.close()
 
 
-@pytest.mark.parametrize("outcome", (401, 403, 500, "transport_loss"))
+@pytest.mark.parametrize(
+    "outcome", (401, 403, 400, 413, 500, 502, 429, "transport_loss")
+)
 def test_post_dispatch_status_and_transport_loss_reconcile_through_application(
     case: _Case, outcome: object
 ) -> None:
@@ -986,11 +1020,80 @@ def test_post_dispatch_status_and_transport_loss_reconcile_through_application(
     assert requests.count("GET") >= 4
     assert repository.field_effect_capability_suspension(plan.connection, "title") == (
         "connection_unavailable"
-        if outcome in {401, "transport_loss"}
+        if outcome in {401, 500, 502, 429, "transport_loss"}
         else "insufficient_permission"
         if outcome == 403
+        else None
+        if outcome == 413
         else "unexpected_effect_behavior"
     )
+    repository.close()
+
+
+def test_a_request_refused_as_too_large_takes_its_own_retries_and_holds_nothing(
+    case: _Case,
+) -> None:
+    """A 413 that never lands is sent at most three times, read back each
+    time, and ends that one change without holding its field (#2188)."""
+    detail = {
+        "id": "item-1",
+        "libraryId": "library-1",
+        "mediaType": "book",
+        "updatedAt": 7,
+        "media": {"metadata": {"title": "Before"}, "tags": []},
+    }
+    requests: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(
+                200, headers={"content-type": "application/json"}, json=detail
+            )
+        return httpx.Response(413)
+
+    target = AudiobookshelfFieldEffectTarget(
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handle)),
+        endpoint="https://abs.example.invalid",
+        library_id="library-1",
+        artifacts=case.artifacts,
+    )
+    root = Path(case.directory.name) / "too-large"
+    root.mkdir()
+    os.chmod(root, 0o700)
+    repository = open_repository(root / "effects.sqlite")
+    plan = _plan(
+        "title",
+        "Before",
+        "After",
+        envelope_identity=repository.field_effect_consent_envelope_identity("books"),
+    )
+    repository.record_field_effect(FieldEffectOperation(plan, updated_at=1))
+    current = type("Current", (), {"current": lambda self, value: True})()
+    ticks = iter(range(10, 200))
+    service = GuardedFieldApplication(
+        repository,
+        target,
+        FakeBackupReadiness(),
+        FakeCapabilityObserver("e" * 64),
+        current,
+        FakeDependencyCurrentness(),
+        current,
+        PrivateCoverRecoveryStore(root / "recovery", lambda _: b""),
+        FakeForwardReevaluation(),
+        lambda: next(ticks),
+    )
+    states = [service.apply(plan.plan_id) for _ in range(3)]
+    assert [(state.state, state.failure) for state in states] == [
+        ("retryable", "not_applied"),
+        ("retryable", "not_applied"),
+        ("stale", "retry_exhausted"),
+    ]
+    assert requests.count("PATCH") == 3
+    assert (
+        repository.field_effect_capability_suspension(plan.connection, "title") is None
+    )
+    assert not repository.field_effect_deferred(plan.plan_id)
     repository.close()
 
 
@@ -1505,3 +1608,97 @@ def test_an_original_the_decoder_refuses_is_put_back_from_the_retained_store(
     assert case.target.apply(plan).outcome == "accepted"
     assert case.cover_bytes == _PNG
     assert case.target.read(plan).value == "cover_" + digest
+
+
+@pytest.mark.parametrize(
+    ("status", "disposition"),
+    (
+        (502, ("connection", "connection_unavailable")),
+        (429, ("connection", "connection_unavailable")),
+        (401, ("connection", "connection_unavailable")),
+        (403, ("destination", "insufficient_permission")),
+        (400, ("destination", "unexpected_effect_behavior")),
+    ),
+)
+def test_cover_read_status_holds_the_connection_for_a_service_not_answering(
+    case: _Case, status: int, disposition: tuple[str, str]
+) -> None:
+    # The cover read before a write and the recovery read classify a server
+    # error, timeout answer or throttle as a lost connection (#2188).
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/cover"):
+            return httpx.Response(status)
+        return httpx.Response(
+            200, headers={"content-type": "application/json"}, json=case.detail
+        )
+
+    target = AudiobookshelfFieldEffectTarget(
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handle)),
+        endpoint="https://abs.example.invalid",
+        library_id="library-1",
+        artifacts=case.artifacts,
+    )
+    plan = _plan("cover", None, case.cover)
+    with pytest.raises(TargetServiceUnavailable) as raised:
+        target.read(plan)
+    assert (raised.value.scope, raised.value.reason) == disposition
+    with pytest.raises(TargetServiceUnavailable) as raised:
+        target.read_cover_bytes(plan)
+    assert (raised.value.scope, raised.value.reason) == disposition
+
+
+@pytest.mark.parametrize(
+    "headers",
+    (
+        {"content-type": "text/html", "content-encoding": "gzip"},
+        {"content-type": "text/html"},
+    ),
+)
+def test_a_refusal_is_classified_by_its_status_before_its_body_is_read(
+    case: _Case, headers: dict[str, str]
+) -> None:
+    # A proxy's encoded or oversized error page never hides the status that
+    # says the service is not answering for now (#2188).
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = b"x" * 4096
+        if "content-encoding" in headers:
+            body = gzip.compress(body)
+        return httpx.Response(503, headers=headers, content=body)
+
+    target = AudiobookshelfFieldEffectTarget(
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handle)),
+        endpoint="https://abs.example.invalid",
+        library_id="library-1",
+        artifacts=case.artifacts,
+        maximum_response_bytes=1024,
+    )
+    for plan, read in (
+        (_plan("title", "Before", "After"), target.read),
+        (_plan("cover", None, case.cover), target.read_cover_bytes),
+    ):
+        with pytest.raises(TargetServiceUnavailable) as raised:
+            read(plan)
+        assert (raised.value.scope, raised.value.reason) == (
+            "connection",
+            "connection_unavailable",
+        )
+
+
+def test_a_lost_connection_during_the_recovery_cover_read_is_connection_loss(
+    case: _Case,
+) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadError("lost", request=request)
+
+    target = AudiobookshelfFieldEffectTarget(
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handle)),
+        endpoint="https://abs.example.invalid",
+        library_id="library-1",
+        artifacts=case.artifacts,
+    )
+    with pytest.raises(TargetServiceUnavailable) as raised:
+        target.read_cover_bytes(_plan("cover", None, case.cover))
+    assert (raised.value.scope, raised.value.reason) == (
+        "connection",
+        "connection_unavailable",
+    )

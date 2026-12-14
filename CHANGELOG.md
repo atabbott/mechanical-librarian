@@ -21,6 +21,15 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command (in progress)
 
+- **Ledger migration.** An unexpected answer from Audiobookshelf around a
+  write no longer stops writes to that field for good. A `5xx`, `408` or `429`
+  answer is waited out as Audiobookshelf being unavailable, like a lost
+  connection. A `413` (request too large) stops only that change, after its
+  retries. Any other unexpected answer holds the field for an hour, then twice
+  as long after each repeat, up to a day, and for an hour again once a change
+  to it is written. A field held before this version is released within an
+  hour of the upgrade, so its new changes are written; a change that hold had
+  already stopped stays stopped (#2188).
 - **Ledger migration.** Building the new release and starting it is the
   whole upgrade. When the database needs a regeneration or a ledger
   migration, the container runs it before the server starts, keeping a
@@ -81,6 +90,11 @@ brackets are GitHub issues.
   to 8 GiB, checked again before each use, and fetched again when their
   book is searched again (#2151).
 - Find this book shows Open Library cover previews (#2151).
+- When Audiobookshelf does not answer, preparation checks the connection
+  again by itself after 1 minute, then 5 and 15 minutes apart, then every
+  hour, and starts again after a restart. The notice says when the next check is due; Check
+  connection again still checks at once. A refused key, access or
+  certificate still waits for you (#2186).
 
 ## 0.39.0 — Owner trust (in progress)
 

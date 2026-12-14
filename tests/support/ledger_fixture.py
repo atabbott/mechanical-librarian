@@ -8,8 +8,8 @@ the shipped build can write:
 - one work prepared under a qualified Automatic contributor-names policy;
 - the owner's answers of each outcome, one carried to a later case and
   carried `settled` once written, through a write a targeted read confirms;
-- Resume, a suspended destination, Automatic's write and the no-change row
-  of its next decision, with the value it kept;
+- Resume, a suspended destination, a held one and its step, Automatic's
+  write and the no-change row of its next decision, with the value it kept;
 - owner cover choices, one written (its pointer and cleanup), and the taste
   profile built from them;
 - an identifiers file import with its link, and an authored description;
@@ -590,6 +590,15 @@ def generate(root: Path) -> Path:
             connection="primary",
             destination="narrators",
             reason="field_unavailable",
+            changed_at=33,
+        )
+        # Writes to the publisher are held after an unexpected answer, at
+        # their first step (#2188).
+        library.root.suspend_field_effect_capability(
+            scope="destination",
+            connection="primary",
+            destination="publisher",
+            reason="unexpected_effect_behavior",
             changed_at=33,
         )
         # Back under Automatic, its authors write lands. The owner presses

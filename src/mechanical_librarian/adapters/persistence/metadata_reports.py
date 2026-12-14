@@ -1327,6 +1327,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             observed_at=observed_at,
         )
 
+    def lift_field_effect_holds(self, now: int) -> int:
+        return self._field_effects.lift_field_effect_holds(now)
+
     def claim_field_effect(
         self, plan_id: str, expected_state: str, claim_token: str, claimed_at: int
     ) -> FieldEffectOperation:
@@ -1642,9 +1645,19 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         self._review_scans.hold_target_connection(connection, code, updated_at)
 
     def begin_target_connection_check(
-        self, connection: str, checked_at: int
+        self,
+        connection: str,
+        checked_at: int,
+        *,
+        expected_epoch: int | None = None,
+        expected_updated_at: int | None = None,
     ) -> TargetConnectionCondition | None:
-        return self._review_scans.begin_target_connection_check(connection, checked_at)
+        return self._review_scans.begin_target_connection_check(
+            connection,
+            checked_at,
+            expected_epoch=expected_epoch,
+            expected_updated_at=expected_updated_at,
+        )
 
     def finish_target_connection_check(
         self, connection: str, epoch: int, code: str | None, checked_at: int
