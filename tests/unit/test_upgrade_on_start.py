@@ -154,7 +154,7 @@ class _Session:
         pytest.fail("a start never regenerates")
 
     def close(self) -> None:
-        self.calls.append("close")
+        self._call("close")
 
 
 class _Store:
@@ -319,6 +319,24 @@ def test_a_failure_after_admission_waits(
     assert upgrade_on_start(_Store(session), grace_seconds=0) is expected
     assert session.calls[-2:] == [fail, "close"]
     assert _events(capsys)[-1] == _waiting(expected)
+
+
+@pytest.mark.parametrize(
+    "session",
+    [
+        _Session(fail="close", error=MetadataReportError("cleanup failed")),
+        _Session(current=True, fail="close", error=OSError("cleanup failed")),
+    ],
+    ids=["after_an_update", "after_a_current_store"],
+)
+def test_a_failed_close_waits_instead_of_serving(
+    capsys: pytest.CaptureFixture[str], session: _Session
+) -> None:
+    """Releasing the database can fail after the start's work is done; the
+    start then shows `stopped` rather than going on to the server."""
+    assert upgrade_on_start(_Store(session), grace_seconds=0) is Waiting.STOPPED
+    assert session.calls[-1] == "close"
+    assert _events(capsys)[-1] == _waiting("stopped")
 
 
 class _Clock:
@@ -556,6 +574,27 @@ def test_a_running_server_makes_the_start_wait(
     finally:
         server.close()
     assert _events(capsys) == [_waiting("in_use")]
+
+
+def test_a_current_store_is_admitted_without_a_copy_or_a_reserve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every start admits the database, so a current one must cost no more
+    than the server's own open: no scratch copy of the ledger, no free-space
+    reserve, and nothing left on the volume."""
+
+    def refused(*_arguments: object) -> None:
+        pytest.fail("a current store needs no copy or reserve")
+
+    path = _fresh(tmp_path / "data")
+    before = _volume(path)
+    monkeypatch.setattr(regeneration, "_validate_ledger_content", refused)
+    monkeypatch.setattr(regeneration, "_space", refused)
+    monkeypatch.setattr(regeneration, "_scratch", refused)
+    assert _start(path) is None
+    assert _volume(path) == before
+    assert os.listdir(path.parent) == ["application.sqlite3"]
+    assert _events(capsys) == []
 
 
 def test_an_absent_database_is_left_to_todays_path(

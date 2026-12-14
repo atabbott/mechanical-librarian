@@ -395,7 +395,12 @@ def upgrade_on_start(
     except (MetadataReportError, OSError) as error:
         reason = _failed(error)
     finally:
-        session.close()
+        try:
+            session.close()
+        except (MetadataReportError, OSError):
+            # Releasing the lock or the binding failed: never go on to the
+            # server with the volume in that state.
+            reason = Waiting.STOPPED
     return _waiting(reason)
 
 
