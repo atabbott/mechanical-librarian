@@ -313,10 +313,11 @@ def test_each_fixtures_consents_bind_its_formats_frozen_envelope(version: int) -
     assert consents
     for consent in consents:
         library = consent["library"]
-        assert resolved[library] is not None
+        resolved_id = resolved[library]
+        assert resolved_id is not None
         assert consent["envelope_identity"] == consent_envelope_identity(
             library,
-            resolved[library],
+            resolved_id,
             destinations=destinations,
             schema_version=schema_version,
         )
