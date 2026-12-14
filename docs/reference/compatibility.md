@@ -69,9 +69,9 @@ rule for everything else.
   with the rule list that derived them (`value-flag-rules-v1`). They are
   derived state, so a build with a different rule list is a derived
   regeneration.
-- **Consent is bound to the write destinations.** A build that changes the
-  destination set lapses every existing consent; see
-  [Upgrades](../operations/upgrades.md#changes-that-need-owner-action-without-a-rebuild).
+- **Write permission is carried across upgrades.** A build that changes the
+  fields consent covers takes a ledger migration, which carries each library's
+  consent and adds the new fields; see [Upgrades](../operations/upgrades.md).
 
 ## Supported platforms
 
@@ -144,7 +144,7 @@ refused.
 | `cover-taste-build-packet-v2` | The closed facts and image transports one taste profile build sends to its model, with the owner's kept rules, the rules the owner removed and the budget left |
 | `cover-taste-profile-v2` | A taste profile version, built or edited: up to 40 numbered rules in four sections, each written by the model, edited by the owner or the owner's own, with the texts the owner removed and the inputs it was built from. The taste judge reads it; nothing shows its verdicts yet |
 | `cover-taste-verdict-v1` | One admitted taste judge verdict: the comparison's own chosen cover reference or none, the decision, a confidence and rule numbers, bound to the profile version, packet and model. Nothing shows it yet |
-| `field-effect-consent-state-v2` | A library consent and its basis: the owner's grant or the policy activation that carried it |
+| `field-effect-consent-state-v2` | A library consent and its basis: the owner's grant, or the policy activation or upgrade that carried or added it |
 | `field-effect-consent-envelope-v1` | The consent envelope whose identity digests the destination set |
 | `field-effect-plan-v2`, `field-effect-operation-v1`, `field-effect-event-v1` | Guarded write plans, operations and their append-only audit events |
 

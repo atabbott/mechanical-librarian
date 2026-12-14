@@ -597,10 +597,10 @@ proposal, until its own rules qualify (#1479).
 
 ### Consent and guarded effects
 
-Writes need the owner's library-scoped consent for the exact destination set
-shown in Activity; adding a destination lapses it, and policy activation
-carries forward only current consent, never wider. A grant must match
-a fresh capability probe. A policy or consent change between the browser's
+Writes need the owner's library-scoped consent for the destinations shown in
+Activity; activation and upgrades carry only current consent, and an upgrade
+grants its new destinations to consenting libraries. A grant must match a
+fresh capability probe. A policy or consent change between the browser's
 re-read and the grant goes undetected; a capability or library change is
 refused.
 

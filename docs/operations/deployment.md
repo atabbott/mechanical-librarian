@@ -420,8 +420,8 @@ until you grant consent for a library in Activity. Every write then passes
 the checks listed in
 [security](../architecture/security.md#consent-and-guarded-effects), is read
 back afterwards, and uses Audiobookshelf's API with your API key. Pause and revoking consent stop new
-writes. A build that changes the set of write destinations lapses existing
-consent; see [upgrades](upgrades.md).
+writes. An upgrade keeps consent and extends it to fields the new build
+writes; see [upgrades](upgrades.md).
 Recovery of interrupted writes is in
 [backups and recovery](backups-and-recovery.md#guarded-field-effect-recovery).
 

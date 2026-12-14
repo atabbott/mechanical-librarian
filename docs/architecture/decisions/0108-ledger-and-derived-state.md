@@ -19,7 +19,8 @@
 - Superseded by: none
 - Amended by: [plain indexes updated in place](#amendment-plain-indexes-updated-in-place-2149)
   (#2149, accepted 2026-12-09); [upgrade on start](#amendment-upgrade-on-start-2155)
-  (#2155, accepted 2026-12-11)
+  (#2155, accepted 2026-12-11); [consent kept across upgrades](#amendment-consent-kept-across-upgrades-2184)
+  (#2184, proposed 2026-12-14)
 
 ## Owner answers this record rests on
 
@@ -1296,3 +1297,40 @@ without a request and without counting against the daily cap
 ([ADR-0112](0112-keep-the-reviewers-answers.md)). Cover review and description
 advice likewise send no request for a question already answered; only new
 questions are paid for.
+
+## Amendment: consent kept across upgrades (#2184)
+
+Proposed 2026-12-14, from the owner's decision that no upgrade lapses write
+consent.
+
+**Context.** A consent binds the destination set, the envelope schema and the
+library's resolution. A build that changed any of them, or a migration that
+rewrote a resolution, lapsed that library's consents, and nothing was written
+until the owner granted again. Most owners upgrade on a schedule and do not
+open the application afterwards.
+
+**The carry.** In step 6, ledger writes, the run reads each library's
+resolution before the chain. After the revocation it carries every consent
+current under the previous format's envelope to this build's, as an
+activation does
+([ADR-0039, Consent across upgrades](0039-continuous-guarded-application.md#consent-across-upgrades)).
+A destination this build adds is granted to each library whose consent was
+carried. A lapsed consent stays lapsed. A library with consent before the
+chain that resolves no policy after it, or whose resolution cannot be read,
+rolls the run back. The audit row counts consents carried and added.
+
+**The guard.** `ledger_migrations` freezes each format's destination set and
+envelope schema. The ledger pin covers them, a probe of the envelope and the
+consent basis kinds, so a change to any of them takes a new format.
+
+**Effect on this record.** "A resolution a migration rewrites lapses that
+library's consents" becomes "is carried by the run". Decision 5 of the
+upgrade-on-start amendment lists the fields the new build writes for the
+first time, in place of the libraries whose consents lapsed. Its negative
+consequence "an upgrade can lapse consent" no longer holds.
+
+**Validation.** A run over a ledger whose envelope moved carries every current
+consent and adds each new destination. It carries no lapsed or revoked consent
+and leaves an unresolved library lapsed. A derived-only run writes no consent
+row. Moving the destination set or the envelope schema without a new format
+fails the pin.

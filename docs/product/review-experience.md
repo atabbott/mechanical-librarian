@@ -541,10 +541,10 @@ Retry failed works shows only while some remain.
 ## Activity
 
 Activity is always in the masthead, with no badge. While a change waits for
-you, such as a description to restore in Audiobookshelf, the page never says
-no action is needed. Pausing writes and removing a library's write
+you, the page never says no action is needed. Pausing writes and removing a library's write
 permission are in a section you open. An upgrade notice here and in Attention
-counts answers kept and asked again until dismissed.
+counts answers kept and asked again, and names any field the new version also
+writes, until dismissed.
 
 ### Write permission
 
@@ -556,8 +556,8 @@ only once that check passes and you include at least one library.
 
 The libraries you include stay included through page updates and repeat
 checks. A change to the libraries, their fields' write support or permission,
-or the active policy clears your choice and says why. Cancel or leaving the
-page clears it too. Confirming grants only the libraries you included. If the
+or the active policy clears your choice and says why. Cancel or leaving
+clears it too. Confirming grants only the libraries you included. If the
 libraries, their fields, the policy or the database check changed since, it
 grants nothing and says so. Library and Activity state a lapsed
 permission, and neither says no action is needed while no library has permission

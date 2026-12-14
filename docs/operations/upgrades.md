@@ -58,6 +58,9 @@ made and leaves preparation to make it again. It runs on the stopped volume,
 refuses while a server holds it, and contacts neither Audiobookshelf nor any
 provider.
 
+Each library keeps its write permission, which also covers any field the new
+build writes for the first time. The notice in Activity names those fields.
+
 1. Stop the container and back up `/data`, as in
    [Before every upgrade](#before-every-upgrade).
 2. Build the new image with `docker compose build`.
@@ -355,11 +358,6 @@ one whose `private/` holds kept stores.
 
 ## Changes that need owner action without a rebuild
 
-- **Consent lapses when write destinations change.** Library consent is bound
-  to the whole set of write destinations. A build that changes that set lapses
-  every existing consent. Activity and the Library write notice say why. Grant
-  consent again in Activity; nothing is planned, claimed or scheduled until you
-  do. Activating a new metadata policy does not lapse consent.
 - **A different Python can need a regeneration.** If the new build's Python
   has different Unicode data, startup names `regenerate-derived`
   ([Compatibility](../reference/compatibility.md#the-clean-state-rule)).
