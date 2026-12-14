@@ -138,9 +138,7 @@ def test_the_pin_moves_with_each_consent_envelope_input(
     assert ledger_digest() != before
 
 
-def test_each_format_names_its_consent_envelope_and_this_one_is_this_builds() -> (
-    None
-):
+def test_each_format_names_its_consent_envelope_and_this_one_is_this_builds() -> None:
     assert sorted(ledger_migrations.CONSENT_ENVELOPES) == list(
         range(1, schema.LEDGER_FORMAT_VERSION + 1)
     )

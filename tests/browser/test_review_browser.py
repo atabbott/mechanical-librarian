@@ -16480,16 +16480,14 @@ _CALM = (
     "No action needed",
     "Guarded work continues automatically",
 )
-_DIFFERENT_FIELDS = (
-    "lapsed because this version of Mechanical Librarian can write a "
-    "different set of fields."
-)
+_ANOTHER_POLICY = "lapsed because it was given under a policy that is no longer active."
 
 
 def _consented(lapsed: tuple[str, ...], stored: dict[str, Any] | None = None):
-    """Grant every destination for both libraries, the ones in `lapsed` by an
-    earlier build that wrote one field fewer, so their envelope no longer
-    matches what this version writes (#1370)."""
+    """Grant every destination for both libraries, the ones in `lapsed` under
+    an envelope this store's policy never had (one field fewer, as no build
+    leaves since an upgrade carries consent), so it no longer applies
+    (#1370, #2184)."""
     from mechanical_librarian.adapters.persistence import field_effect_activity
     from mechanical_librarian.domain.field_effect import SUPPORTED_DESTINATIONS
 
@@ -16620,7 +16618,7 @@ def test_a_lapsed_write_permission_is_stated_by_its_settings_name(lapsed):
     names = " and ".join(
         {"ebooks": "Reading Room", "papers": "Paper Shelf"}[name] for name in lapsed
     )
-    sentence = f"Write permission for {names} {_DIFFERENT_FIELDS}"
+    sentence = f"Write permission for {names} {_ANOTHER_POLICY}"
     with _owner_page(
         settings_document=_NAMED_LIBRARIES, write_consent=_consented(lapsed)
     ) as (page, origin, _case_id):
