@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import type { ReactNode, RefObject } from 'react'
 
 import { ApiError, TARGET_DESTINATIONS, refusalCopy, uncertainWriteOutcome } from '../api/http'
@@ -10,6 +11,7 @@ import type {
   UpgradeNotice as UpgradeNoticeData,
   UpgradeNoticeView,
 } from '../api/http'
+import { bookSearch } from '../coverDecision'
 import { destinationLabel } from '../labels'
 import { useLibraryName } from '../libraryNames'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
@@ -21,7 +23,7 @@ import { Button } from './Button'
  * After an upgrade regenerated the derived rows, Activity and the Attention
  * rail say how many of the owner's answers were kept and how many are asked
  * again, until the owner dismisses it (ADR-0108, #2039). Activity also lists
- * what the upgrade set aside, each with its work, and says whether a policy
+ * what the upgrade set aside, each linking to the field asked again, and says whether a policy
  * check was stopped, how many questions the reviewer was asked, which write
  * permissions lapsed and that a restore point is kept; the Attention rail
  * says the first sentence only (#2155). Both places read one query, so a
@@ -76,7 +78,7 @@ const upgradeNoticeCopy = {
     'Descriptions you chose before 0.40.0 that were not yet in Audiobookshelf are asked again:',
   coverAsked:
     'Originals you put back and larger copies of the current cover that were not yet written are asked again:',
-  // After the work's title, which links to its case: `{title}, {field}`.
+  // After the work's title, which links to the field asked again: `{title}, {field}`.
   workField: (field: string) => `, ${field}`,
   untitledWork: (field: string, library: string) => `${field} of a work in ${library}`,
   showAll: (works: number) => `Show all ${count(works)}`,
@@ -141,28 +143,31 @@ const fieldName = (destination: string) =>
 const SetAsideWork = ({
   item,
   libraryName,
+  focusRef,
 }: {
   item: SetAsideItem
   libraryName: (name: string) => string
+  /** Set on the first work Show all reveals, which then takes focus. */
+  focusRef?: RefObject<HTMLLIElement | null> | undefined
 }) => {
   const field = fieldName(item.destination)
+  const focusable = { ref: focusRef, tabIndex: focusRef ? -1 : undefined }
   if (item.title === null)
-    return <li>{upgradeNoticeCopy.untitledWork(field, libraryName(item.library))}</li>
-  // A work preparation has not read again yet has no case to open.
+    return (
+      <li {...focusable}>{upgradeNoticeCopy.untitledWork(field, libraryName(item.library))}</li>
+    )
+  // A work preparation has not read again yet has no case to open. One that
+  // has opens in Library on the field that is asked again, as Attention does.
   const title: ReactNode =
     item.review_case_id === null ? (
       item.title
     ) : (
-      <Link
-        params={{ reviewCaseId: item.review_case_id }}
-        search={{ lens: 'all', subview: 'evidence' }}
-        to="/review/$reviewCaseId"
-      >
+      <Link to="/library" search={{ ...bookSearch(item.review_case_id), field: item.destination }}>
         {item.title}
       </Link>
     )
   return (
-    <li>
+    <li {...focusable}>
       {title}
       {upgradeNoticeCopy.workField(field)}
     </li>
@@ -179,21 +184,32 @@ const SetAsideGroup = ({
   libraryName: (name: string) => string
 }) => {
   const [all, setAll] = useState(false)
+  const revealed = useRef<HTMLLIElement>(null)
+  // Show all unmounts its button, so focus moves to the first work it
+  // revealed (its link, where it has one), and the revealed works follow it
+  // in the tab order.
+  const showAll = () => {
+    flushSync(() => setAll(true))
+    const first = revealed.current
+    if (!first) return
+    ;(first.querySelector<HTMLElement>('a[href]') ?? first).focus()
+  }
   const shown = all ? items : items.slice(0, GROUP_SHOWN)
   return (
     <div className="cm-upgrade-notice-group">
       <p>{sentence}</p>
       <ul>
-        {shown.map((item) => (
+        {shown.map((item, index) => (
           <SetAsideWork
             key={[item.connection, item.library, item.item_id, item.destination].join('/')}
             item={item}
             libraryName={libraryName}
+            focusRef={index === GROUP_SHOWN ? revealed : undefined}
           />
         ))}
       </ul>
       {items.length > shown.length ? (
-        <Button type="button" onClick={() => setAll(true)}>
+        <Button type="button" onClick={showAll}>
           {upgradeNoticeCopy.showAll(items.length)}
         </Button>
       ) : null}

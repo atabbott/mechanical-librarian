@@ -1833,7 +1833,9 @@ class CoverConsiderationService:
                 if reviewer_evidence is None
                 else reviewer_evidence.reviewer_access_revision
             ),
-            reviewer_asked=asked,
+            # The owner's Try again is not a question the upgrade asked
+            # (#2155, ADR-0112).
+            reviewer_asked=asked and not retry,
         )
         return self._project(persisted, current=True)
 

@@ -415,10 +415,11 @@ describe('what the upgrade set aside (#2155)', () => {
       'Description of a work in fiction',
       'Work 3, Cover',
     ])
-    // A work with a case links to it; one preparation has not reached does not.
+    // A work with a case links to the field asked again in Library, as
+    // Attention does; one preparation has not reached does not.
     expect(within(section).getByRole('link', { name: 'Work 1' })).toHaveAttribute(
       'href',
-      expect.stringMatching(/^\/review\/case-1\?/),
+      '/library?lens=all&preview=case-1&field=authors',
     )
     expect(within(section).queryByRole('link', { name: 'Work 3' })).toBeNull()
     expect(within(section).getByRole('link', { name: 'Delete it in Settings' })).toHaveAttribute(
@@ -448,6 +449,27 @@ describe('what the upgrade set aside (#2155)', () => {
     await user.click(button)
     expect(section.querySelectorAll('li')).toHaveLength(7)
     expect(within(section).queryByRole('button', { name: 'Show all 7' })).toBeNull()
+    // The button goes, so focus moves to the first work it revealed.
+    await waitFor(() => expect(section.querySelectorAll('li')[5]).toHaveFocus())
+  })
+
+  it('moves focus to the first revealed link, so the revealed works follow it', async () => {
+    const user = userEvent.setup()
+    const items = Array.from({ length: 7 }, (_, index) =>
+      item('resume_closed', index + 1, { review_case_id: `case-${String(index + 1)}` }),
+    )
+    renderRoute('/activity', httpWith(setAside(items)))
+    await user.click(await screen.findByRole('button', { name: 'Show all 7' }))
+    const sixth = screen.getByRole('link', { name: 'Work 6' })
+    await waitFor(() => expect(sixth).toHaveFocus())
+    await user.tab()
+    expect(screen.getByRole('link', { name: 'Work 7' })).toHaveFocus()
+  })
+
+  it('counts in Show all the works it will show, never the run total', async () => {
+    const items = Array.from({ length: 7 }, (_, index) => item('cover_asked', index + 1))
+    renderRoute('/activity', httpWith(setAside(items, { set_aside_total: 1_200 })))
+    expect(await screen.findByRole('button', { name: 'Show all 7' })).toBeVisible()
   })
 
   it.each([

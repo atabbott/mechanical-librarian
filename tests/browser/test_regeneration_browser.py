@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -25,7 +26,7 @@ from pathlib import Path
 import pytest
 import uvicorn
 from argon2 import PasswordHasher
-from playwright.sync_api import Page, expect, sync_playwright
+from playwright.sync_api import Page, Route, expect, sync_playwright
 from scripts.verify_playwright_browser import verify_playwright_browser
 
 from mechanical_librarian.adapters.field_effect_authority import (
@@ -58,6 +59,7 @@ from tests.browser.test_review_browser import (
     _login,
     _owner_search,
 )
+from tests.browser.text_size import set_root_text
 from tests.integration.test_owner_field_record import _regenerated
 from tests.integration.test_screens_across_regeneration import (
     _A,
@@ -396,11 +398,141 @@ def test_an_idle_notice_with_answers_not_yet_checked_says_no_total(
             heading = page.get_by_role("heading", name="Activity", level=1)
             expect(heading).to_be_visible()
             on_activity = page.locator(".cm-upgrade-notice")
-            expect(on_activity.locator("p")).to_have_text(sentence)
+            # The counts lead; the restore point the run kept follows (#2155).
+            expect(on_activity.locator("p").first).to_have_text(sentence)
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
             on_activity.get_by_role("button", name="Dismiss", exact=True).click()
             expect(on_activity).to_have_count(0)
             expect(page.locator("header[data-route-focus]")).to_be_focused()
+
+
+def _with_set_aside(page: Page, cases: dict[str, str], works: int) -> None:
+    """Answer the real notice with ``works`` Resume requests set aside, as a
+    run that closed them would list them (#2155). The first and the sixth
+    are books with a real case, asked again on their title; the others
+    have not been read again. The rest of the notice is the server's."""
+
+    def listed(index: int) -> dict[str, object]:
+        case = {0: cases["item-b"], 5: cases["item-a"]}.get(index)
+        return {
+            "kind": "resume_closed",
+            "connection": _A.target.connection,
+            "library": _A.target.library,
+            "item_id": f"set-aside-{index}",
+            "destination": "title",
+            "title": f"Set aside work {index + 1}",
+            "review_case_id": case,
+        }
+
+    def answer(route: Route) -> None:
+        response = route.fetch()
+        body = response.json()
+        body["notice"] |= {
+            "set_aside": [listed(index) for index in range(works)],
+            "set_aside_total": works,
+        }
+        route.fulfill(response=response, json=body)
+
+    page.route("**/api/v1/upgrade-notice", answer)
+
+
+def test_activity_lists_what_was_set_aside_and_each_work_opens_its_field() -> None:
+    """Activity lists the works a run set aside, five until Show all, which
+    moves focus to the first work it revealed; a work's title opens the
+    field asked again in Library, as Attention does (#2155)."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        cases = _regenerated_library(root)
+        with _served(root) as origin, _page() as page:
+            _login(page, origin)
+            _with_set_aside(page, cases, 7)
+            page.goto(f"{origin}/activity")
+            notice = page.locator(".cm-upgrade-notice")
+            expect(notice).to_contain_text(
+                "The upgrade set aside 7 things you had started. Each is listed below."
+            )
+            items = notice.locator("li")
+            expect(items).to_have_count(5)
+            expect(items.first).to_have_text("Set aside work 1, Title")
+            # A work not read again since is not a link.
+            expect(notice.get_by_role("link", name="Set aside work 2")).to_have_count(0)
+            notice.get_by_role("button", name="Show all 7", exact=True).click()
+            expect(items).to_have_count(7)
+            sixth = notice.get_by_role("link", name="Set aside work 6", exact=True)
+            expect(sixth).to_be_focused()
+            # The next Tab stays in the notice, after the revealed works.
+            page.keyboard.press("Tab")
+            assert notice.evaluate(
+                """(notice) => notice.contains(document.activeElement)
+                  && !document.activeElement.closest('li')"""
+            )
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+
+            notice.get_by_role("link", name="Set aside work 1", exact=True).click()
+            expect(page).to_have_url(
+                re.compile(
+                    rf"/library\?(?=.*preview={cases['item-b']})(?=.*field=title)"
+                )
+            )
+            expect(
+                page.get_by_role("heading", name="Which title should this work use?")
+            ).to_be_visible()
+
+
+# The brief's sentence keeps a readable width, never a column of single
+# letters: at least 5rem, or most of the notice where that is narrower, with
+# the notice inside the rail.
+_BRIEF_READS_WHOLE = """(notice) => {
+  const rail = notice.closest('[aria-label="Attention queue"]').getBoundingClientRect()
+  const box = notice.getBoundingClientRect()
+  const text = notice.querySelector('p').getBoundingClientRect()
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+  return text.width >= Math.min(5 * rem, box.width * 0.8)
+    && box.left >= rail.left - 1 && box.right <= rail.right + 1
+}"""
+
+
+@pytest.mark.parametrize(
+    ("width", "text"),
+    ((1440, ""), (390, ""), (320, "200%")),
+    ids=["1440", "390", "320_text_200"],
+)
+def test_the_brief_reads_whole_in_the_rail_in_both_themes(
+    width: int, text: str
+) -> None:
+    """The Attention brief stays one sentence inside the rail at every width,
+    light and dark; with 200% text at 320 pixels Dismiss wraps below the
+    sentence instead of squeezing it to a column (#2155)."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        cases = _regenerated_library(root)
+        with _served(root) as origin, _page(width) as page:
+            _login(page, origin)
+            _with_set_aside(page, cases, 7)
+            page.goto(f"{origin}/library?lens=all&attention=open")
+            rail = page.get_by_label("Attention queue", exact=True)
+            brief = rail.locator(".cm-upgrade-notice")
+            expect(brief.locator("p")).to_have_count(1)
+            expect(brief.locator("p")).to_have_text(
+                "The upgrade set aside 7 things you had started. Activity lists them."
+            )
+            if text:
+                set_root_text(page, text)
+            light = page.evaluate(
+                "() => getComputedStyle(document.body).backgroundColor"
+            )
+            for scheme in ("light", "dark"):
+                if scheme == "dark":
+                    page.emulate_media(color_scheme="dark")
+                    # The page is drawn in the night colours.
+                    page.wait_for_function(
+                        "light => getComputedStyle(document.body).backgroundColor"
+                        " !== light",
+                        arg=light,
+                        timeout=5_000,
+                    )
+                assert brief.evaluate(_BRIEF_READS_WHOLE), (width, text, scheme)
+                assert page.evaluate(_NO_SIDEWAYS_SCROLL), (width, text, scheme)
 
 
 def test_a_carried_answer_says_in_history_which_choice_it_kept() -> None:

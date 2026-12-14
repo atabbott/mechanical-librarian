@@ -1366,10 +1366,12 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .cm-upgrade-notice-group ul { margin:0 0 .4rem; padding-left:1.25rem; }
 .cm-upgrade-notice-group li { overflow-wrap:anywhere; }
 .cm-upgrade-notice-group button { margin-bottom:.4rem; }
-/* In the Attention rail it is one sentence that keeps Dismiss beside it,
-   with less inset, so the field rows below move as little as they can. */
+/* In the Attention rail the brief keeps Dismiss beside it, with less inset,
+   so the field rows below move as little as they can. The sentence keeps a
+   rem basis, so at enlarged text Dismiss wraps below it rather than
+   squeezing it to a column of single letters (#2155). */
 .cm-library-handoff.cm-upgrade-notice-brief { gap:.4rem .6rem; padding:.5rem .6rem; }
-.cm-upgrade-notice-brief > div:first-child { flex:1 1 0; }
+.cm-upgrade-notice-brief > div:first-child { flex:1 1 min(100%,6rem); }
 .cm-upgrade-notice-brief p { margin:0; }
 @media (max-width:760px) {
   .cm-write-consent-summary { gap:.75rem; }
