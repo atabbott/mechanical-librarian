@@ -1149,6 +1149,14 @@ class GuardedFieldApplication:
             affected = self._persist_target_suspension(
                 plan, error, affected_review_case_ids
             )
+            if isinstance(error, TargetServiceUnavailable) and (
+                error.scope,
+                error.reason,
+            ) == ("destination", "unexpected_effect_behavior"):
+                # Nothing was sent: the plan waits, unclaimed, behind the
+                # field's hold, and meets every guard again once it lifts
+                # (#2188).
+                return self._with_affected_review_cases(operation, affected)
             if isinstance(error, TargetServiceUnavailable):
                 return self._with_affected_review_cases(
                     self._stale(

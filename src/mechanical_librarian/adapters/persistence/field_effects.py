@@ -102,10 +102,12 @@ from mechanical_librarian.domain.description_advice import AuthoredDescriptionDe
 from mechanical_librarian.domain.field_effect import (
     FIELD_EFFECT_EVENT_SCHEMA,
     FIELD_EFFECT_FAILURES,
+    FIELD_HOLD_LAST_STEP,
     EffectConsent,
     FieldEffectError,
     FieldEffectNoChange,
     FieldEffectOperation,
+    field_hold_seconds,
     project_decision_value,
 )
 from mechanical_librarian.domain.field_effect import (
@@ -1568,7 +1570,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         try:
             transaction.begin()
             existing = self._connection.execute(
-                "SELECT updated_at FROM field_effect_suspensions "
+                "SELECT updated_at,reason FROM field_effect_suspensions "
                 "WHERE scope=? AND connection_name=? AND destination=?",
                 (scope, connection, stored_destination),
             ).fetchone()
@@ -1576,6 +1578,21 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             # the suspension a write in flight records (#1386).
             if existing is not None:
                 changed_at = max(changed_at, existing[0])
+            # A new hold on a field takes the next step, so it lasts twice as
+            # long as the one before it, up to a day (#2188). An answer while
+            # the field is still held renews that hold at its own step.
+            if (
+                scope == "destination"
+                and reason == "unexpected_effect_behavior"
+                and (existing is None or existing[1] != reason)
+            ):
+                self._connection.execute(
+                    "INSERT INTO field_effect_hold_steps"
+                    "(connection_name,destination,step,updated_at) VALUES(?,?,1,?) "
+                    "ON CONFLICT(connection_name,destination) DO UPDATE SET "
+                    "step=min(step+1,?),updated_at=max(updated_at,excluded.updated_at)",
+                    (connection, stored_destination, changed_at, FIELD_HOLD_LAST_STEP),
+                )
             document = canonical_effect_json(
                 {
                     "connection": connection,
@@ -1697,28 +1714,58 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             raise FieldEffectError("persistence") from error
 
     @local_operation
-    def lift_field_effect_holds(self, before: int) -> int:
-        """Delete each `unexpected_effect_behavior` hold last renewed before `before`.
+    def lift_field_effect_holds(self, now: int) -> int:
+        """Delete each `unexpected_effect_behavior` hold whose time has passed.
 
-        Such a hold lasts a bounded time from the latest unexpected answer
-        rather than for good, and no read-only observation lifts it (#2188).
-        Returns how many were lifted.
+        A hold lasts `field_hold_seconds(step)` from its latest unexpected
+        answer, at its field's step (the first step when none is recorded),
+        rather than for good; no read-only observation lifts it (#2188). The
+        step stays for the next hold. Returns how many were lifted.
         """
-        if type(before) is not int or before < 0:
+        if type(now) is not int or now < 0:
             raise FieldEffectError("invalid_suspension")
         transaction = self._transaction("lift_field_effect_holds")
         try:
             transaction.begin()
-            lifted = self._connection.execute(
-                "DELETE FROM field_effect_suspensions "
-                "WHERE reason='unexpected_effect_behavior' AND updated_at<?",
-                (before,),
-            ).rowcount
+            rows = self._connection.execute(
+                "SELECT held.scope,held.connection_name,held.destination,"
+                "held.updated_at,COALESCE(steps.step,1) "
+                "FROM field_effect_suspensions held "
+                "LEFT JOIN field_effect_hold_steps steps "
+                "ON steps.connection_name=held.connection_name "
+                "AND steps.destination=held.destination "
+                "WHERE held.reason='unexpected_effect_behavior' "
+                "ORDER BY held.scope,held.connection_name,held.destination"
+            ).fetchall()
+            lifted = 0
+            for scope, connection, destination, updated_at, step in rows:
+                if now - updated_at <= field_hold_seconds(step):
+                    continue
+                lifted += self._connection.execute(
+                    "DELETE FROM field_effect_suspensions WHERE scope=? "
+                    "AND connection_name=? AND destination=? "
+                    "AND reason='unexpected_effect_behavior' AND updated_at=?",
+                    (scope, connection, destination, updated_at),
+                ).rowcount
             transaction.commit()
-            return int(lifted)
-        except sqlite3.Error as error:
+            return lifted
+        except (sqlite3.Error, FieldEffectError) as error:
             transaction.rollback()
+            if isinstance(error, FieldEffectError):
+                raise
             raise FieldEffectError("persistence") from error
+
+    def _forget_field_hold_steps(self, operation: FieldEffectOperation) -> None:
+        """A verified write starts its fields' next hold at an hour (#2188)."""
+        if operation.state != "verified":
+            return
+        for member in (operation.plan, operation.plan.subtitle_plan()):
+            if member is not None:
+                self._connection.execute(
+                    "DELETE FROM field_effect_hold_steps "
+                    "WHERE connection_name=? AND destination=?",
+                    (member.connection, member.destination),
+                )
 
     @local_operation
     def transition_field_effect(
@@ -1757,6 +1804,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             operation = current.transition(state, at=changed_at, failure=failure)
             self._update_field_effect(operation, expected_state)
             self._record_field_effect_event(operation, state, operation.updated_at)
+            self._forget_field_hold_steps(operation)
             self._retire_stale_cover_consideration(operation, state, changed_at)
             self._schedule_field_effect_cleanup(operation, changed_at)
             transaction.commit()
@@ -2036,6 +2084,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             )
             self._update_field_effect(operation, "reconciling")
             self._record_field_effect_event(operation, state, operation.updated_at)
+            self._forget_field_hold_steps(operation)
             self._retire_stale_cover_consideration(operation, state, changed_at)
             action = self._connection.execute(
                 "SELECT attempt FROM field_effect_actions WHERE plan_id=? "

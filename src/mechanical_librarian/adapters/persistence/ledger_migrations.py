@@ -211,6 +211,18 @@ def _carry_outcomes_admit_covers(connection: sqlite3.Connection) -> None:
     )
 
 
+# --- Format 4 -> 5: how far along its holds each field is (#2188) ----------
+# The table, frozen as format 5 creates it. It starts empty: a hold an earlier
+# build recorded reads as the first step, so it lifts an hour after its latest
+# unexpected answer.
+V5_FIELD_EFFECT_HOLD_STEPS_SQL = "CREATE TABLE field_effect_hold_steps (connection_name TEXT NOT NULL CHECK(length(connection_name) BETWEEN 1 AND 128), destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64), step INTEGER NOT NULL CHECK(typeof(step)='integer' AND step BETWEEN 1 AND 6), updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at>=0), PRIMARY KEY(connection_name,destination)) WITHOUT ROWID"
+
+
+def _create_field_effect_hold_steps(connection: sqlite3.Connection) -> None:
+    """Create the empty hold-step table; no row is written."""
+    connection.execute(V5_FIELD_EFFECT_HOLD_STEPS_SQL)
+
+
 # This build's chain, in order of `source`.
 LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
     LedgerMigration(
@@ -258,6 +270,11 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
                 *(("trigger", name) for name in V4_CARRY_OUTCOME_TRIGGERS),
             }
         ),
+    ),
+    LedgerMigration(
+        4,
+        _create_field_effect_hold_steps,
+        created=frozenset({("table", "field_effect_hold_steps")}),
     ),
 )
 
@@ -369,6 +386,7 @@ __all__ = [
     "V3_AUTHORED_DESCRIPTION_QUESTION_TRIGGERS",
     "V4_CARRY_OUTCOMES_SQL",
     "V4_CARRY_OUTCOME_TRIGGERS",
+    "V5_FIELD_EFFECT_HOLD_STEPS_SQL",
     "LedgerMigration",
     "LedgerObject",
     "ledger_objects_at",

@@ -1325,8 +1325,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             observed_at=observed_at,
         )
 
-    def lift_field_effect_holds(self, before: int) -> int:
-        return self._field_effects.lift_field_effect_holds(before)
+    def lift_field_effect_holds(self, now: int) -> int:
+        return self._field_effects.lift_field_effect_holds(now)
 
     def claim_field_effect(
         self, plan_id: str, expected_state: str, claim_token: str, claimed_at: int

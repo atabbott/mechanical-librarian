@@ -53,8 +53,8 @@ from mechanical_librarian.domain.cover_automatic_decision import (
 )
 from mechanical_librarian.domain.description_advice import AuthoredDescriptionDecision
 from mechanical_librarian.domain.field_effect import (
+    FIELD_HOLD_FIRST_SECONDS,
     SUPPORTED_DESTINATIONS,
-    UNEXPECTED_EFFECT_HOLD_SECONDS,
     EffectConsent,
     FieldEffectError,
     FieldEffectOperation,
@@ -232,7 +232,7 @@ class ContinuousFieldEffectRepository(Protocol):
     def field_effect_capability_suspension(
         self, connection: str, destination: str
     ) -> str | None: ...
-    def lift_field_effect_holds(self, before: int) -> int: ...
+    def lift_field_effect_holds(self, now: int) -> int: ...
     def field_effect_connection_replan(
         self, decision_id: str
     ) -> FieldEffectOperation | None: ...
@@ -759,15 +759,19 @@ class ContinuousGuardedApplication:
             self._flush_affected_review_case_ids(affected_review_case_ids)
 
     def _lift_expired_holds(self) -> None:
-        """Lift each field hold a day after its latest unexpected answer (#2188).
+        """Lift each field hold whose time has passed (#2188).
 
         An answer the adapter does not recognise holds that field on its
         connection, and no read-only observation can disprove it; time alone
-        lifts it. The field's waiting plans then meet every guard again, and
+        lifts it, an hour after the first such answer and twice as long after
+        each further one, up to a day. The field's waiting plans then meet every guard again, and
         starting the schedule over plans the decisions it held back.
         """
-        before = self._clock() - UNEXPECTED_EFFECT_HOLD_SECONDS
-        if before > 0 and self._repository.lift_field_effect_holds(before):
+        now = self._clock()
+        # No hold can have passed within its first step of the epoch.
+        if now > FIELD_HOLD_FIRST_SECONDS and self._repository.lift_field_effect_holds(
+            now
+        ):
             self.wake()
             # The field returns to Library and Attention, which a hold took it
             # out of, as well as to Activity's write holds.

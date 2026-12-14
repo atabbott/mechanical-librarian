@@ -283,6 +283,12 @@ class AudiobookshelfFieldEffectTarget:
             return TargetEffectResult(
                 "ambiguous", "destination", "insufficient_permission"
             )
+        if status == 413:
+            # The service, or a proxy in front of it, refused this one
+            # request as too large: the read-back decides it and the change
+            # takes its own retries, while the field's other changes, smaller
+            # covers among them, carry on unheld (#2188).
+            return TargetEffectResult("ambiguous")
         return TargetEffectResult(
             "ambiguous", "destination", "unexpected_effect_behavior"
         )

@@ -1402,6 +1402,17 @@ _FIELD_EFFECT_SUSPENSIONS_SQL = (
     "length(CAST(document AS BLOB)) BETWEEN 2 AND 4096), "
     "PRIMARY KEY(scope,connection_name,destination))"
 )
+# How far along its holds each field Audiobookshelf answered unexpectedly is
+# (#2188): the step sets how long the next hold lasts, survives the hold's
+# lift, and goes when a write to the field is verified. Ledger.
+FIELD_EFFECT_HOLD_STEPS_SQL = (
+    "CREATE TABLE field_effect_hold_steps ("
+    "connection_name TEXT NOT NULL CHECK(length(connection_name) BETWEEN 1 AND 128), "
+    "destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64), "
+    "step INTEGER NOT NULL CHECK(typeof(step)='integer' AND step BETWEEN 1 AND 6), "
+    "updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at>=0), "
+    "PRIMARY KEY(connection_name,destination)) WITHOUT ROWID"
+)
 _FIELD_EFFECT_AUTHORITIES_SQL = (
     "CREATE TABLE field_effect_authorities ("
     "decision_id TEXT PRIMARY KEY NOT NULL, current INTEGER NOT NULL CHECK(current IN (0,1)), "
@@ -2268,7 +2279,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # beside; `derived_regenerations` audits each `regenerate-derived` run; and
 # `regeneration_notice_dismissals` holds the owner's one dismissal of each
 # run's upgrade notice. All three are ledger.
-LEDGER_FORMAT_VERSION = 4
+LEDGER_FORMAT_VERSION = 5
 DERIVED_VERSION = 9
 
 
@@ -2495,6 +2506,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
         _SETUP_FIELD_EFFECT_CONTROL_ROW,
     )
     connection.execute(_FIELD_EFFECT_SUSPENSIONS_SQL)
+    connection.execute(FIELD_EFFECT_HOLD_STEPS_SQL)
     connection.execute(_FIELD_EFFECT_AUTHORITIES_SQL)
     connection.execute(_FIELD_EFFECT_CONSENTS_SQL)
     connection.execute(_FIELD_EFFECTS_SQL)
@@ -2864,6 +2876,7 @@ def _decision_and_field_effect_objects() -> tuple[tuple[str, str, str | None], .
             _IDENTIFIER_IMPORT_EVENT_NO_DELETE_SQL,
         ),
         ("table", "field_effect_suspensions", _FIELD_EFFECT_SUSPENSIONS_SQL),
+        ("table", "field_effect_hold_steps", FIELD_EFFECT_HOLD_STEPS_SQL),
         ("table", "field_effect_actions", _FIELD_EFFECT_ACTIONS_SQL),
         ("table", "field_effect_authorities", _FIELD_EFFECT_AUTHORITIES_SQL),
         ("table", "field_effect_cleanups", _FIELD_EFFECT_CLEANUPS_SQL),
@@ -3204,6 +3217,7 @@ LEDGER_TABLES = frozenset(
         "field_effect_control",
         "field_effect_events",
         "field_effect_no_changes",
+        "field_effect_hold_steps",
         "field_effect_suspensions",
         "field_effects",
         "human_decision_events",

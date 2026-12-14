@@ -1318,12 +1318,12 @@ describe('Activity route', () => {
     // Each field hold names its field and says it lasts a day (#2188).
     expect(
       screen.getByText(
-        'Writes to the title are held because an earlier write behaved unexpectedly, so the field waits a day.',
+        'Writes to the title are held because an earlier write behaved unexpectedly, so the field waits before trying again.',
       ),
     ).toBeVisible()
     expect(
       screen.getByText(
-        'Writes to the authors are held because an earlier write behaved unexpectedly, so the field waits a day.',
+        'Writes to the authors are held because an earlier write behaved unexpectedly, so the field waits before trying again.',
       ),
     ).toBeVisible()
     expect(screen.queryByRole('button', { name: /retry/i })).toBeNull()
@@ -5351,13 +5351,13 @@ describe('owner language in Activity (#1286)', () => {
     expect(within(fiction).getAllByText(/^Writes enabled · \d+ prepared$/u)).toHaveLength(1)
     expect(
       within(fiction).getByText(
-        'Writes held: an earlier write behaved unexpectedly, so the field waits a day',
+        'Writes held: an earlier write behaved unexpectedly, so the field waits before trying again',
       ),
     ).toBeVisible()
     expect(within(history).queryByText(/Writes enabled/u)).toBeNull()
     expect(
       within(history).getByText(
-        'Writes held: an earlier write behaved unexpectedly, so the field waits a day',
+        'Writes held: an earlier write behaved unexpectedly, so the field waits before trying again',
       ),
     ).toBeVisible()
     const label = (name: string) => screen.getByText(name, { selector: 'strong' }).closest('label')

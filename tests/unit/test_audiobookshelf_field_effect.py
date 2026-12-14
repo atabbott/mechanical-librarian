@@ -554,6 +554,17 @@ def test_success_without_body_is_accepted_and_write_refusals_are_ambiguous(
             "connection",
             "connection_unavailable",
         ), status
+    case.detail["media"]["metadata"]["title"] = "Before"
+    case.detail["updatedAt"] = 7
+    case.write_status = 413
+    too_large = case.target.apply(_plan("title", "Before", "After"))
+    # One request refused as too large holds nothing: the read-back decides
+    # it, and the field's other changes carry on (#2188).
+    assert (
+        too_large.outcome,
+        too_large.suspension_scope,
+        too_large.suspension_reason,
+    ) == ("ambiguous", None, None)
     for status in (400, 409, 422):
         case.detail["media"]["metadata"]["title"] = "Before"
         case.detail["updatedAt"] = 7
@@ -945,7 +956,9 @@ def test_oversized_cover_reads_suspend_the_destination_before_and_after_write(
     repository.close()
 
 
-@pytest.mark.parametrize("outcome", (401, 403, 400, 500, 502, 429, "transport_loss"))
+@pytest.mark.parametrize(
+    "outcome", (401, 403, 400, 413, 500, 502, 429, "transport_loss")
+)
 def test_post_dispatch_status_and_transport_loss_reconcile_through_application(
     case: _Case, outcome: object
 ) -> None:
@@ -1009,8 +1022,77 @@ def test_post_dispatch_status_and_transport_loss_reconcile_through_application(
         if outcome in {401, 500, 502, 429, "transport_loss"}
         else "insufficient_permission"
         if outcome == 403
+        else None
+        if outcome == 413
         else "unexpected_effect_behavior"
     )
+    repository.close()
+
+
+def test_a_request_refused_as_too_large_takes_its_own_retries_and_holds_nothing(
+    case: _Case,
+) -> None:
+    """A 413 that never lands is sent at most three times, read back each
+    time, and ends that one change without holding its field (#2188)."""
+    detail = {
+        "id": "item-1",
+        "libraryId": "library-1",
+        "mediaType": "book",
+        "updatedAt": 7,
+        "media": {"metadata": {"title": "Before"}, "tags": []},
+    }
+    requests: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(
+                200, headers={"content-type": "application/json"}, json=detail
+            )
+        return httpx.Response(413)
+
+    target = AudiobookshelfFieldEffectTarget(
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handle)),
+        endpoint="https://abs.example.invalid",
+        library_id="library-1",
+        artifacts=case.artifacts,
+    )
+    root = Path(case.directory.name) / "too-large"
+    root.mkdir()
+    os.chmod(root, 0o700)
+    repository = open_repository(root / "effects.sqlite")
+    plan = _plan(
+        "title",
+        "Before",
+        "After",
+        envelope_identity=repository.field_effect_consent_envelope_identity("books"),
+    )
+    repository.record_field_effect(FieldEffectOperation(plan, updated_at=1))
+    current = type("Current", (), {"current": lambda self, value: True})()
+    ticks = iter(range(10, 200))
+    service = GuardedFieldApplication(
+        repository,
+        target,
+        FakeBackupReadiness(),
+        FakeCapabilityObserver("e" * 64),
+        current,
+        FakeDependencyCurrentness(),
+        current,
+        PrivateCoverRecoveryStore(root / "recovery", lambda _: b""),
+        FakeForwardReevaluation(),
+        lambda: next(ticks),
+    )
+    states = [service.apply(plan.plan_id) for _ in range(3)]
+    assert [(state.state, state.failure) for state in states] == [
+        ("retryable", "not_applied"),
+        ("retryable", "not_applied"),
+        ("stale", "retry_exhausted"),
+    ]
+    assert requests.count("PATCH") == 3
+    assert (
+        repository.field_effect_capability_suspension(plan.connection, "title") is None
+    )
+    assert not repository.field_effect_deferred(plan.plan_id)
     repository.close()
 
 

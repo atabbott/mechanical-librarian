@@ -33,8 +33,8 @@ from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
 )
 from mechanical_librarian.domain.field_effect import (
+    FIELD_HOLD_FIRST_SECONDS,
     SUPPORTED_DESTINATIONS,
-    UNEXPECTED_EFFECT_HOLD_SECONDS,
     EffectAuthority,
     EffectConsent,
     FieldEffectError,
@@ -392,11 +392,14 @@ class _PagedRepository:
         if current is not None and current[0] == reason and current[1] < observed_at:
             del self.suspensions[key]
 
-    def lift_field_effect_holds(self, before):
+    def lift_field_effect_holds(self, now):
+        # Every hold here is at its field's first step; the steps themselves
+        # are the repository's (tests/unit/test_field_effects.py).
         lifted = [
             key
             for key, (reason, changed_at) in self.suspensions.items()
-            if reason == "unexpected_effect_behavior" and changed_at < before
+            if reason == "unexpected_effect_behavior"
+            and now - changed_at > FIELD_HOLD_FIRST_SECONDS
         ]
         for key in lifted:
             del self.suspensions[key]
@@ -3879,7 +3882,7 @@ def test_the_schedule_sweeps_waiting_question_checks_beside_resume(
     assert repository.retries == ([(None, 7, True)] if beside_preparation else [])
 
 
-def test_each_pass_lifts_a_field_hold_once_its_day_has_passed() -> None:
+def test_each_pass_lifts_a_field_hold_once_its_time_has_passed() -> None:
     """The worker's own pass lifts a hold and starts the walk over (#2188)."""
     service, repository, _, _, now = _walk_service([])
     announced: list[tuple[str, str | None]] = []
@@ -3896,8 +3899,8 @@ def test_each_pass_lifts_a_field_hold_once_its_day_has_passed() -> None:
     service._run_until_idle()
     generation = service._schedule_generation
     announced.clear()
-    # A full day after the answer is not yet past it.
-    now[0] = 1_000 + UNEXPECTED_EFFECT_HOLD_SECONDS
+    # The hold's whole hour after the answer is not yet past it.
+    now[0] = 1_000 + FIELD_HOLD_FIRST_SECONDS
     service._run_until_idle()
     assert ("destination", "primary", "cover") in repository.suspensions
     assert service._schedule_generation == generation

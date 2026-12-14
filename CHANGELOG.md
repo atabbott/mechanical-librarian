@@ -20,6 +20,14 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command (in progress)
 
+- **Ledger migration.** An unexpected answer from Audiobookshelf around a
+  write no longer stops writes to that field for good. A `5xx`, `408` or `429`
+  answer is waited out as Audiobookshelf being unavailable, like a lost
+  connection. A `413` (request too large) stops only that change, after its
+  retries. Any other unexpected answer holds the field for an hour, then twice
+  as long after each repeat, up to a day, and for an hour again once a change
+  to it is written. A field held before this version is tried again an hour
+  after the upgrade (#2188).
 - An upgrade that changes only the database's indexes is applied when the
   container starts: answers, writes and prepared work are kept, no library is
   read again and no notice is shown. When an upgrade cannot go ahead, the
