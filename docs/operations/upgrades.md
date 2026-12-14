@@ -26,12 +26,15 @@ upgrade.
 
 ## Upgrading
 
-Pull or build the new image and start it with `docker compose up -d`
-(`docker compose up --build -d` from a checkout). When the database needs a
-regeneration, a ledger migration or an index update, the container does it
-before the server starts. Nothing answers at the address until it finishes,
-and the log has a `derived_regeneration` line when it starts and when it is
-done ([Observability](observability.md)). A regeneration reads every library
+There is no published image. With the new build's source checked out,
+build and start it with `docker compose up --build -d`, as in
+[Deployment](deployment.md); `docker compose up -d` alone starts the image
+you already built. When the database needs a regeneration, a ledger
+migration or an index update, the container does it before the server
+starts. Nothing answers at the address until it finishes. A regeneration logs
+a `derived_regeneration` line when it starts and when it is done, and an
+index update one `derived_index_update` line
+([Observability](observability.md)). A regeneration reads every library
 again.
 
 A **Derived regeneration required** entry changes only what preparation
@@ -54,9 +57,11 @@ from a page built for a different bundle.
 
 ### Reading the report first
 
-To see what a regeneration would set aside before anything is set aside, run
-`regenerate-derived` yourself on the stopped volume before you start the new
-build. It refuses while a server holds the volume.
+To see an open Resume request or a policy change still checking works before
+a regeneration closes it, run `regenerate-derived` yourself on the stopped
+volume before you start the new build. It stops at its report only when one
+of those is listed; otherwise it regenerates at once and prints the report as
+done. It refuses while a server holds the volume.
 
 1. Stop the container and back up `/data`, as in
    [Before every upgrade](#before-every-upgrade).
@@ -89,7 +94,9 @@ A write still under way does not stop it. If the volume fills while it takes
 the restore point, it leaves the database as it was and the
 [waiting page](#the-waiting-page) says the volume is too full. If the volume
 or its temporary space fills while it builds the indexes, it undoes the
-change and goes on as a regeneration with the same restore point.
+change and goes on as a regeneration with the same restore point, unless a
+write may have reached Audiobookshelf: then the waiting page says so, as in
+[Writes still under way](#writes-still-under-way).
 `regenerate-derived` does the same update when you run it, printing
 `Updated in place.`, with no report and no `--retire-pending`. Any
 other index difference is a regeneration or a refusal, as before. The restore

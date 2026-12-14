@@ -12,9 +12,10 @@ preparation rebuilds, and the container rebuilds it when it starts. An entry
 marked **Ledger migration** also changes the format your answers, settings and
 write history are stored in, and the same start converts them. An entry marked
 **Index update** changes only the indexes the database is read through, and
-the start updates them in place. To read the report before anything is set
-aside, run `regenerate-derived` first, as
-[Upgrades](docs/operations/upgrades.md) says.
+the start updates them in place. To see an open Resume request or policy
+check before a regeneration closes it, run `regenerate-derived` first, as
+[Upgrades](docs/operations/upgrades.md) says: it stops at its report only
+for those.
 Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
 

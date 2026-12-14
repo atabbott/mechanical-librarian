@@ -30,9 +30,10 @@ Checkpoints 0.1.0 to 0.29.2 built the product up to its current state:
 
 Later checkpoints delivered:
 
-- 0.40.0 Upgrades without a command. Pulling a new image and starting it is
-  the whole upgrade. Choices you made carry across it when the question is the
-  same.
+- 0.40.0 Upgrades without a command. After the
+  [steps before every upgrade](../operations/upgrades.md#before-every-upgrade),
+  building the new release and starting it is the whole upgrade. Choices you
+  made carry across it when the question is the same.
 
 The [changelog](../../CHANGELOG.md) lists each change you can see.
 

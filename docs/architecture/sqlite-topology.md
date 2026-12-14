@@ -40,10 +40,13 @@ tables stay separate is recorded in
   The container entry point runs `regenerate-derived` before the server
   opens the application database: it updates plain indexes on derived
   tables in place, regenerates derived state from another build, and
-  migrates an earlier ledger format. Recovery from any other refusal is
-  going back to the newer build or its restore point when a newer build
-  upgraded the ledger, and otherwise a clean rebuild. Both are in
-  [Upgrades](../operations/upgrades.md).
+  migrates an earlier ledger format. When it cannot, the server shows the
+  waiting page and changes nothing; each reason says how to recover (free
+  space, restore the backup after a failed integrity check, start the
+  previous or newer build), as
+  [Upgrades](../operations/upgrades.md#the-waiting-page) lists. Only a
+  ledger format this build cannot convert needs a
+  [clean rebuild](../operations/upgrades.md#clean-rebuild).
 - **Owner-only files.** The application, session, provider-response and
   catalogue databases are created `0600` and must be owned by the runtime
   user. The application and catalogue databases refuse a parent directory

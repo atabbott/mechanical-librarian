@@ -605,7 +605,8 @@ only plain indexes on derived tables differ it updates them in place instead
 of regenerating ([amendment](#amendment-plain-indexes-updated-in-place-2149)).
 The container entry point runs the same steps before the server starts
 ([decision 1](#amendment-upgrade-on-start-2155)); running it by hand on the
-stopped volume is how an owner reads the report first:
+stopped volume is how an owner sees an open Resume request or policy check
+before a run closes it, since only those stop it at its report:
 `docker compose run --rm mechanical-librarian regenerate-derived`. The
 container entrypoint accepts exactly three argument vectors: none (the
 server, unchanged), `regenerate-derived`, and
