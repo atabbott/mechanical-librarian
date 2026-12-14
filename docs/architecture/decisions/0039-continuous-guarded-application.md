@@ -12,6 +12,8 @@ connection staled is planned again within a bound. Issue #1415 extends that to
 cover plans.
 Issues #1599 and #1657 amend policy activation for waiting plans, and #1658
 amends preparation.
+Issue #2188 amends capability suspension: see
+[Server errors around a write](#server-errors-around-a-write).
 
 ## Context
 
@@ -167,6 +169,34 @@ library's write permission and the product then showed writes as calm.
    current one, since such a case can return only as a new episode (#1658).
    A waiting plan whose case returns as itself keeps waiting and is planned
    again into the same plan.
+
+### Server errors around a write
+
+Amended by #2188, because one `5xx` answer around a write, often a reverse
+proxy's 502 while Audiobookshelf restarts, recorded
+`unexpected_effect_behavior` for that field on the whole connection, and
+nothing lifted it.
+
+1. A `5xx`, `408` or `429` answer to the read before a write, the cover read,
+   the write itself or its read-back is a lost connection, as a timeout or
+   dropped connection already is (#1382). It records the connection-scoped
+   `connection_unavailable` suspension, never a field one, and is waited out
+   as above. A write that may have reached the service is still reconciled by
+   reading the destination back and is never sent again blind.
+2. Any other unexpected answer still records `unexpected_effect_behavior` for
+   that field on that connection, but it holds for 24 hours from the last such
+   answer, not for good. While it holds, the field's ready plans wait
+   unclaimed, as a plan deferred for its posture does (#1568), and its pending
+   decisions are not planned. A read-only observation still never clears it.
+3. Once 24 hours pass with no further unexpected answer, the scheduler lifts
+   the hold and starts the schedule over, so the field's waiting plans meet
+   every guard again and its pending decisions are planned. Another unexpected
+   answer starts a new 24 hours. A hold recorded before this amendment lifts
+   the same way on the first pass after the upgrade, with no migration, since
+   the stored suspension already carries its time.
+4. A plan that a hold had already made stale before this amendment stays
+   stale.
+5. Activity and the field say the hold lasts a day.
 
 ## Consequences
 

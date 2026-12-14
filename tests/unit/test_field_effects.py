@@ -72,6 +72,7 @@ from mechanical_librarian.domain.cover_evidence import (
 )
 from mechanical_librarian.domain.field_effect import (
     SUPPORTED_DESTINATIONS,
+    UNEXPECTED_EFFECT_HOLD_SECONDS,
     EffectAuthority,
     EffectConsent,
     FieldEffectError,
@@ -3496,6 +3497,54 @@ def test_atomic_claim_and_unexpected_effect_behavior_honor_durable_suspension(
     )
 
 
+def test_an_unexpected_answer_holds_its_field_and_its_plans_wait_unsent(
+    effects: _EffectEnvironment,
+) -> None:
+    """A held field's plans wait unclaimed until the hold lifts (#2188)."""
+    held = _plan(effects, suffix="e")
+    other = _plan(effects, destination="subtitle", suffix="f")
+    effects.repository.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="title",
+        reason="unexpected_effect_behavior",
+        changed_at=effects.clock(),
+    )
+    recorded_at = effects.clock.value
+    assert effects.repository.field_effect_deferred(held.plan.plan_id)
+    assert not effects.repository.field_effect_deferred(other.plan.plan_id)
+    assert effects.repository.next_field_effect_plan_id(None) == (
+        other.plan.plan_id,
+        "books",
+    )
+    with pytest.raises(GuardedApplicationError, match="deferred"):
+        effects.service.apply(held.plan.plan_id)
+    assert effects.service.status(held.plan.plan_id).state == "planned"
+    # A later answer of another kind never replaces the hold, and a lift
+    # takes only a hold last renewed before its bound.
+    effects.repository.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="title",
+        reason="field_unavailable",
+        changed_at=effects.clock(),
+    )
+    assert effects.repository.lift_field_effect_holds(recorded_at) == 0
+    assert (
+        effects.repository.field_effect_capability_suspension("primary", "title")
+        == "unexpected_effect_behavior"
+    )
+    assert effects.repository.lift_field_effect_holds(effects.clock.value + 1) == 1
+    assert (
+        effects.repository.field_effect_capability_suspension("primary", "title")
+        is None
+    )
+    assert not effects.repository.field_effect_deferred(held.plan.plan_id)
+    assert effects.service.apply(held.plan.plan_id).state == "verified"
+    with pytest.raises(FieldEffectError, match="invalid_suspension"):
+        effects.repository.lift_field_effect_holds(-1)
+
+
 def test_final_target_read_persists_typed_connection_unavailability(
     effects: _EffectEnvironment,
 ) -> None:
@@ -5959,6 +6008,52 @@ def test_audiobook_pair_recovery_preserves_remaining_guards(audiobook_pair, boun
     assert pair.repo._connection.execute(
         "SELECT count(*) FROM field_effects WHERE state='verified'"
     ).fetchone() == (0,)
+
+
+def test_a_held_subtitle_defers_its_paired_title_until_the_day_passes(audiobook_pair):
+    """A held field's pending decisions plan once the hold lifts (#2188)."""
+    pair = audiobook_pair
+    lane = ContinuousGuardedApplication(
+        pair.repo,
+        {("primary", "audio"): pair.service},
+        {("primary", "audio"): pair.env.capabilities},
+        pair.authority,
+        (("primary", "audio"),),
+        pair.env.clock,
+        lambda *_: None,
+    )
+    pair.repo.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="subtitle",
+        reason="unexpected_effect_behavior",
+        changed_at=pair.env.clock(),
+    )
+    assert lane.schedule() == 0
+    lane._lift_expired_holds()
+    assert (
+        pair.repo.field_effect_capability_suspension("primary", "subtitle")
+        == "unexpected_effect_behavior"
+    )
+    pair.env.clock.value += UNEXPECTED_EFFECT_HOLD_SECONDS + 1
+    lane._lift_expired_holds()
+    assert pair.repo.field_effect_capability_suspension("primary", "subtitle") is None
+    assert lane.schedule() == 1
+    row = pair.repo._connection.execute(
+        "SELECT plan_id FROM field_effects WHERE destination='title'"
+    ).fetchone()
+    assert row is not None
+    # Held again before it is claimed, the paired title waits with it.
+    pair.repo.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="subtitle",
+        reason="unexpected_effect_behavior",
+        changed_at=pair.env.clock(),
+    )
+    assert pair.repo.field_effect_deferred(row[0])
+    assert pair.repo.next_field_effect_plan_id(None) is None
+    assert pair.patches() == []
 
 
 def test_audiobook_pair_binds_the_subtitle_of_its_own_generation(audiobook_pair):

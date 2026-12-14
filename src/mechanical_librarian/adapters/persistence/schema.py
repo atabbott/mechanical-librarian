@@ -1553,6 +1553,16 @@ _UNRECONCILED_OWNER_EFFECT_SQL = (
     )
     + ")"
 )
+# A ready effect also waits while its field, or its paired subtitle, is held
+# after an unexpected answer: the hold lifts a day after that answer, so the
+# effect is decided then rather than going stale now (#2188).
+_FIELD_EFFECT_HELD_SQL = (
+    "EXISTS (SELECT 1 FROM field_effect_suspensions held "
+    "WHERE held.connection_name=effect.connection_name "
+    "AND held.reason='unexpected_effect_behavior' "
+    "AND (held.destination=effect.destination OR (held.destination='subtitle' "
+    "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL)))"
+)
 _FIELD_EFFECT_DEFERRED_SQL = (
     "(CASE WHEN json_valid(effect.document) THEN COALESCE(("
     "(json_extract(effect.document,'$.plan.authority.origin')='automatic_policy' "
@@ -1573,6 +1583,8 @@ _FIELD_EFFECT_DEFERRED_SQL = (
     )
     + ")) OR "
     + _UNRECONCILED_OWNER_EFFECT_SQL
+    + " OR "
+    + _FIELD_EFFECT_HELD_SQL
     + "),0) ELSE 0 END OR "
     + _FIELD_EFFECT_TARGET_BUSY_SQL
     + ")"

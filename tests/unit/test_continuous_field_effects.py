@@ -391,6 +391,16 @@ class _PagedRepository:
         if current is not None and current[0] == reason and current[1] < observed_at:
             del self.suspensions[key]
 
+    def lift_field_effect_holds(self, before):
+        lifted = [
+            key
+            for key, (reason, changed_at) in self.suspensions.items()
+            if reason == "unexpected_effect_behavior" and changed_at < before
+        ]
+        for key in lifted:
+            del self.suspensions[key]
+        return len(lifted)
+
     def field_effect_capability_suspension(self, connection, destination):
         connection_value = self.suspensions.get(("connection", connection, ""))
         destination_value = self.suspensions.get(

@@ -1697,6 +1697,30 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             raise FieldEffectError("persistence") from error
 
     @local_operation
+    def lift_field_effect_holds(self, before: int) -> int:
+        """Delete each `unexpected_effect_behavior` hold last renewed before `before`.
+
+        Such a hold lasts a bounded time from the latest unexpected answer
+        rather than for good, and no read-only observation lifts it (#2188).
+        Returns how many were lifted.
+        """
+        if type(before) is not int or before < 0:
+            raise FieldEffectError("invalid_suspension")
+        transaction = self._transaction("lift_field_effect_holds")
+        try:
+            transaction.begin()
+            lifted = self._connection.execute(
+                "DELETE FROM field_effect_suspensions "
+                "WHERE reason='unexpected_effect_behavior' AND updated_at<?",
+                (before,),
+            ).rowcount
+            transaction.commit()
+            return int(lifted)
+        except sqlite3.Error as error:
+            transaction.rollback()
+            raise FieldEffectError("persistence") from error
+
+    @local_operation
     def transition_field_effect(
         self,
         plan_id: str,

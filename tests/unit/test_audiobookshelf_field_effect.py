@@ -542,15 +542,28 @@ def test_success_without_body_is_accepted_and_write_refusals_are_ambiguous(
         "destination",
         "insufficient_permission",
     )
-    case.detail["media"]["metadata"]["title"] = "Before"
-    case.detail["updatedAt"] = 7
-    case.write_status = 500
-    failed = case.target.apply(_plan("title", "Before", "After"))
-    assert (failed.outcome, failed.suspension_scope, failed.suspension_reason) == (
-        "ambiguous",
-        "destination",
-        "unexpected_effect_behavior",
-    )
+    for status in (500, 502, 503, 504, 408, 429):
+        case.detail["media"]["metadata"]["title"] = "Before"
+        case.detail["updatedAt"] = 7
+        case.write_status = status
+        lost = case.target.apply(_plan("title", "Before", "After"))
+        # The service not answering for now holds the connection, never the
+        # field, and the sent request's outcome stays unknown (#2188).
+        assert (lost.outcome, lost.suspension_scope, lost.suspension_reason) == (
+            "ambiguous",
+            "connection",
+            "connection_unavailable",
+        ), status
+    for status in (400, 409, 422):
+        case.detail["media"]["metadata"]["title"] = "Before"
+        case.detail["updatedAt"] = 7
+        case.write_status = status
+        failed = case.target.apply(_plan("title", "Before", "After"))
+        assert (failed.outcome, failed.suspension_scope, failed.suspension_reason) == (
+            "ambiguous",
+            "destination",
+            "unexpected_effect_behavior",
+        ), status
 
     case.requests.clear()
     changed = _plan("title", "Elsewhere", "After")
@@ -760,7 +773,14 @@ def test_streamed_reads_reject_encoded_or_oversized_responses(case: _Case) -> No
     (
         (401, ("connection", "connection_unavailable")),
         (403, ("destination", "insufficient_permission")),
-        (500, ("destination", "unexpected_effect_behavior")),
+        (500, ("connection", "connection_unavailable")),
+        (502, ("connection", "connection_unavailable")),
+        (503, ("connection", "connection_unavailable")),
+        (504, ("connection", "connection_unavailable")),
+        (408, ("connection", "connection_unavailable")),
+        (429, ("connection", "connection_unavailable")),
+        (400, ("destination", "unexpected_effect_behavior")),
+        (410, ("destination", "unexpected_effect_behavior")),
     ),
 )
 def test_target_read_failures_preserve_connection_permission_and_unexpected_scope(
@@ -925,7 +945,7 @@ def test_oversized_cover_reads_suspend_the_destination_before_and_after_write(
     repository.close()
 
 
-@pytest.mark.parametrize("outcome", (401, 403, 500, "transport_loss"))
+@pytest.mark.parametrize("outcome", (401, 403, 400, 500, 502, 429, "transport_loss"))
 def test_post_dispatch_status_and_transport_loss_reconcile_through_application(
     case: _Case, outcome: object
 ) -> None:
@@ -986,7 +1006,7 @@ def test_post_dispatch_status_and_transport_loss_reconcile_through_application(
     assert requests.count("GET") >= 4
     assert repository.field_effect_capability_suspension(plan.connection, "title") == (
         "connection_unavailable"
-        if outcome in {401, "transport_loss"}
+        if outcome in {401, 500, 502, 429, "transport_loss"}
         else "insufficient_permission"
         if outcome == 403
         else "unexpected_effect_behavior"
@@ -1505,3 +1525,40 @@ def test_an_original_the_decoder_refuses_is_put_back_from_the_retained_store(
     assert case.target.apply(plan).outcome == "accepted"
     assert case.cover_bytes == _PNG
     assert case.target.read(plan).value == "cover_" + digest
+
+
+@pytest.mark.parametrize(
+    ("status", "disposition"),
+    (
+        (502, ("connection", "connection_unavailable")),
+        (429, ("connection", "connection_unavailable")),
+        (401, ("connection", "connection_unavailable")),
+        (403, ("destination", "insufficient_permission")),
+        (400, ("destination", "unexpected_effect_behavior")),
+    ),
+)
+def test_cover_read_status_holds_the_connection_for_a_service_not_answering(
+    case: _Case, status: int, disposition: tuple[str, str]
+) -> None:
+    # The cover read before a write and the recovery read classify a server
+    # error, timeout answer or throttle as a lost connection (#2188).
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/cover"):
+            return httpx.Response(status)
+        return httpx.Response(
+            200, headers={"content-type": "application/json"}, json=case.detail
+        )
+
+    target = AudiobookshelfFieldEffectTarget(
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handle)),
+        endpoint="https://abs.example.invalid",
+        library_id="library-1",
+        artifacts=case.artifacts,
+    )
+    plan = _plan("cover", None, case.cover)
+    with pytest.raises(TargetServiceUnavailable) as raised:
+        target.read(plan)
+    assert (raised.value.scope, raised.value.reason) == disposition
+    with pytest.raises(TargetServiceUnavailable) as raised:
+        target.read_cover_bytes(plan)
+    assert (raised.value.scope, raised.value.reason) == disposition

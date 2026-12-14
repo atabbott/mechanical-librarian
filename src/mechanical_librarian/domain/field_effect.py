@@ -120,6 +120,9 @@ _STATES = frozenset(
 # when the connection is next observed healthy, this many times per decision;
 # the stale after the last is `connection_exhausted` and terminal (#1402).
 CONNECTION_REPLAN_LIMIT = 3
+# An answer the target adapter does not recognise holds that field on its
+# connection for this long from the latest such answer, then lifts (#2188).
+UNEXPECTED_EFFECT_HOLD_SECONDS = 86_400
 _TRANSITIONS = {
     "planned": frozenset({"claimed", "superseded", "stale", "abandoned"}),
     "claimed": frozenset({"applying", "reconciling", "retryable", "stale"}),

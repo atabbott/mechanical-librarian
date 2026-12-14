@@ -51,6 +51,25 @@ class _ResponseStatusError(ValueError):
         self.status = status
 
 
+def _service_unavailable(status: int) -> bool:
+    """Whether a status says the service is not answering for now (#2188).
+
+    A server error, a timeout answer or a throttle is a lost connection, as
+    a dropped transport is (#1382) and as the capability check reads it: it
+    says nothing about the field, and time recovers it.
+    """
+    return status >= 500 or status in {408, 429}
+
+
+def _unavailable_status(status: int) -> TargetServiceUnavailable:
+    """Classify a non-success read answer of the item or its cover."""
+    if status == 401 or _service_unavailable(status):
+        return TargetServiceUnavailable("connection", "connection_unavailable")
+    if status == 403:
+        return TargetServiceUnavailable("destination", "insufficient_permission")
+    return TargetServiceUnavailable("destination", "unexpected_effect_behavior")
+
+
 class AudiobookshelfFieldEffectCapabilities:
     """Read the API-key's real field-local write capability, never a version."""
     def __init__(self, *, client_factory: Callable[[], httpx.Client], endpoint: str,
@@ -183,12 +202,7 @@ class AudiobookshelfFieldEffectTarget:
         if status == 404:
             return None
         if status != 200:
-            raise TargetServiceUnavailable(
-                "connection" if status == 401 else "destination",
-                ("connection_unavailable" if status == 401 else
-                 "insufficient_permission" if status == 403 else
-                 "unexpected_effect_behavior"),
-            )
+            raise _unavailable_status(status)
         media_type = headers.get("content-type", "").split(";", 1)[0].lower()
         if media_type != _image_media_type(body):
             raise TargetServiceUnavailable("destination", "field_unavailable")
@@ -258,7 +272,10 @@ class AudiobookshelfFieldEffectTarget:
             )
         if status in {200, 201, 204}:
             return TargetEffectResult("accepted")
-        if status == 401:
+        if status == 401 or _service_unavailable(status):
+            # The request was sent, so its outcome is unknown and the read-back
+            # decides it; the service not answering for now holds the
+            # connection, never the field (#2188).
             return TargetEffectResult(
                 "ambiguous", "connection", "connection_unavailable"
             )
@@ -282,15 +299,9 @@ class AudiobookshelfFieldEffectTarget:
         try:
             detail = _json_response(client, "GET", f"{self._endpoint}/api/items/{quote(work_id, safe='')}", {"expanded": "1"}, self._maximum_response_bytes)
         except _ResponseStatusError as error:
-            if error.status in {401, 404}:
+            if error.status == 404:
                 raise TargetServiceUnavailable("connection") from error
-            if error.status == 403:
-                raise TargetServiceUnavailable(
-                    "destination", "insufficient_permission"
-                ) from error
-            raise TargetServiceUnavailable(
-                "destination", "unexpected_effect_behavior"
-            ) from error
+            raise _unavailable_status(error.status) from error
         except (httpx.TransportError, OSError) as error:
             raise TargetServiceUnavailable(
                 "connection", "connection_unavailable"
@@ -326,12 +337,7 @@ class AudiobookshelfFieldEffectTarget:
             if status == 404:
                 return None
             if status != 200:
-                raise TargetServiceUnavailable(
-                    "connection" if status == 401 else "destination",
-                    ("connection_unavailable" if status == 401 else
-                     "insufficient_permission" if status == 403 else
-                     "unexpected_effect_behavior"),
-                )
+                raise _unavailable_status(status)
             media_type = headers.get("content-type", "").split(";", 1)[0].lower()
             try:
                 observed_media_type = _image_media_type(body)
