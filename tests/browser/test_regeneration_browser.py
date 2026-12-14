@@ -406,7 +406,9 @@ def test_an_idle_notice_with_answers_not_yet_checked_says_no_total(
             expect(page.locator("header[data-route-focus]")).to_be_focused()
 
 
-def _with_set_aside(page: Page, cases: dict[str, str], works: int) -> None:
+def _with_set_aside(
+    page: Page, cases: dict[str, str], works: int, *, first_title: str | None = None
+) -> None:
     """Answer the real notice with ``works`` Resume requests set aside, as a
     run that closed them would list them (#2155). The first and the sixth
     are books with a real case, asked again on their title; the others
@@ -420,7 +422,11 @@ def _with_set_aside(page: Page, cases: dict[str, str], works: int) -> None:
             "library": _A.target.library,
             "item_id": f"set-aside-{index}",
             "destination": "title",
-            "title": f"Set aside work {index + 1}",
+            "title": (
+                first_title
+                if index == 0 and first_title is not None
+                else f"Set aside work {index + 1}"
+            ),
             "review_case_id": case,
         }
 
@@ -477,6 +483,71 @@ def test_activity_lists_what_was_set_aside_and_each_work_opens_its_field() -> No
             expect(
                 page.get_by_role("heading", name="Which title should this work use?")
             ).to_be_visible()
+
+
+# Each linked work in the set-aside list is a 44px target, inside the notice,
+# and no two overlap.
+_LINK_TARGETS = """(notice) => {
+  const box = notice.getBoundingClientRect()
+  const links = [...notice.querySelectorAll('li a')].map(a => a.getBoundingClientRect())
+  const small = links.filter(r => r.width < 44 || r.height < 44)
+  const outside = links.filter(r => r.left < box.left - 1 || r.right > box.right + 1)
+  const overlapping = links.slice(1).filter((r, i) =>
+    r.top < links[i].bottom - 0.5 && links[i].top < r.bottom - 0.5
+    && r.left < links[i].right && links[i].left < r.right)
+  return {links: links.length, small: small.length, outside: outside.length,
+    overlapping: overlapping.length, heights: links.map(r => Math.round(r.height))}
+}"""
+
+_LONG_TITLE = (
+    "The Remarkably Long and Winding Chronicle of a Lighthouse Keeper Who"
+    " Catalogued Every Ship That Passed"
+)
+
+
+@pytest.mark.parametrize(
+    ("width", "text"),
+    ((1440, ""), (390, ""), (320, ""), (390, "200%"), (320, "200%")),
+    ids=["1440", "390", "320", "390_text_200", "320_text_200"],
+)
+def test_each_set_aside_work_is_a_44px_target_and_long_titles_wrap(
+    width: int, text: str
+) -> None:
+    """Activity's linked works are 44px targets that never overlap, with a
+    long title wrapping inside its link rather than widening the page
+    (#2155)."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        cases = _regenerated_library(root)
+        with _served(root) as origin, _page(width) as page:
+            _login(page, origin)
+            _with_set_aside(page, cases, 7, first_title=_LONG_TITLE)
+            page.goto(f"{origin}/activity")
+            notice = page.locator(".cm-upgrade-notice")
+            notice.get_by_role("button", name="Show all 7", exact=True).click()
+            expect(notice.locator("li")).to_have_count(7)
+            if text:
+                set_root_text(page, text)
+            measured = notice.evaluate(_LINK_TARGETS)
+            assert measured["links"] == 2, measured
+            assert (
+                measured["small"],
+                measured["outside"],
+                measured["overlapping"],
+            ) == (
+                0,
+                0,
+                0,
+            ), (width, text, measured)
+            long_link = notice.get_by_role("link", name=_LONG_TITLE, exact=True)
+            line = long_link.evaluate(
+                "a => parseFloat(getComputedStyle(a).lineHeight)"
+                " || parseFloat(getComputedStyle(a).fontSize) * 1.2"
+            )
+            if width < 1440 or text:
+                # The long title wraps inside its link.
+                assert long_link.bounding_box()["height"] > 1.5 * line, (width, text)
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL), (width, text)
 
 
 # Where Dismiss sits against the brief's sentence: beside it on the same
