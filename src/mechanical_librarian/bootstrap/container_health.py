@@ -6,10 +6,10 @@ own server, over loopback, whether it is still serving, and it is what the
 Dockerfile `HEALTHCHECK` and the Compose `healthcheck` block both invoke.
 
 It reads `/health/ready`, which the trust boundary in `interfaces/web/app.py`
-exempts from origin checking and which answers `ready` / 200 or `draining` /
-503. So the probe needs no session, no owner password, and no weakening of any
-authenticated surface, and the endpoint it reads returns two fixed words rather
-than anything drawn from the library.
+exempts from origin checking and which answers `ready` / 200, or `draining` or
+`upgrade_waiting` / 503. So the probe needs no session, no owner password, and
+no weakening of any authenticated surface, and the endpoint returns fixed words
+rather than anything drawn from the library.
 
 The validated listener identity selects transport: HTTP and proxied HTTPS use
 loopback HTTP; direct HTTPS pins the configured certificate and checks the

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import sqlite3
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import Mock, patch
@@ -17,7 +20,6 @@ from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.private_recovery import PrivateCoverRecoveryStore
 from mechanical_librarian.application.metadata_report import (
-    DerivedRegenerationRequired,
     LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
@@ -41,7 +43,8 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectPlan,
 )
 from mechanical_librarian.domain.setup_state import claim_token_digest
-from mechanical_librarian.infrastructure.first_boot import FirstBootMode
+from mechanical_librarian.infrastructure.first_boot import FirstBootError, FirstBootMode
+from mechanical_librarian.interfaces.web.upgrade_waiting import Waiting
 from tests.support.ledger_partition import rewrite
 from tests.unit.test_identity_refused_retention import (
     PROVIDER,
@@ -155,46 +158,172 @@ def _patched_volume(root: Path) -> Any:
     )
 
 
+_V3 = Path(__file__).parents[1] / "fixtures" / "ledger" / "v3.sqlite3"
+_PLAIN_ONLY = "DROP INDEX review_cases_report"
+_CLAIM = claim_token_digest("t" * 43)
+
+
+def _claimed(database: Path) -> None:
+    repository = open_repository(database)
+    try:
+        repository.setup_state_store().initialize(_CLAIM)
+    finally:
+        repository.close()
+
+
+def _sql(statement: str) -> Callable[[Path], None]:
+    def change(database: Path) -> None:
+        open_repository(database).close()
+        connection = sqlite3.connect(database)
+        try:
+            connection.executescript(statement)
+        finally:
+            connection.close()
+
+    return change
+
+
+def _another_build(database: Path) -> None:
+    open_repository(database).close()
+    rewrite(
+        database, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
+    )
+
+
+def _newer_ledger(database: Path) -> None:
+    open_repository(database).close()
+    rewrite(
+        database,
+        "UPDATE ledger_meta SET "
+        f"ledger_format_version={schema.LEDGER_FORMAT_VERSION + 1}",
+    )
+
+
+def _earlier_ledger(database: Path) -> None:
+    shutil.copyfile(_V3, database)
+    database.chmod(0o600)
+
+
+def _claimed_plain_only(database: Path) -> None:
+    _claimed(database)
+    _sql(_PLAIN_ONLY)(database)
+
+
+_SETUP = FirstBootMode.INITIALIZE_SETUP
+_RESUME = FirstBootMode.RESUME_SETUP
+# (case, the volume before the start, what the start does in store mode:
+# a first-boot mode it serves in, a waiting reason, or the failure it raises)
+_START_CASES: list[tuple[str, Callable[[Path], None] | None, object]] = [
+    ("absent", None, _SETUP),
+    ("exact", lambda database: open_repository(database).close(), _SETUP),
+    ("plain_only", _sql(_PLAIN_ONLY), _SETUP),
+    ("derived_of_another_build", _another_build, Waiting.COMMAND),
+    (
+        "earlier_ledger",
+        _earlier_ledger,
+        Waiting.COMMAND,
+    ),
+    ("newer_ledger", _newer_ledger, Waiting.NEWER_BUILD),
+    ("no_ledger_meta", _sql("DROP TABLE ledger_meta"), LedgerRebuildRequired),
+    (
+        "altered_ledger_object",
+        _sql("DROP TRIGGER owner_authored_descriptions_no_update"),
+        FirstBootError,
+    ),
+    (
+        "altered_derived_object",
+        _sql("CREATE TABLE planted(value TEXT)"),
+        Waiting.COMMAND,
+    ),
+    ("setup_claimed", _claimed, _RESUME),
+    ("setup_claimed_plain_only", _claimed_plain_only, _RESUME),
+]
+
+
+@pytest.mark.parametrize("mode", ["file", "store"], ids=["file", "store"])
 @pytest.mark.parametrize(
-    ("change", "refusal"),
-    [
-        (
-            f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}",
-            DerivedRegenerationRequired,
-        ),
-        # Only a plain index on a derived table differs (#2149).
-        ("DROP INDEX review_cases_report", DerivedRegenerationRequired),
-        # A newer build upgraded the ledger (#2152).
-        (
-            "UPDATE ledger_meta SET "
-            f"ledger_format_version={schema.LEDGER_FORMAT_VERSION + 1}",
-            LedgerFromNewerBuild,
-        ),
-    ],
-    ids=["derived", "plain_index", "newer_ledger"],
+    ("case", "prepare", "expected"),
+    _START_CASES,
+    ids=[case for case, _, _ in _START_CASES],
 )
-def test_container_store_mode_prints_one_refusal_line_and_exits_1(
-    tmp_path: Path, change: str, refusal: type[PersistedStateRefusal]
+def test_the_start_matrix(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    case: str,
+    prepare: Callable[[Path], None] | None,
+    expected: object,
 ) -> None:
-    """Startup's guidance is the whole output, not a traceback (ADR-0108)."""
+    """Every start runs the upgrade first, in file and store mode: plain
+    indexes are updated and the server starts as before; a start that cannot
+    go ahead serves the waiting page instead, with the database unchanged and
+    no exit; a clean rebuild and an altered ledger object refuse as today
+    (#2163). The fake server opens the database as the real one does."""
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
     database = root / "application.sqlite3"
-    open_repository(database).close()
-    rewrite(database, change)
-    before = database.read_bytes()
+    if mode == "file":
+        (root / "config.json").write_text("{}", encoding="utf-8")
+    if prepare is not None:
+        prepare(database)
+    before = sorted(os.listdir(root))
+    digest = database.read_bytes() if database.exists() else None
+    waiting = expected if type(expected) is Waiting else None
+    refusal = expected if isinstance(expected, type) else None
+    served: object = FirstBootMode.FILE if mode == "file" else expected
+
+    def server(*_arguments: object, **_keywords: object) -> None:
+        open_repository(database, create=True, recover_stale_bindings=True).close()
+
     with (
         _patched_volume(root),
         patch.object(container.signal, "signal"),
-        patch.object(container, "run_review_server") as serve,
-        pytest.raises(SystemExit) as raised,
+        patch.object(container, "run_review_server", side_effect=server) as serve,
+        patch.object(container, "serve_upgrade_waiting") as page,
     ):
-        container.main([])
-    serve.assert_not_called()
-    # `SystemExit` with a message prints it as one line on stderr and exits 1.
-    assert raised.value.code == str(refusal())
-    assert "\n" not in str(raised.value.code)
-    assert database.read_bytes() == before
+        if refusal is LedgerRebuildRequired:
+            with pytest.raises(SystemExit) as exited:
+                container.main([])
+            assert exited.value.code == str(LedgerRebuildRequired())
+        elif refusal is FirstBootError:
+            with pytest.raises(
+                FirstBootError if mode == "store" else MetadataReportError
+            ):
+                container.main([])
+        else:
+            container.main([])
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    if waiting is not None:
+        page.assert_called_once_with(root / "config.json", "0.0.0.0", 8443, waiting)
+        serve.assert_not_called()
+        assert database.read_bytes() == digest
+        assert sorted(os.listdir(root)) == before
+        assert events == [{"event": "upgrade_waiting", "reason": waiting.value}]
+        return
+    page.assert_not_called()
+    if refusal is not None:
+        assert database.read_bytes() == digest
+        return
+    serve.assert_called_once_with(
+        root / "config.json",
+        database,
+        root / "catalogue.sqlite3",
+        root / "artifacts",
+        "0.0.0.0",
+        8443,
+        first_boot_mode=served,
+    )
+    updated = case.endswith("plain_only")
+    assert sorted(os.listdir(root)) == sorted(
+        {*before, "application.sqlite3"}
+        | ({"regeneration-backup"} if updated else set())
+    )
+    # Only an update logs, and it shows no notice.
+    assert events == (
+        [{"event": "derived_index_update", "outcome": "updated", "tables": 1}]
+        if updated
+        else []
+    )
 
 
 @pytest.mark.parametrize(
@@ -275,6 +404,8 @@ def test_container_definition_keeps_one_non_root_process_volume_and_port() -> No
     assert compose.count("127.0.0.1:8080:8443") == 1
     assert compose.count("mechanical-librarian-data:/data") == 1
     assert "stop_grace_period: 610s" in compose
+    # A start waits as long for another holder of /data to stop (#2163).
+    assert container.STOP_GRACE_SECONDS == 610
 
 
 def test_container_lifecycle_qualifies_both_init_backed_application_runs() -> None:

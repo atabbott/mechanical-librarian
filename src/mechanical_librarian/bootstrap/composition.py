@@ -9,7 +9,7 @@ import stat
 import threading
 import time
 from collections.abc import Callable, Sequence
-from contextlib import ExitStack, nullcontext
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import dataclass
 from functools import lru_cache, partial
 from pathlib import Path
@@ -320,6 +320,7 @@ from mechanical_librarian.infrastructure.security.review_protocol import (
 )
 from mechanical_librarian.infrastructure.security.review_tls import (
     REJECT_ENCRYPTED_PRIVATE_KEY_PASSWORD,
+    ReviewTLSIdentity,
     open_review_tls_identity,
 )
 from mechanical_librarian.infrastructure.settings_authority import (
@@ -343,6 +344,10 @@ from mechanical_librarian.interfaces.web.runtime_dispatch import (
     RuntimeGeneration,
 )
 from mechanical_librarian.interfaces.web.setup import create_setup_app
+from mechanical_librarian.interfaces.web.upgrade_waiting import (
+    Waiting,
+    create_upgrade_waiting_app,
+)
 
 if TYPE_CHECKING:
     import httpx
@@ -2800,6 +2805,59 @@ def _serve_runtime_dispatcher(
     server.run()
 
 
+def _review_listener(
+    config_path: Path,
+) -> tuple[
+    ApplicationConfiguration | None,
+    ReviewBootstrap | None,
+    ReviewWebConfiguration | ReviewBootstrap,
+    AbstractContextManager[ReviewTLSIdentity | None],
+]:
+    """The configuration file, or else the store-mode bootstrap, with the
+    listener's settings and TLS identity, shared by the server and the
+    upgrade waiting page."""
+    bootstrap = None
+    try:
+        configuration = load_configuration_file(config_path)
+        if configuration.review is None:
+            raise ReviewCaseError("configuration")
+        listener: ReviewWebConfiguration | ReviewBootstrap = configuration.review
+    except FileNotFoundError:
+        configuration = None
+        bootstrap = load_review_bootstrap(Path("/run/secrets/review-bootstrap.json"))
+        listener = bootstrap
+    certificate, key = listener.tls_certificate_file, listener.tls_private_key_file
+    identity = (
+        open_review_tls_identity(certificate, key)
+        if certificate is not None and key is not None
+        else nullcontext(None)
+    )
+    return configuration, bootstrap, listener, identity
+
+
+def serve_upgrade_waiting(
+    config_path: Path, host: str, port: int, reason: Waiting
+) -> None:
+    """Serve the upgrade waiting page on the server's listener, TLS identity
+    and limits; it composes no store, client or worker."""
+    _, _, listener, identity = _review_listener(config_path)
+    with identity as tls:
+        application = create_upgrade_waiting_app(
+            reason,
+            canonical_origin=listener.canonical_origin,
+            trusted_proxy_ips=tuple(sorted(listener.trusted_proxy_ips)),
+            require_forwarding=listener.canonical_origin.startswith("https://")
+            and listener.tls_certificate_file is None,
+        )
+        _serve_runtime_dispatcher(
+            MutableRuntimeDispatcher(RuntimeGeneration(application)),
+            host,
+            port,
+            None if tls is None else tls.certificate_file,
+            None if tls is None else tls.private_key_file,
+        )
+
+
 def run_review_server(
     config_path: Path,
     database_path: Path,
@@ -2810,30 +2868,9 @@ def run_review_server(
     *,
     first_boot_mode: FirstBootMode | None = None,
 ) -> None:
-    bootstrap = None
-    try:
-        configuration = load_configuration_file(config_path)
-        authority = "file"
-        if configuration.review is None:
-            raise ReviewCaseError("configuration")
-        review = configuration.review
-        tls_certificate_file = review.tls_certificate_file
-        tls_private_key_file = review.tls_private_key_file
-    except FileNotFoundError:
-        configuration = None
-        authority = "store"
-        bootstrap = load_review_bootstrap(Path("/run/secrets/review-bootstrap.json"))
-        review = None
-        tls_certificate_file = bootstrap.tls_certificate_file
-        tls_private_key_file = bootstrap.tls_private_key_file
-    identity = (
-        open_review_tls_identity(tls_certificate_file, tls_private_key_file)
-        if tls_certificate_file is not None and tls_private_key_file is not None
-        else nullcontext(None)
-    )
+    configuration, bootstrap, _, identity = _review_listener(config_path)
     with identity as tls:
-        if authority == "store":
-            assert bootstrap is not None
+        if bootstrap is not None:
             operation_admission = OperationAdmission()
             activity_documents = (
                 None
@@ -2929,7 +2966,8 @@ def run_review_server(
             raise
         active_review_application: ReviewApplication | None = None
         try:
-            assert configuration is not None and review is not None
+            assert configuration is not None and configuration.review is not None
+            review = configuration.review
             repository.bind_library_catalogue(
                 catalogue_path, batch_catalogue_fingerprint(configuration)
             )
@@ -2970,7 +3008,7 @@ def run_review_server(
             )
             reviewer_access = _compose_reviewer_access(repository, review)
             first_boot = _store_first_preparation(
-                authority,
+                "file",
                 (),
                 repository.has_first_boot_preparation(),
             )

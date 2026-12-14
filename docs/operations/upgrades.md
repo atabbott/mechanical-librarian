@@ -1,14 +1,15 @@
 # Upgrades
 
-Mechanical Librarian is pre-release: an upgrade either starts normally, asks
-you to run the offline `regenerate-derived` command, or refuses a store that
+Mechanical Librarian is pre-release: an upgrade either starts normally,
+updating the database's indexes first when that is all that changed, asks you
+to run the offline `regenerate-derived` command, or refuses a store that
 needs a clean rebuild, under the rule in
 [Compatibility](../reference/compatibility.md#the-clean-state-rule).
 
 [CHANGELOG.md](../../CHANGELOG.md) marks every change that needs the command
-with **Derived regeneration required**, **Index update** or **Ledger
-migration**, and every
-change that needs a rebuild with **Clean rebuild required.** Read the entries
+with **Derived regeneration required** or **Ledger migration**, every change
+that needs a rebuild with **Clean rebuild required**, and a change the
+container applies itself as it starts with **Index update**. Read the entries
 between your build and the new one before you upgrade.
 
 ## Before every upgrade
@@ -26,8 +27,9 @@ between your build and the new one before you upgrade.
 ## Upgrading without a rebuild
 
 If no entry since your build is marked **Derived regeneration required**,
-**Index update**, **Ledger migration** or **Clean rebuild required**, rebuild
-and start as usual:
+**Ledger migration** or **Clean rebuild required**, rebuild and start as
+usual; an **Index update** is applied as the container starts
+([Index updates](#index-updates)):
 
 ```text
 docker compose up --build -d
@@ -43,9 +45,10 @@ A **Derived regeneration required** entry changes only what preparation
 rebuilds from the library, its providers and your decisions. A **Ledger
 migration** entry also changes the format your answers, settings and write
 history are stored in, and the command converts them in the same run, after
-it takes the restore point. Startup refuses
-such a database without changing it, with one line: "This database was
-prepared by another build. Stop the container, run docker compose run --rm
+it takes the restore point. The container does not start the server on such
+a database: it changes nothing and shows the
+[waiting page](#the-waiting-page), which says "This database was prepared by
+another build. Stop the container, run docker compose run --rm
 mechanical-librarian regenerate-derived, then start it again. Upgrades has the
 steps."
 
@@ -78,17 +81,22 @@ or 2, nothing was changed. A run that is interrupted rolls back; run it again.
 ### Index updates
 
 An **Index update** entry changes only plain indexes on derived tables, the
-indexes the database is read through. Startup refuses with the same line, and
-the same steps apply. When those indexes are the only difference, the command
-takes the [restore point](#the-restore-point), then rebuilds them in place and
-prints `Updated in place.` It lists no waiting work, prints no report and needs
-no `--retire-pending`, because it keeps every answer, write and prepared work,
-and no library is read again. Any other index difference is a regeneration or
-a refusal, as before. If the volume or its temporary space fills while it
-rebuilds them, it undoes the change and goes on as a regeneration, with the
-same restore point. The restore point from the last regeneration is kept until
-the update or the regeneration is saved. A plain index on a derived table
-added or removed by hand is put right the same way.
+indexes the database is read through. When they are the only difference, the
+container updates them in place when it starts, before the server opens the
+database. It takes the [restore point](#the-restore-point) first, keeps every
+answer, write and prepared work, reads no library again and shows no notice.
+A write still under way does not stop it. If the volume fills while it takes
+the restore point, it leaves the database as it was and the
+[waiting page](#the-waiting-page) says the volume is too full. If the volume
+or its temporary space fills while it builds the indexes, it undoes the
+change and the waiting page names `regenerate-derived`.
+`regenerate-derived` does the same update when you run it, printing
+`Updated in place.`, with no report and no `--retire-pending`; if space runs
+out there, it goes on as a regeneration with the same restore point. Any
+other index difference is a regeneration or a refusal, as before. The restore
+point from the last regeneration is kept until the update or the regeneration
+is saved. A plain index on a derived table added or removed by hand is put
+right the same way.
 
 ### Writes still under way
 
@@ -352,11 +360,37 @@ one whose `private/` holds kept stores.
 - **Open pages must be reloaded.** A page from an older bundle is refused on
   every unsafe request.
 
+## The waiting page
+
+When a start cannot go ahead, the container keeps running, leaves the
+database as it was and shows one page at its usual address that says why and
+what to do. A start that stopped during an index update may already have
+taken the [restore point](#the-restore-point), replacing a copy of the same
+database, or removed that copy to make room for it. It
+needs no sign-in and shows nothing from your library. `/health/ready` answers
+`503 upgrade_waiting`, so Docker reports the container unhealthy, and the log
+has one `upgrade_waiting` line naming the reason
+([Observability](observability.md)). Each start makes one attempt; if another
+container holds `/data`, it waits up to 10 minutes first, and nothing answers
+at the address until that wait ends. After you act, restart the container:
+that is the next attempt.
+
+| The page says | What to do |
+| --- | --- |
+| "The /data volume is too full to upgrade the database. Free some space, then restart the container." | Free space for four times the database ([The restore point](#the-restore-point)), then restart. |
+| "The database failed SQLite's integrity check, so nothing was changed. Restore your backup of /data, then restart the container." | Restore your backup, as in [Backups and recovery](backups-and-recovery.md). |
+| "/data/regeneration-backup is not a private folder Mechanical Librarian made. Move it out of /data, then restart the container." | Move the folder out of the volume, then restart. |
+| "Another container is using /data. When it stops, restart this one." | Let the other container or `regenerate-derived` run finish, or stop it, then restart. |
+| "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
+| "This database was prepared by another build. Stop the container, run docker compose run --rm mechanical-librarian regenerate-derived, then start it again. Upgrades has the steps." | [Upgrading with a regeneration](#upgrading-with-a-regeneration). |
+| "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
+
 ## What is refused
 
-Startup refuses the application database in these cases with one line on
-standard error and exit status 1, in file and store mode alike, and changes
-nothing:
+The container does not start the server on the application database in these
+cases, in file and store mode alike, and changes nothing. The first two show
+the [waiting page](#the-waiting-page); a clean rebuild still exits with one
+line on standard error and exit status 1:
 
 | Startup says | Cause | What to do |
 | --- | --- | --- |

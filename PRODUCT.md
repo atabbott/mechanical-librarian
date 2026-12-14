@@ -99,7 +99,9 @@ and metadata sources to the reviewer, background work, access and appearance.
 - The product is pre-release. It accepts only absent or exact-current persisted
   state, except that the owner can run regenerate-derived offline to rebuild
   what preparation makes, and to convert their answers, settings and write
-  history from an earlier format, while keeping them.
+  history from an earlier format, while keeping them. When it starts, the
+  container updates plain indexes on derived tables in place, after taking
+  the restore point; no other derived or ledger change runs on start.
 - There is no published production image or supported release yet. Planned
   adapters, formats, reviewer backends, and embedded-file writes are direction,
   not current capability.

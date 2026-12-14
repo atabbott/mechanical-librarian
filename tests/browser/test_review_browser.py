@@ -9593,6 +9593,23 @@ def test_sign_in_failures_are_specific_and_recoverable() -> None:
                     assert page.evaluate(
                         "document.documentElement.scrollWidth <= innerWidth"
                     )
+                    # With text at 200% the card and its form still fit the
+                    # width, and the brand mark keeps its 32 px.
+                    set_root_text(page, "200%")
+                    assert page.evaluate(
+                        "document.documentElement.scrollWidth <= innerWidth"
+                    ), width
+                    assert page.evaluate(
+                        "document.querySelector('.login-card')"
+                        ".getBoundingClientRect().right <= innerWidth"
+                    ), width
+                    assert (
+                        page.locator(".brand-mark").evaluate(
+                            "element => element.getBoundingClientRect().width"
+                        )
+                        == 32
+                    ), width
+                    set_root_text(page, "")
                     light_status = status.evaluate(
                         "element => getComputedStyle(element).color"
                     )

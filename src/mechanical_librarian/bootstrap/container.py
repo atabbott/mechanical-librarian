@@ -15,8 +15,14 @@ from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
 from mechanical_librarian.application.metadata_report import PersistedStateRefusal
-from mechanical_librarian.application.regenerate_derived import regenerate_derived
-from mechanical_librarian.bootstrap.composition import run_review_server
+from mechanical_librarian.application.regenerate_derived import (
+    regenerate_derived,
+    upgrade_on_start,
+)
+from mechanical_librarian.bootstrap.composition import (
+    run_review_server,
+    serve_upgrade_waiting,
+)
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
 from mechanical_librarian.infrastructure.first_boot import select_first_boot_mode
 from mechanical_librarian.interfaces.cli.regenerate import (
@@ -34,6 +40,9 @@ ARTIFACTS = DATA / "artifacts"
 # and `compose.yaml` makes it loopback by default.
 HOST = "0.0.0.0"
 PORT = 8443
+# Compose's `stop_grace_period`: how long a start waits for another holder of
+# /data to stop before it shows the waiting page.
+STOP_GRACE_SECONDS = 610
 
 
 def _exit_on_container_stop(_signal_number: int, _frame: object) -> None:
@@ -70,6 +79,13 @@ def _data_volume() -> None:
 def _serve() -> None:
     signal.signal(signal.SIGTERM, _exit_on_container_stop)
     _data_volume()
+    waiting = upgrade_on_start(
+        SQLiteRegenerationStore(DATABASE, lambda: int(time.time())),
+        grace_seconds=STOP_GRACE_SECONDS,
+    )
+    if waiting is not None:
+        serve_upgrade_waiting(CONFIG, HOST, PORT, waiting)
+        return
 
     def complete_store() -> bool:
         repository = open_repository(

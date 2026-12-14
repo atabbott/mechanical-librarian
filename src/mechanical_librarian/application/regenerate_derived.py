@@ -17,10 +17,17 @@ read (ADR-0108 step 4); no list stops it, as each is kept or asked again
 store checks the same reserve before it, and a write that meets a full volume
 later is the same refusal. It returns what happened; the caller prints it and turns it into the
 exit status.
+
+The container entry point runs the same index update when it starts
+(`upgrade_on_start`, #2163): before the server opens the database, it updates
+plain indexes in place and serves, or names the one reason it cannot go ahead
+so the entry point shows the waiting page. It waits for the lock only, makes
+one attempt per start, and never inspects, gates or regenerates.
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -32,8 +39,10 @@ from mechanical_librarian.application.configuration import (
 )
 from mechanical_librarian.application.failure_diagnostics import (
     emit_derived_index_update,
+    emit_upgrade_waiting,
 )
 from mechanical_librarian.application.metadata_report import (
+    LedgerFromNewerBuild,
     MetadataReportError,
     PersistedStateRefusal,
 )
@@ -295,15 +304,8 @@ def _run(
             "no_space", free=free, needed=needed, backup_held=inspection.backup_held
         )
     indexes_only = session.indexes_only()
-    if indexes_only:
-        # The last regeneration's restore point stays until something is
-        # saved, as the fallback may still stop at the gate or the report
-        # (#2149).
-        session.back_up(keep_earlier=True)
-        tables = session.update_indexes()
-        emit_derived_index_update(tables)
-        if tables is not None:
-            return Outcome("indexes_updated", backup_held=inspection.backup_held)
+    if indexes_only and _update_in_place(session):
+        return Outcome("indexes_updated", backup_held=inspection.backup_held)
     if inspection.blocking:
         return Outcome("gate", items=inspection.blocking)
     if inspection.retirable and not retire_pending:
@@ -323,6 +325,132 @@ def _run(
     )
 
 
+def _update_in_place(session: RegenerationSession) -> bool:
+    """Take the restore point and update the plain indexes in place; False
+    when a full volume or temporary area rolled the update back.
+
+    The last regeneration's restore point stays until something is saved, as
+    the command's fallback may still stop at the gate or the report (#2149).
+    """
+    session.back_up(keep_earlier=True)
+    tables = session.update_indexes()
+    emit_derived_index_update(tables)
+    return tables is not None
+
+
+class Waiting(StrEnum):
+    """Why a container start shows the waiting page instead of serving."""
+
+    NO_SPACE = "no_space"
+    INTEGRITY = "integrity"
+    BACKUP_UNSAFE = "backup_unsafe"
+    IN_USE = "in_use"
+    NEWER_BUILD = "newer_build"
+    COMMAND = "command"
+    STOPPED = "stopped"
+
+
+# Admission refusals by what the start does with them. A missing database is
+# created and an altered ledger object refused by today's path; any refusal
+# not listed is a failure.
+_ADMISSION: dict[Refusal, Waiting | None] = {
+    Refusal.IN_USE: Waiting.IN_USE,
+    Refusal.INTEGRITY: Waiting.INTEGRITY,
+    Refusal.BACKUP_UNSAFE: Waiting.BACKUP_UNSAFE,
+    Refusal.NO_DATABASE: None,
+    Refusal.LEDGER_ALTERED: None,
+}
+
+
+def upgrade_on_start(
+    store: RegenerationStore,
+    *,
+    grace_seconds: float,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Waiting | None:
+    """Bring the database up to this build before the server opens it.
+
+    None means go on to today's path: the database is absent or current, its
+    plain indexes were updated, or it is refused there as before. Otherwise
+    the reason the start waits, logged as one `upgrade_waiting` event. Only
+    taking the lock is retried, once a second until `grace_seconds` pass;
+    once held, the start admits once and runs at most one update.
+    """
+    deadline = clock() + grace_seconds
+    while True:
+        try:
+            session = store.admit()
+        except (MetadataReportError, OSError) as error:
+            in_use = (
+                type(error) is RegenerationRefusal and error.refusal is Refusal.IN_USE
+            )
+            if in_use and clock() < deadline:
+                sleep(1)
+                continue
+            return _waiting(_refused_at_admission(error))
+        break
+    saved = False
+    try:
+        reason, saved = _start(session)
+    except (MetadataReportError, OSError) as error:
+        reason = _failed(error)
+    finally:
+        try:
+            session.close()
+        except (MetadataReportError, OSError):
+            # Releasing the database failed. A saved update left it current,
+            # and the close released the lock: the server's open recovers a
+            # leftover binding as after a crash. Otherwise nothing was
+            # changed, and the start stops rather than serve.
+            if not saved:
+                reason = Waiting.STOPPED
+    return _waiting(reason)
+
+
+def _start(session: RegenerationSession) -> tuple[Waiting | None, bool]:
+    """The reason the start waits, if any, and whether it saved an update."""
+    if session.up_to_date():
+        return None, False
+    free, needed = session.free_space()
+    if free < needed:
+        return Waiting.NO_SPACE, False
+    # Another build's derived state, an earlier ledger or an altered derived
+    # object needs the command's regeneration, which a start never runs.
+    if not session.indexes_only():
+        return Waiting.COMMAND, False
+    saved = _update_in_place(session)
+    return None if saved else Waiting.COMMAND, saved
+
+
+def _refused_at_admission(error: MetadataReportError | OSError) -> Waiting | None:
+    """Matched by exact type: a startup refusal other than a newer build's
+    ledger refuses as today, so its message stays the one shown."""
+    if type(error) is RegenerationRefusal:
+        return _ADMISSION.get(error.refusal, Waiting.STOPPED)
+    if type(error) is LedgerFromNewerBuild:
+        return Waiting.NEWER_BUILD
+    if isinstance(error, PersistedStateRefusal):
+        return None
+    return _failed(error)
+
+
+def _failed(error: MetadataReportError | OSError) -> Waiting:
+    """A failure the start names; any other is `stopped`, never today's
+    exit, so a failed upgrade does not restart in a loop."""
+    if type(error) is InsufficientSpace:
+        return Waiting.NO_SPACE
+    if type(error) is RegenerationRefusal and error.refusal is Refusal.BACKUP_UNSAFE:
+        return Waiting.BACKUP_UNSAFE
+    return Waiting.STOPPED
+
+
+def _waiting(reason: Waiting | None) -> Waiting | None:
+    if reason is not None:
+        emit_upgrade_waiting(reason.value)
+    return reason
+
+
 __all__ = [
     "BlockingItem",
     "Cause",
@@ -335,7 +463,9 @@ __all__ = [
     "RegenerationRefusal",
     "RegenerationSession",
     "RegenerationStore",
+    "Waiting",
     "WorkField",
     "configured_libraries",
     "regenerate_derived",
+    "upgrade_on_start",
 ]

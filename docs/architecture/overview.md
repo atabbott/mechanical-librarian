@@ -69,10 +69,15 @@ production deployment
 
 ### The container process
 
-`mechanical-librarian-container` checks the `/data` volume, selects the
-first-boot mode (guided setup, resumed setup, store mode or file mode;
-[ADR-0058](decisions/0058-settings-authority-and-first-boot.md)), creates the
-private reviewer directories and starts the review server on port 8443. It
+`mechanical-librarian-container` checks the `/data` volume and admits the
+application database as `regenerate-derived` does: it updates plain derived
+indexes in place, or, when an upgrade cannot go ahead, serves only the
+waiting page on port 8443 and goes no further
+([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-upgrade-on-start-2155)).
+Otherwise it selects the first-boot mode (guided setup, resumed setup, store
+mode or file mode;
+[ADR-0058](decisions/0058-settings-authority-and-first-boot.md)) and starts
+the review server on port 8443. It
 accepts exactly three argument vectors: none (the server), `regenerate-derived`
 and `regenerate-derived --retire-pending`, which run the offline regeneration
 of [ADR-0108](decisions/0108-ledger-and-derived-state.md) and exit. Anything
