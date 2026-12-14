@@ -1237,13 +1237,15 @@ class SQLiteReviewScanRepository(ConnectionScoped):
         checked_at: int,
         *,
         expected_epoch: int | None = None,
+        expected_updated_at: int | None = None,
     ) -> TargetConnectionCondition | None:
         """Claim a paused condition for one check.
 
         ``expected_epoch`` binds an automatic check to the `unavailable`
         condition it chose (#2186): one that changed since, even to a refusal
-        an owner check found, is left to the owner, and none begins once the
-        owner has paused preparation, which this transaction serializes with.
+        an owner check found or a fresh failure that moved
+        ``expected_updated_at``, is left alone, and none begins once the owner
+        has paused preparation, which this transaction serializes with.
         """
         transaction = self._transaction("begin_target_connection_check")
         try:
@@ -1261,6 +1263,10 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                     and (
                         row[2] != expected_epoch
                         or row[0] != "unavailable"
+                        or (
+                            expected_updated_at is not None
+                            and row[4] != expected_updated_at
+                        )
                         or bool(
                             self._connection.execute(
                                 "SELECT paused FROM review_preparation_owner_control "

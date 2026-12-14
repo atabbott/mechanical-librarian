@@ -1645,9 +1645,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         checked_at: int,
         *,
         expected_epoch: int | None = None,
+        expected_updated_at: int | None = None,
     ) -> TargetConnectionCondition | None:
         return self._review_scans.begin_target_connection_check(
-            connection, checked_at, expected_epoch=expected_epoch
+            connection,
+            checked_at,
+            expected_epoch=expected_epoch,
+            expected_updated_at=expected_updated_at,
         )
 
     def finish_target_connection_check(
