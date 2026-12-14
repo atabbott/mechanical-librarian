@@ -3639,6 +3639,34 @@ def test_each_further_hold_on_a_field_lasts_twice_as_long_up_to_a_day(
         field_hold_seconds(FIELD_HOLD_LAST_STEP + 1)
 
 
+def test_a_hold_recorded_before_steps_counts_as_the_first(
+    effects: _EffectEnvironment,
+) -> None:
+    """A hold an earlier build left has no step: it lifts after an hour and
+    the field's next hold lasts two (#2188)."""
+    effects.repository.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="title",
+        reason="unexpected_effect_behavior",
+        changed_at=effects.clock.value,
+    )
+    effects.repository._connection.execute("DELETE FROM field_effect_hold_steps")
+    lasts = effects.clock.value + FIELD_HOLD_FIRST_SECONDS
+    assert effects.repository.lift_field_effect_holds(lasts) == 0
+    assert effects.repository.lift_field_effect_holds(lasts + 1) == 1
+    assert _hold_steps(effects) == [("primary", "title", 1)]
+    effects.clock.value = lasts + 1
+    effects.repository.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="title",
+        reason="unexpected_effect_behavior",
+        changed_at=effects.clock.value,
+    )
+    assert _hold_steps(effects) == [("primary", "title", 2)]
+
+
 def test_final_target_read_persists_typed_connection_unavailability(
     effects: _EffectEnvironment,
 ) -> None:

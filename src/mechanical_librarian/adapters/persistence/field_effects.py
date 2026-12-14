@@ -1747,6 +1747,15 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     "AND reason='unexpected_effect_behavior' AND updated_at=?",
                     (scope, connection, destination, updated_at),
                 ).rowcount
+                # A hold an earlier build recorded has no step: it was the
+                # first, so the next one takes the second.
+                if scope == "destination":
+                    self._connection.execute(
+                        "INSERT OR IGNORE INTO field_effect_hold_steps"
+                        "(connection_name,destination,step,updated_at) "
+                        "VALUES(?,?,1,?)",
+                        (connection, destination, updated_at),
+                    )
             transaction.commit()
             return lifted
         except (sqlite3.Error, FieldEffectError) as error:

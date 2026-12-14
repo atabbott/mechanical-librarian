@@ -1565,8 +1565,8 @@ _UNRECONCILED_OWNER_EFFECT_SQL = (
     + ")"
 )
 # A ready effect also waits while its field, or its paired subtitle, is held
-# after an unexpected answer: the hold lifts a day after that answer, so the
-# effect is decided then rather than going stale now (#2188).
+# after an unexpected answer: the hold lifts once its step's time has passed,
+# so the effect is decided then rather than going stale now (#2188).
 _FIELD_EFFECT_HELD_SQL = (
     "EXISTS (SELECT 1 FROM field_effect_suspensions held "
     "WHERE held.connection_name=effect.connection_name "
