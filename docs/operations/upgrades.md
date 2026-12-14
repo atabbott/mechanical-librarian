@@ -230,11 +230,12 @@ To go back to the build before the regeneration:
    sudo install -m 0600 -o 65532 -g 65532 regeneration-backup/epoch-<n>.sqlite3 application.sqlite3
    ```
 
-4. Remove the copies' lists of cover files. An earlier build refuses them,
-   and without them a copy keeps every cover file:
+4. Remove the copies' lists of cover files, expanding the name as root since
+   the folder is the container user's. An earlier build refuses them, and
+   without them a copy keeps every cover file:
 
    ```text
-   sudo rm -f regeneration-backup/epoch-*.files
+   sudo sh -c 'rm -f regeneration-backup/epoch-*.files'
    ```
 
 5. Start the previous build, as in
