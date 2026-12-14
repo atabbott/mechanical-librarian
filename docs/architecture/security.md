@@ -98,10 +98,10 @@ to compare with mount mappings, and those checks never read media.
 
 - The password is checked against an owner-only, no-follow Argon2id hash file
   or the settings-store verifier.
-- A session is an opaque HttpOnly, SameSite=Lax cookie, so a link from
-  another site opens signed in, Secure under browser HTTPS, with a fixed
-  absolute lifetime (five minutes to 30 days, default 30) that activity never
-  extends.
+- A session is an opaque HttpOnly, SameSite=Lax cookie, Secure under
+  browser HTTPS, with a fixed absolute lifetime (five minutes to 30 days,
+  default 30) that activity never extends; Lax lets links from other sites
+  open signed in.
 - Sessions live in `private/review-sessions.sqlite`
   ([ADR-0060](decisions/0060-dedicated-review-session-database.md)): an HMAC
   lookup keyed by the exact verifier, CSRF digests, expiry, revocation and
@@ -146,11 +146,11 @@ verification every three seconds.
 - Every unsafe request needs the session, the CSRF token and an
   `x-ml-build-identity` header matching the installed build.
 - The build identity is a non-secret version gate. It is sent only as a
-  response header to owner-authenticated `/api/v1` requests, never in asset
+  response header to session-authenticated `/api/v1` requests, never in asset
   recovery ([ADR-0091](decisions/0091-decode-browser-responses-and-report-uncertain-writes.md)).
-- No `GET` or `HEAD` changes owner state; serving a page rotates only its
-  CSRF digest. The raw token lives only in that no-store HTML and page memory.
-  No forgery defence relies on SameSite.
+- No `GET` or `HEAD` changes owner state; serving a page rotates only the
+  session's CSRF digest. Its raw token lives only in no-store HTML and page
+  memory. No forgery defence relies on SameSite.
 - After a `403 csrf` the client renews the token and resends once, only a
   side-effect-free or idempotency-keyed request. A `401` goes to sign-in.
   A lost acknowledgement reloads authoritative state and never resubmits.

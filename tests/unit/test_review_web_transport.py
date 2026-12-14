@@ -1535,6 +1535,8 @@ def test_a_link_from_another_site_opens_the_workspace_page_signed_in(
 ) -> None:
     # #2109: the session cookie is Lax so the browser sends it on this GET,
     # and nothing on the server gates a page read on where the link was.
+    # TestClient ignores SameSite, so this guards only against a server-side
+    # site gate; the browser test proves the cookie is sent.
     web.login()
     del web.client.headers["x-ml-build-identity"]
     page = web.client.get(

@@ -62,7 +62,7 @@ security and first-boot provisions continue to apply.
 
 ## Amendment: the session cookie is SameSite Lax (#2109)
 
-Accepted 2026-12-14.
+Accepted 2026-12-14, the owner's decision to deliver #2109.
 
 **Context.** A browser withholds a SameSite Strict cookie on every top-level
 navigation another site starts, including a link in a chat, a note or a local
@@ -77,11 +77,14 @@ the cookies that hold no credential stay Strict. No forgery defence relies on
 SameSite: exact Host is checked on every request and exact Origin on every
 unsafe one, every signed-in unsafe request needs the session's CSRF token, and
 every unsafe `/api/v1` request but sign-in needs the build identity. No `GET`
-or `HEAD` changes owner state; serving a page rotates only its CSRF digest.
+or `HEAD` changes owner state; serving a page rotates only the session's CSRF
+digest.
 
 **Consequences.** A workspace link opened from another site, a local file or
 a chat opens signed in. Another site can make the browser open a workspace
 page with the session only at the top level: framing stays denied and the
-opener is severed. The page it opens rotates the CSRF digest as a reload
-does, and another open tab renews its token on its next `403 csrf`.
+opener is severed. Such a navigation rotates the session's CSRF digest as a
+reload does, so another open tab's in-flight write fails once with
+`403 csrf`: a side-effect-free or idempotency-keyed one is renewed and resent,
+any other is not resent. That is bounded and is not a forgery path.
 Configuration, schemas and APIs are unchanged.
