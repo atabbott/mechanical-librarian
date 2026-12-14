@@ -281,6 +281,21 @@ describe('Restore point', () => {
     expect(paths[0]?.querySelector('wbr')).not.toBeNull()
   })
 
+  it('deletes only the restore point the question was asked about', async () => {
+    // A newer restore point read while the question is open is not deleted
+    // under it: the press sends the revision the question was asked about.
+    const newer = 'c'.repeat(64)
+    const http = httpWith([revision, newer], async () => {
+      throw new ApiError(409, 'restore_point_changed')
+    })
+    const { user, client } = await asked(http)
+    await act(async () => client.invalidateQueries({ queryKey: ['restore-point'] }))
+    await waitFor(() => expect(http.getRestorePoint).toHaveBeenCalledTimes(2))
+    await user.click(confirm())
+    expect(http.deleteRestorePoint).toHaveBeenCalledExactlyOnceWith(revision)
+    expect(await screen.findByRole('alert')).toHaveTextContent(restorePointCopy.changed)
+  })
+
   it('says no answer came back when the read after a lost answer fails too', async () => {
     const http = refusing(new AmbiguousMutationError())
     http.getRestorePoint = vi

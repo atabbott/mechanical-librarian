@@ -37,14 +37,16 @@ const restorePointCopy = {
 } as const
 
 /**
- * What Settings' restore point row shows. `refused` is a refusal the server
+ * What Settings' restore point row shows. `confirming` keeps the revision the
+ * question was asked about, so a newer restore point read meanwhile is never
+ * deleted under it. `refused` is a refusal the server
  * gave before anything was deleted; `unconfirmed` is an answer that never
  * came back while the read after it still finds one kept; `stale` met a newer
  * server build.
  */
 export type RestorePointState =
   | { kind: 'idle' }
-  | { kind: 'confirming' }
+  | { kind: 'confirming'; revision: string }
   | { kind: 'sending' }
   | { kind: 'done' }
   | { kind: 'refused'; text: string }
@@ -215,7 +217,7 @@ export const RestorePointSettings = ({
                 type="button"
                 variant="danger"
                 aria-disabled={pending || undefined}
-                onClick={() => void remove(revision)}
+                onClick={() => state.kind === 'confirming' && void remove(state.revision)}
               >
                 {pending ? restorePointCopy.sending : restorePointCopy.confirm}
               </Button>
@@ -240,7 +242,7 @@ export const RestorePointSettings = ({
               ref={trigger}
               onClick={() => {
                 focusNext.current = 'question'
-                setState({ kind: 'confirming' })
+                setState({ kind: 'confirming', revision })
               }}
             >
               {restorePointCopy.trigger}
