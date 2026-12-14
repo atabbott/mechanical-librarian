@@ -2791,6 +2791,9 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                     "state": "paused",
                     "affected": 2,
                     "updated_at": 1,
+                    # Past, so the notice reads "Automatic check due now."
+                    # whatever the clock and time zone (#2186).
+                    "next_check_at": 61,
                 }
             ],
             "provider_throttling": {

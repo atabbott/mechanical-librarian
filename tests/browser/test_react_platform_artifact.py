@@ -298,6 +298,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     "state": "recovered",
                     "affected": 0,
                     "updated_at": 2,
+                    "next_check_at": None,
                 }
                 route.fulfill(
                     status=200,
@@ -352,6 +353,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     if connection_state == "recovered"
                     else conditions[0]["affected"],
                     "updated_at": 2,
+                    "next_check_at": None,
                 }
             if return_failed_mode and path == "/api/v1/review-cases/case-4":
                 # The requested checks finished with failures: the hold stays
@@ -702,6 +704,11 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 check = notice.get_by_role("button", name="Check connection again")
                 expect(check).to_be_visible()
                 expect(notice).to_contain_text("Library connection failed")
+                # The time is its own quiet region inside the polite notice
+                # (#2186).
+                expect(notice.locator('[aria-live="off"]')).to_have_text(
+                    "Automatic check due now."
+                )
                 if path == "/activity":
                     # The notice says it; the status panel adds no heading or
                     # paragraph of its own (#1765).

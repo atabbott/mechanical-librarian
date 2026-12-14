@@ -858,6 +858,7 @@ def test_the_write_surfaces_reflow_rather_than_depend_on_how_wide_their_text_ren
                                     "state": "paused",
                                     "affected": 2,
                                     "updated_at": 1,
+                                    "next_check_at": None,
                                 }
                             ],
                         }

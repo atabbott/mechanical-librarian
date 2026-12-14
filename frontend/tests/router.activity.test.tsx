@@ -3839,7 +3839,16 @@ const pausedConnection = (state: 'paused' | 'recovered'): PreparationView => ({
   actionable: false,
   paused: false,
   libraries: [],
-  connections: [{ connection: 'primary', code: 'unavailable', state, affected: 1, updated_at: 1 }],
+  connections: [
+    {
+      connection: 'primary',
+      code: 'unavailable',
+      state,
+      affected: 1,
+      updated_at: 1,
+      next_check_at: null,
+    },
+  ],
 })
 
 /** One Activity page with a hand-driven live stream and a checked, ticked draft. */

@@ -30,3 +30,36 @@ Unrelated connections continue preparation and completed packages stay visible.
 The operational record contains only a closed condition code, state, epoch, and
 counts. Pre-release clean-schema policy applies: absent, prior, extra, or
 corrupt database state fails closed rather than migrating existing data.
+
+## Amendment: an unavailable connection is checked again by itself (#2186)
+
+Status: accepted (accepted by the owner on 2026-12-14) (#2186)
+
+The condition code `unavailable` covers a timeout, a dropped connection and
+any non-200 answer. Most of these pass by themselves: Audiobookshelf restarting
+for its own update, or a reverse proxy answering 502 meanwhile. Writes already
+wait out the same outage
+([ADR-0039](0039-continuous-guarded-application.md)), while preparation waited
+for the owner.
+
+The supervisor now checks a paused `unavailable` condition again by itself,
+through the same epoch-checked begin and finish and the same bounded probe as
+the owner's action. Automatic checks are due 1, 5, 15 and 60 minutes after the
+condition last changed, then every 60 minutes. The count of automatic checks is
+kept in memory only, so a restart or a settings save starts the schedule again
+and the first check after a restart is due one minute after the condition last
+changed. No automatic check runs while the owner has paused preparation, while
+preparation is stopped for recovery, or while the service is starting or
+draining. The check runs on the supervisor's scheduling lane and holds neither
+the database nor the web gate across the probe.
+
+A successful automatic check recovers the connection exactly as the owner's
+does. A failed one leaves the condition paused with the code it observed. Only
+`unavailable` is checked again: `tls`, `authentication` and `authorization`
+still wait for the owner, because time does not fix them. The owner's action
+stays and is never delayed by the schedule; a failed owner check moves the next
+automatic check back without resetting the count.
+
+The record gains no field and no version moves: the schedule reads the existing
+code, state and update time. The preparation view carries the time of the next
+automatic check, null when none will run, so the notice can say when.

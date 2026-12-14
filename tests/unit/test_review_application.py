@@ -40,6 +40,7 @@ from mechanical_librarian.application.review_pipeline import (
     PipelineProgress,
     ReviewPipelineError,
     ReviewPreparationSupervisor,
+    TargetConnectionCondition,
     pipeline_scan_id,
 )
 from mechanical_librarian.application.review_web import (
@@ -58,6 +59,7 @@ from mechanical_librarian.domain.owner_settings import (
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.web import create_review_app
+from mechanical_librarian.interfaces.web.app import _PreparationResponse
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakeReviewRepository
 
@@ -1052,6 +1054,65 @@ def test_first_boot_presentation_survives_first_ready_until_terminal_measurement
     view = application.preparation()
     assert view.first_boot is False
     assert view.actionable is False
+
+
+def test_preparation_view_says_when_a_connection_is_checked_again(
+    repository: FakeReviewRepository,
+) -> None:
+    conditions = (
+        TargetConnectionCondition("primary", "unavailable", "paused", 3, 2, 100),
+        TargetConnectionCondition("secondary", "tls", "paused", 1, 1, 100),
+        TargetConnectionCondition("third", "unavailable", "checking", 2, 1, 100),
+        TargetConnectionCondition("fourth", "unavailable", "recovered", 2, 0, 100),
+    )
+    # The supervisor's schedule, which says nothing for any but the first.
+    schedule = {"primary": 400}
+
+    class Preparation:
+        recovery_required = False
+        recovery_incidents = ()
+        libraries = ()
+        paused = False
+
+        def attach_updates(self, announce: object) -> None:
+            return None
+
+        def status(self):
+            return ((), self.paused)
+
+        def connection_conditions(self):
+            return conditions
+
+        def next_connection_check_at(self, condition):
+            return schedule.get(condition.connection)
+
+    preparation = Preparation()
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        preparation=cast("ReviewPreparationSupervisor", preparation),
+    )
+
+    def next_checks() -> list[object]:
+        data = application.preparation().to_data()
+        _PreparationResponse.model_validate(data)
+        connections = cast("list[dict[str, object]]", data["connections"])
+        return [item["next_check_at"] for item in connections]
+
+    assert next_checks() == [400, None, None, None]
+    # The owner's pause stops automatic checks, so no time is due.
+    preparation.paused = True
+    assert next_checks() == [None] * 4
 
 
 def test_first_boot_status_length_mismatch_keeps_typed_persistence_error(
