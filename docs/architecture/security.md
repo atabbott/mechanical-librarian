@@ -286,15 +286,12 @@ one connection. No endpoint is arbitrary.
 
 ### Target (Audiobookshelf)
 
-The API key goes only to the configured origin, on the route shapes the
-operation uses: library and item reads, the capability probe, and the
-guarded write and upload. An `http://` endpoint is plaintext, under the
-[transport](#transport) rule. Target TLS, authentication, authorization and
-availability failures become durable connection conditions with a closed
-code only. Recovery is the same bounded probe to the configured origin, run by
-the owner's CSRF-bound action or, for an availability failure only, by
-preparation on a fixed backoff of 1, 5, 15 and 60 minutes, then hourly; it
-echoes no endpoint or transport detail.
+The API key goes only to the configured origin, for library and item reads,
+the capability probe, and the guarded write and upload. An `http://` endpoint
+is plaintext, under the [transport](#transport) rule. Target TLS,
+authentication, authorization and availability failures become durable
+conditions with a closed code, cleared by a probe that echoes no endpoint or
+transport detail: the owner's CSRF-bound check, or a backoff for availability.
 
 ### Providers and recovery
 
