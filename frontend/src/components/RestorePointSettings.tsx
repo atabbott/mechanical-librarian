@@ -169,9 +169,13 @@ export const RestorePointSettings = ({
       await invalidateForegroundQueries(client, { queryKey: restorePointKey })
   }
 
-  // Nothing while the read is loading or failed, or while none is kept.
+  // Nothing until a read has answered, or while none is kept. A later read
+  // that fails keeps the last answer, so a lost delete answer still lands here.
   // While a delete is sending the row stays, so its outcome has a place to land.
-  if (!query.isSuccess || (revision === null && state.kind !== 'done' && state.kind !== 'sending'))
+  if (
+    query.data === undefined ||
+    (revision === null && state.kind !== 'done' && state.kind !== 'sending')
+  )
     return null
   const asking = state.kind === 'confirming' || state.kind === 'sending'
   const pending = state.kind === 'sending'

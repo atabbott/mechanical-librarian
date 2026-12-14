@@ -281,6 +281,21 @@ describe('Restore point', () => {
     expect(paths[0]?.querySelector('wbr')).not.toBeNull()
   })
 
+  it('says no answer came back when the read after a lost answer fails too', async () => {
+    const http = refusing(new AmbiguousMutationError())
+    http.getRestorePoint = vi
+      .fn()
+      .mockResolvedValueOnce({ revision })
+      .mockRejectedValue(new ApiError(503, 'unavailable'))
+    const { user } = await asked(http)
+    await user.click(confirm())
+    await waitFor(() => expect(http.getRestorePoint).toHaveBeenCalledTimes(2))
+    expect(await screen.findByRole('alert')).toHaveTextContent(restorePointCopy.noAnswer)
+    await waitFor(() => expect(trigger()).toHaveFocus())
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(document.activeElement).not.toBe(document.body)
+  })
+
   it('says no answer came back when one is still kept after reading again', async () => {
     const changed = 'b'.repeat(64)
     const http = refusing(new ApiError(503, 'unavailable'))
