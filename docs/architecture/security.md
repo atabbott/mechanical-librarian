@@ -19,8 +19,8 @@ In short:
 - Every external input (provider response, media file, sidecar, image, model
   output, stored row) is hostile: bounded, strictly decoded and reduced to
   closed typed facts before use. Failures are value-free.
-- Persisted state is accepted only in its exact current schema. Only
-  `regenerate-derived` migrates: the ledger, and plain derived indexes.
+- Persisted state is accepted only in its exact current schema; only
+  `regenerate-derived` migrates the ledger.
 
 ## Assets and actors
 
@@ -597,11 +597,11 @@ proposal, until its own rules qualify (#1479).
 
 ### Consent and guarded effects
 
-Writes need the owner's library-scoped consent for the destinations shown in
-Activity; activation and upgrades carry only current consent, and an upgrade
-grants its new destinations to consenting libraries. A grant must match a
-fresh capability probe. A policy or consent change between the browser's
-re-read and the grant goes undetected; a capability or library change is
+Writes need the owner's library-scoped consent for the destinations Activity
+shows; activation and upgrades carry only current consent, which an upgrade
+extends to its new destinations, each checked for capability at plan and
+claim. An owner's grant must match a fresh capability probe. A policy or
+consent change between the browser's re-read and the grant goes undetected; a capability or library change is
 refused.
 
 Every claim rechecks backup readiness, capability, authority, consent,
@@ -738,8 +738,8 @@ None of these has target-write, media-write or startup authority.
   ([ADR-0108](decisions/0108-ledger-and-derived-state.md)) alone writes the
   canonical database. On a stopped volume under the binding's lock,
   contacting nothing, it keeps a verified backup, then in one transaction
-  replaces only derived state or its plain indexes, apart from migrating an
-  earlier ledger, revoking authority, closing
+  replaces only derived state, apart from migrating an
+  earlier ledger, revoking authority, carrying consent, closing
   unsent writes and, with `--retire-pending`, Resume requests and policy
   checks. Its report names no title, path, value or credential.
 - [Reviewer cost measurement](../development/reviewer-cost-measurement.md)
