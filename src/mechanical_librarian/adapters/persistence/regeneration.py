@@ -1193,16 +1193,15 @@ class SQLiteRegenerationSession:
             connection,
             ledger_objects_at(before[0], LEDGER_FORMAT_VERSION, build.ledger_objects),
         )
-        consenting = _resolved_policy_ids(
-            connection,
-            tuple(
-                library
-                for (library,) in connection.execute(
-                    "SELECT DISTINCT json_extract(document,'$.consent.library') "
-                    "FROM field_effect_consents WHERE current=1 ORDER BY 1"
-                )
-            ),
+        libraries = tuple(
+            library
+            for (library,) in connection.execute(
+                "SELECT DISTINCT json_extract(document,'$.consent.library') "
+                "FROM field_effect_consents WHERE current=1 ORDER BY 1"
+            )
         )
+        consenting = _resolved_policy_ids(connection, libraries)
+        unbound = _unbound_libraries(connection, libraries)
         migrate_ledger(connection, before[0], LEDGER_FORMAT_VERSION)
         at = self._clock()
         effects = _field_effects(connection, self._binding)
@@ -1213,7 +1212,7 @@ class SQLiteRegenerationSession:
         counts["authorities_revoked"] = _revoke_authorities(connection, effects, at)
         counts["consents_carried"], counts["consents_added"] = (
             effects._carry_consents_across_upgrade_in_transaction(
-                _consent_carries(connection, before[0], consenting),
+                _consent_carries(connection, before[0], consenting, unbound),
                 _added_destinations(before[0]),
                 before[1] + 1,
                 at,
@@ -1431,31 +1430,56 @@ def _resolved_policy_ids(
     return resolved
 
 
+def _unbound_libraries(
+    connection: sqlite3.Connection, libraries: tuple[str, ...]
+) -> frozenset[str]:
+    """The libraries whose resolution is an unbound first generation's: one
+    this build's code works out, since none is stored (#2184)."""
+    return frozenset(
+        library
+        for library in libraries
+        if (row := connection.execute(_RESOLUTION_SQL, (library,)).fetchone())
+        is not None
+        and row[0] == 1
+        and row[1] is None
+    )
+
+
 def _consent_carries(
-    connection: sqlite3.Connection, version: int, before: dict[str, str | None]
-) -> tuple[tuple[str, str, str], ...]:
+    connection: sqlite3.Connection,
+    version: int,
+    before: dict[str, str | None],
+    unbound: frozenset[str],
+) -> tuple[tuple[str, str | None, str], ...]:
     """Each library with a consent current before the chain, under format
     `version`'s envelope over its resolution then, with that envelope and
-    this build's over its resolution now. A library whose consent was
-    current and that resolves no policy after the chain refuses the run
-    rather than lapse it (#2184)."""
+    this build's over its resolution now. At an unbound first generation,
+    whose resolution is this build's code, every consent current for a
+    resolved library carries, so its envelope then is None. A library whose
+    consent was current and that resolves no policy after the chain refuses
+    the run rather than lapse it (#2184)."""
     schema_version, destinations = ledger_migrations.CONSENT_ENVELOPES[version]
     after = _resolved_policy_ids(connection, tuple(before))
-    carries: list[tuple[str, str, str]] = []
+    carries: list[tuple[str, str | None, str]] = []
     for library, resolved in before.items():
         if resolved is None:
             continue
-        outgoing = consent_envelope_identity(
-            library,
-            resolved,
-            destinations=destinations,
-            schema_version=schema_version,
+        outgoing = (
+            None
+            if library in unbound
+            else consent_envelope_identity(
+                library,
+                resolved,
+                destinations=destinations,
+                schema_version=schema_version,
+            )
         )
         if (
             connection.execute(
                 "SELECT 1 FROM field_effect_consents WHERE current=1 "
                 "AND json_extract(document,'$.consent.library')=? "
-                "AND json_extract(document,'$.consent.envelope_identity')=?",
+                "AND json_extract(document,'$.consent.envelope_identity')"
+                "=coalesce(?,json_extract(document,'$.consent.envelope_identity'))",
                 (library, outgoing),
             ).fetchone()
             is None

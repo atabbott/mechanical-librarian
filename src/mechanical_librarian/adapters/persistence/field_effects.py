@@ -735,7 +735,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
 
     def _carry_consents_across_upgrade_in_transaction(
         self,
-        carries: tuple[tuple[str, str, str], ...],
+        carries: tuple[tuple[str, str | None, str], ...],
         added: tuple[str, ...],
         derived_epoch: int,
         at: int,
@@ -745,8 +745,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         once per connection whose consent was carried, naming the lowest
         consent it carried as the one that held it (#2184).
 
-        ``carries`` names each library with its envelope before the run and
-        this build's. A lapsed or revoked consent is not carried, and a
+        ``carries`` names each library with its envelope before the run, or
+        None to carry every current consent of an unbound first generation,
+        and this build's. A lapsed or revoked consent is not carried, and a
         library none was carried for gets nothing. The run's transaction owns
         the outcome; returns how many were carried and how many added.
         """
@@ -791,13 +792,13 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
     def _carry_library_consents(
         self,
         library: str,
-        outgoing: str,
+        outgoing: str | None,
         incoming: str,
         at: int,
         basis: dict[str, object],
     ) -> list[EffectConsent]:
-        """Retire each consent of ``library`` current under ``outgoing`` and
-        grant it again under ``incoming`` at ``at``, same connection,
+        """Retire each consent of ``library`` current under ``outgoing``, or
+        under any envelope but ``incoming`` when it is None, and grant it again under ``incoming`` at ``at``, same connection,
         destination and action, its basis ``basis`` naming the one it
         replaced. Returns the consents retired, in id order."""
         carried: list[EffectConsent] = []
@@ -818,7 +819,10 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             prior = EffectConsent.from_data(raw["consent"])
             if prior.consent_id != consent_id or prior.library != library:
                 raise FieldEffectError("invalid_consent")
-            if prior.envelope_identity != outgoing:
+            if prior.envelope_identity == incoming or outgoing not in (
+                None,
+                prior.envelope_identity,
+            ):
                 continue
             retired = self._connection.execute(
                 "UPDATE field_effect_consents SET current=0,updated_at=?,document=? "

@@ -28,6 +28,7 @@ import pytest
 from mechanical_librarian.adapters.persistence import (
     field_effect_activity,
     ledger_migrations,
+    metadata_policy,
     question_check,
     regeneration,
     schema,
@@ -750,6 +751,65 @@ def test_a_run_that_would_lapse_a_consent_rolls_back(
     assert outcome.refusal is regeneration.Refusal.ROLLED_BACK, lines
     assert _sha(path) == before
     assert len(os.listdir(path.parent / "regeneration-backup")) == 1
+
+
+def _grant_at_the_first_generation(
+    path: Path, monkeypatch: pytest.MonkeyPatch, resolved: Callable[[str], str]
+) -> None:
+    """`primary` grants narrators and title for `books` under the earlier
+    format's set, at the unbound first generation, its resolution the one
+    `resolved` makes of this build's."""
+    real = metadata_policy.resolve_policy
+    repository = open_repository(path, create=False)
+    try:
+        assert _query(path, "SELECT generation FROM metadata_policy_state") == [(1,)]
+        with monkeypatch.context() as earlier:
+            earlier.setattr(field_effect_activity, "SUPPORTED_DESTINATIONS", _EARLIER)
+            earlier.setattr(
+                metadata_policy,
+                "resolve_policy",
+                lambda profile, library: SimpleNamespace(
+                    resolved_id=resolved(real(profile, library).resolved_id)
+                ),
+            )
+            repository.grant_field_effect_consents(
+                "primary", ("books",), ("narrators", "title"), 2
+            )
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    "resolved",
+    [lambda identity: identity, lambda identity: identity[:-1] + "0"],
+    ids=["this_builds_resolution", "an_earlier_builds_resolution"],
+)
+def test_an_upgrade_carries_every_consent_of_the_first_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resolved: Callable[[str], str]
+) -> None:
+    """At an unbound first generation, whose resolution is this build's
+    code, every consent current for a resolved library carries, even one an
+    earlier build's resolution bound, and the destination this build adds is
+    granted to it; Activity shows no lapse (#2184)."""
+    path = _fresh(tmp_path / "data")
+    _grant_at_the_first_generation(path, monkeypatch, resolved)
+    _from_the_earlier_format(monkeypatch)
+    assert _run(path)[2].kind == "regenerated"
+    assert _counts(path)[-1] == (2, 1)
+    activity = _activity(path)
+    assert [
+        destination["destination"] for destination in activity["consented_destinations"]
+    ] == ["explicit", "narrators", "title"]
+    assert activity["lapsed_consents"] == []
+    assert [
+        (library, destination, basis["kind"])
+        for library, destination, basis in _current_rows(path)
+    ] == [
+        ("books", "explicit", "upgrade_added"),
+        ("books", "narrators", "upgrade"),
+        ("books", "title", "upgrade"),
+    ]
+    assert opens(path)
 
 
 def test_an_inconsistent_resolution_rewrite_is_refused_by_the_dry_run(

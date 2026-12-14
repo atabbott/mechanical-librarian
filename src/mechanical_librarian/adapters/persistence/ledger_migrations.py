@@ -20,7 +20,9 @@ the revocation that follows it in the same transaction. Each consent binds
 the destination set, the envelope schema and the resolution it was granted
 under, so the run then carries every consent current under the earlier
 format's envelope (`CONSENT_ENVELOPES`) to this build's, a rewritten
-resolution included, and adds each destination this build adds (#2184).
+resolution included, and adds each destination this build adds. At an
+unbound generation 1, whose resolution is this build's code, every consent
+current for a resolved library carries (#2184).
 """
 
 from __future__ import annotations
