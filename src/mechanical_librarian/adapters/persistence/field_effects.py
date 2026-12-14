@@ -725,66 +725,146 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             except MetadataReportError:
                 # No outgoing resolution: nothing for this library is current.
                 continue
-            if outgoing == envelope_identity:
-                continue
-            for consent_id, document in self._connection.execute(
-                "SELECT consent_id,document FROM field_effect_consents WHERE current=1 "
-                "AND json_extract(document,'$.consent.library')=? ORDER BY consent_id",
-                (library,),
-            ).fetchall():
-                raw = json.loads(document)
+            self._carry_library_consents(
+                library,
+                outgoing,
+                envelope_identity,
+                activated_at,
+                {"kind": "policy_activation", "transition_id": transition_id},
+            )
+
+    def _carry_consents_across_upgrade_in_transaction(
+        self,
+        carries: tuple[tuple[str, str, str], ...],
+        added: tuple[str, ...],
+        derived_epoch: int,
+        at: int,
+    ) -> tuple[int, int]:
+        """Carry each library's consent current under the earlier format's
+        envelope to this build's, then grant each destination this build adds
+        once per connection whose consent was carried, naming the lowest
+        consent it carried as the one that held it (#2184).
+
+        ``carries`` names each library with its envelope before the run and
+        this build's. A lapsed or revoked consent is not carried, and a
+        library none was carried for gets nothing. The run's transaction owns
+        the outcome; returns how many were carried and how many added.
+        """
+        carried_count = added_count = 0
+        for library, outgoing, incoming in carries:
+            carried = self._carry_library_consents(
+                library,
+                outgoing,
+                incoming,
+                at,
+                {"derived_epoch": derived_epoch, "kind": "upgrade"},
+            )
+            carried_count += len(carried)
+            held: dict[str, EffectConsent] = {}
+            for prior in carried:
                 if (
-                    not _consent_state(raw)
-                    or raw["current"] is not True
-                    or canonical_effect_json(raw) != document
+                    prior.connection not in held
+                    or prior.consent_id < held[prior.connection].consent_id
                 ):
-                    raise FieldEffectError("invalid_consent")
-                prior = EffectConsent.from_data(raw["consent"])
-                if prior.consent_id != consent_id or prior.library != library:
-                    raise FieldEffectError("invalid_consent")
-                if prior.envelope_identity != outgoing:
-                    continue
-                carried = EffectConsent.create(
+                    held[prior.connection] = prior
+            for connection, holder in sorted(held.items()):
+                for destination in added:
+                    consent = EffectConsent.create(
+                        connection=connection,
+                        library=library,
+                        destination=destination,
+                        envelope_identity=incoming,
+                        granted_at=at,
+                    )
+                    self._insert_current_consent(
+                        consent,
+                        {
+                            "derived_epoch": derived_epoch,
+                            "held_by": holder.consent_id,
+                            "kind": "upgrade_added",
+                        },
+                        at,
+                    )
+                    added_count += 1
+        return carried_count, added_count
+
+    def _carry_library_consents(
+        self,
+        library: str,
+        outgoing: str,
+        incoming: str,
+        at: int,
+        basis: dict[str, object],
+    ) -> list[EffectConsent]:
+        """Retire each consent of ``library`` current under ``outgoing`` and
+        grant it again under ``incoming`` at ``at``, same connection,
+        destination and action, its basis ``basis`` naming the one it
+        replaced. Returns the consents retired, in id order."""
+        carried: list[EffectConsent] = []
+        if outgoing == incoming:
+            return carried
+        for consent_id, document in self._connection.execute(
+            "SELECT consent_id,document FROM field_effect_consents WHERE current=1 "
+            "AND json_extract(document,'$.consent.library')=? ORDER BY consent_id",
+            (library,),
+        ).fetchall():
+            raw = json.loads(document)
+            if (
+                not _consent_state(raw)
+                or raw["current"] is not True
+                or canonical_effect_json(raw) != document
+            ):
+                raise FieldEffectError("invalid_consent")
+            prior = EffectConsent.from_data(raw["consent"])
+            if prior.consent_id != consent_id or prior.library != library:
+                raise FieldEffectError("invalid_consent")
+            if prior.envelope_identity != outgoing:
+                continue
+            retired = self._connection.execute(
+                "UPDATE field_effect_consents SET current=0,updated_at=?,document=? "
+                "WHERE consent_id=? AND current=1",
+                (
+                    at,
+                    canonical_effect_json({**raw, "current": False, "updated_at": at}),
+                    consent_id,
+                ),
+            ).rowcount
+            if retired != 1:
+                raise FieldEffectError("invalid_consent")
+            self._insert_current_consent(
+                EffectConsent.create(
                     connection=prior.connection,
                     library=library,
                     destination=prior.destination,
-                    envelope_identity=envelope_identity,
-                    granted_at=activated_at,
-                )
-                retired = self._connection.execute(
-                    "UPDATE field_effect_consents SET current=0,updated_at=?,document=? "
-                    "WHERE consent_id=? AND current=1",
-                    (
-                        activated_at,
-                        canonical_effect_json(
-                            {**raw, "current": False, "updated_at": activated_at}
-                        ),
-                        consent_id,
-                    ),
-                ).rowcount
-                if retired != 1:
-                    raise FieldEffectError("invalid_consent")
-                self._connection.execute(
-                    "INSERT INTO field_effect_consents(consent_id,current,updated_at,document) "
-                    "VALUES(?,1,?,?)",
-                    (
-                        carried.consent_id,
-                        activated_at,
-                        canonical_effect_json(
-                            {
-                                "basis": {
-                                    "carried_from": consent_id,
-                                    "kind": "policy_activation",
-                                    "transition_id": transition_id,
-                                },
-                                "consent": carried.to_data(),
-                                "current": True,
-                                "schema_version": FIELD_EFFECT_CONSENT_STATE_SCHEMA,
-                                "updated_at": activated_at,
-                            }
-                        ),
-                    ),
-                )
+                    envelope_identity=incoming,
+                    granted_at=at,
+                ),
+                {**basis, "carried_from": consent_id},
+                at,
+            )
+            carried.append(prior)
+        return carried
+
+    def _insert_current_consent(
+        self, consent: EffectConsent, basis: dict[str, object], at: int
+    ) -> None:
+        self._connection.execute(
+            "INSERT INTO field_effect_consents(consent_id,current,updated_at,document) "
+            "VALUES(?,1,?,?)",
+            (
+                consent.consent_id,
+                at,
+                canonical_effect_json(
+                    {
+                        "basis": basis,
+                        "consent": consent.to_data(),
+                        "current": True,
+                        "schema_version": FIELD_EFFECT_CONSENT_STATE_SCHEMA,
+                        "updated_at": at,
+                    }
+                ),
+            ),
+        )
 
     @local_operation
     def owner_field_resume_context(

@@ -25,9 +25,14 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel
 
-from mechanical_librarian.adapters.persistence import regeneration, schema
+from mechanical_librarian.adapters.persistence import (
+    field_effect_activity,
+    regeneration,
+    schema,
+)
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
+    CONSENT_BASES,
     FIELD_EFFECT_CONSENT_STATE_SCHEMA,
 )
 from mechanical_librarian.application.contained_reviewer_contract import canonical_json
@@ -103,16 +108,24 @@ def _names(document: str) -> object:
     return value
 
 
-# An audit row written before report list 4 had its count (#2154) holds
-# every other key.
-_EARLIER_COUNT_KEYS = sorted(set(regeneration._COUNT_KEYS) - {"covers_unwritten"})
+# An audit row written before ledger format 5 has no consent counts
+# (#2184), and one written before report list 4 had its count (#2154) no
+# cover count either.
+_BEFORE_CONSENT_COUNTS = set(regeneration._COUNT_KEYS) - {
+    "consents_added",
+    "consents_carried",
+}
+_EARLIER_COUNT_KEYS = (
+    sorted(_BEFORE_CONSENT_COUNTS),
+    sorted(_BEFORE_CONSENT_COUNTS - {"covers_unwritten"}),
+)
 
 
 def _counts(document: str) -> object:
     value = json.loads(document)
     if type(value) is not dict or sorted(value) not in (
         sorted(regeneration._COUNT_KEYS),
-        _EARLIER_COUNT_KEYS,
+        *_EARLIER_COUNT_KEYS,
     ):
         raise ValueError("not a regeneration's counts")
     return value
@@ -279,6 +292,22 @@ DOCUMENTS: dict[tuple[str, str], LedgerDocument] = {
     ),
 }
 
+
+def consent_envelope_probe() -> str:
+    """This build's consent envelope for a fixed library under the built-in
+    policy's first-generation resolution: one digest over the destination
+    set, the envelope schema and formula, and the resolution's shape
+    (#2184)."""
+    return field_effect_activity.consent_envelope_identity(
+        "library",
+        metadata_policy.resolve_policy(
+            MetadataPolicyProfile.builtin(), "library"
+        ).resolved_id,
+        destinations=field_effect.SUPPORTED_DESTINATIONS,
+        schema_version=field_effect_activity.FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+    )
+
+
 # The closed vocabularies a ledger document may hold, besides those the
 # ledger DDL spells in its CHECKs (retained-cover reasons, plan states, the
 # carry outcomes' column) and those a registered pydantic document's schema
@@ -298,6 +327,8 @@ VOCABULARIES: dict[str, object] = {
     "OWNER_FIELD_EVENT_SCHEMA": owner_field_answer.OWNER_FIELD_EVENT_SCHEMA,
     "CARRY_OUTCOMES": question_check.CARRY_OUTCOMES,
     "PROVISIONAL_CARRY_OUTCOMES": sorted(question_check.PROVISIONAL_CARRY_OUTCOMES),
+    "CONSENT_BASIS_KINDS": sorted(CONSENT_BASES),
+    "CONSENT_ENVELOPE": consent_envelope_probe(),
 }
 
 

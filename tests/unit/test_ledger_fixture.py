@@ -15,13 +15,21 @@ a ledger of this build whose documents re-encode.
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import sqlite3
 from pathlib import Path
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import ledger_migrations, schema
+from mechanical_librarian.adapters.persistence import (
+    ledger_migrations,
+    regeneration,
+    schema,
+)
+from mechanical_librarian.adapters.persistence.field_effect_activity import (
+    consent_envelope_identity,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.metadata_report import (
     DerivedRegenerationRequired,
@@ -61,6 +69,7 @@ FIXTURE_SHA256 = {
     2: "730dfab347cb9f5ff8be8bfa838ffb289a4eb4e786ca9e2c88040a4848d33881",
     3: "6c1c3311a6a4d204add5ae14c68206692d0ea33bf419efb7a583a252b50dde64",
     4: "5c6b190e28f913aa07a32dc1be23d39413ff5f6a84800bacee08e67d8cd4a5de",
+    5: "83722f273e72a849d54fe6ce28462a0bff00578dcee70f9e48cb33db45854eb5",
 }
 # Ledger rows a regeneration without the flag writes (its record and every
 # current authority revoked); every other ledger row stays.
@@ -279,6 +288,38 @@ def test_each_older_fixture_migrates_through_the_command(tmp_path: Path) -> None
     for version in range(1, schema.LEDGER_FORMAT_VERSION):
         if ledger_migrations.steps_from(version, schema.LEDGER_FORMAT_VERSION):
             _migrates_through_the_command(_fixture(version), tmp_path / f"v{version}")
+
+
+@pytest.mark.parametrize("version", sorted(FIXTURE_SHA256))
+def test_each_fixtures_consents_bind_its_formats_frozen_envelope(version: int) -> None:
+    """Every current consent of each frozen fixture binds the envelope its
+    format froze (`CONSENT_ENVELOPES`) over the resolution the fixture
+    holds, as the run reads it before the chain, so a run from that format
+    carries every one of them (#2184)."""
+    schema_version, destinations = ledger_migrations.CONSENT_ENVELOPES[version]
+    connection = sqlite3.connect(f"file:{_fixture(version)}?mode=ro", uri=True)
+    try:
+        consents = [
+            json.loads(document)["consent"]
+            for (document,) in connection.execute(
+                "SELECT document FROM field_effect_consents WHERE current=1"
+            )
+        ]
+        resolved = regeneration._resolved_policy_ids(
+            connection, tuple(sorted({consent["library"] for consent in consents}))
+        )
+    finally:
+        connection.close()
+    assert consents
+    for consent in consents:
+        library = consent["library"]
+        assert resolved[library] is not None
+        assert consent["envelope_identity"] == consent_envelope_identity(
+            library,
+            resolved[library],
+            destinations=destinations,
+            schema_version=schema_version,
+        )
 
 
 def test_an_older_fixture_migrates_through_a_synthetic_chain(

@@ -12,6 +12,7 @@ import json
 import sqlite3
 from typing import Final, cast
 
+from mechanical_librarian.adapters.persistence import ledger_migrations
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     expand_cover_consideration,
 )
@@ -113,23 +114,44 @@ from mechanical_librarian.domain.validation import (
 FIELD_EFFECT_CONSENT_STATE_SCHEMA: Final = "field-effect-consent-state-v2"
 
 __all__ = [
+    "CONSENT_BASES",
     "_automatic_decision_value",
     "_consent_state",
     "_validate_field_effect_state",
 ]
 
-# A consent records why it exists: the owner granted it, or an owner-performed
-# policy activation carried it from the named predecessor (#1370).
+# A consent records why it exists: the owner granted it, an owner-performed
+# policy activation carried it from the named predecessor (#1370), or an
+# upgrade run carried it from the named predecessor, or added a destination
+# its build adds for the library the named consent held (#2184).
+_CONSENT_ID = prefixed_hex_identity("effect_consent_")
 _owner_grant = closed_document(kind=literal("owner_grant"))
 _policy_activation = closed_document(
     kind=literal("policy_activation"),
     transition_id=prefixed_hex_identity("policy_transition_"),
-    carried_from=prefixed_hex_identity("effect_consent_"),
+    carried_from=_CONSENT_ID,
 )
+_upgrade = closed_document(
+    kind=literal("upgrade"),
+    derived_epoch=non_negative_integer,
+    carried_from=_CONSENT_ID,
+)
+_upgrade_added = closed_document(
+    kind=literal("upgrade_added"),
+    derived_epoch=non_negative_integer,
+    held_by=_CONSENT_ID,
+)
+# Each basis a consent may record, by kind.
+CONSENT_BASES = {
+    "owner_grant": _owner_grant,
+    "policy_activation": _policy_activation,
+    "upgrade": _upgrade,
+    "upgrade_added": _upgrade_added,
+}
 _consent_state = closed_document(
     "consent",
     schema_version=literal(FIELD_EFFECT_CONSENT_STATE_SCHEMA),
-    basis=lambda value: _owner_grant(value) or _policy_activation(value),
+    basis=lambda value: any(check(value) for check in CONSENT_BASES.values()),
     current=boolean,
     updated_at=non_negative_integer,
 )
@@ -1300,6 +1322,69 @@ def _validate_companion_decisions(
             raise FieldEffectError("invalid_operation")
 
 
+def _validate_consents(
+    connection: sqlite3.Connection,
+) -> dict[str, tuple[EffectConsent, bool, int]]:
+    """Each consent row, canonical, by id. A carried or added consent names
+    a retired predecessor of its connection, library and action, and the
+    activation or run recorded as carrying it, so no carry can have widened
+    what the owner granted: a carry keeps the destination, and a run adds
+    only a destination the format it ran from did not have (#1370, #2184)."""
+    consents: dict[str, tuple[EffectConsent, bool, int]] = {}
+    bases: list[tuple[EffectConsent, dict[str, object]]] = []
+    for consent_id, current, updated_at, document in connection.execute(
+        "SELECT consent_id,current,updated_at,document FROM field_effect_consents"
+    ):
+        raw = json.loads(document)
+        if (
+            not _consent_state(raw)
+            or (raw["current"], raw["updated_at"]) != (bool(current), updated_at)
+            or canonical_effect_json(raw) != document
+        ):
+            raise FieldEffectError("invalid_consent")
+        consent = EffectConsent.from_data(raw["consent"])
+        if consent_id != consent.consent_id:
+            raise FieldEffectError("invalid_consent")
+        consents[consent_id] = (consent, bool(current), updated_at)
+        if raw["basis"]["kind"] != "owner_grant":
+            bases.append((consent, raw["basis"]))
+    for consent, basis in bases:
+        added = basis["kind"] == "upgrade_added"
+        predecessor = consents.get(
+            cast(str, basis["held_by" if added else "carried_from"])
+        )
+        if basis["kind"] == "policy_activation":
+            recorded = connection.execute(
+                "SELECT 1 FROM metadata_policy_transitions WHERE transition_id=?",
+                (basis["transition_id"],),
+            ).fetchone()
+        else:
+            recorded = connection.execute(
+                "SELECT ledger_format_version_before FROM derived_regenerations "
+                "WHERE derived_epoch_after=?",
+                (basis["derived_epoch"],),
+            ).fetchone()
+        if (
+            predecessor is None
+            or recorded is None
+            or predecessor[1]
+            or (
+                predecessor[0].connection,
+                predecessor[0].library,
+                predecessor[0].action,
+            )
+            != (consent.connection, consent.library, consent.action)
+            or (predecessor[0].destination == consent.destination) == added
+            or (
+                added
+                and consent.destination
+                in ledger_migrations.CONSENT_ENVELOPES[recorded[0]][1]
+            )
+        ):
+            raise FieldEffectError("invalid_consent")
+    return consents
+
+
 def _validate_field_effect_state(
     connection: sqlite3.Connection, *, offline: bool = False
 ) -> None:
@@ -1398,52 +1483,7 @@ def _validate_field_effect_state(
                 raise FieldEffectError("invalid_authority")
             authorities[decision_id] = (authority, bool(current), updated_at)
 
-        consents: dict[str, tuple[EffectConsent, bool, int]] = {}
-        carried: list[tuple[EffectConsent, str, str]] = []
-        for consent_id, current, updated_at, document in connection.execute(
-            "SELECT consent_id,current,updated_at,document FROM field_effect_consents"
-        ):
-            raw = json.loads(document)
-            if (
-                not _consent_state(raw)
-                or (raw["current"], raw["updated_at"]) != (bool(current), updated_at)
-                or canonical_effect_json(raw) != document
-            ):
-                raise FieldEffectError("invalid_consent")
-            consent = EffectConsent.from_data(raw["consent"])
-            if consent_id != consent.consent_id:
-                raise FieldEffectError("invalid_consent")
-            consents[consent_id] = (consent, bool(current), updated_at)
-            if raw["basis"]["kind"] == "policy_activation":
-                basis = raw["basis"]
-                carried.append((consent, basis["carried_from"], basis["transition_id"]))
-        # A carried consent names a recorded activation and a retired
-        # predecessor of exactly its scope, so no activation can have widened
-        # what the owner granted.
-        for consent, carried_from, transition_id in carried:
-            predecessor = consents.get(carried_from)
-            if (
-                predecessor is None
-                or connection.execute(
-                    "SELECT 1 FROM metadata_policy_transitions WHERE transition_id=?",
-                    (transition_id,),
-                ).fetchone()
-                is None
-                or predecessor[1]
-                or (
-                    predecessor[0].connection,
-                    predecessor[0].library,
-                    predecessor[0].destination,
-                    predecessor[0].action,
-                )
-                != (
-                    consent.connection,
-                    consent.library,
-                    consent.destination,
-                    consent.action,
-                )
-            ):
-                raise FieldEffectError("invalid_consent")
+        consents = _validate_consents(connection)
 
         operations: dict[str, FieldEffectOperation] = {}
         # Rebound below both from a parsed document and from a dict lookup.

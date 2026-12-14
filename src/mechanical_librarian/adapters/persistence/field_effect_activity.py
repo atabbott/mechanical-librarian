@@ -325,6 +325,29 @@ _CORRECTIVE_KEEP_CURRENT_SQL = (
 )
 
 
+def consent_envelope_identity(
+    library: str,
+    resolved_policy_id: str,
+    *,
+    destinations: frozenset[str] | tuple[str, ...],
+    schema_version: str,
+) -> str:
+    """The envelope a library's consent binds: the action, the destination
+    set, the library, its resolved policy and the envelope schema. A run
+    names an earlier format's set and schema (#2184); every other caller
+    names this build's."""
+    document = canonical_effect_json(
+        {
+            "action": "apply_field",
+            "destinations": sorted(destinations),
+            "library": library,
+            "resolved_policy_id": resolved_policy_id,
+            "schema_version": schema_version,
+        }
+    )
+    return hashlib.sha256(document.encode("utf-8")).hexdigest()
+
+
 def _written_plan(
     document: str, review_case_id: str, destination: str
 ) -> FieldEffectPlan:
@@ -2934,16 +2957,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         library: str,
         resolved_policy_id: str,
     ) -> str:
-        document = canonical_effect_json(
-            {
-                "action": "apply_field",
-                "destinations": sorted(SUPPORTED_DESTINATIONS),
-                "library": library,
-                "resolved_policy_id": resolved_policy_id,
-                "schema_version": FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
-            }
+        return consent_envelope_identity(
+            library,
+            resolved_policy_id,
+            destinations=SUPPORTED_DESTINATIONS,
+            schema_version=FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
         )
-        return hashlib.sha256(document.encode("utf-8")).hexdigest()
 
     def _consent_lapse_reason(self, consent: EffectConsent) -> str:
         """Name why a resolved library's current consent no longer applies.
