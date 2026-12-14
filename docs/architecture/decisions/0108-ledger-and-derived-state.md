@@ -20,7 +20,7 @@
 - Amended by: [plain indexes updated in place](#amendment-plain-indexes-updated-in-place-2149)
   (#2149, accepted 2026-12-09); [upgrade on start](#amendment-upgrade-on-start-2155)
   (#2155, accepted 2026-12-11); [consent kept across upgrades](#amendment-consent-kept-across-upgrades-2184)
-  (#2184, proposed 2026-12-14)
+  (#2184, accepted 2026-12-14)
 
 ## Owner answers this record rests on
 
@@ -1300,8 +1300,8 @@ questions are paid for.
 
 ## Amendment: consent kept across upgrades (#2184)
 
-Proposed 2026-12-14, from the owner's decision that no upgrade lapses write
-consent.
+Accepted 2026-12-14 by the owner's own answer, from the owner's decision that
+no upgrade lapses write consent.
 
 **Context.** A consent binds the destination set, the envelope schema and the
 library's resolution. A build that changed any of them, or a migration that

@@ -174,7 +174,7 @@ library's write permission and the product then showed writes as calm.
 
 ### Consent across upgrades
 
-Proposed by #2184 (owner, 2026-12-14): no upgrade lapses write consent.
+Accepted by the owner on 2026-12-14 (#2184): no upgrade lapses write consent.
 
 1. Every upgrade run carries each library's consent that was current before
    it to the new build's envelope, in the run's own transaction, as an
