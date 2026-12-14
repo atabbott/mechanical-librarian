@@ -119,6 +119,8 @@ _SCRATCH_COPY = "database.sqlite"
 # scratch copy of the ledger is deleted before the retained copy is made, so
 # its own file size fits inside the same reserve, which is checked before it.
 _RESERVE_FILE_SIZES = 4
+# A work's field: connection, library, item and destination.
+_Key = tuple[str, str, str, str]
 # Every run's closures of writes never sent (ADR-0108 step 4).
 _CLOSURE_KEYS = ("plans_released", "plans_retired")
 # `--retire-pending`'s closures; zero without the flag.
@@ -1241,8 +1243,10 @@ class SQLiteRegenerationSession:
         at = self._clock()
         effects = _field_effects(connection, self._binding)
         counts.update(_close_unsent(connection, effects, at))
+        closed: tuple[_Key, ...] = ()
         if retire_pending:
-            counts.update(_close_flagged(connection, at))
+            flagged, closed = _close_flagged(connection, at)
+            counts.update(flagged)
         _require_closed(connection)
         counts["authorities_revoked"] = _revoke_authorities(connection, effects, at)
         connection.execute(
@@ -1262,7 +1266,7 @@ class SQLiteRegenerationSession:
         (hwm,) = connection.execute(
             "SELECT ordinal FROM owner_answer_ordinal WHERE singleton=1"
         ).fetchone()
-        connection.execute(
+        audit = connection.execute(
             "INSERT INTO derived_regenerations(derived_epoch_before,"
             "derived_epoch_after,derived_version_before,derived_version_after,"
             "derived_schema_digest_before,derived_schema_digest_after,"
@@ -1287,6 +1291,13 @@ class SQLiteRegenerationSession:
                 int(retire_pending),
                 json.dumps(counts, sort_keys=True, separators=(",", ":")),
             ),
+        )
+        _record_set_aside(
+            connection,
+            int(audit.lastrowid or 0),
+            closed,
+            counts["policy_transitions_settled"] > 0,
+            inspection.reports,
         )
         _validate_schema(connection)
 
@@ -1477,24 +1488,79 @@ def _close_unsent(
     return counts
 
 
-def _close_flagged(connection: sqlite3.Connection, at: int) -> dict[str, int]:
+def _close_flagged(
+    connection: sqlite3.Connection, at: int
+) -> tuple[dict[str, int], tuple[_Key, ...]]:
     """`--retire-pending`'s closures, from ledger rows only (ADR-0108 step
     4): each open, unfailed Resume closes `resume_superseded` over its
     answer, as the question check's step 0 does (contract T5), and the
     active generation's processing policy change settles from its header,
-    every unfinished work counted failed."""
+    every unfinished work counted failed. Returns the counts and the key of
+    each Resume request it closed, in order."""
     counts = dict.fromkeys(_FLAG_KEYS, 0)
+    closed: list[_Key] = []
     for key in connection.execute(_OPEN_RESUME_SQL).fetchall():
         if not close_resume_over_answer(connection, key, at):
             raise MetadataReportError(_INCOMPATIBLE)
-        counts["resume_requests_closed"] += 1
+        closed.append(key)
+    counts["resume_requests_closed"] = len(closed)
     counts["policy_transitions_settled"] = connection.execute(
         "UPDATE metadata_policy_transitions SET state='completed_with_failures',"
         "failed=total-completed,updated_at=max(updated_at,?) WHERE state='processing' "
         "AND generation=(SELECT generation FROM metadata_policy_state WHERE singleton=1)",
         (at,),
     ).rowcount
-    return counts
+    return counts, tuple(closed)
+
+
+def _record_set_aside(
+    connection: sqlite3.Connection,
+    regeneration_id: int,
+    closed: tuple[_Key, ...],
+    settled: bool,
+    reports: tuple[LibraryReport, ...],
+) -> None:
+    """List what this run set aside under the audit row just inserted, in
+    order (#2155): each Resume request it closed, the policy check it
+    settled, then each description chosen before ledger format 3 and each
+    Put back or larger cover copy not yet written, which the next reading
+    asks again. Every other answer is kept or asked again by the first new
+    case, so it is not set aside."""
+    rows: list[tuple[str, str | None, str | None, str | None, str | None]] = [
+        ("resume_closed", *key) for key in closed
+    ]
+    if settled:
+        rows.append(("policy_settled", None, None, None, None))
+    rows.extend(
+        (
+            "description_asked",
+            report.connection,
+            report.library,
+            entry.item_id,
+            entry.destination,
+        )
+        for report in reports
+        for entry in report.authored_earlier
+    )
+    rows.extend(
+        (
+            "cover_asked",
+            report.connection,
+            report.library,
+            entry.item_id,
+            entry.destination,
+        )
+        for report in reports
+        for entry in report.covers_asked
+    )
+    connection.executemany(
+        "INSERT INTO regeneration_set_aside(regeneration_id,position,kind,"
+        "connection_name,library_name,item_id,destination) VALUES(?,?,?,?,?,?,?)",
+        [
+            (regeneration_id, position, *row)
+            for position, row in enumerate(rows, start=1)
+        ],
+    )
 
 
 def _require_closed(connection: sqlite3.Connection) -> None:

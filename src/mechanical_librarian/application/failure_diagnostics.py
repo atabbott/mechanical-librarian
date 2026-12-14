@@ -661,6 +661,21 @@ def emit_derived_index_update(tables: int | None) -> None:
     _emit_events(_DERIVED_INDEX_EVENT_FIELDS, lambda: (event,), {})
 
 
+# A regeneration, by the command or a container start (#2155), has its own
+# allow-list: that it started, and that it was saved, so `docker logs` says
+# why nothing answers yet. Never a count, path, epoch or value.
+_DERIVED_REGENERATION_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("derived_regeneration"),
+    "outcome": one_of("started", "regenerated"),
+}
+
+
+def emit_derived_regeneration(outcome: str) -> None:
+    """One line when a regeneration starts and one when it is saved."""
+    event = {"event": "derived_regeneration", "outcome": outcome}
+    _emit_events(_DERIVED_REGENERATION_EVENT_FIELDS, lambda: (event,), {})
+
+
 # A container start that shows the waiting page instead of serving (#2163)
 # has its own allow-list: the one reason, as `docker logs` would otherwise
 # show nothing about why. Never a path, size, count or value.
@@ -672,7 +687,7 @@ _UPGRADE_WAITING_EVENT_FIELDS: dict[str, FieldCheck] = {
         "backup_unsafe",
         "in_use",
         "newer_build",
-        "command",
+        "may_have_received",
         "stopped",
     ),
 }

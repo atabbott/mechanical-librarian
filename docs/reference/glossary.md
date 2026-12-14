@@ -16,9 +16,10 @@ report ID returns that named report.
 
 **Exact current schema**
 The only database shape the application accepts. Earlier schemas are refused
-before any change. Same-schema report replay works. Only `regenerate-derived`
-migrates the ledger, and it or the container's start updates plain derived
-indexes in place; there is no import or compatibility parser.
+before any change. Same-schema report replay works. Only `regenerate-derived`,
+which the container's start runs first, migrates the ledger, regenerates
+derived state and updates plain derived indexes in place; there is no import
+or compatibility parser.
 See the [clean-state rule](compatibility.md#the-clean-state-rule).
 
 **Local claim**

@@ -105,7 +105,11 @@ whenever the owner saves any reviewer setting or presses Refresh.
 ### Neutral or deferred
 
 - Cover downloads are still fetched again (#2151).
-- The upgrade notice's line about reviewer work comes with #2155.
+- The upgrade notice says how many questions the reviewer was asked since
+  the upgrade that it had not answered before, only when there are some
+  (#2155). Preparation counts each live request it sends for a description
+  rewrite, a cover observation or a taste judgement; a kept answer and the
+  owner's Try again are not counted.
 
 ## Alternatives considered
 

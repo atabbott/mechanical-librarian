@@ -65,8 +65,9 @@ ENTRY_POINTS = {
     # 98 since #2056 stopped creating the reviewer directory. 112 since #2163
     # runs the index update on every start and serves the waiting page when it
     # cannot go ahead: two imports, the grace constant, one call and one
-    # dispatch (straight-line wiring).
-    "container.py": 112,
+    # dispatch (straight-line wiring). 113 since #2155 passes the command's
+    # configuration callable to the run on start (one straight-line line).
+    "container.py": 113,
     "container_health.py": 110,
 }
 CEILING = {

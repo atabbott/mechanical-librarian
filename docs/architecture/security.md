@@ -20,7 +20,8 @@ In short:
   output, stored row) is hostile: bounded, strictly decoded and reduced to
   closed typed facts before use. Failures are value-free.
 - Persisted state is accepted only in its exact current schema. Only
-  `regenerate-derived` migrates: the ledger, and plain derived indexes.
+  `regenerate-derived`, run at each start, migrates: the ledger and plain
+  derived indexes.
 
 ## Assets and actors
 
@@ -85,8 +86,8 @@ visitor who reaches the port first cannot take the workspace
   `409`. The token file is removed. Later steps need a session, and
   kickoff closes setup for good.
 
-Startup admits only the exact seeded predecessor, valid current incomplete
-setup, or
+Startup admits only the exact seeded predecessor, regenerated or not, valid
+current incomplete setup, or
 [kept provider answers](decisions/0101-reuse-stored-provider-answers.md)
 alone; any other non-empty, malformed or store-mode state fails closed.
 Connection setup stores endpoint and key only after one bounded
@@ -664,9 +665,8 @@ A store fails closed before any mutation on anything
 does not admit. Each accepted gap below needs volume write access:
 
 - The application database reads `ledger_meta` first. The entry point
-  updates plain derived indexes in place; the waiting page names
-  `regenerate-derived` for other derived state or a migratable earlier
-  ledger, and a newer build for its ledger; no record or other format needs a
+  upgrades it as [`regenerate-derived`](#operator-and-maintainer-tools)
+  does; a newer build's ledger waits, and no record or other format needs a
   clean rebuild.
 - `regenerate-derived` checks an earlier ledger's rows only on a migrated
   scratch copy, so a value only the newer format admits is accepted.
@@ -734,14 +734,14 @@ None of these has target-write, media-write or startup authority.
 - The qualification-state bridge (`scripts/qualification_state_bridge.py`)
   is test-state tooling with no credential, network or provider authority,
   and never writes its source.
-- The owner-run `regenerate-derived` command
+- `regenerate-derived`
   ([ADR-0108](decisions/0108-ledger-and-derived-state.md)) alone writes the
-  canonical database. On a stopped volume under the binding's lock,
-  contacting nothing, it keeps a verified backup, then in one transaction
-  replaces only derived state or its plain indexes, apart from migrating an
-  earlier ledger, revoking authority, closing
-  unsent writes and, with `--retire-pending`, Resume requests and policy
-  checks. Its report names no title, path, value or credential.
+  canonical database outside the server: each container start runs it with
+  `--retire-pending` first, and owners can run it on the stopped volume. Under the binding's lock, contacting nothing, it
+  keeps a verified backup, then in one transaction updates only plain
+  indexes, or replaces derived state, migrates an earlier ledger, revokes
+  authority and closes unsent writes, Resume requests and policy checks. Its report names no
+  title, path, value or credential.
 - [Reviewer cost measurement](../development/reviewer-cost-measurement.md)
   is read-only by default; paid runs need confirmation and a monitored
   budget, which an in-flight request may overshoot.

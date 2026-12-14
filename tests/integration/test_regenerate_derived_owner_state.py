@@ -160,6 +160,10 @@ def test_the_report_lists_unwritten_cover_choices_and_the_run_goes_ahead(
         raise _BeforeTheRun
 
     monkeypatch.setattr(ledger_fixture, "regenerate", before_the_run)
+    # Without the open Resume and policy check the generator adds for the
+    # set-aside list (#2155), which only the flag closes.
+    monkeypatch.setattr(ledger_fixture, "request_resume", lambda *_: True)
+    monkeypatch.setattr(ledger_fixture, "_check_the_policy_again", lambda *_: None)
     root = tmp_path / "store"
     root.mkdir(mode=0o700)
     with pytest.raises(_BeforeTheRun):
@@ -586,6 +590,8 @@ def test_the_run_keeps_every_ledger_row_it_does_not_name(tmp_path: Path) -> None
         ("increments", False, "authors"),
         ("never_increments", False, "authors"),
         ("increments", True, "authors"),
+        ("on_start", True, "authors"),
+        ("never_increments_on_start", False, "authors"),
         ("increments", False, "description"),
         ("increments", False, "cover"),
         ("never_increments", False, "cover"),
@@ -594,6 +600,8 @@ def test_the_run_keeps_every_ledger_row_it_does_not_name(tmp_path: Path) -> None
         "increments",
         "never_increments",
         "waiting",
+        "waiting_on_start",
+        "never_increments_on_start",
         "description",
         "cover",
         "cover_never_increments",
@@ -624,14 +632,15 @@ def test_the_recurring_case_writes_only_what_was_decided_after_the_run(
     `description`: the owner's chosen description of one more work, not yet
     written, is carried the same way (#2153). `cover`: so is the owner's
     unwritten cover choice, its picture offered again (#2154), with the same
-    negative control."""
+    negative control. `waiting_on_start`: the container start's run, as the
+    command's (#2155)."""
     if field == "description":
         _recurring_description(tmp_path, monkeypatch)
         return
     if field == "cover":
         _recurring_cover(tmp_path, monkeypatch, frozen=epoch == "never_increments")
         return
-    frozen = epoch == "never_increments"
+    frozen = epoch.startswith("never_increments")
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         owner = accept(library.case(), "authors", "owner-answers-authors", 11)
         library.root.record_human_decision(owner)
@@ -645,7 +654,12 @@ def test_the_recurring_case_writes_only_what_was_decided_after_the_run(
             assert list(planned(library)) == [owner.decision_id]
         first, report = library.case_id(), library.case().report_id
 
-        regenerate(library, 20, epoch_never_increments=frozen)
+        regenerate(
+            library,
+            20,
+            epoch_never_increments=frozen,
+            entry="start" if epoch.endswith("on_start") else "command",
+        )
 
         assert library.case().report_id == report
         if not frozen:

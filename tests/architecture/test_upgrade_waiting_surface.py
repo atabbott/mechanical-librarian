@@ -31,7 +31,7 @@ def _tree(path: Path) -> ast.Module:
 
 def test_the_page_app_has_exactly_five_read_only_routes() -> None:
     application = create_upgrade_waiting_app(
-        Waiting.COMMAND,
+        Waiting.MAY_HAVE_RECEIVED,
         canonical_origin="https://library.example",
         trusted_proxy_ips=(),
         require_forwarding=False,
@@ -60,11 +60,7 @@ _PAGE_IMPORTS: dict[str, frozenset[str] | None] = {
     ),
     "mechanical_librarian.application.regenerate_derived": frozenset({"Waiting"}),
     "mechanical_librarian.application.metadata_report": frozenset(
-        {
-            "DerivedRegenerationRequired",
-            "LedgerFromNewerBuild",
-            "REGENERATE_DERIVED_COMMAND",
-        }
+        {"LedgerFromNewerBuild"}
     ),
 }
 
