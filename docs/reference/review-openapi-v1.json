@@ -12207,6 +12207,18 @@
             "title": "Connection",
             "type": "string"
           },
+          "next_check_at": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Check At"
+          },
           "state": {
             "enum": [
               "paused",

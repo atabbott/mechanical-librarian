@@ -521,6 +521,14 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         "enum",
         DISCOVERY_FAILURE_CODES,
     ),
+    # When a paused unavailable connection is checked again by itself (#2186).
+    (
+        "S102",
+        "_PreparationConnection",
+        "/properties/next_check_at/anyOf/0",
+        "minimum",
+        0,
+    ),
 )
 
 

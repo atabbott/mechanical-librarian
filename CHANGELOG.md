@@ -75,6 +75,11 @@ brackets are GitHub issues.
   to 8 GiB, checked again before each use, and fetched again when their
   book is searched again (#2151).
 - Find this book shows Open Library cover previews (#2151).
+- When Audiobookshelf does not answer, preparation checks the connection
+  again by itself after 1 minute, then 5 and 15 minutes apart, then every
+  hour, and starts again after a restart. The notice says when the next check is due; Check
+  connection again still checks at once. A refused key, access or
+  certificate still waits for you (#2186).
 
 ## 0.39.0 — Owner trust (in progress)
 
