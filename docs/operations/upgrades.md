@@ -86,7 +86,7 @@ container updates them in place when it starts, before the server opens the
 database. It takes the [restore point](#the-restore-point) first, keeps every
 answer, write and prepared work, reads no library again and shows no notice.
 A write still under way does not stop it. If the volume fills while it takes
-the restore point, it changes nothing and the
+the restore point, it leaves the database as it was and the
 [waiting page](#the-waiting-page) says the volume is too full. If the volume
 or its temporary space fills while it builds the indexes, it undoes the
 change and the waiting page names `regenerate-derived`.
