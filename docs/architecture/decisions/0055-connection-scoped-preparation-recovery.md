@@ -33,7 +33,7 @@ corrupt database state fails closed rather than migrating existing data.
 
 ## Amendment: an unavailable connection is checked again by itself (#2186)
 
-Status: accepted (accepted by the owner on pending the owner's answer) (#2186)
+Status: accepted (accepted by the owner on 2026-12-14) (#2186)
 
 The condition code `unavailable` covers a timeout, a dropped connection and
 any non-200 answer. Most of these pass by themselves: Audiobookshelf restarting
