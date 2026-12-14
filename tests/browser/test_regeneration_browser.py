@@ -72,11 +72,11 @@ from tests.integration.test_screens_across_regeneration import (
     _proposed_title,
     _store,
 )
+from tests.support import consent_upgrade
 from tests.support.ledger_partition import regenerate
 from tests.support.owner_field_record import request_resume
 from tests.support.ports import ReservedPort
 from tests.support.review_web_doubles import idle_preparation
-from tests.unit import test_ledger_migrations as migrations
 from tests.unit.review_app_fixture import create_transport_test_app
 from tests.unit.test_metadata_policy_activation import _draft
 from tests.unit.test_review_pipeline import _report as _policy_report
@@ -421,9 +421,9 @@ def test_the_notice_names_a_field_the_upgrade_allowed_on_activity_and_in_the_rai
         root = Path(directory)
         path = root / "owner.sqlite"
         open_repository(path).close()
-        migrations._earlier_consents(path, monkeypatch)
-        migrations._from_the_earlier_format(monkeypatch)
-        assert migrations._run(path)[2].kind == "regenerated"
+        consent_upgrade.earlier_consents(path, monkeypatch)
+        consent_upgrade.from_the_earlier_format(monkeypatch)
+        regenerate(path)
         with _served(root) as origin, _page(width) as page:
             _login(page, origin)
             page.goto(f"{origin}/activity")
@@ -477,9 +477,9 @@ def test_the_rail_notice_reads_whole_at_enlarged_text(
         root = Path(directory)
         path = root / "owner.sqlite"
         open_repository(path).close()
-        migrations._earlier_consents(path, monkeypatch)
-        migrations._from_the_earlier_format(monkeypatch)
-        assert migrations._run(path)[2].kind == "regenerated"
+        consent_upgrade.earlier_consents(path, monkeypatch)
+        consent_upgrade.from_the_earlier_format(monkeypatch)
+        regenerate(path)
         with _served(root) as origin, _page(width) as page:
             _login(page, origin)
             page.goto(f"{origin}/library?lens=all&attention=open")

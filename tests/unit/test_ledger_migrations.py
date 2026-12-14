@@ -54,10 +54,15 @@ from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyError,
     MetadataPolicyProfile,
     ResolvedMetadataPolicy,
-    resolve_policy,
 )
 from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
 from mechanical_librarian.interfaces.cli import regenerate as cli
+from tests.support import consent_upgrade
+from tests.support.consent_upgrade import (
+    consent_counts,
+    earlier_consents,
+    from_the_earlier_format,
+)
 from tests.support.ledger_chain import chain, identity
 from tests.support.ledger_fixture import ledger_dump
 from tests.support.ledger_partition import opens, rewrite
@@ -286,20 +291,6 @@ def _resolved_policy_ids(path: Path) -> list[str]:
     ]
 
 
-def _counts(path: Path) -> list[tuple[int, int]]:
-    """Each run's consents carried and added, in order."""
-    return [
-        (counts["consents_carried"], counts["consents_added"])
-        for (document,) in _query(
-            path,
-            "SELECT counts_document FROM derived_regenerations "
-            "ORDER BY regeneration_id",
-        )
-        for counts in (json.loads(document),)
-        if "consents_carried" in counts
-    ]
-
-
 # --- The chain in the command ------------------------------------------------
 
 
@@ -414,82 +405,10 @@ def test_a_rewritten_resolution_carries_that_librarys_consents(
     # fixture's derived partition is from another build (its Unicode data).
     (epoch,) = _query(path, "SELECT derived_epoch FROM ledger_meta")[0]
     assert _consents(path) == sorted(_carried_rows(rows, resolved_policy_id, epoch))
-    assert _counts(path)[-1][:2] == (4, 0)
+    assert consent_counts(path)[-1][:2] == (4, 0)
 
 
 # --- The upgrade carry (#2184) -------------------------------------------------
-
-# A destination set one field short: the earlier format the carry tests
-# upgrade from, whose build did not write `explicit`.
-_EARLIER = SUPPORTED_DESTINATIONS - {"explicit"}
-
-
-def _activate(
-    repository: Any, libraries: tuple[str, ...], name: str, generation: int, at: int
-) -> None:
-    """Activate a policy resolving `libraries`, as the owner does."""
-    builtin = MetadataPolicyProfile.builtin()
-    profile = MetadataPolicyProfile.create(
-        name, dict(builtin.options), dict(builtin.destinations)
-    )
-    (active,) = repository._connection.execute(
-        "SELECT active_policy_id FROM metadata_policy_state"
-    ).fetchone()
-    repository.create_metadata_policy_draft(profile.canonical_json)
-    assert repository.activate_metadata_policy(
-        profile.policy_id,
-        active,
-        tuple(
-            (library, resolved.resolved_id, resolved.canonical_json)
-            for library in sorted(libraries)
-            for resolved in (resolve_policy(profile, library),)
-        ),
-        at,
-        expected_active_generation=generation,
-    )
-
-
-def _earlier_consents(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Consents an earlier build without `explicit` left: `audiobooks` holds
-    two through two activations; `quiet` none; `revoked` withdrew its own;
-    `gone` lapsed when the active policy stopped resolving it; `again`
-    lapsed as resolved again under another policy; and `fullset` holds one
-    bound to a set the earlier format never had, so it is lapsed for it."""
-    repository = open_repository(path, create=False)
-    try:
-        repository.grant_field_effect_consents("primary", ("fullset",), ("title",), 1)
-        with monkeypatch.context() as earlier:
-            earlier.setattr(field_effect_activity, "SUPPORTED_DESTINATIONS", _EARLIER)
-            repository.grant_field_effect_consents(
-                "primary",
-                ("audiobooks", "revoked", "gone", "again"),
-                ("narrators", "title"),
-                2,
-            )
-            repository.revoke_library_field_effect_consents("primary", "revoked", 3)
-            _activate(
-                repository, ("audiobooks", "quiet", "revoked", "fullset"), "One", 1, 4
-            )
-            _activate(
-                repository,
-                ("audiobooks", "quiet", "revoked", "fullset", "again"),
-                "Two",
-                2,
-                5,
-            )
-    finally:
-        repository.close()
-
-
-def _from_the_earlier_format(monkeypatch: pytest.MonkeyPatch) -> None:
-    """This build as the next format after the earlier one, which froze the
-    set without `explicit`."""
-    chain(monkeypatch, identity(5), current=6)
-    monkeypatch.setitem(
-        ledger_migrations.CONSENT_ENVELOPES,
-        5,
-        (FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA, tuple(sorted(_EARLIER))),
-    )
 
 
 def _current_rows(path: Path) -> list[tuple[str, str, dict[str, Any]]]:
@@ -517,7 +436,7 @@ def test_an_upgrade_carries_current_consent_and_adds_the_new_destination(
     and keep their lapse; a consent bound to a set the earlier format never
     had is not carried (#2184)."""
     path = _fresh(tmp_path / "data")
-    _earlier_consents(path, monkeypatch)
+    earlier_consents(path, monkeypatch)
     before = {
         (library, destination): basis
         for library, destination, basis in _current_rows(path)
@@ -531,7 +450,7 @@ def test_an_upgrade_carries_current_consent_and_adds_the_new_destination(
         ("gone", "narrators"),
         ("gone", "title"),
     ]
-    _from_the_earlier_format(monkeypatch)
+    from_the_earlier_format(monkeypatch)
     assert _run(path)[2].kind == "regenerated"
     (epoch,) = _query(path, "SELECT derived_epoch FROM ledger_meta")[0]
     after = _current_rows(path)
@@ -582,7 +501,7 @@ def test_an_upgrade_carries_current_consent_and_adds_the_new_destination(
         {"connection": "primary", "library": "fullset", "reason": "policy_changed"},
         {"connection": "primary", "library": "gone", "reason": "library_unresolved"},
     ]
-    assert _counts(path)[-1] == (2, 1)
+    assert consent_counts(path)[-1] == (2, 1)
     assert opens(path)
 
 
@@ -676,8 +595,8 @@ def test_an_upgrade_basis_that_does_not_hold_rejects_the_store(
     the run started from did not have; otherwise the store does not open
     (#2184)."""
     path = _fresh(tmp_path / "data")
-    _earlier_consents(path, monkeypatch)
-    _from_the_earlier_format(monkeypatch)
+    earlier_consents(path, monkeypatch)
+    from_the_earlier_format(monkeypatch)
     assert _run(path)[2].kind == "regenerated"
     assert opens(path)
     if fault is None:
@@ -702,14 +621,14 @@ def test_a_derived_only_run_writes_no_consent(
     """A run with no migration finds every envelope where it was and writes
     no consent row."""
     path = _fresh(tmp_path / "data")
-    _earlier_consents(path, monkeypatch)
+    earlier_consents(path, monkeypatch)
     rows = _consents(path)
     rewrite(
         path, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
     )
     assert _run(path)[2].kind == "regenerated"
     assert _consents(path) == rows
-    assert _counts(path) == [(0, 0)]
+    assert consent_counts(path) == [(0, 0)]
 
 
 def _unresolve(connection: sqlite3.Connection) -> None:
@@ -767,7 +686,9 @@ def _grant_at_the_first_generation(
     try:
         assert _query(path, "SELECT generation FROM metadata_policy_state") == [(1,)]
         with monkeypatch.context() as earlier:
-            earlier.setattr(field_effect_activity, "SUPPORTED_DESTINATIONS", _EARLIER)
+            earlier.setattr(
+                field_effect_activity, "SUPPORTED_DESTINATIONS", consent_upgrade.EARLIER
+            )
             earlier.setattr(
                 metadata_policy,
                 "resolve_policy",
@@ -796,9 +717,9 @@ def test_an_upgrade_carries_every_consent_of_the_first_generation(
     granted to it; Activity shows no lapse (#2184)."""
     path = _fresh(tmp_path / "data")
     _grant_at_the_first_generation(path, monkeypatch, resolved)
-    _from_the_earlier_format(monkeypatch)
+    from_the_earlier_format(monkeypatch)
     assert _run(path)[2].kind == "regenerated"
-    assert _counts(path)[-1] == (2, 1)
+    assert consent_counts(path)[-1] == (2, 1)
     activity = _activity(path)
     assert [
         destination["destination"] for destination in activity["consented_destinations"]

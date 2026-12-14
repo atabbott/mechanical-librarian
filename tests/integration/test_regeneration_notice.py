@@ -50,6 +50,7 @@ from mechanical_librarian.domain.question_check import PROVISIONAL_CARRY_OUTCOME
 from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS
 from tests.integration import test_authored_description_carry as carry
 from tests.integration.test_owner_field_record import _write_all, _writes
+from tests.support import consent_upgrade, ledger_partition
 from tests.support.description_advice import qualify_description_advice
 from tests.support.ledger_partition import opens, rewrite
 from tests.support.owner_values import OwnerStore, rewritten
@@ -61,7 +62,6 @@ from tests.support.prepared_library import (
     prepared,
     regenerate,
 )
-from tests.unit import test_ledger_migrations as migrations
 from tests.unit.test_owner_answer_holds import _store
 
 _FIRST_FINISHED = 1_700_000_000
@@ -695,10 +695,11 @@ def test_the_notice_names_the_fields_the_latest_regeneration_added(
     current; a later regeneration that adds none names none (#2184)."""
     # An earlier format that wrote neither `explicit` nor `tags`, with two
     # libraries holding consent under it.
-    earlier = migrations._EARLIER - {"tags"}
-    monkeypatch.setattr(migrations, "_EARLIER", earlier)
-    path = migrations._fresh(tmp_path / "data")
-    migrations._earlier_consents(path, monkeypatch)
+    earlier = consent_upgrade.EARLIER - {"tags"}
+    monkeypatch.setattr(consent_upgrade, "EARLIER", earlier)
+    path = tmp_path / "application.sqlite3"
+    open_repository(path).close()
+    consent_upgrade.earlier_consents(path, monkeypatch)
     repository = open_repository(path, create=False)
     try:
         with monkeypatch.context() as granting:
@@ -706,9 +707,9 @@ def test_the_notice_names_the_fields_the_latest_regeneration_added(
             repository.grant_field_effect_consents("primary", ("quiet",), ("title",), 6)
     finally:
         repository.close()
-    migrations._from_the_earlier_format(monkeypatch)
-    assert migrations._run(path)[2].kind == "regenerated"
-    assert migrations._counts(path)[-1] == (3, 4)
+    consent_upgrade.from_the_earlier_format(monkeypatch)
+    ledger_partition.regenerate(path, at=_FIRST_FINISHED)
+    assert consent_upgrade.consent_counts(path)[-1] == (3, 4)
 
     def added() -> tuple[str, ...]:
         repository = open_repository(path, create=False)
