@@ -1111,6 +1111,7 @@ class CoverConsiderationStore(Protocol):
         occurred_at: int,
         preparation_kind: str = "automatic_prepared",
         reviewer_access_revision: int | None = None,
+        reviewer_asked: bool = False,
     ) -> str: ...
 
     def current_cover_consideration_document(
@@ -1142,6 +1143,8 @@ class _ReviewerEvidence:
     reviewer_profile: bytes | None = None
     reviewer_access_revision: int | None = None
     replay_reference: str | None = None
+    # The reviewer was sent this question live: no kept answer was used.
+    asked: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1707,6 +1710,7 @@ class CoverConsiderationService:
                 profile,
                 access_revision,
                 replay_reference,
+                asked=dispatched,
             )
         except Exception as error:
             if not dispatched or observed:
@@ -1754,6 +1758,7 @@ class CoverConsiderationService:
                 profile,
                 access_revision,
                 replay_reference,
+                asked=dispatched,
             )
         finally:
             if binding is not None:
@@ -1803,7 +1808,7 @@ class CoverConsiderationService:
         if previous is not None:
             previous_value = json.loads(previous)
             previous_id = str(previous_value["consideration_id"])
-        document = self._build(
+        document, asked = self._build(
             review_case_id,
             report,
             report_document,
@@ -1828,6 +1833,7 @@ class CoverConsiderationService:
                 if reviewer_evidence is None
                 else reviewer_evidence.reviewer_access_revision
             ),
+            reviewer_asked=asked,
         )
         return self._project(persisted, current=True)
 
@@ -1841,7 +1847,9 @@ class CoverConsiderationService:
         supersedes_id: str | None,
         reviewer_evidence: _ReviewerEvidence | None,
         provider_fetching: bool,
-    ) -> str:
+    ) -> tuple[str, bool]:
+        """The consideration's document, and whether the reviewer was sent
+        its question live."""
         packet = self._packet(report_document, report)
 
         evidence = reviewer_evidence
@@ -1958,7 +1966,10 @@ class CoverConsiderationService:
             "cover_consideration_"
             + hashlib.sha256(canonical_packet_json(identity).encode()).hexdigest()
         )
-        return canonical_packet_json({"consideration_id": consideration_id, **body})
+        return (
+            canonical_packet_json({"consideration_id": consideration_id, **body}),
+            evidence is not None and evidence.asked,
+        )
 
     @staticmethod
     def _candidates(

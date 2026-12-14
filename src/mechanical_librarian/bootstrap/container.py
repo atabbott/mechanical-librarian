@@ -81,6 +81,7 @@ def _serve() -> None:
     _data_volume()
     waiting = upgrade_on_start(
         SQLiteRegenerationStore(DATABASE, lambda: int(time.time())),
+        configuration=lambda: load_configuration_file(CONFIG),
         grace_seconds=STOP_GRACE_SECONDS,
     )
     if waiting is not None:

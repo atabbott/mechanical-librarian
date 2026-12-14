@@ -1360,6 +1360,12 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .cm-library-handoff.cm-upgrade-notice { display:flex; flex-wrap:wrap; justify-content:space-between; }
 .cm-upgrade-notice > div:first-child { flex:1 1 min(100%,18rem); min-width:0; }
 .cm-upgrade-notice > [role='alert'] { flex-basis:100%; }
+/* What the upgrade set aside: each group's sentence, then its works, one per
+   line, titles wrapping rather than clipping (#2155). */
+.cm-upgrade-notice-group p { margin:.6rem 0 .25rem; }
+.cm-upgrade-notice-group ul { margin:0 0 .4rem; padding-left:1.25rem; }
+.cm-upgrade-notice-group li { overflow-wrap:anywhere; }
+.cm-upgrade-notice-group button { margin-bottom:.4rem; }
 /* In the Attention rail it is one sentence that keeps Dismiss beside it,
    with less inset, so the field rows below move as little as they can. */
 .cm-library-handoff.cm-upgrade-notice-brief { gap:.4rem .6rem; padding:.5rem .6rem; }

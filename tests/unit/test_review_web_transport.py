@@ -63,6 +63,7 @@ from mechanical_librarian.application.owner_settings import (
 from mechanical_librarian.application.regeneration_notice import (
     RegenerationNotice,
     RegenerationNoticeDismissalInvalid,
+    SetAsideWork,
 )
 from mechanical_librarian.application.review_application import (
     REVIEW_PREPARATION_SCHEMA,
@@ -2042,6 +2043,14 @@ def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
         repository.close()
 
 
+_NOTHING_SET_ASIDE: dict[str, object] = {
+    "set_aside": [],
+    "set_aside_total": 0,
+    "policy_check_settled": False,
+    "reviewer_requests": 0,
+}
+
+
 @pytest.mark.parametrize(
     ("regeneration", "notice"),
     [
@@ -2054,6 +2063,7 @@ def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
                 "kept": 12,
                 "asked_again": 3,
                 "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
             },
         ),
         (
@@ -2064,6 +2074,7 @@ def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
                 "kept": 0,
                 "asked_again": 0,
                 "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
             },
         ),
         # Answers not yet checked can stay so for good, so they never make it
@@ -2077,6 +2088,67 @@ def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
                 "kept": 1,
                 "asked_again": 1,
                 "not_yet_checked": 4,
+                **_NOTHING_SET_ASIDE,
+            },
+        ),
+        # What the run set aside, in its order, with the record's title and
+        # the work's case where there are any (#2155).
+        (
+            replace(
+                _regeneration(kept=2, asked_again=1),
+                set_aside=(
+                    SetAsideWork(
+                        "resume_closed",
+                        "primary",
+                        "fiction",
+                        "item-1",
+                        "authors",
+                        "Dune",
+                        "case-1",
+                    ),
+                    SetAsideWork(
+                        "cover_asked",
+                        "primary",
+                        "fiction",
+                        "item-2",
+                        "cover",
+                        None,
+                        None,
+                    ),
+                ),
+                set_aside_total=2,
+                policy_check_settled=True,
+                reviewer_requests=5,
+            ),
+            {
+                "regeneration_id": "7",
+                "preparing": False,
+                "kept": 2,
+                "asked_again": 1,
+                "not_yet_checked": 0,
+                "set_aside": [
+                    {
+                        "kind": "resume_closed",
+                        "connection": "primary",
+                        "library": "fiction",
+                        "item_id": "item-1",
+                        "destination": "authors",
+                        "title": "Dune",
+                        "review_case_id": "case-1",
+                    },
+                    {
+                        "kind": "cover_asked",
+                        "connection": "primary",
+                        "library": "fiction",
+                        "item_id": "item-2",
+                        "destination": "cover",
+                        "title": None,
+                        "review_case_id": None,
+                    },
+                ],
+                "set_aside_total": 2,
+                "policy_check_settled": True,
+                "reviewer_requests": 5,
             },
         ),
         (replace(_regeneration(kept=2, asked_again=1), dismissed=True), None),

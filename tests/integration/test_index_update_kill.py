@@ -9,8 +9,8 @@ itself was written. The retained copy holds the store as it was; after the
 command, the earlier build recovers the journal and opens the store with its
 objects and rows as they were; and the next start, recovering the journal
 itself when nothing else did, updates it in place, keeping one restore point.
-A write killed over a store that needs the command is recovered by the start,
-which then waits, leaving the last committed store.
+A write killed over a store that needs a regeneration is recovered by the
+start, which then regenerates from the last committed store (#2155).
 """
 
 from __future__ import annotations
@@ -73,7 +73,7 @@ def configuration():
     raise FileNotFoundError
 store = SQLiteRegenerationStore(Path(sys.argv[1]), lambda: 1_800_000_000)
 if entry == "start":
-    print(upgrade_on_start(store, grace_seconds=0))
+    print(upgrade_on_start(store, configuration=configuration, grace_seconds=0))
 else:
     print(regenerate_derived(
         store, retire_pending=False, configuration=configuration
@@ -177,15 +177,15 @@ os.kill(os.getpid(), signal.SIGKILL)
 """
 
 
-def test_a_start_that_waits_for_the_command_leaves_the_last_committed_store(
+def test_a_start_recovers_a_killed_write_then_regenerates_the_last_committed_store(
     tmp_path: Path,
 ) -> None:
-    """A write killed over a store whose derived state needs the command
+    """A write killed over a store whose derived state needs a regeneration
     leaves a journal. The start recovers it as the command would, checking
-    the ledger alone, then waits on the command's page. The recovery is
-    SQLite's own rollback, so the store is the last committed one, object for
-    object and row for row, which is what any build's open restores; and the
-    command still regenerates it."""
+    the ledger alone, then regenerates (#2155). The recovery is SQLite's own
+    rollback, so the restore point it takes is the last committed store,
+    object for object and row for row, which is what any build's open
+    restores; and the command then finds nothing to do."""
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
     path = root / "application.sqlite3"
@@ -214,9 +214,9 @@ def test_a_start_that_waits_for_the_command_leaves_the_last_committed_store(
     (alias,) = root.glob(".metadata-report-binding-*.sqlite")
     assert Path(f"{alias}-journal").stat().st_size > 0
     start = _child(path, "start", "complete")
-    assert (start.returncode, start.stdout.split()) == (0, ["command"]), start.stderr
-    assert sorted(os.listdir(root)) == ["application.sqlite3"]
-    assert _state(path) == committed
-    command = _child(path, "command", "complete")
-    assert command.stdout.split() == ["regenerated"], command.stderr
+    assert (start.returncode, start.stdout.split()) == (0, ["None"]), start.stderr
+    assert sorted(os.listdir(root)) == ["application.sqlite3", "regeneration-backup"]
+    assert _state(root / "regeneration-backup" / "epoch-0.sqlite3") == committed
     assert opens(path)
+    command = _child(path, "command", "complete")
+    assert command.stdout.split() == ["nothing_to_do"], command.stderr

@@ -2972,8 +2972,23 @@ class _PreparationPresentation(_ClosedModel):
     now: _PreparationNow | None = None
 
 
+class _SetAsideItem(_ClosedModel):
+    """One work's field the upgrade set aside (#2155)."""
+
+    kind: Literal["resume_closed", "description_asked", "cover_asked"]
+    connection: StrictStr
+    library: StrictStr
+    item_id: StrictStr
+    destination: StrictStr = Field(min_length=1, max_length=64)
+    # The record's title for the work, if it has one.
+    title: StrictStr | None
+    # The work's current case, once preparation has reached it.
+    review_case_id: StrictStr | None
+
+
 class _UpgradeNotice(_ClosedModel):
-    """The answers a regeneration kept and asked again, until dismissed."""
+    """The answers a regeneration kept and asked again, and what it set
+    aside, until dismissed."""
 
     regeneration_id: StrictStr = Field(min_length=1, max_length=128)
     # The first new cases are still being checked; the counts are so far.
@@ -2982,6 +2997,12 @@ class _UpgradeNotice(_ClosedModel):
     asked_again: int = Field(ge=0)
     # Answers no new case has checked yet; some can stay so for good.
     not_yet_checked: int = Field(ge=0)
+    # In the upgrade's order, at most 1,000 of `set_aside_total`.
+    set_aside: list[_SetAsideItem] = Field(max_length=1000)
+    set_aside_total: int = Field(ge=0)
+    policy_check_settled: bool
+    # Questions preparation has sent the reviewer since, with no kept answer.
+    reviewer_requests: int = Field(ge=0)
 
 
 class _UpgradeNoticeResponse(_ClosedModel):

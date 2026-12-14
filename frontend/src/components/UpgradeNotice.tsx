@@ -1,17 +1,31 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useRef } from 'react'
-import type { RefObject } from 'react'
+import { Link } from '@tanstack/react-router'
+import { useRef, useState } from 'react'
+import type { ReactNode, RefObject } from 'react'
 
-import { ApiError, refusalCopy, uncertainWriteOutcome } from '../api/http'
-import type { ReviewHttp, UpgradeNotice as UpgradeNoticeData, UpgradeNoticeView } from '../api/http'
+import { ApiError, TARGET_DESTINATIONS, refusalCopy, uncertainWriteOutcome } from '../api/http'
+import type {
+  ReviewHttp,
+  TargetDestination,
+  UpgradeNotice as UpgradeNoticeData,
+  UpgradeNoticeView,
+} from '../api/http'
+import { destinationLabel } from '../labels'
+import { useLibraryName } from '../libraryNames'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
+import { handoffConsentQuery } from '../router'
+import { lapsedSentence } from '../writeConsent'
 import { Button } from './Button'
 
 /**
  * After an upgrade regenerated the derived rows, Activity and the Attention
  * rail say how many of the owner's answers were kept and how many are asked
- * again, until the owner dismisses it (ADR-0108, #2039). Both places read one
- * query, so a dismissal in either hides it in both.
+ * again, until the owner dismisses it (ADR-0108, #2039). Activity also lists
+ * what the upgrade set aside, each with its work, and says whether a policy
+ * check was stopped, how many questions the reviewer was asked, which write
+ * permissions lapsed and that a restore point is kept; the Attention rail
+ * says the first sentence only (#2155). Both places read one query, so a
+ * dismissal in either hides it in both.
  */
 const upgradeNoticeKey = ['upgrade-notice'] as const
 
@@ -47,6 +61,34 @@ const upgradeNoticeCopy = {
       : kept === 0
         ? `So far ${count(asked)} of your answers ${asked === 1 ? 'was' : 'were'} asked again.`
         : `So far ${count(kept)} of your answers ${kept === 1 ? 'was' : 'were'} kept and ${count(asked)} ${asked === 1 ? 'was' : 'were'} asked again.`,
+  // What the upgrade set aside (#2155): `things` counts the listed works and
+  // a stopped policy check.
+  setAside: (things: number) =>
+    things === 1
+      ? 'The upgrade set aside 1 thing you had started. It is listed below.'
+      : `The upgrade set aside ${count(things)} things you had started. Each is listed below.`,
+  setAsideBrief: (things: number) =>
+    things === 1
+      ? 'The upgrade set aside 1 thing you had started. Activity lists it.'
+      : `The upgrade set aside ${count(things)} things you had started. Activity lists them.`,
+  resumeClosed: 'Resume automatic handling was closed for these fields, and each is asked again:',
+  descriptionAsked:
+    'Descriptions you chose before 0.40.0 that were not yet in Audiobookshelf are asked again:',
+  coverAsked:
+    'Originals you put back and larger copies of the current cover that were not yet written are asked again:',
+  // After the work's title, which links to its case: `{title}, {field}`.
+  workField: (field: string) => `, ${field}`,
+  untitledWork: (field: string, library: string) => `${field} of a work in ${library}`,
+  showAll: (works: number) => `Show all ${count(works)}`,
+  policySettled:
+    'A policy change that was still checking works was stopped. It reads as finished with failures.',
+  reviewerRequests: (questions: number) =>
+    questions === 1
+      ? 'Since the upgrade, the reviewer has been asked 1 question it had not answered before.'
+      : `Since the upgrade, the reviewer has been asked ${count(questions)} questions it had not answered before.`,
+  restorePointKept: 'A copy of the database from before the upgrade is kept.',
+  restorePointDelete: 'Delete it in Settings',
+  restorePointWhen: ' once you are satisfied.',
   dismiss: 'Dismiss',
   notChanged: 'Nothing was changed. Try again.',
   noAnswer: 'No answer came back. Check whether the change took effect before pressing again.',
@@ -76,6 +118,87 @@ const noticeSentences = (notice: UpgradeNoticeData, showAllKept: boolean): strin
       : [copy.askedAgainAll(asked), copy.eachSaysWhy()]
   if (kept >= 1 && showAllKept) return [kept === 1 ? copy.keptOnlyOne() : copy.keptAll(kept)]
   return null
+}
+
+type SetAsideItem = UpgradeNoticeData['set_aside'][number]
+type SetAsideKind = SetAsideItem['kind']
+
+// The groups in the order the run set them aside, each with its sentence.
+const setAsideGroups: readonly [SetAsideKind, string][] = [
+  ['resume_closed', upgradeNoticeCopy.resumeClosed],
+  ['description_asked', upgradeNoticeCopy.descriptionAsked],
+  ['cover_asked', upgradeNoticeCopy.coverAsked],
+]
+// A group shows this many works until the owner asks for all of them.
+const GROUP_SHOWN = 5
+
+const isDestination = (value: string): value is TargetDestination =>
+  (TARGET_DESTINATIONS as readonly string[]).includes(value)
+// A field this build does not name stays a neutral word, never its code.
+const fieldName = (destination: string) =>
+  isDestination(destination) ? destinationLabel(destination) : 'A field'
+
+const SetAsideWork = ({
+  item,
+  libraryName,
+}: {
+  item: SetAsideItem
+  libraryName: (name: string) => string
+}) => {
+  const field = fieldName(item.destination)
+  if (item.title === null)
+    return <li>{upgradeNoticeCopy.untitledWork(field, libraryName(item.library))}</li>
+  // A work preparation has not read again yet has no case to open.
+  const title: ReactNode =
+    item.review_case_id === null ? (
+      item.title
+    ) : (
+      <Link
+        params={{ reviewCaseId: item.review_case_id }}
+        search={{ lens: 'all', subview: 'evidence' }}
+        to="/review/$reviewCaseId"
+      >
+        {item.title}
+      </Link>
+    )
+  return (
+    <li>
+      {title}
+      {upgradeNoticeCopy.workField(field)}
+    </li>
+  )
+}
+
+const SetAsideGroup = ({
+  sentence,
+  items,
+  libraryName,
+}: {
+  sentence: string
+  items: readonly SetAsideItem[]
+  libraryName: (name: string) => string
+}) => {
+  const [all, setAll] = useState(false)
+  const shown = all ? items : items.slice(0, GROUP_SHOWN)
+  return (
+    <div className="cm-upgrade-notice-group">
+      <p>{sentence}</p>
+      <ul>
+        {shown.map((item) => (
+          <SetAsideWork
+            key={[item.connection, item.library, item.item_id, item.destination].join('/')}
+            item={item}
+            libraryName={libraryName}
+          />
+        ))}
+      </ul>
+      {items.length > shown.length ? (
+        <Button type="button" onClick={() => setAll(true)}>
+          {upgradeNoticeCopy.showAll(items.length)}
+        </Button>
+      ) : null}
+    </div>
+  )
 }
 
 export const UpgradeNotice = ({
@@ -118,10 +241,51 @@ export const UpgradeNotice = ({
     onError: () => queryClient.invalidateQueries({ queryKey: upgradeNoticeKey }),
   })
   const notice = query.data?.notice
+  // The restore point and lapsed permissions are read only while a notice is
+  // shown, from the queries Settings and Activity already keep current, so a
+  // delete or a regrant there changes the notice too.
+  const restorePoint = useQuery({
+    queryKey: ['restore-point'],
+    queryFn: (context) => http.getRestorePoint(context.signal, queryWorkClass(context)),
+    retry: false,
+    enabled: !!notice,
+  })
+  const consent = useQuery({ ...handoffConsentQuery(http), enabled: !!notice })
+  const lapses = consent.data?.lapsed_consents ?? []
+  const untitled = notice?.set_aside.some((item) => item.title === null) ?? false
+  const names = useLibraryName(http, !!notice && (lapses.length > 0 || untitled))
   if (!notice) return null
-  const sentences = noticeSentences(notice, showAllKept)
-  if (sentences === null) return null
-  const text = brief ? sentences[0] : sentences.join(' ')
+  const copy = upgradeNoticeCopy
+  const counted = noticeSentences(notice, showAllKept) ?? []
+  const things = notice.set_aside_total + (notice.policy_check_settled ? 1 : 0)
+  const lead = [
+    ...(things >= 1 ? [brief ? copy.setAsideBrief(things) : copy.setAside(things)] : []),
+    ...counted,
+  ]
+  const lapsed = lapsedSentence(lapses, names.name)
+  const kept = !!restorePoint.data?.revision
+  const tail = [
+    ...(notice.policy_check_settled ? [copy.policySettled] : []),
+    ...(notice.reviewer_requests >= 1 ? [copy.reviewerRequests(notice.reviewer_requests)] : []),
+    ...(lapsed ? [lapsed] : []),
+  ]
+  if (lead.length === 0 && tail.length === 0 && !kept) return null
+  const groups = setAsideGroups
+    .map(([kind, sentence]) => ({
+      kind,
+      sentence,
+      items: notice.set_aside.filter((item) => item.kind === kind),
+    }))
+    .filter((group) => group.items.length > 0)
+  const restoreLine = kept ? (
+    <>
+      {copy.restorePointKept}{' '}
+      <Link to="/settings" search={{ group: 'access' }}>
+        {copy.restorePointDelete}
+      </Link>
+      {copy.restorePointWhen}
+    </>
+  ) : null
   const stale = dismissal.error instanceof ApiError && dismissal.error.code === 'stale'
   return (
     // No live region: the counts re-read every 15 s while preparing and are
@@ -131,7 +295,29 @@ export const UpgradeNotice = ({
       className={`cm-library-handoff cm-upgrade-notice${brief ? ' cm-upgrade-notice-brief' : ''}`}
     >
       <div>
-        <p>{text}</p>
+        {brief ? (
+          // The first sentence only, so the rail keeps its height.
+          <p>{lead[0] ?? tail[0] ?? copy.restorePointKept}</p>
+        ) : (
+          <>
+            {lead.length ? <p>{lead.join(' ')}</p> : null}
+            {groups.map((group) => (
+              <SetAsideGroup
+                key={group.kind}
+                sentence={group.sentence}
+                items={group.items}
+                libraryName={names.name}
+              />
+            ))}
+            {tail.length || restoreLine ? (
+              <p>
+                {tail.join(' ')}
+                {tail.length && restoreLine ? ' ' : null}
+                {restoreLine}
+              </p>
+            ) : null}
+          </>
+        )}
       </div>
       <div className="cm-library-handoff-action">
         <Button

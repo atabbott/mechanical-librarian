@@ -211,6 +211,29 @@ def _carry_outcomes_admit_covers(connection: sqlite3.Connection) -> None:
     )
 
 
+# --- Format 4 -> 5: what each regeneration set aside (#2155) ----------------
+# The table and its two triggers, frozen as format 5 creates them. It starts
+# empty: no earlier run kept its list, so the notice after an earlier run
+# lists nothing.
+V5_REGENERATION_SET_ASIDE_SQL = "CREATE TABLE regeneration_set_aside (regeneration_id INTEGER NOT NULL REFERENCES derived_regenerations(regeneration_id), position INTEGER NOT NULL CHECK(typeof(position)='integer' AND position>=1), kind TEXT NOT NULL CHECK(kind IN ('resume_closed','policy_settled','description_asked','cover_asked')), connection_name TEXT, library_name TEXT, item_id TEXT, destination TEXT CHECK(length(destination) BETWEEN 1 AND 64), CHECK((kind='policy_settled')=(connection_name IS NULL) AND (connection_name IS NULL)=(library_name IS NULL) AND (connection_name IS NULL)=(item_id IS NULL) AND (connection_name IS NULL)=(destination IS NULL)), CHECK(kind<>'description_asked' OR destination='description'), CHECK(kind<>'cover_asked' OR destination='cover'), PRIMARY KEY(regeneration_id,position)) WITHOUT ROWID"
+V5_REGENERATION_SET_ASIDE_TRIGGERS = {
+    f"regeneration_set_aside_no_{operation}": (
+        f"CREATE TRIGGER regeneration_set_aside_no_{operation} BEFORE "
+        f"{operation.upper()} ON regeneration_set_aside "
+        "BEGIN SELECT RAISE(ABORT, 'set-aside lists are append-only'); END"
+    )
+    for operation in ("update", "delete")
+}
+
+
+def _create_regeneration_set_aside(connection: sqlite3.Connection) -> None:
+    """Create the empty set-aside table and its triggers; no row is
+    written."""
+    connection.execute(V5_REGENERATION_SET_ASIDE_SQL)
+    for statement in V5_REGENERATION_SET_ASIDE_TRIGGERS.values():
+        connection.execute(statement)
+
+
 # This build's chain, in order of `source`.
 LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
     LedgerMigration(
@@ -256,6 +279,16 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
             {
                 ("table", "carry_outcomes"),
                 *(("trigger", name) for name in V4_CARRY_OUTCOME_TRIGGERS),
+            }
+        ),
+    ),
+    LedgerMigration(
+        4,
+        _create_regeneration_set_aside,
+        created=frozenset(
+            {
+                ("table", "regeneration_set_aside"),
+                *(("trigger", name) for name in V5_REGENERATION_SET_ASIDE_TRIGGERS),
             }
         ),
     ),
@@ -369,6 +402,8 @@ __all__ = [
     "V3_AUTHORED_DESCRIPTION_QUESTION_TRIGGERS",
     "V4_CARRY_OUTCOMES_SQL",
     "V4_CARRY_OUTCOME_TRIGGERS",
+    "V5_REGENERATION_SET_ASIDE_SQL",
+    "V5_REGENERATION_SET_ASIDE_TRIGGERS",
     "LedgerMigration",
     "LedgerObject",
     "ledger_objects_at",

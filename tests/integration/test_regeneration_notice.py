@@ -21,12 +21,16 @@ import pytest
 
 from mechanical_librarian.adapters.persistence import question_check_runner, schema
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.configuration import ApplicationConfiguration
-from mechanical_librarian.application.regenerate_derived import regenerate_derived
+from mechanical_librarian.application.regenerate_derived import (
+    regenerate_derived,
+    upgrade_on_start,
+)
 from mechanical_librarian.application.regeneration_notice import (
     RegenerationNotice,
     RegenerationNoticeDismissalInvalid,
@@ -56,6 +60,7 @@ from tests.support.prepared_library import (
     prepared,
     regenerate,
 )
+from tests.support.set_aside import set_aside_of_each_kind
 from tests.unit.test_owner_answer_holds import _store
 
 _FIRST_FINISHED = 1_700_000_000
@@ -679,3 +684,106 @@ def test_a_cover_choice_counts_as_kept_or_asked_again(
             notice.asked_again,
             notice.not_yet_checked,
         ) == expected
+
+
+# --- What the run set aside (#2155) -------------------------------------------
+
+
+def _from_the_ledger(path: Path) -> tuple[list[tuple[str, ...]], bool]:
+    """What the latest run set aside, computed from ledger rows other than
+    its own list: each answer whose Resume request it closed (its
+    `resume_superseded` events) and whether a policy check it settled reads
+    as finished with failures."""
+    connection = sqlite3.connect(path)
+    try:
+        (finished,) = connection.execute(
+            "SELECT finished_at FROM derived_regenerations "
+            "ORDER BY regeneration_id DESC LIMIT 1"
+        ).fetchone()
+        closed = connection.execute(
+            "SELECT DISTINCT connection_name,library_name,item_id,destination "
+            "FROM owner_field_events WHERE kind='resume_superseded' ORDER BY 1,2,3,4"
+        ).fetchall()
+        (settled,) = connection.execute(
+            "SELECT COUNT(*) FROM metadata_policy_transitions "
+            "WHERE state='completed_with_failures' AND updated_at=?",
+            (finished,),
+        ).fetchone()
+        return [("resume_closed", *key) for key in closed], settled > 0
+    finally:
+        connection.close()
+
+
+def _listed(path: Path) -> tuple[list[tuple[str, ...]], bool]:
+    repository = open_repository(path, create=False)
+    try:
+        notice = repository.regeneration_notice_store().read_regeneration_notice(
+            _CONFIGURED
+        )
+    finally:
+        repository.close()
+    assert notice is not None
+    return [
+        (work.kind, work.connection, work.library, work.item_id, work.destination)
+        for work in notice.set_aside
+        if work.kind == "resume_closed"
+    ], notice.policy_check_settled
+
+
+def test_the_notice_lists_what_the_start_set_aside_as_the_ledger_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC4: the Resume requests a start closed and the policy check it
+    settled, as the notice reads them, equal what the ledger's own events and
+    transitions say the run did; the list's total counts every listed work.
+    A later start with nothing open lists nothing. Negative control: a
+    hostile edit deleting one listed row makes the comparison fail."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    path = set_aside_of_each_kind(root, monkeypatch)
+    expected = _from_the_ledger(path)
+    assert expected[0] and expected[1]
+    assert _listed(path) == expected
+    repository = open_repository(path, create=False)
+    try:
+        notice = repository.regeneration_notice_store().read_regeneration_notice(
+            _CONFIGURED
+        )
+    finally:
+        repository.close()
+    assert notice is not None
+    assert notice.set_aside_total == len(notice.set_aside) == 3
+
+    rewrite(
+        path,
+        "DELETE FROM regeneration_set_aside WHERE kind='resume_closed'",
+    )
+    assert _listed(path) != expected
+
+    _start_again(path)
+    assert _listed(path) == ([], False)
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM regeneration_set_aside WHERE regeneration_id="
+            "(SELECT MAX(regeneration_id) FROM derived_regenerations)"
+        ).fetchone() == (0,)
+    finally:
+        connection.close()
+
+
+def _start_again(path: Path) -> None:
+    assert (
+        rewrite(
+            path, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
+        )
+        == 1
+    )
+    assert (
+        upgrade_on_start(
+            SQLiteRegenerationStore(path, lambda: _SECOND_FINISHED),
+            configuration=_store_mode,
+            grace_seconds=0,
+        )
+        is None
+    )

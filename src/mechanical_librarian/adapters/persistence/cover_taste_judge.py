@@ -24,6 +24,9 @@ from mechanical_librarian.adapters.persistence.cover_considerations import (
     SQLiteCoverConsiderationRepository,
     taste_switch_candidate,
 )
+from mechanical_librarian.adapters.persistence.regeneration_notice import (
+    count_reviewer_request,
+)
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     local_operation,
@@ -679,6 +682,20 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
             cast("str | None", reason),
         )
 
+    def _try_again(self, consideration_id: str, version: int) -> tuple[str] | None:
+        """The pair's waiting Try again, if any."""
+        return cast(
+            "tuple[str] | None",
+            self._connection.execute(
+                "SELECT judgement_id FROM cover_taste_judgements "
+                "WHERE consideration_id=? AND version=? AND state='requested'",
+                (consideration_id, version),
+            ).fetchone(),
+        )
+
+    def _try_again_waits(self, consideration_id: str, version: int) -> bool:
+        return self._try_again(consideration_id, version) is not None
+
     def _insert(
         self,
         consideration_id: str,
@@ -690,18 +707,14 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
     ) -> str:
         """Start the pair's waiting Try again in `state`, or else insert its
         cadence attempt; the pair index refuses a second cadence attempt."""
-        retry = self._connection.execute(
-            "SELECT judgement_id FROM cover_taste_judgements WHERE consideration_id=? "
-            "AND version=? AND state='requested'",
-            (consideration_id, version),
-        ).fetchone()
+        retry = self._try_again(consideration_id, version)
         if retry is not None:
             self._connection.execute(
                 "UPDATE cover_taste_judgements SET state=?,failure=?,model=?,day=?,"
                 "updated_at=max(?,requested_at) WHERE judgement_id=?",
                 (state, failure, model, _day(now), now, retry[0]),
             )
-            return cast(str, retry[0])
+            return retry[0]
         judgement_id = "taste_judgement_" + uuid.uuid4().hex
         self._connection.execute(
             "INSERT INTO cover_taste_judgements VALUES(?,?,?,'cadence',NULL,?,?,?,?,?,?)",
@@ -762,6 +775,9 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
             if self._refused(now, daily_limit):
                 transaction.commit()
                 return None
+            # A cadence attempt is the pair's first question; the owner's
+            # Try again asks it again, so the upgrade notice leaves it out.
+            first = not self._try_again_waits(consideration_id, version)
             try:
                 judgement_id = self._insert(
                     consideration_id, version, "running", None, model, now
@@ -774,6 +790,8 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
                 "ON CONFLICT(task,day) DO UPDATE SET requests=requests+1",
                 (_TASK, _day(now)),
             )
+            if first:
+                count_reviewer_request(self._connection, "cover_taste_judge")
             transaction.commit()
             return judgement_id
         except BaseException:
