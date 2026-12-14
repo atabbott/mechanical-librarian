@@ -484,8 +484,9 @@ for per-client sign-in throttling is in
 [deployment](../operations/deployment.md) and
 [security](../architecture/security.md).
 
-Session cookies are HttpOnly and SameSite Strict. The `Secure` flag and HSTS
-follow the canonical scheme, including on setup and error responses.
+The session cookie is HttpOnly and SameSite Lax, so a workspace link opened
+from another site arrives signed in. The `Secure` flag and HSTS follow the
+canonical scheme, including on setup and error responses.
 
 ### Sessions, polling and shutdown
 

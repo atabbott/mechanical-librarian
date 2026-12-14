@@ -59,3 +59,35 @@ readiness provisions of [ADR-0038](0038-bounded-single-container-operations.md),
 and the required bootstrap TLS fields of
 [ADR-0058](0058-settings-authority-and-first-boot.md). Their remaining authority,
 security and first-boot provisions continue to apply.
+
+## Amendment: the session cookie is SameSite Lax (#2109)
+
+Accepted 2026-12-14, the owner's decision to deliver #2109.
+
+**Context.** A browser withholds a SameSite Strict cookie on every top-level
+navigation another site starts, including a link in a chat, a note or a local
+file. Each such link opened sign-in instead of the page, although the browser
+held a valid session.
+
+**Decision.** `ml_session` is issued, replaced and deleted with SameSite Lax:
+at sign-in, at setup's first session, at a password change and at logout. Lax
+sends it on a cross-site top-level `GET` and still withholds it from
+cross-site frames, subresources and unsafe requests. The setup claim nonce and
+the cookies that hold no credential stay Strict. No forgery defence relies on
+SameSite: exact Host is checked on every request and exact Origin on every
+unsafe one, every signed-in unsafe request needs the session's CSRF token, and
+every unsafe `/api/v1` request but sign-in needs the build identity. No `GET`
+or `HEAD` changes owner state; serving a page rotates only the session's CSRF
+digest.
+
+**Consequences.** A workspace link opened from another site, a local file or
+a chat opens signed in. Another site can make the browser open a workspace
+page with the session only at the top level: framing stays denied and the
+opener is severed. Such a navigation rotates the session's CSRF digest as a
+reload does, so another open tab's in-flight write fails once with
+`403 csrf`: a side-effect-free or idempotency-keyed one is renewed and resent,
+any other is not resent. That is bounded and is not a forgery path. The
+write-plan export, which streams an attachment, refuses a request another site
+starts.
+Configuration and stored schemas are unchanged; the write-plan export's API
+now declares its `403 origin`.

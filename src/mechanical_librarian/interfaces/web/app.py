@@ -4646,12 +4646,15 @@ def _register_session_routes(
                 "throttled": 429,
             }.get(error.code, 500)
             raise HTTPException(status_code, detail={"code": error.code}) from None
+        # Lax, so a link opened from another site arrives signed in (#2109).
+        # No forgery defence relies on SameSite: every unsafe request needs
+        # the exact Origin, and every signed-in one the session's CSRF token.
         response.set_cookie(
             _COOKIE_NAME,
             tokens.session_token,
             httponly=True,
             secure=configuration.canonical_origin.startswith("https://"),
-            samesite="strict",
+            samesite="lax",
             max_age=configuration.session_lifetime_seconds,
             path="/",
         )
@@ -4688,7 +4691,7 @@ def _register_session_routes(
             path="/",
             secure=configuration.canonical_origin.startswith("https://"),
             httponly=True,
-            samesite="strict",
+            samesite="lax",
         )
         response.status_code = 204
         return response
@@ -4764,7 +4767,7 @@ def _register_session_routes(
             tokens.session_token,
             httponly=True,
             secure=configuration.canonical_origin.startswith("https://"),
-            samesite="strict",
+            samesite="lax",
             max_age=configuration.session_lifetime_seconds,
             path="/",
         )
@@ -4786,7 +4789,7 @@ def _register_write_plan_route(
                     "application/json": {},
                 }
             },
-            **{status: {"model": _ErrorResponse} for status in (401, 422, 503)},
+            **{status: {"model": _ErrorResponse} for status in (401, 403, 422, 503)},
         },
     )
     def activity_write_plan(
@@ -4801,6 +4804,12 @@ def _register_write_plan_route(
         received as a complete one.
         """
         _require_session(application, ml_session)
+        # The workspace fetches this file from its own page. The session cookie
+        # is Lax (#2109), so another site could otherwise start the download
+        # and hold the export reader; a browser marks that request's site.
+        fetch_site = request.headers.get("sec-fetch-site")
+        if fetch_site is not None and fetch_site != "same-origin":
+            raise HTTPException(403, detail={"code": "origin"})
         stream = None
         try:
             stream = application.activity_write_plan_file(format)

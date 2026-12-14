@@ -528,7 +528,7 @@ def create_setup_app(
             tokens.session_token,
             httponly=True,
             secure=canonical_origin.startswith("https://"),
-            samesite="strict",
+            samesite="lax",
             path="/",
             max_age=session_lifetime_seconds,
         )
