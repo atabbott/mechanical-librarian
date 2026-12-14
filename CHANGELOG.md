@@ -83,6 +83,11 @@ brackets are GitHub issues.
   to 8 GiB, checked again before each use, and fetched again when their
   book is searched again (#2151).
 - Find this book shows Open Library cover previews (#2151).
+- When Audiobookshelf does not answer, preparation checks the connection
+  again by itself after 1 minute, then 5 and 15 minutes apart, then every
+  hour, and starts again after a restart. The notice says when the next check is due; Check
+  connection again still checks at once. A refused key, access or
+  certificate still waits for you (#2186).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -1176,6 +1181,9 @@ brackets are GitHub issues.
   up to 64 MiB of the database held in memory between requests, where 2 MiB
   sent most of each read back to the filesystem. This helps while nothing is
   being prepared (#2116).
+- A workspace link opened from another site, a local file or a chat opens
+  signed in instead of asking for the password again; a change sent from
+  another site is still refused (#2109).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

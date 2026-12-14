@@ -51,6 +51,7 @@ import { DoorIcon, IconButton } from './components/MastheadIcons'
 import { ThemeControl } from './components/ThemeControl'
 import { LiveStreamNotice } from './components/LiveStreamNotice'
 import { SettingsPathText } from './components/SettingsPathText'
+import { formatWhen } from './dates'
 import {
   preparationInvalidationDebtKey,
   useLiveInvalidation,
@@ -431,6 +432,15 @@ const connectionCopy = (code: 'tls' | 'authentication' | 'authorization' | 'unav
     unavailable: 'Audiobookshelf did not answer.',
   })[code]
 
+// When preparation checks an unavailable connection again by itself (#2186).
+// A null time means no automatic check will run, so nothing is said.
+const connectionWhen = (next: number | null, now: Date) =>
+  next === null
+    ? ''
+    : next * 1000 <= now.getTime()
+      ? 'Automatic check due now.'
+      : `Next automatic check ${formatWhen(next, now)}.`
+
 export const ConnectionNotice = ({
   data,
   works,
@@ -440,6 +450,7 @@ export const ConnectionNotice = ({
   onDismissRecovery,
   onControlFocusChange,
   error,
+  now,
 }: {
   data: PreparationView | undefined
   /** Works in Library, from the library summary; undefined until it resolves. */
@@ -450,6 +461,7 @@ export const ConnectionNotice = ({
   onDismissRecovery: () => void
   onControlFocusChange: (focused: boolean) => void
   error: Error | null
+  now: Date
 }) => {
   const condition = data?.connections.find((item) => item.state !== 'recovered') ?? recovered
   if (!condition) return null
@@ -468,6 +480,10 @@ export const ConnectionNotice = ({
       : condition.state === 'recovered'
         ? 'Preparation resumed where it stopped.'
         : `${connectionCopy(condition.code)} ${String(paused)} ${paused === 1 ? 'work is' : 'works are'} paused.`
+  const when =
+    data?.recovery_required || condition.state !== 'paused'
+      ? ''
+      : connectionWhen(condition.next_check_at, now)
   const canCheck = condition.state === 'paused' && !checking && !data?.recovery_required
   const action = condition.state === 'paused' ? 'Check connection again' : 'Checking connection…'
   return (
@@ -480,7 +496,20 @@ export const ConnectionNotice = ({
     >
       <div>
         <strong>{title}</strong>
-        <span>{<SettingsPathText text={copy} />}</span>
+        <span>
+          <SettingsPathText text={copy} />
+          {/*
+           * The time moves after each automatic check and when it falls due;
+           * inside the notice it would be announced each time, so it is its
+           * own quiet region.
+           */}
+          {when ? (
+            <>
+              {' '}
+              <span aria-live="off">{when}</span>
+            </>
+          ) : null}
+        </span>
       </div>
       <dl>
         <div>
@@ -517,6 +546,21 @@ export const ConnectionNotice = ({
 
 export const PreparationNotice = ({ routeIdentity }: { routeIdentity: string }) => {
   const { data, queryClient, http } = usePreparation()
+  const [clock, setClock] = useState(0)
+  const now = new Date()
+  // One timer to the shown condition's next automatic check while it is ahead.
+  const nextCheck = data?.connections.find(
+    (condition) => condition.state !== 'recovered',
+  )?.next_check_at
+  const nextDue =
+    nextCheck === undefined || nextCheck === null || nextCheck * 1000 <= now.getTime()
+      ? Infinity
+      : nextCheck * 1000
+  useEffect(() => {
+    if (!Number.isFinite(nextDue)) return
+    const timer = setTimeout(() => setClock((tick) => tick + 1), timerDelay(nextDue, Date.now()))
+    return () => clearTimeout(timer)
+  }, [nextDue, clock])
   const connectionControlFocused = useRef(false)
   const [recovered, setRecovered] = useState<PreparationView['connections'][number] | undefined>()
   const currentRecovery = data?.connections.find(
@@ -566,7 +610,7 @@ export const PreparationNotice = ({ routeIdentity }: { routeIdentity: string }) 
           ...current,
           connections: current.connections.map((condition) =>
             condition.connection === connection
-              ? { ...condition, state: 'checking' as const }
+              ? { ...condition, state: 'checking' as const, next_check_at: null }
               : condition,
           ),
         }
@@ -603,6 +647,7 @@ export const PreparationNotice = ({ routeIdentity }: { routeIdentity: string }) 
       works={summary.data?.counts.all}
       checking={action.isPending}
       error={action.error}
+      now={now}
       recovered={acknowledgedRecovery}
       onDismissRecovery={() => setRecovered(undefined)}
       onControlFocusChange={(focused) => {

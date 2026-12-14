@@ -99,6 +99,7 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPipelineRepository,
     ReviewPreparationPipeline,
     ReviewPreparationSupervisor,
+    TargetConnectionCondition,
     audio_inspection_failure_code,
     pipeline_scan_id,
 )
@@ -9946,14 +9947,61 @@ class _ScheduledPipeline:
         ("primary", "non-fiction", "lib-2"),
     )
 
+    draining = False
+
     def __init__(self) -> None:
         self.progresses: dict[tuple[str, str], PipelineProgress] = {}
         self.requests: list[tuple[str, str]] = []
         self.is_paused = False
         self.status_calls = 0
+        self.conditions: dict[str, TargetConnectionCondition] = {}
+        # Each check's scripted outcome: a code it pauses with, None to
+        # recover, or an exception it raises; "unavailable" once exhausted.
+        self.check_results: list[str | Exception | None] = []
+        self.checks: list[str] = []
+        self.now: Callable[[], int] = lambda: 0
 
     def paused(self):
         return self.is_paused
+
+    def connection_conditions(self):
+        return tuple(self.conditions.values())
+
+    def check_connection(
+        self,
+        connection,
+        *,
+        expected_epoch=None,
+        expected_updated_at=None,
+        finished=None,
+    ):
+        """The owner's begin, probe and finish, applied to the stored condition."""
+        self.checks.append(connection)
+        condition = self.conditions.get(connection)
+        if condition is None or condition.state != "paused":
+            return False
+        if expected_epoch is not None and (
+            condition.epoch != expected_epoch
+            or condition.code != "unavailable"
+            or condition.updated_at != expected_updated_at
+        ):
+            return False
+        result = self.check_results.pop(0) if self.check_results else "unavailable"
+        if isinstance(result, Exception):
+            raise result
+        self.conditions[connection] = replace(
+            condition,
+            code=condition.code if result is None else result,
+            state="recovered" if result is None else "paused",
+            epoch=condition.epoch + 1,
+            updated_at=self.now(),
+        )
+        if finished is not None:
+            finished(result)
+        return True
+
+    def settle_unfinished_checks(self, finished):
+        pass
 
     def progress(self, connection, library):
         return self.progresses.get((connection, library))
@@ -10868,6 +10916,316 @@ def test_lane_zero_rechecks_due_deadline_between_bounded_work_batches() -> None:
     supervisor._wake.set()
     supervisor._run(0)
     assert pipeline.requests == [("primary", "fiction"), ("primary", "non-fiction")]
+
+
+def _held_connection(
+    clock: list[int], code: str = "unavailable", updated_at: int = 100
+) -> tuple[_ScheduledPipeline, ReviewPreparationSupervisor]:
+    pipeline = _ScheduledPipeline()
+    pipeline.now = lambda: clock[0]
+    pipeline.conditions["primary"] = TargetConnectionCondition(
+        "primary", code, "paused", 1, 2, updated_at
+    )
+    return pipeline, ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
+
+
+def test_unavailable_connection_is_checked_again_on_its_schedule() -> None:
+    clock = [159]
+    pipeline, supervisor = _held_connection(clock)
+    supervisor._check_connection_due()
+    assert pipeline.checks == []
+    # Each automatic check finishes at once, so the next wait counts from it.
+    for due, wait in ((160, 300), (460, 900), (1360, 3600), (4960, 3600)):
+        assert (
+            supervisor.next_connection_check_at(pipeline.conditions["primary"]) == due
+        )
+        clock[0] = due - 1
+        supervisor._check_connection_due()
+        clock[0] = due
+        supervisor._check_connection_due()
+        supervisor._check_connection_due()
+        assert pipeline.conditions["primary"].updated_at == due
+        assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == (
+            due + wait
+        )
+    assert pipeline.checks == ["primary"] * 4
+    assert supervisor._connection_checks == {"primary": 4}
+
+
+def test_automatic_check_gives_way_to_an_owner_check_in_flight() -> None:
+    clock = [160]
+    pipeline, supervisor = _held_connection(clock)
+    pipeline.check_connection = lambda connection, **_: False  # type: ignore[method-assign]
+    supervisor._check_connection_due()
+    assert supervisor._connection_checks == {"primary": 0}
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == 160
+
+
+def test_automatic_check_keeps_a_recovery_that_dropped_the_count() -> None:
+    clock = [460]
+    pipeline, supervisor = _held_connection(clock)
+    supervisor._connection_checks["primary"] = 1
+
+    def recovered_first(connection: str, **_: object) -> bool:
+        # The owner's check recovers the connection between the pass's
+        # count and its begin, which then declines.
+        supervisor._connection_check_finished(connection, None)
+        return False
+
+    pipeline.check_connection = recovered_first  # type: ignore[method-assign]
+    supervisor._check_connection_due()
+    assert supervisor._connection_checks == {}
+
+
+def test_owner_check_moves_the_wait_without_resetting_the_count() -> None:
+    clock = [160]
+    pipeline, supervisor = _held_connection(clock)
+    supervisor._check_connection_due()
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == 460
+    # The owner's check runs at once, between automatic checks, and fails.
+    clock[0] = 300
+    assert supervisor.check_connection("primary")
+    assert pipeline.checks == ["primary", "primary"]
+    assert supervisor._connection_checks == {"primary": 1}
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == 600
+    clock[0] = 599
+    supervisor._check_connection_due()
+    assert len(pipeline.checks) == 2
+    clock[0] = 600
+    supervisor._check_connection_due()
+    assert len(pipeline.checks) == 3
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == 1500
+
+
+@pytest.mark.parametrize("code", ["tls", "authentication", "authorization"])
+def test_refused_connection_codes_are_never_checked_automatically(code: str) -> None:
+    clock = [100]
+    pipeline, supervisor = _held_connection(clock, code)
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) is None
+    for clock[0] in range(100, 100_000, 600):
+        supervisor._check_connection_due()
+    assert pipeline.checks == []
+
+
+def test_automatic_check_that_finds_a_refusal_stops_checking() -> None:
+    clock = [160]
+    pipeline, supervisor = _held_connection(clock)
+    pipeline.check_results = ["authentication"]
+    supervisor._check_connection_due()
+    assert pipeline.conditions["primary"].code == "authentication"
+    for clock[0] in range(161, 36_000, 60):
+        supervisor._check_connection_due()
+    assert pipeline.checks == ["primary"]
+    assert supervisor._connection_checks == {}
+
+
+@pytest.mark.parametrize(
+    "gate", ["owner_paused", "recovery_required", "draining", "stopped", "dormant"]
+)
+def test_automatic_connection_check_waits_while_preparation_cannot_run(
+    gate: str,
+) -> None:
+    clock = [10_000]
+    pipeline, supervisor = _held_connection(clock)
+    if gate == "owner_paused":
+        pipeline.is_paused = True
+    elif gate == "recovery_required":
+        pipeline.recovery_required = True
+    elif gate == "draining":
+        pipeline.draining = True
+    elif gate == "stopped":
+        supervisor._stop.set()
+    else:
+        supervisor._dormant_start = True
+    supervisor._check_connection_due()
+    assert pipeline.checks == []
+    assert supervisor._connection_checks == {}
+    # The owner's pause needs a database read, so the view applies it itself.
+    assert (
+        supervisor.next_connection_check_at(pipeline.conditions["primary"]) is None
+    ) == (gate != "owner_paused")
+
+
+def test_next_connection_check_at_follows_the_schedule() -> None:
+    clock = [100]
+    pipeline, supervisor = _held_connection(clock)
+    held = pipeline.conditions["primary"]
+    assert supervisor.next_connection_check_at(held) == 160
+    for other in (
+        replace(held, state="checking"),
+        replace(held, state="recovered"),
+        replace(held, code="tls"),
+    ):
+        assert supervisor.next_connection_check_at(other) is None
+    supervisor._connection_checks["primary"] = 2
+    assert supervisor.next_connection_check_at(held) == 1000
+    supervisor._connection_checks["primary"] = 9
+    assert supervisor.next_connection_check_at(held) == 3700
+
+
+def test_recovered_connection_starts_its_schedule_again() -> None:
+    clock = [160]
+    pipeline, supervisor = _held_connection(clock)
+    pipeline.check_results = ["unavailable", None]
+    supervisor._check_connection_due()
+    clock[0] = 460
+    supervisor._check_connection_due()
+    assert pipeline.conditions["primary"].state == "recovered"
+    # The recovery drops the count at once, not only at the next pass.
+    assert supervisor._connection_checks == {}
+    clock[0] = 1000
+    supervisor._check_connection_due()
+    assert supervisor._connection_checks == {}
+    # A new outage is first checked a minute after it began.
+    pipeline.conditions["primary"] = replace(
+        pipeline.conditions["primary"], state="paused", updated_at=1000
+    )
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == 1060
+
+
+def test_contained_automatic_check_failure_backs_off_without_stopping() -> None:
+    clock = [160]
+    pipeline, supervisor = _held_connection(clock)
+    pipeline.check_results = [ReviewPipelineError("persistence")]
+    supervisor._check_connection_due()
+    assert pipeline.recovery_required is False
+    assert supervisor._connection_checks == {"primary": 1}
+    assert supervisor.next_connection_check_at(pipeline.conditions["primary"]) == 400
+    clock[0] = 399
+    supervisor._check_connection_due()
+    assert pipeline.checks == ["primary"]
+    clock[0] = 400
+    supervisor._check_connection_due()
+    assert pipeline.checks == ["primary", "primary"]
+
+
+def test_lane_zero_runs_a_due_connection_check() -> None:
+    clock = [160]
+    pipeline, supervisor = _held_connection(clock)
+    check = pipeline.check_connection
+    batches = [0]
+
+    def checked(connection: str, **kwargs: object) -> bool:
+        changed = check(connection, **kwargs)
+        supervisor._stop.set()
+        return changed
+
+    def run_next(maximum_actions: int = 64) -> bool:
+        batches[0] += 1
+        if batches[0] > 3:
+            supervisor._stop.set()
+        return False
+
+    pipeline.check_connection = checked  # type: ignore[method-assign]
+    pipeline.run_next = run_next
+    supervisor._wake.set()
+    supervisor._run(0)
+    assert pipeline.checks == ["primary"]
+    assert batches[0] == 1
+    assert pipeline.recovery_required is False
+
+
+def _held_repository(application_path: Path, checked_at: int) -> None:
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 1)
+    action = repository.claim_review_pipeline_action(2)
+    assert action is not None
+    repository.defer_for_target_connection(action, "unavailable", 3)
+    if checked_at:
+        # A check that a restart cut off.
+        assert repository.begin_target_connection_check("primary", checked_at)
+    repository.close()
+
+
+def _connection_pipeline(
+    application_path: Path,
+    clock: list[int],
+    probe: Callable[[str], None],
+    factory: Callable[[], ReviewPipelineRepository] | None = None,
+) -> ReviewPreparationPipeline:
+    return ReviewPreparationPipeline(
+        repository_factory=factory or (lambda: open_repository(application_path)),
+        libraries=(("primary", "fiction", "lib-1", _PRODUCER),),
+        discover=lambda *_: (_ for _ in ()).throw(AssertionError),
+        extract=lambda *_: (_ for _ in ()).throw(AssertionError),
+        providers=lambda *_: (),
+        propose=lambda *_: "",
+        admit=lambda *_: ("", None),
+        project=lambda *_: True,
+        check_connection=probe,
+        clock=lambda: clock[0],
+    )
+
+
+def test_automatic_check_after_restart_is_due_a_minute_after_the_abandoned_check(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 100)
+    clock = [150]
+    probes: list[str] = []
+    pipeline = _connection_pipeline(application_path, clock, probes.append)
+    pipeline.recover()
+    condition = pipeline.connection_conditions()[0]
+    assert (condition.state, condition.updated_at) == ("paused", 100)
+    supervisor = ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
+    clock[0] = 159
+    supervisor._check_connection_due()
+    assert probes == []
+    clock[0] = 160
+    supervisor._check_connection_due()
+    assert probes == ["primary"]
+    assert pipeline.connection_conditions()[0].state == "recovered"
+
+
+def test_automatic_probe_holds_no_repository_or_schedule_lock(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [63]
+    live: list[ReviewPipelineRepository] = []
+    seen: list[str] = []
+    # Observed inside the probe and asserted after it: the pipeline records
+    # any probe exception as ``unavailable``, so an assertion there could not
+    # fail the test.
+    held: list[tuple[int, bool]] = []
+
+    def factory() -> ReviewPipelineRepository:
+        repository = open_repository(application_path)
+        live.append(repository)
+        close = repository.close
+
+        def tracked() -> None:
+            live.remove(repository)
+            close()
+
+        repository.close = tracked  # type: ignore[method-assign]
+        return repository
+
+    def probe(connection: str) -> None:
+        acquired = supervisor._schedule_lock.acquire(blocking=False)
+        if acquired:
+            supervisor._schedule_lock.release()
+        held.append((len(live), acquired))
+        observer = open_repository(application_path)
+        try:
+            seen.append(observer.target_connection_conditions()[0].state)
+        finally:
+            observer.close()
+        raise TargetConnectionError("unavailable")
+
+    pipeline = _connection_pipeline(application_path, clock, probe, factory)
+    supervisor = ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
+    supervisor._check_connection_due()
+    assert held == [(0, True)]
+    assert seen == ["checking"]
+    condition = pipeline.connection_conditions()[0]
+    assert (condition.state, condition.code, condition.updated_at) == (
+        "paused",
+        "unavailable",
+        63,
+    )
+    assert supervisor.next_connection_check_at(condition) == 363
+    assert live == []
 
 
 def test_lane_zero_wakes_recovery_with_the_supervisor_clock() -> None:
@@ -14063,3 +14421,287 @@ def test_discovery_failure_event_names_only_closed_values(
     assert capsys.readouterr().err == (
         '{"code":"unknown","event":"preparation_discovery_failed","level":"warning"}\n'
     )
+
+
+def test_owner_recovery_starts_the_next_outage_at_one_minute(
+    application_path: Path,
+) -> None:
+    # A recovery drops the count at once, so an outage that follows before the
+    # next automatic pass is not held to the old count's wait (#2186).
+    _held_repository(application_path, 0)
+    clock = [400]
+    pipeline = _connection_pipeline(application_path, clock, lambda _: None)
+    supervisor = ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
+    supervisor._connection_checks["primary"] = 2
+    assert supervisor.check_connection("primary")
+    assert pipeline.connection_conditions()[0].state == "recovered"
+    assert "primary" not in supervisor._connection_checks
+    repository = open_repository(application_path)
+    repository.hold_target_connection("primary", "unavailable", 401)
+    repository.close()
+    condition = pipeline.connection_conditions()[0]
+    assert supervisor.next_connection_check_at(condition) == 461
+
+
+def test_automatic_check_leaves_a_condition_changed_since_it_chose_it(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    probes: list[str] = []
+    pipeline = _connection_pipeline(application_path, clock, probes.append)
+    chosen = pipeline.connection_conditions()[0]
+    repository = open_repository(application_path)
+    # An owner check found a refused key after the automatic pass chose it.
+    begun = repository.begin_target_connection_check("primary", 90)
+    assert begun is not None
+    repository.finish_target_connection_check(
+        "primary", begun.epoch, "authentication", 95
+    )
+    repository.close()
+    assert not pipeline.check_connection("primary", expected_epoch=chosen.epoch)
+    assert probes == []
+    condition = pipeline.connection_conditions()[0]
+    assert (condition.state, condition.code) == ("paused", "authentication")
+    # The owner can still check it.
+    assert pipeline.check_connection("primary")
+    assert probes == ["primary"]
+
+
+def test_a_check_whose_finish_failed_is_saved_at_the_next_pass(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    opened = [0]
+    probes: list[str] = []
+
+    def factory() -> ReviewPipelineRepository:
+        opened[0] += 1
+        if opened[0] == 2:
+            raise sqlite3.OperationalError("disk I/O error")
+        return open_repository(application_path)
+
+    pipeline = _connection_pipeline(application_path, clock, probes.append, factory)
+    supervisor = ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
+    supervisor._connection_checks["primary"] = 3
+    with pytest.raises(ReviewPipelineError, match="persistence"):
+        supervisor.check_connection("primary")
+    assert pipeline.connection_conditions()[0].state == "checking"
+    supervisor._check_connection_due()
+    condition = pipeline.connection_conditions()[0]
+    assert condition.state == "recovered"
+    assert probes == ["primary"]
+    assert "primary" not in supervisor._connection_checks
+
+
+def test_an_older_unsaved_finish_keeps_a_later_one_pending(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    opened: list[int] = []
+
+    def factory() -> ReviewPipelineRepository:
+        if opened:
+            opened[0] += 1
+            if opened[0] == 2:
+                raise sqlite3.OperationalError("disk I/O error")
+        return open_repository(application_path)
+
+    pipeline = _connection_pipeline(application_path, clock, lambda _: None, factory)
+    # A later claim's unsaved outcome is already waiting for the next pass.
+    pipeline._unfinished_checks["primary"] = (99, None)
+    opened.append(0)
+    with pytest.raises(ReviewPipelineError, match="persistence"):
+        pipeline.check_connection("primary")
+    assert pipeline._unfinished_checks == {"primary": (99, None)}
+
+
+def test_automatic_check_sends_nothing_once_paused_or_draining(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    probes: list[str] = []
+    pipeline = _connection_pipeline(application_path, clock, probes.append)
+    epoch = pipeline.connection_conditions()[0].epoch
+    # The owner's pause lands between the pass's read and its begin.
+    repository = open_repository(application_path)
+    repository.set_review_pipeline_paused(True, 99)
+    repository.close()
+    assert not pipeline.check_connection("primary", expected_epoch=epoch)
+    assert probes == []
+    repository = open_repository(application_path)
+    repository.set_review_pipeline_paused(False, 100)
+    repository.close()
+    # A drain that begins with the check sends nothing either.
+    pipeline.begin_drain()
+    assert not pipeline.check_connection("primary", expected_epoch=epoch)
+    pipeline.resume_claiming()
+    begin = pipeline._open_repository
+
+    def draining_after_begin() -> ReviewPipelineRepository:
+        opened = begin()
+        pipeline._draining.set()
+        return opened
+
+    pipeline._open_repository = draining_after_begin  # type: ignore[method-assign]
+    assert pipeline.check_connection("primary", expected_epoch=epoch)
+    assert probes == []
+    condition = pipeline.connection_conditions()[0]
+    assert (condition.state, condition.code) == ("paused", "unavailable")
+
+
+def test_automatic_check_needs_both_the_chosen_epoch_and_code(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    probes: list[str] = []
+    pipeline = _connection_pipeline(application_path, clock, probes.append)
+    chosen = pipeline.connection_conditions()[0]
+    # A hold changes only the code; the epoch stays.
+    repository = open_repository(application_path)
+    repository.hold_target_connection("primary", "authorization", 90)
+    repository.close()
+    changed = pipeline.connection_conditions()[0]
+    assert (changed.epoch, changed.code) == (chosen.epoch, "authorization")
+    assert not pipeline.check_connection("primary", expected_epoch=chosen.epoch)
+    repository = open_repository(application_path)
+    repository.hold_target_connection("primary", "unavailable", 91)
+    # A failed owner check moves only the epoch; the code stays.
+    begun = repository.begin_target_connection_check("primary", 92)
+    assert begun is not None
+    repository.finish_target_connection_check("primary", begun.epoch, "unavailable", 93)
+    repository.close()
+    assert pipeline.connection_conditions()[0].code == "unavailable"
+    assert not pipeline.check_connection("primary", expected_epoch=chosen.epoch)
+    assert probes == []
+
+
+def test_automatic_check_waits_for_a_fresh_failure_it_did_not_choose(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    probes: list[str] = []
+    pipeline = _connection_pipeline(application_path, clock, probes.append)
+    chosen = pipeline.connection_conditions()[0]
+    # Another lane records a fresh outage: the time moves, the epoch stays.
+    repository = open_repository(application_path)
+    repository.hold_target_connection("primary", "unavailable", 90)
+    repository.close()
+    fresh = pipeline.connection_conditions()[0]
+    assert (fresh.epoch, fresh.code, fresh.updated_at) == (
+        chosen.epoch,
+        "unavailable",
+        90,
+    )
+    assert not pipeline.check_connection(
+        "primary",
+        expected_epoch=chosen.epoch,
+        expected_updated_at=chosen.updated_at,
+    )
+    assert probes == []
+    assert pipeline.check_connection(
+        "primary", expected_epoch=fresh.epoch, expected_updated_at=90
+    )
+    assert probes == ["primary"]
+
+
+class _ReleaseFails:
+    """A repository whose release fails after its call has committed."""
+
+    def __init__(self, repository: ReviewPipelineRepository) -> None:
+        self._repository = repository
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._repository, name)
+
+    def close(self) -> None:
+        self._repository.close()
+        raise OSError("private binding cleanup failed")
+
+
+def test_a_claim_whose_release_failed_is_put_back_unprobed(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    # Opens counted from the check, so a foreground read that opens its own
+    # repository (the shipped SQLite tier does) is never the one that fails.
+    opened: list[int] = []
+    probes: list[str] = []
+
+    def factory() -> ReviewPipelineRepository:
+        repository = open_repository(application_path)
+        if opened:
+            opened[0] += 1
+            if opened[0] == 1:
+                return _ReleaseFails(repository)  # type: ignore[return-value]
+        return repository
+
+    pipeline = _connection_pipeline(application_path, clock, probes.append, factory)
+    before = pipeline.connection_conditions()[0]
+    opened.append(0)
+    with pytest.raises(ReviewPipelineError, match="persistence"):
+        pipeline.check_connection("primary")
+    assert probes == []
+    condition = pipeline.connection_conditions()[0]
+    assert (condition.state, condition.code) == ("paused", "unavailable")
+    assert condition.epoch == before.epoch + 1
+    assert pipeline._unfinished_checks == {}
+    # Neither the owner nor the next automatic pass finds it stranded.
+    assert pipeline.check_connection("primary")
+    assert probes == ["primary"]
+
+
+def test_a_saved_finish_whose_release_failed_is_still_heard(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    opened: list[int] = []
+    announced: list[str] = []
+
+    def factory() -> ReviewPipelineRepository:
+        repository = open_repository(application_path)
+        if opened:
+            # The check's begin is the first open, its finish the second.
+            opened[0] += 1
+            if opened[0] == 2:
+                return _ReleaseFails(repository)  # type: ignore[return-value]
+        return repository
+
+    pipeline = _connection_pipeline(application_path, clock, lambda _: None, factory)
+    pipeline.attach_updates(lambda topic, _: announced.append(topic))
+    supervisor = ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
+    supervisor._connection_checks["primary"] = 2
+    opened.append(0)
+    with pytest.raises(ReviewPipelineError, match="persistence"):
+        supervisor.check_connection("primary")
+    assert pipeline.connection_conditions()[0].state == "recovered"
+    assert "primary" not in supervisor._connection_checks
+    assert announced == ["preparation"]
+    assert pipeline._unfinished_checks == {}
+
+
+def test_a_finish_that_changes_nothing_keeps_the_count(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    finished: list[str | None] = []
+    pipeline = _connection_pipeline(application_path, clock, lambda _: None)
+
+    def restart_during_probe(connection: str) -> None:
+        # A successor's recovery returns the check to paused under it.
+        repository = open_repository(application_path)
+        repository.hold_target_connection("primary", "unavailable", 101)
+        repository.close()
+
+    pipeline._check_connection = restart_during_probe
+    assert pipeline.check_connection("primary", finished=finished.append)
+    assert finished == []
+    assert pipeline.connection_conditions()[0].state == "paused"

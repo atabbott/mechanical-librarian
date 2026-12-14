@@ -82,7 +82,7 @@ status line that says who accepted it and when.
 | [0069](0069-audiobook-review-cases-and-terminal-outcomes.md) | accepted | Form audiobook review cases and caseless terminals |
 | [0070](0070-isbn-backed-series-identity.md) | accepted | Format source-attested ISBN identity only for automatic series fill |
 | [0071](0071-book-media-guarded-application.md) | accepted; amended by 0108 | Extend guarded application to book-media fields and narrators |
-| [0072](0072-explicit-local-transport.md) | accepted | Admit explicit local HTTP and browser HTTPS |
+| [0072](0072-explicit-local-transport.md) | accepted; amended for #2109 | Admit explicit local HTTP and browser HTTPS |
 | [0073](0073-audiobook-decision-qualification.md) | accepted; partly superseded by 0087 and 0093 | Qualify each audiobook decision tranche separately |
 | [0074](0074-headers-only-media-health-facts.md) | accepted | State media health from header facts |
 | [0075](0075-independent-evidence-led-titles.md) | accepted | Elect ISBN-linked ebook titles independently |

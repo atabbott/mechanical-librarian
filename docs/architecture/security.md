@@ -99,9 +99,10 @@ to compare with mount mappings, and those checks never read media.
 
 - The password is checked against an owner-only, no-follow Argon2id hash file
   or the settings-store verifier.
-- A session is an opaque HttpOnly, SameSite=Strict cookie, Secure under
+- A session is an opaque HttpOnly, SameSite=Lax cookie, Secure under
   browser HTTPS, with a fixed absolute lifetime (five minutes to 30 days,
-  default 30) that activity never extends.
+  default 30) that activity never extends; Lax lets links from other sites
+  open signed in.
 - Sessions live in `private/review-sessions.sqlite`
   ([ADR-0060](decisions/0060-dedicated-review-session-database.md)): an HMAC
   lookup keyed by the exact verifier, CSRF digests, expiry, revocation and
@@ -117,8 +118,7 @@ to compare with mount mappings, and those checks never read media.
   that page as `next`. Sign-in returns only to a workspace page on this
   origin: the server matches `next` against the workspace routes and a
   URL-safe query, and the page checks the origin again before it navigates.
-  Anything else, including a scheme, host, `//` or backslash, returns to
-  Library.
+  Anything else, `//` and backslashes included, returns to Library.
 
 Sign-in allows five attempts per client in any five minutes, under a global
 ceiling of 100; a refusal is `429 throttled`. A granted session clears only
@@ -142,22 +142,21 @@ verification every three seconds.
 - Exact Host is enforced on every request, exact Origin on every unsafe one.
   Forwarded Host or scheme is honoured only from a trusted proxy, not by
   Uvicorn.
-- Every request but `GET`, `HEAD` and `OPTIONS` has its body bounded before
-  routing, at 2 KiB unless its route needs more (`413 body_too_large`).
+- Every unsafe request body is bounded before routing, at 2 KiB unless its
+  route needs more (`413 body_too_large`).
 - Every unsafe request needs the session, the CSRF token and an
   `x-ml-build-identity` header matching the installed build.
-- The build identity is a non-secret version gate. It is sent only as a
-  response header to owner-authenticated `/api/v1` requests: never on a 401,
-  sign-in, asset recovery, an early Host, Origin or body-size refusal
-  ([ADR-0091](decisions/0091-decode-browser-responses-and-report-uncertain-writes.md)).
-- Serving an authenticated page rotates the CSRF digest. The raw token lives
-  only in that no-store HTML and page memory.
+- The build identity, a non-secret version gate, is sent only as a response
+  header to session-authenticated `/api/v1` requests, never in asset
+  recovery ([ADR-0091](decisions/0091-decode-browser-responses-and-report-uncertain-writes.md)).
+- No `GET` or `HEAD` changes owner state; serving a page rotates only the
+  session's CSRF digest. Its raw token lives only in no-store HTML and page
+  memory. No forgery defence relies on SameSite.
 - After a `403 csrf` the client renews the token and resends once, only a
   side-effect-free or idempotency-keyed request. A `401` goes to sign-in.
   A lost acknowledgement reloads authoritative state and never resubmits.
 - `x-ml-work-class: background` on a `GET` changes only local scheduling,
-  never authentication, CSRF or what a read returns. Mutations are always
-  foreground.
+  never authentication, CSRF or what a read returns.
 
 The React workspace uses no browser storage, inline script, external origin,
 worker or source map. The loader verifies every asset's path, size, digest
@@ -231,16 +230,17 @@ search sends one request in the source's existing shape
 ([provider egress](provider-egress.md#owner-search)), on a worker thread.
 
 Search state is held only in process memory, keyed by a digest of the session
-token, under a 256-bit random search ID, for 15 minutes. A new search replaces
-it, and logout, a settings change or a restart discards it. Foreign and expired
+token, under a 256-bit random search ID, for 15 minutes. A new search, logout, a
+settings change or a restart discards it. Foreign and expired
 searches get the same `search_not_found`. Results are text only.
-The per-session and per-source limits survive a settings change; only a
-restart clears them.
+The per-session and per-source limits survive a settings change, not a
+restart.
 
 A preview is served only to the session that owns the search, only for a
-position on that search's cards, and refused when `Sec-Fetch-Site` is present
-and not `same-origin`. It is fetched only from the cover URL the source's
-adapter admits, only while the connection's cover switch is on, and
+position on that search's cards, and refused, as the write-plan export is,
+when `Sec-Fetch-Site` is present and not `same-origin`. It is fetched only
+from the cover URL the source's adapter admits, only while the connection's
+cover switch is on, and
 decoded and re-encoded to a bounded PNG in the cover child. It is kept with the
 search, served `private, no-store`, never written to disk or the artifact
 store, and never a cover candidate.
@@ -287,13 +287,12 @@ one connection. No endpoint is arbitrary.
 
 ### Target (Audiobookshelf)
 
-The API key goes only to the configured origin, on the route shapes the
-operation uses: library and item reads, the capability probe, and the
-guarded write and upload. An `http://` endpoint is plaintext, under the
-[transport](#transport) rule. Target TLS, authentication, authorization and
-availability failures become durable connection conditions with a closed
-code only; owner recovery is a CSRF-bound probe that echoes no endpoint or
-transport detail.
+The API key goes only to the configured origin, for library and item reads,
+the capability probe, and the guarded write and upload. An `http://` endpoint
+is plaintext, under the [transport](#transport) rule. Target TLS,
+authentication, authorization and availability failures become durable
+conditions with a closed code, cleared by a probe that echoes no endpoint or
+transport detail: the owner's CSRF-bound check, or a backoff for availability.
 
 ### Providers and recovery
 

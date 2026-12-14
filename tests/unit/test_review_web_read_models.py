@@ -828,6 +828,48 @@ def test_write_plan_file_is_an_owner_only_uncached_attachment(
         assert b'"\'=Before"' in response.content
 
 
+@pytest.mark.parametrize("format", ("csv", "json"))
+@pytest.mark.parametrize(
+    ("fetch_site", "served"),
+    (
+        ("cross-site", False),
+        ("same-site", False),
+        ("same-origin", True),
+        (None, True),
+    ),
+    ids=("cross-site", "same-site", "same-origin", "unmarked"),
+)
+def test_write_plan_file_refuses_a_download_another_site_starts(
+    web: ReviewWebContext[_CloseRecordingRepository],
+    format: str,
+    fetch_site: str | None,
+    served: bool,
+) -> None:
+    """The Lax session reaches a cross-site navigation (#2109); the file does not."""
+    application = FakeActivityApplication()
+    started: list[str] = []
+    application.plan_file = lambda _format, emit, _cancelled: started.append(format)
+    _write_plan_web(web, application)
+    web.login()
+
+    response = web.client.get(
+        f"/api/v1/activity/write-plan?format={format}",
+        headers={} if fetch_site is None else {"Sec-Fetch-Site": fetch_site},
+    )
+
+    if served:
+        assert response.status_code == 200
+        assert response.headers["content-disposition"] == (
+            f'attachment; filename="mechanical-librarian-write-plan.{format}"'
+        )
+        assert started == [format]
+    else:
+        assert response.status_code == 403
+        assert response.json()["error"] == {"code": "origin"}
+        assert "content-disposition" not in response.headers
+        assert started == []
+
+
 @pytest.mark.parametrize(
     "query", ("", "?format=xlsx", "?format=CSV"), ids=("missing", "xlsx", "upper")
 )
