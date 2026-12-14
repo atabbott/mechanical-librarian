@@ -33,7 +33,7 @@ from mechanical_librarian.application.regenerate_derived import (
 )
 
 BACKUP_DIRECTORY = "regeneration-backup"
-BACKUP_COPY = re.compile(r"epoch-(0|[1-9][0-9]*)\.sqlite3")
+_BACKUP_COPY = re.compile(r"epoch-(0|[1-9][0-9]*)\.sqlite3")
 _FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
@@ -69,7 +69,7 @@ def held_copies(directory: int) -> list[str]:
     copies: list[tuple[int, str]] = []
     for name in os.listdir(directory):
         entry = os.stat(name, dir_fd=directory, follow_symlinks=False)
-        copy = BACKUP_COPY.fullmatch(name)
+        copy = _BACKUP_COPY.fullmatch(name)
         if (
             copy is None
             or not stat.S_ISREG(entry.st_mode)
@@ -227,7 +227,6 @@ def database_backup_held(
 
 
 __all__ = [
-    "BACKUP_COPY",
     "BACKUP_DIRECTORY",
     "backup_held",
     "database_backup_held",

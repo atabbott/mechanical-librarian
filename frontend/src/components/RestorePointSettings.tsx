@@ -28,7 +28,7 @@ const restorePointCopy = {
   sending: 'Deleting…',
   keep: 'Keep restore point',
   done: 'The restore point was deleted.',
-  changed: 'The restore point changed, so nothing was deleted.',
+  changed: 'The restore point changed, so nothing was deleted. Press again to delete it.',
   unsafe:
     '/data/regeneration-backup is not a private folder Mechanical Librarian made, so nothing was deleted. Move it out of /data.',
   failed: 'The restore point was not deleted. Try again.',
@@ -38,8 +38,9 @@ const restorePointCopy = {
 
 /**
  * What Settings' restore point row shows. `refused` is a refusal the server
- * gave before anything was deleted; `unconfirmed` is an outcome the browser
- * cannot know until it reads again; `stale` met a newer server build.
+ * gave before anything was deleted; `unconfirmed` is an answer that never
+ * came back while the read after it still finds one kept; `stale` met a newer
+ * server build.
  */
 export type RestorePointState =
   | { kind: 'idle' }
@@ -51,6 +52,27 @@ export type RestorePointState =
   | { kind: 'stale' }
 
 const restorePointKey = ['restore-point']
+
+// A path in a line is set as code, and the folder's breaks after `/data/`, so
+// a narrow column wraps it at the slash rather than inside a word.
+const withPaths = (text: string) =>
+  text.split(/(\/data(?:\/regeneration-backup)?)\b/).map((part, index) =>
+    index % 2 === 0 ? (
+      part
+    ) : (
+      <code key={index}>
+        {part === '/data' ? (
+          part
+        ) : (
+          <>
+            /data/
+            <wbr />
+            regeneration-backup
+          </>
+        )}
+      </code>
+    ),
+  )
 
 const failure = (error: unknown): RestorePointState =>
   error instanceof SessionExpiredError
@@ -108,12 +130,6 @@ export const RestorePointSettings = ({
   })
 
   const revision = query.data?.revision ?? null
-  // An answer that never came back is settled by the read after it: none
-  // kept means the delete went through.
-  const settled = state.kind === 'unconfirmed' && query.isSuccess && !query.isFetching
-  useEffect(() => {
-    if (settled && revision === null) setState({ kind: 'done' })
-  }, [settled, revision, setState])
 
   const remove = async (expected: string) => {
     // The page's state survives a remount, when this row's ref starts over.
@@ -123,9 +139,18 @@ export const RestorePointSettings = ({
     setState({ kind: 'sending' })
     let next: RestorePointState = { kind: 'done' }
     try {
-      await http.deleteRestorePoint(expected)
-    } catch (error) {
-      next = failure(error)
+      try {
+        await http.deleteRestorePoint(expected)
+      } catch (error) {
+        next = failure(error)
+      }
+      // An answer that never came back is settled by the read after it, and
+      // the row says Deleting… until then: none kept means it went through.
+      if (next.kind === 'unconfirmed') {
+        await invalidateForegroundQueries(client, { queryKey: restorePointKey })
+        if (client.getQueryData<RestorePointView>(restorePointKey)?.revision === null)
+          next = { kind: 'done' }
+      }
     } finally {
       sending.current = false
     }
@@ -140,12 +165,14 @@ export const RestorePointSettings = ({
           : next.kind === 'idle'
             ? undefined
             : 'trigger'
-    if (next.kind !== 'stale')
+    if (next.kind !== 'stale' && next.kind !== 'unconfirmed')
       await invalidateForegroundQueries(client, { queryKey: restorePointKey })
   }
 
   // Nothing while the read is loading or failed, or while none is kept.
-  if (!query.isSuccess || (revision === null && state.kind !== 'done')) return null
+  // While a delete is sending the row stays, so its outcome has a place to land.
+  if (!query.isSuccess || (revision === null && state.kind !== 'done' && state.kind !== 'sending'))
+    return null
   const asking = state.kind === 'confirming' || state.kind === 'sending'
   const pending = state.kind === 'sending'
   return (
@@ -162,12 +189,13 @@ export const RestorePointSettings = ({
           </p>
         ) : state.kind === 'refused' || state.kind === 'unconfirmed' ? (
           <p key={presses} className="settings-field-error" role="alert">
-            {state.kind === 'refused' ? state.text : restorePointCopy.noAnswer}
+            {state.kind === 'refused' ? withPaths(state.text) : restorePointCopy.noAnswer}
           </p>
         ) : state.kind === 'stale' ? (
           <StaleBuildRead lead={restorePointCopy.staleLead} ref={reload} />
         ) : null}
-        {revision === null ? null : asking ? (
+        {/* A tab on an earlier build can only reload, so it offers no Delete. */}
+        {revision === null || state.kind === 'stale' ? null : asking ? (
           <div
             className="identifier-withdrawal-confirm"
             role="group"

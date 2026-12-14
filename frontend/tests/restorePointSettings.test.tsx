@@ -33,7 +33,7 @@ const restorePointCopy = {
   sending: 'Deleting…',
   keep: 'Keep restore point',
   done: 'The restore point was deleted.',
-  changed: 'The restore point changed, so nothing was deleted.',
+  changed: 'The restore point changed, so nothing was deleted. Press again to delete it.',
   unsafe:
     '/data/regeneration-backup is not a private folder Mechanical Librarian made, so nothing was deleted. Move it out of /data.',
   failed: 'The restore point was not deleted. Try again.',
@@ -218,9 +218,67 @@ describe('Restore point', () => {
       .mockResolvedValue({ revision: null })
     const { user } = await asked(http)
     await user.click(confirm())
-    expect(await screen.findByRole('status')).toHaveTextContent(restorePointCopy.done)
+    const status = await screen.findByRole('status')
+    expect(status).toHaveTextContent(restorePointCopy.done)
+    await waitFor(() => expect(status).toHaveFocus())
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  // The read after a lost answer, held until `settle` gives its answer.
+  const heldReRead = () => {
+    let settle: (kept: string | null) => void = () => undefined
+    const http = refusing(new AmbiguousMutationError())
+    http.getRestorePoint = vi
+      .fn()
+      .mockResolvedValueOnce({ revision })
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            settle = (kept) => resolve({ revision: kept })
+          }),
+      )
+    return { http, settle: (kept: string | null) => settle(kept) }
+  }
+
+  it.each([
+    ['none is kept', null],
+    ['one is still kept', 'b'.repeat(64)],
+  ])('says Deleting… until the read after a lost answer finds %s', async (_name, kept) => {
+    const { http, settle } = heldReRead()
+    const { user } = await asked(http)
+    await user.click(confirm())
+    await waitFor(() => expect(http.getRestorePoint).toHaveBeenCalledTimes(2))
+    // No outcome is shown, or announced, before the read says which it was.
+    const sending = screen.getByRole('button', { name: restorePointCopy.sending })
+    expect(sending).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    await act(async () => {
+      settle(kept)
+      await Promise.resolve()
+    })
+    if (kept === null) {
+      const status = await screen.findByRole('status')
+      expect(status).toHaveTextContent(restorePointCopy.done)
+      await waitFor(() => expect(status).toHaveFocus())
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    } else {
+      expect(await screen.findByRole('alert')).toHaveTextContent(restorePointCopy.noAnswer)
+      await waitFor(() => expect(trigger()).toHaveFocus())
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    }
+    expect(document.activeElement).not.toBe(document.body)
+  })
+
+  it('sets the folder in the unsafe line as code that wraps at its slash', async () => {
+    const { user } = await asked(refusing(new ApiError(409, 'restore_point_unsafe')))
+    await user.click(confirm())
+    const alert = await screen.findByRole('alert')
+    const paths = [...alert.querySelectorAll('code')]
+    expect(paths.map((path) => path.textContent)).toEqual(['/data/regeneration-backup', '/data'])
+    expect(paths[0]?.querySelector('wbr')).not.toBeNull()
   })
 
   it('says no answer came back when one is still kept after reading again', async () => {
@@ -248,6 +306,9 @@ describe('Restore point', () => {
     expect(await screen.findByText(restorePointCopy.staleLead)).toBeVisible()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Reload' })).toHaveFocus())
     expect(http.getRestorePoint).toHaveBeenCalledOnce()
+    // Pressing again could only meet the same build, so Delete is not offered.
+    expect(screen.queryByRole('button', { name: restorePointCopy.trigger })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button')).toHaveLength(1)
   })
 
   it('goes back to the button when the session expired', async () => {

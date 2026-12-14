@@ -220,7 +220,7 @@ nothing deletes it on a timer. Once you are satisfied with the new build,
 delete it in Settings, under Access and diagnostics: Delete restore point is
 there only while one is kept, and asks once more. It deletes the copies and
 their folder and changes nothing else. A delete that is interrupted leaves the
-newest copy whole, and Settings offers it again. Unused cover files are then
+newest copy whole, which Settings offers again, or nothing. Unused cover files are then
 removed as usual: released cover originals within seconds while writes run,
 and other unused files in `/data/artifacts` the next time the server prepares
 a library after a start or, in store mode, after a settings save.
