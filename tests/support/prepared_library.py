@@ -47,7 +47,10 @@ from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
 from mechanical_librarian.application.field_effects import GuardedFieldApplication
-from mechanical_librarian.application.regenerate_derived import regenerate_derived
+from mechanical_librarian.application.regenerate_derived import (
+    regenerate_derived,
+    upgrade_on_start,
+)
 from mechanical_librarian.application.review_pipeline import (
     PipelineAction,
     ReviewPipelineError,
@@ -587,6 +590,7 @@ def regenerate(
     retire_pending: bool = False,
     epoch_never_increments: bool = False,
     read_again: bool = True,
+    entry: Literal["command", "start"] = "command",
 ) -> list[str]:
     """Stop the store, run `regenerate-derived` over it as an upgrade leaves it
     (the ledger names another derived version), start the store again (its
@@ -599,7 +603,10 @@ def regenerate(
     real reader addresses derived rows as before it.
 
     With `read_again` false the store starts again and recovers, and no scan
-    is requested: the test reads the libraries itself."""
+    is requested: the test reads the libraries itself.
+
+    With `entry` "start" the container start's run regenerates instead, with
+    `--retire-pending`'s rules and no output (#2155)."""
     library.close()
     database = library.database
     assert database is not None
@@ -611,15 +618,20 @@ def regenerate(
         == 1
     )
     lines: list[str] = []
-    status = cli.render(
-        regenerate_derived(
-            SQLiteRegenerationStore(database, lambda: 1_700_000_000 + at),
-            retire_pending=retire_pending,
-            configuration=_not_configured,
-        ),
-        lines.append,
-    )
-    assert status == 0, lines
+    store = SQLiteRegenerationStore(database, lambda: 1_700_000_000 + at)
+    if entry == "start":
+        assert (
+            upgrade_on_start(store, configuration=_not_configured, grace_seconds=0)
+            is None
+        )
+    else:
+        status = cli.render(
+            regenerate_derived(
+                store, retire_pending=retire_pending, configuration=_not_configured
+            ),
+            lines.append,
+        )
+        assert status == 0, lines
     lines = [line.rstrip("\n") for line in lines]
     if epoch_never_increments:
         assert (

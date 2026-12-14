@@ -108,9 +108,9 @@ lookup, kept it unverified (`kept_unverified`) while a lookup failed,
   7 days when its slot falls first: those pairs are counted as
   `requested_refresh`. A recovery successor more than 7 days later is counted
   as a search. Check `pairing.removed` against what you expect.
-- **Only stored reports are seen.** Reports are rebuilt by
-  `regenerate-derived`, which drops the earlier ones: copy the database
-  before regenerating.
+- **Only stored reports are seen.** Reports are rebuilt by a regeneration,
+  which the container runs when an upgrade needs it and which drops the
+  earlier ones: copy the database before upgrading.
 - **Listed but not admitted is seen only where a report keeps refused
   answers.** A report keeps a source's refused book answers only when none of
   that source's lanes admitted anything: one admitted record empties the

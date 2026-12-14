@@ -21,11 +21,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
-from mechanical_librarian.application.metadata_report import (
-    REGENERATE_DERIVED_COMMAND,
-    DerivedRegenerationRequired,
-    LedgerFromNewerBuild,
-)
+from mechanical_librarian.application.metadata_report import LedgerFromNewerBuild
 from mechanical_librarian.application.regenerate_derived import Waiting
 from mechanical_librarian.interfaces.web import review_frontend
 from mechanical_librarian.interfaces.web.app import (
@@ -34,8 +30,9 @@ from mechanical_librarian.interfaces.web.app import (
     _set_security_headers,
 )
 
-# Every word the page shows, in one table. The newer-build and command lines
-# are the server's own refusals, so the page and `docker logs` history agree.
+# Every word the page shows, in one table. The newer-build line is the
+# server's own refusal, so the page and `docker logs` history agree; the
+# write line is `regenerate-derived`'s own (#2155).
 COPY: dict[str, str] = {
     "title": "Not started · Mechanical Librarian",
     "brand": "Mechanical Librarian",
@@ -56,7 +53,11 @@ COPY: dict[str, str] = {
         "Another container is using /data. When it stops, restart this one."
     ),
     Waiting.NEWER_BUILD: str(LedgerFromNewerBuild()),
-    Waiting.COMMAND: str(DerivedRegenerationRequired()),
+    Waiting.MAY_HAVE_RECEIVED: (
+        "Audiobookshelf may have received a write the previous build sent, so "
+        "nothing was changed. Start the previous build with the connection "
+        "reachable and let it finish. Upgrades has the steps."
+    ),
     Waiting.STOPPED: (
         "Mechanical Librarian could not check or upgrade the database, so "
         "nothing was changed. Restart the container to try again. If this page "
@@ -72,29 +73,18 @@ _GUIDE = (
 )
 
 _HEALTH = frozenset({"/health/live", "/health/ready"})
-# The sign-in stylesheet, plus the reason's body text and its command. A
-# path such as /data/regeneration-backup is wider than the card at 320 px and
-# 200% text, so the reason may break inside a word; each word of the command
-# moves whole to the next line, with the punctuation after it, and breaks only
-# when it is wider than the card.
+# The sign-in stylesheet, plus the reason's body text. A path such as
+# /data/regeneration-backup is wider than the card at 320 px and 200% text,
+# so the reason may break inside a word.
 WAITING_CSS = review_frontend.LOGIN_CSS + (
     "main p{margin:0;line-height:1.55;overflow-wrap:anywhere}\n"
-    "main code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}\n"
-    "main .word{display:inline-block;max-width:100%}\n"
 )
 
 
 def _reason_markup(text: str) -> str:
-    """One reason as escaped text, with each word of the command set as code
-    and the guide's name linked; the words stay exactly the refusal's."""
-    before, command, after = text.partition(REGENERATE_DERIVED_COMMAND)
-    marked = html.escape(before)
-    if command:
-        tail = after[: len(after) - len(after.lstrip(",.;:"))]
-        words = [f"<code>{html.escape(word)}</code>" for word in command.split()]
-        words[-1] += html.escape(tail)
-        marked += " ".join(f'<span class="word">{word}</span>' for word in words)
-        marked += html.escape(after[len(tail) :])
+    """One reason as escaped text with the guide's name linked; the words
+    stay exactly the refusal's."""
+    marked = html.escape(text)
     guide = html.escape(COPY["guide"])
     return marked.replace(
         f"{guide} has the steps.",

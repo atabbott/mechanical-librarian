@@ -63,6 +63,10 @@ _SETUP_ROW_TABLES = frozenset(
         "reviewer_access_secrets",
         "review_preparation_control",
         "review_preparation_owner_control",
+        # A regeneration's audit and what it set aside, which a setup store
+        # regenerated on start holds (#2155): audit, not authority.
+        "derived_regenerations",
+        "regeneration_set_aside",
     }
 )
 
@@ -682,11 +686,22 @@ class SetupStateStore(ConnectionScoped):
             "FROM review_preparation_owner_control"
         ).fetchall() != [_SETUP_REVIEW_OWNER_CONTROL_ROW]:
             return False
-        if "ledger_meta" in tables and self._connection.execute(
-            "SELECT singleton,ledger_format_version,derived_epoch,derived_version,"
-            "derived_schema_digest FROM ledger_meta"
-        ).fetchall() != [setup_ledger_meta_row()]:
-            return False
+        # The seeded ledger record, at the epoch its regenerations reached:
+        # each regeneration advances it by one and appends one audit row.
+        if "ledger_meta" in tables:
+            singleton, version, _epoch, derived, digest = setup_ledger_meta_row()
+            regenerations = (
+                self._connection.execute(
+                    "SELECT COUNT(*) FROM derived_regenerations"
+                ).fetchone()[0]
+                if "derived_regenerations" in tables
+                else 0
+            )
+            if self._connection.execute(
+                "SELECT singleton,ledger_format_version,derived_epoch,derived_version,"
+                "derived_schema_digest FROM ledger_meta"
+            ).fetchall() != [(singleton, version, regenerations, derived, digest)]:
+                return False
         return True
 
 

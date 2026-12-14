@@ -5,9 +5,9 @@ with your deploy-side files. The application database and the cover artifact
 store are a pair: always back up and restore them together.
 
 There is no import, selective restore, per-record purge or repair command. To
-recover, you restore a matching backup, run
-[`regenerate-derived`](upgrades.md#upgrading-with-a-regeneration) when the
-waiting page names it, or start clean. Never edit
+recover, you restore a matching backup, which the container
+[regenerates or migrates](upgrades.md#upgrading) when it starts if it is from
+another build, or start clean. Never edit
 database rows, pointers or artifact files to force a store open.
 
 ## What to keep
@@ -22,7 +22,7 @@ database rows, pointers or artifact files to force a store open.
 | Cover-download database | `/data/private/cover-downloads.sqlite` | Optional, up to 8 GiB. Losing it means covers are downloaded again. Delete it to free the space; it does not shrink on its own. Holds covers of your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
 | Session database | `/data/private/review-sessions.sqlite` | Optional. Losing it costs one sign-in. Holds only token and client digests. |
 | Catalogue database | `/data/catalogue.sqlite3` | Optional; regenerable. |
-| Regeneration restore point | `/data/regeneration-backup/` | Present after `regenerate-derived`, or a start that updated the indexes, until the next run replaces it or you delete it in Settings: a verified copy of the application database from before the run, secrets included in store mode. While it holds anything, cover files are not removed. See [the restore point](upgrades.md#the-restore-point). |
+| Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated, migrated or updated the indexes, until the next run replaces it or you delete it in Settings: a verified copy of the application database from before the run, secrets included in store mode. While it holds anything, cover files are not removed. See [the restore point](upgrades.md#the-restore-point). |
 | Retired reviewer directory | `/data/reviewer/` | Left by builds that ran the contained Codex reviewer, and may hold its sign-in. No reviewer uses it now; delete it rather than back it up. |
 | Deploy-side files | outside `/data` | Store mode: `review-bootstrap.json` and its TLS files. File mode: `/data/config.json` and every secret, password-hash and TLS file it names. |
 
@@ -81,13 +81,14 @@ of them is a way to export credentials.
    reference, unless a regeneration restore point is kept.
 3. Restore the matching deploy-side files. They must pass the same validation
    as at any start.
-4. Start the container.
+4. Start the container. If you checked out another version to match the
+   backup, build it as you start it: `docker compose up --build -d`.
 
 Restore only into a build whose schemas match the backup. Otherwise startup
 refuses the stores without changing them. When only what preparation makes
 differs, or your answers and settings are in an earlier format this build
-converts, the [waiting page](upgrades.md#the-waiting-page) names
-`regenerate-derived`; otherwise you need a clean rebuild. Both are in [upgrades](upgrades.md). To go back to the build before
+converts, the container regenerates or migrates the database when it starts,
+taking the restore point first; otherwise you need a clean rebuild. Both are in [upgrades](upgrades.md). To go back to the build before
 a regeneration, restore its
 [restore point](upgrades.md#the-restore-point) instead. Remove any `/data/config.json` left over from earlier
 use before you restore a store-mode backup. If that file is present, even if it

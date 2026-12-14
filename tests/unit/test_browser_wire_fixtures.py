@@ -76,6 +76,7 @@ from tests.support.field_effects import _EffectEnvironment, _plan
 from tests.support.field_effects import effects as effects
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakePreparation
+from tests.support.set_aside import set_aside_of_each_kind
 from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
@@ -927,6 +928,30 @@ def test_upgrade_notice(tmp_path: Path) -> None:
     finally:
         repository.close()
     _expect_wire("get-upgrade-notice", capture, {})
+
+
+def test_upgrade_notice_after_a_start_that_set_aside_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2155: the notice after a start regenerated a store, closing a Resume
+    request and a policy check and asking a description and a cover again."""
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    path = set_aside_of_each_kind(root, monkeypatch)
+    repository = open_repository(path, cross_thread=True)
+    try:
+        with _signed_in(tmp_path, repository) as live:
+            capture = live.call("GET", "/api/v1/upgrade-notice")
+    finally:
+        repository.close()
+    body = cast("dict[str, Any]", capture[3])["notice"]
+    assert [item["kind"] for item in body["set_aside"]] == [
+        "resume_closed",
+        "description_asked",
+        "cover_asked",
+    ]
+    assert (body["set_aside_total"], body["policy_check_settled"]) == (3, True)
+    _expect_wire("get-upgrade-notice-set-aside", capture, {})
 
 
 def test_restore_point(tmp_path: Path) -> None:

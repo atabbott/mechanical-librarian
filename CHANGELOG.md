@@ -8,13 +8,14 @@ start at the first release, 1.0.0 (#1349, #94).
 An entry marked **Clean rebuild required** changes persisted state, so an
 existing `/data` volume must be rebuilt; [upgrades](docs/operations/upgrades.md)
 says how. An entry marked **Derived regeneration required** changes only what
-preparation rebuilds: stop the container and run `regenerate-derived` before
-starting the new build, as [Upgrades](docs/operations/upgrades.md) says.
-An entry marked **Ledger migration** also changes the format your answers,
-settings and write history are stored in: run `regenerate-derived` the same
-way, and it converts them. An entry marked **Index update** changes only the
-indexes the database is read through: the new build updates them in place
-when it starts, keeping prepared work.
+preparation rebuilds, and the container rebuilds it when it starts. An entry
+marked **Ledger migration** also changes the format your answers, settings and
+write history are stored in, and the same start converts them. An entry marked
+**Index update** changes only the indexes the database is read through, and
+the start updates them in place. To see an open Resume request or policy
+check before a regeneration closes it, run `regenerate-derived` first, as
+[Upgrades](docs/operations/upgrades.md) says: it stops at its report only
+for those.
 Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
 
@@ -28,6 +29,17 @@ brackets are GitHub issues.
   as long after each repeat, up to a day, and for an hour again once a change
   to it is written. A field held before this version is tried again within
   an hour of the upgrade (#2188).
+- **Ledger migration.** Building the new release and starting it is the
+  whole upgrade. When the database needs a regeneration or a ledger
+  migration, the container runs it before the server starts, keeping a
+  restore point, and lists in Activity what it set aside. A write that may have reached
+  Audiobookshelf makes it wait on a page instead. `regenerate-derived` still
+  reads the report first (#2155).
+- **Derived regeneration required.** The upgrade notice says how many
+  questions the reviewer was asked that it had not answered before, only when
+  there are some (#2155).
+- A database whose setup was not finished is no longer refused after an
+  upgrade regenerates it (#2155).
 - An upgrade that changes only the database's indexes is applied when the
   container starts: answers, writes and prepared work are kept, no library is
   read again and no notice is shown. When an upgrade cannot go ahead, the

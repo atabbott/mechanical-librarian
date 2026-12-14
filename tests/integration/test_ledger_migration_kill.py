@@ -1,10 +1,11 @@
 """A process killed during a ledger migration (ADR-0108 steps 5 and 6).
 
-The child runs the real `regenerate-derived` over a copy of the current
-frozen ledger with a synthetic next step registered in the child only. The step rewrites
-the record's rows, then the child kills itself with SIGKILL on the step's
-second call, inside the transaction, after the restore point was taken. The
-retained copy holds the ledger as it was; startup names the command and
+The child runs the real `regenerate-derived`, or the container start's run
+(#2155), over a copy of the current frozen ledger with a synthetic next step
+registered in the child only. The step rewrites the record's rows. The child
+kills itself with SIGKILL while the restore point is verified, on the step's
+second call inside the transaction, or as the transaction commits. The
+retained copy holds the ledger as it was; the server's own open refuses and
 changes nothing; the rerun recovers the journal and completes the migration
 with every decision, the record and its events as they were.
 """
@@ -39,37 +40,54 @@ from mechanical_librarian.adapters.persistence.ledger_migrations import LedgerMi
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
-from mechanical_librarian.application.regenerate_derived import regenerate_derived
+from mechanical_librarian.application.regenerate_derived import (
+    regenerate_derived,
+    upgrade_on_start,
+)
+entry, moment = sys.argv[2], sys.argv[3]
 calls = []
+def kill(statement):
+    if statement == "COMMIT":
+        os.kill(os.getpid(), signal.SIGKILL)
 def migrate(connection):
     calls.append(None)
-    killing = sys.argv[2] == "kill" and len(calls) == 2
+    killing = len(calls) == 2 and moment in {"inside", "commit"}
     if killing:
         # Spilling every page syncs the journal and writes the database
         # itself, so only the journal's rollback restores it.
         connection.execute("PRAGMA cache_size=1")
     connection.execute("UPDATE owner_field_answers SET recorded_at=recorded_at")
-    if killing:
+    if killing and moment == "inside":
         os.kill(os.getpid(), signal.SIGKILL)
+    if killing:
+        connection.set_trace_callback(kill)
+real_verify = regeneration._verify_copy
+def verify(source, copy):
+    if moment == "backup":
+        os.kill(os.getpid(), signal.SIGKILL)
+    real_verify(source, copy)
+regeneration._verify_copy = verify
 ledger_migrations.LEDGER_MIGRATIONS = (
-    *ledger_migrations.LEDGER_MIGRATIONS, LedgerMigration(4, migrate),
+    *ledger_migrations.LEDGER_MIGRATIONS, LedgerMigration(6, migrate),
 )
-schema.LEDGER_FORMAT_VERSION = 5
-regeneration.LEDGER_FORMAT_VERSION = 5
+schema.LEDGER_FORMAT_VERSION = 7
+regeneration.LEDGER_FORMAT_VERSION = 7
 def configuration():
     raise FileNotFoundError
-outcome = regenerate_derived(
-    SQLiteRegenerationStore(Path(sys.argv[1]), lambda: 1_800_000_000),
-    retire_pending=False,
-    configuration=configuration,
-)
-print(outcome.kind, len(calls))
+store = SQLiteRegenerationStore(Path(sys.argv[1]), lambda: 1_800_000_000)
+if entry == "start":
+    print(upgrade_on_start(store, configuration=configuration, grace_seconds=0), len(calls))
+else:
+    outcome = regenerate_derived(
+        store, retire_pending=False, configuration=configuration
+    )
+    print(outcome.kind, len(calls))
 """
 
 
-def _child(path: Path, mode: str) -> subprocess.CompletedProcess[str]:
+def _child(path: Path, entry: str, moment: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-c", _CHILD, str(path), mode],
+        [sys.executable, "-c", _CHILD, str(path), entry, moment],
         capture_output=True,
         text=True,
         timeout=120,
@@ -90,37 +108,51 @@ def _kept(dump: dict[str, list[tuple[object, ...]]]) -> dict[str, object]:
     return {t: r for t, r in dump.items() if t not in _WRITTEN_BY_A_RUN}
 
 
+@pytest.mark.parametrize(
+    "moment", ["backup", "inside", "commit"], ids=["backup", "inside", "commit"]
+)
+@pytest.mark.parametrize("entry", ["command", "start"], ids=["command", "start"])
 def test_a_kill_during_the_migration_rolls_back_and_the_rerun_completes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str, moment: str
 ) -> None:
     path = _copy(tmp_path / "data")
     before = ledger_dump(path)
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    killed = _child(path, "kill")
+    killed = _child(path, entry, moment)
     assert killed.returncode == -signal.SIGKILL, killed.stderr
     (alias,) = path.parent.glob(".metadata-report-binding-*.sqlite")
-    assert Path(f"{alias}-journal").stat().st_size > 0
-    assert hashlib.sha256(path.read_bytes()).hexdigest() != sha
-    retained = path.parent / "regeneration-backup" / "epoch-1.sqlite3"
-    connection = sqlite3.connect(f"file:{retained}?mode=ro", uri=True)
-    try:
-        assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-    finally:
-        connection.close()
-    assert ledger_dump(retained) == before
-    # Startup under the build that migrates: it recovers nothing it would
-    # have to write and names the command.
-    chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, identity(4), current=5)
+    if moment != "backup":
+        assert Path(f"{alias}-journal").stat().st_size > 0
+        assert hashlib.sha256(path.read_bytes()).hexdigest() != sha
+        retained = path.parent / "regeneration-backup" / "epoch-1.sqlite3"
+        connection = sqlite3.connect(f"file:{retained}?mode=ro", uri=True)
+        try:
+            assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        finally:
+            connection.close()
+        assert ledger_dump(retained) == before
+    # The server's own open under the build that migrates: it recovers
+    # nothing it would have to write and names the command.
+    chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, identity(6), current=7)
     files = _state(path.parent)
     with pytest.raises(LedgerMigrationRequired):
         open_repository(path, create=False, recover_stale_bindings=True)
-    assert _state(path.parent) == files
+    if moment == "backup":
+        # Nothing was written; the open clears only the copy's unfinished
+        # check, as it does for any stale one.
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == sha
+        assert {
+            name: digest
+            for name, digest in files.items()
+            if not name.startswith(".metadata-report-recovery-")
+        } == _state(path.parent)
+    else:
+        assert _state(path.parent) == files
     assert alias.exists()
     monkeypatch.undo()
-    rerun = _child(path, "complete")
-    assert (rerun.returncode, rerun.stdout.split()) == (0, ["regenerated", "2"]), (
-        rerun.stderr
-    )
+    rerun = _child(path, entry, "complete")
+    done = "None" if entry == "start" else "regenerated"
+    assert (rerun.returncode, rerun.stdout.split()) == (0, [done, "2"]), rerun.stderr
     assert not alias.exists()
     assert not list(path.parent.glob(".metadata-report-*"))
     after = ledger_dump(path)
@@ -129,10 +161,10 @@ def test_a_kill_during_the_migration_rolls_back_and_the_rerun_completes(
     try:
         assert connection.execute(
             "SELECT ledger_format_version FROM ledger_meta"
-        ).fetchone() == (5,)
+        ).fetchone() == (7,)
         assert connection.execute(
             "SELECT ledger_format_version_before,ledger_format_version_after "
             "FROM derived_regenerations ORDER BY regeneration_id DESC LIMIT 1"
-        ).fetchone() == (4, 5)
+        ).fetchone() == (6, 7)
     finally:
         connection.close()

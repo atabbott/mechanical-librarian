@@ -67,6 +67,7 @@ from tests.support.ledger_partition import (
 from tests.support.owner_field_record import assert_record_recomputes, request_resume
 from tests.support.owner_values import OwnerStore
 from tests.support.prepared_library import accept, prepared, regenerate
+from tests.support.set_aside import SET_ASIDE_ORDER, set_aside_of_each_kind
 from tests.unit.test_field_effects import audiobook_pair  # noqa: F401  # reason: a fixture, used by name.
 
 GENRES = {"kind": "list", "value": ["Fantasy"]}
@@ -929,7 +930,11 @@ def test_a_failure_the_command_does_not_name_prints_only_its_one_line(
     with pytest.raises(SystemExit) as exited:
         container.main(["regenerate-derived"])
     assert exited.value.code == 1
-    assert capsys.readouterr() == (cli.FAILED + "\n", "")
+    printed = capsys.readouterr()
+    assert printed.out == cli.FAILED + "\n"
+    # Nothing on stderr but the value-free line a regeneration logs as it
+    # starts (#2155), once it reached the backup.
+    assert printed.err in {"", _STARTED_LINE}
     assert _sha(path) == before
     assert _no_scratch_left(path)
 
@@ -1143,7 +1148,8 @@ def test_a_full_temporary_area_rolls_back_and_continues_as_a_regeneration(
     capsys.readouterr()
     status, _, outcome = _run(path, retire_pending=True)
     assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
-        {"event": "derived_index_update", "outcome": "full"}
+        {"event": "derived_index_update", "outcome": "full"},
+        *([] if blocked else _REGENERATION_EVENTS),
     ]
     assert backups == [True]
     assert os.listdir(path.parent / "regeneration-backup") == ["epoch-0.sqlite3"]
@@ -1472,6 +1478,13 @@ def test_drop_order_is_children_first_and_refuses_a_cycle() -> None:
 
 
 # --- The gate ----------------------------------------------------------------------
+
+# A regeneration logs when it starts and when it is saved (#2155).
+_REGENERATION_EVENTS = [
+    {"event": "derived_regeneration", "outcome": "started"},
+    {"event": "derived_regeneration", "outcome": "regenerated"},
+]
+_STARTED_LINE = '{"event":"derived_regeneration","outcome":"started"}\n'
 
 
 def _stage(owner: OwnerStore, plan_id: str, state: str) -> None:
@@ -1993,7 +2006,8 @@ def test_the_decision_rule_for_an_index_update(
         else {"event": "derived_index_update", "outcome": "updated", "tables": 2}
     )
     assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
-        event
+        event,
+        *(_REGENERATION_EVENTS if kind == "regenerated" else []),
     ]
 
 
@@ -2675,3 +2689,35 @@ def test_an_answer_is_written_by_its_companion_write_or_its_own_rows() -> None:
         for answer in (subtitle, authored, unwritten)
     ]
     assert written == [1, 1, 0]
+
+
+def test_a_run_lists_what_it_set_aside_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run lists under its own audit row each Resume request it closed,
+    the policy check it settled, then each description and cover choice the
+    next reading asks again, in that order; the list is append-only
+    (#2155)."""
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    path = set_aside_of_each_kind(root, monkeypatch)
+    with closing(sqlite3.connect(path)) as connection:
+        (latest,) = connection.execute(
+            "SELECT MAX(regeneration_id) FROM derived_regenerations"
+        ).fetchone()
+        rows = connection.execute(
+            "SELECT position,kind,destination FROM regeneration_set_aside "
+            "WHERE regeneration_id=? ORDER BY position",
+            (latest,),
+        ).fetchall()
+        assert [(kind, destination) for _, kind, destination in rows] == list(
+            SET_ASIDE_ORDER
+        )
+        assert [position for position, _, _ in rows] == [1, 2, 3, 4]
+        for statement in (
+            "UPDATE regeneration_set_aside SET position=position+10",
+            "DELETE FROM regeneration_set_aside",
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+                connection.execute(statement)
+    assert opens(path)
