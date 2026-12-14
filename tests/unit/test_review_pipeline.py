@@ -11149,6 +11149,10 @@ def test_automatic_probe_holds_no_repository_or_schedule_lock(
     clock = [63]
     live: list[ReviewPipelineRepository] = []
     seen: list[str] = []
+    # Observed inside the probe and asserted after it: the pipeline records
+    # any probe exception as ``unavailable``, so an assertion there could not
+    # fail the test.
+    held: list[tuple[int, bool]] = []
 
     def factory() -> ReviewPipelineRepository:
         repository = open_repository(application_path)
@@ -11163,19 +11167,21 @@ def test_automatic_probe_holds_no_repository_or_schedule_lock(
         return repository
 
     def probe(connection: str) -> None:
-        assert live == []
+        acquired = supervisor._schedule_lock.acquire(blocking=False)
+        if acquired:
+            supervisor._schedule_lock.release()
+        held.append((len(live), acquired))
         observer = open_repository(application_path)
         try:
             seen.append(observer.target_connection_conditions()[0].state)
         finally:
             observer.close()
-        assert supervisor._schedule_lock.acquire(blocking=False)
-        supervisor._schedule_lock.release()
         raise TargetConnectionError("unavailable")
 
     pipeline = _connection_pipeline(application_path, clock, probe, factory)
     supervisor = ReviewPreparationSupervisor(pipeline, clock=lambda: clock[0])
     supervisor._check_connection_due()
+    assert held == [(0, True)]
     assert seen == ["checking"]
     condition = pipeline.connection_conditions()[0]
     assert (condition.state, condition.code, condition.updated_at) == (

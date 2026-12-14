@@ -108,7 +108,7 @@ and pauses only that connection's queued work. Completed review packages stay
 visible.
 
 When Audiobookshelf does not answer, preparation checks the connection again
-by itself 1, 5 and 15 minutes after the failure, then every hour, and the
+by itself after 1 minute, then 5 and 15 minutes apart, then every hour, and the
 notice says when the next check is due. **Check connection again** checks at
 once. A refused certificate, key or access waits until you fix it and select
 **Check connection again**. The probe uses the configured TLS client, requires
