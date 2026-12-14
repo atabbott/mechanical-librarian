@@ -3,7 +3,7 @@
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createMemoryHistory } from '@tanstack/react-router'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import type userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 
@@ -642,6 +642,16 @@ export const loadRouteModules = async () => {
     import('../src/routes/SettingsPage'),
   ])
 }
+
+// A route moves focus a frame or two after its content appears, and a key or
+// a focus() before then is taken back. Let those frames run first.
+export const focusSettled = () =>
+  act(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      }),
+  )
 
 export const renderRoute = (entry: string, http = createHttp(), updates?: LiveUpdateStream) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })

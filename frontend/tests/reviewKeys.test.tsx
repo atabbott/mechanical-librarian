@@ -14,6 +14,7 @@ import { reviewKey } from '../src/reviewKey'
 import {
   createHttp,
   detail,
+  focusSettled,
   library,
   recordedAcknowledgement,
   renderRoute,
@@ -221,6 +222,7 @@ const sent = (http: ReturnType<typeof store>): DecisionCommand[] =>
 const openAt = async (http: ReviewHttp, field: string, preview = 'case-1') => {
   const rendered = renderRoute(`/library?lens=all&preview=${preview}&field=${field}`, http)
   await screen.findAllByRole('radio')
+  await focusSettled()
   return rendered
 }
 const tab = (name: string) =>
@@ -645,6 +647,7 @@ describe('review keys', () => {
       store(() => [enteredTitle, subtitle]),
     )
     await screen.findByRole('button', { name: 'Change' })
+    await focusSettled()
     await press('e')
     expect(await screen.findByRole('textbox', { name: 'Your value for Title' })).toHaveValue(
       'The Silent Orchard',
@@ -655,6 +658,7 @@ describe('review keys', () => {
       store(() => [genres]),
     )
     await screen.findByRole('button', { name: 'Change' })
+    await focusSettled()
     await press('e')
     expect(await screen.findByRole('checkbox', { name: /Drama/u })).toHaveFocus()
   })
@@ -673,6 +677,7 @@ describe('review keys', () => {
     const http = store(() => fields)
     renderRoute('/library?lens=all&preview=case-1&field=title', http)
     await screen.findByRole('button', { name: 'Withdraw' })
+    await focusSettled()
     fields = [{ ...title, needsAttention: false }]
     await press('u')
     const outcome = await screen.findByText('Withdrawn.')
