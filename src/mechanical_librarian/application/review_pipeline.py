@@ -1203,9 +1203,13 @@ class ReviewPreparationPipeline:
         )
         if saved is None:
             # Kept for the next automatic pass, so a lost save never leaves
-            # the connection checking until a restart.
+            # the connection checking until a restart. A later claim's outcome
+            # is the only one that can still apply, so an older one never
+            # replaces it.
             with self._unfinished_lock:
-                self._unfinished_checks[connection] = (condition.epoch, code)
+                pending = self._unfinished_checks.get(connection)
+                if pending is None or pending[0] < condition.epoch:
+                    self._unfinished_checks[connection] = (condition.epoch, code)
             raise ReviewPipelineError("persistence")
         if saved and finished is not None:
             finished(code)

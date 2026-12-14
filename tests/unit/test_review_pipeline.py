@@ -14495,6 +14495,29 @@ def test_a_check_whose_finish_failed_is_saved_at_the_next_pass(
     assert "primary" not in supervisor._connection_checks
 
 
+def test_an_older_unsaved_finish_keeps_a_later_one_pending(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    opened: list[int] = []
+
+    def factory() -> ReviewPipelineRepository:
+        if opened:
+            opened[0] += 1
+            if opened[0] == 2:
+                raise sqlite3.OperationalError("disk I/O error")
+        return open_repository(application_path)
+
+    pipeline = _connection_pipeline(application_path, clock, lambda _: None, factory)
+    # A later claim's unsaved outcome is already waiting for the next pass.
+    pipeline._unfinished_checks["primary"] = (99, None)
+    opened.append(0)
+    with pytest.raises(ReviewPipelineError, match="persistence"):
+        pipeline.check_connection("primary")
+    assert pipeline._unfinished_checks == {"primary": (99, None)}
+
+
 def test_automatic_check_sends_nothing_once_paused_or_draining(
     application_path: Path,
 ) -> None:
