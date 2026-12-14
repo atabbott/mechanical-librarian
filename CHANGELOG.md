@@ -19,12 +19,12 @@ for those.
 Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
 
-## 0.40.0 — Upgrades without a command
+## 0.40.0 — Upgrades without a command (in progress)
 
-- **Ledger migration.** Pulling a new image and starting it is the whole
-  upgrade. When the database needs a regeneration or a ledger migration, the
-  container runs it before the server starts, keeping a restore point, and
-  lists in Activity what it set aside. A write that may have reached
+- **Ledger migration.** Building the new release and starting it is the
+  whole upgrade. When the database needs a regeneration or a ledger
+  migration, the container runs it before the server starts, keeping a
+  restore point, and lists in Activity what it set aside. A write that may have reached
   Audiobookshelf makes it wait on a page instead. `regenerate-derived` still
   reads the report first (#2155).
 - **Derived regeneration required.** The upgrade notice says how many

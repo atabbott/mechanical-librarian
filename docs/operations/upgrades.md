@@ -1,6 +1,6 @@
 # Upgrades
 
-Mechanical Librarian is pre-release: pulling or building a new image and
+Mechanical Librarian is pre-release: building a new image and
 starting it is the whole upgrade. When the database needs a regeneration, a
 ledger migration or an index update, the container does it before the server
 starts. A store that needs a clean rebuild is refused, under the rule in
