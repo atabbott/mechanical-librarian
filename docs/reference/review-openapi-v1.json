@@ -14275,6 +14275,18 @@
       "_RestorePointResponse": {
         "additionalProperties": false,
         "properties": {
+          "deletes_at": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deletes At"
+          },
           "revision": {
             "anyOf": [
               {
@@ -14289,7 +14301,8 @@
           }
         },
         "required": [
-          "revision"
+          "revision",
+          "deletes_at"
         ],
         "title": "_RestorePointResponse",
         "type": "object"

@@ -51,7 +51,13 @@ brackets are GitHub issues.
   `/data/regeneration-backup`, under Access and diagnostics, only while one is
   kept. Unused cover files are then removed as usual: released originals
   within seconds, other unused files at the next start or, in store mode,
-  settings save. Nothing deletes it on a timer (#2164).
+  settings save (#2164).
+- The running server deletes the restore point in `/data/regeneration-backup`
+  30 days after its newest copy was taken; Settings and the upgrade notice show
+  the day, and the waiting page and setup delete nothing. While it is kept,
+  cover cleanup removes unused files added since and keeps the ones it names.
+  An index update keeps the earlier restore point and deletes its own copy. One
+  already 30 days old is deleted when this build first serves (#2187).
 - **Ledger migration.** A cover you chose that is not yet written is kept
   across an upgrade when the work's new covers include the same picture, and
   is written once you allow it. Otherwise the cover is asked again and says

@@ -714,6 +714,21 @@ def emit_restore_point_delete(outcome: str) -> None:
     _emit_events(_RESTORE_POINT_EVENT_FIELDS, lambda: (event,), {})
 
 
+# The server's own delete 30 days after the restore point was taken (#2187):
+# one line per attempted delete, none while nothing is due. Never a path or a
+# date.
+_RESTORE_POINT_LAPSE_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("restore_point_lapse"),
+    "outcome": one_of("deleted", "changed", "unsafe", "failed"),
+}
+
+
+def emit_restore_point_lapse(outcome: str) -> None:
+    """One line for one delete the server attempted on its own."""
+    event = {"event": "restore_point_lapse", "outcome": outcome}
+    _emit_events(_RESTORE_POINT_LAPSE_EVENT_FIELDS, lambda: (event,), {})
+
+
 # The reviewer-answer store (#2150, ADR-0112) has its own allow-list: which
 # task, when known, and what kept it from serving or keeping an answer. Never
 # a key, digest, answer text, path or exception.

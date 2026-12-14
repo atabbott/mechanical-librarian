@@ -491,7 +491,7 @@ export const createHttp = (): ReviewHttp => ({
     notice: null,
   })),
   dismissUpgradeNotice: vi.fn(async () => undefined),
-  getRestorePoint: vi.fn(async () => ({ revision: null })),
+  getRestorePoint: vi.fn(async () => ({ revision: null, deletes_at: null })),
   deleteRestorePoint: vi.fn(async () => undefined),
   retryProviderRecovery: vi.fn(async () => {
     throw new Error('not configured')

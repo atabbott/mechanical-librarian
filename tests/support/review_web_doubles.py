@@ -27,6 +27,8 @@ from mechanical_librarian.adapters.field_effect_authority import (
 )
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
     delete_restore_point,
+    lapse_restore_point,
+    restore_point_deletes_at,
     restore_point_revision,
 )
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
@@ -119,6 +121,8 @@ from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
 )
+
+_T = TypeVar("_T")
 
 # The exact attention row `ReviewAttentionSnapshot` declares. `rows` below is
 # annotated with it so a narrowed row fails the gate rather than reaching the
@@ -331,23 +335,33 @@ class FakeReviewRepository:
         self.dismissed_preparation_runs.append(run_id)
         self.preparation_presentation_value = None
 
-    def restore_point_revision(self) -> str | None:
+    def _restore_point(self, read: Callable[[int], _T], none: _T) -> _T:
         if self.restore_point_parent is None:
-            return None
+            return none
         parent = os.open(self.restore_point_parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            return restore_point_revision(parent)
+            return read(parent)
         finally:
             os.close(parent)
 
+    def restore_point_revision(self) -> str | None:
+        return self._restore_point(restore_point_revision, None)
+
+    def restore_point_deletes_at(self) -> int | None:
+        return self._restore_point(restore_point_deletes_at, None)
+
     def delete_restore_point(self, expected_revision: str) -> bool:
-        if self.restore_point_parent is None:
-            return False
-        parent = os.open(self.restore_point_parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            return delete_restore_point(parent, expected_revision, lambda: None)
-        finally:
-            os.close(parent)
+        return self._restore_point(
+            lambda parent: delete_restore_point(
+                parent, expected_revision, lambda: None
+            ),
+            False,
+        )
+
+    def lapse_restore_point(self, now: int) -> bool:
+        return self._restore_point(
+            lambda parent: lapse_restore_point(parent, now, lambda: None), False
+        )
 
     def regeneration_notice_store(self) -> RegenerationNoticeStore:
         return self
@@ -1659,12 +1673,14 @@ def review_web_context(
     mode: str = "direct",
     store_mode: bool = False,
     review_preparation: FakePreparation | None = None,
+    restore_point_lapse: bool = False,
 ) -> Iterator[ReviewWebContext[RepositoryT]]:
     """Yield one signed-out transport application over `repository_factory`.
 
     ``store_mode`` serves the owner verifier from an in-memory store, as a
     store deployment does, instead of from the hash file;
-    ``review_preparation`` is the preparation lane, none by default.
+    ``review_preparation`` is the preparation lane, none by default;
+    ``restore_point_lapse`` composes the served generation's lapse (#2187).
     """
 
     temporary = tempfile.TemporaryDirectory()
@@ -1698,6 +1714,7 @@ def review_web_context(
             clock=lambda: context.now,
             owner_password=owner_password,
             review_preparation=cast(Any, review_preparation),
+            restore_point_lapse=restore_point_lapse,
         ),
         base_url="http://review.test" if mode == "proxy" else origin,
         client=("127.0.0.1", 12345),

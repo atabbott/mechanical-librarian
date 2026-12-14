@@ -593,7 +593,8 @@ def test_only_plain_indexes_are_updated_on_start(
 ) -> None:
     """The start puts the missing plain index back, even with a write under
     way, and keeps every ledger and derived row; no regeneration is recorded,
-    so no notice shows, and one restore point is taken (AC1)."""
+    so no notice shows, and the restore point it takes is deleted once the
+    update is saved, leaving the folder (AC1, #2187)."""
     decision = owner.decide("accept", GENRES, destination="genres")
     if pending != "none":
         operation = owner.plan(decision)
@@ -611,10 +612,34 @@ def test_only_plain_indexes_are_updated_on_start(
     assert _objects(path) == expected
     assert (_ledger(path), _derived(path)) == (ledger, derived)
     assert _regenerations(path) == 0
-    assert os.listdir(path.parent / _BACKUP) == ["epoch-0.sqlite3"]
+    assert os.listdir(path.parent / _BACKUP) == []
     assert opens(path)
     assert _start(path) is None
     assert _events(capsys) == []
+
+
+def test_an_index_update_on_start_keeps_the_last_regenerations_restore_point(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The start's index update goes through the command's own update, so
+    once saved it deletes only its own copy: the copy and list the last
+    regeneration took stay byte for byte (#2187)."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    assert _start(path) is None
+    backup = path.parent / _BACKUP
+    earlier = {name: _sha(backup / name) for name in sorted(os.listdir(backup))}
+    assert sorted(earlier) == ["epoch-0.files", "epoch-0.sqlite3"]
+    _change(path, _PLAIN_ONLY)
+    capsys.readouterr()
+    assert _start(path) is None
+    assert _events(capsys) == [
+        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
+    ]
+    assert {name: _sha(backup / name) for name in sorted(os.listdir(backup))} == (
+        earlier
+    )
+    assert opens(path)
 
 
 def _no_space(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -783,7 +808,10 @@ def test_a_start_regenerates_and_migrates_then_serves(
     assert _rows(
         path, "SELECT ledger_format_version,derived_epoch FROM ledger_meta"
     ) == [(schema.LEDGER_FORMAT_VERSION, epoch + 1)]
-    assert os.listdir(path.parent / _BACKUP) == [f"epoch-{epoch}.sqlite3"]
+    assert sorted(os.listdir(path.parent / _BACKUP)) == [
+        f"epoch-{epoch}.files",
+        f"epoch-{epoch}.sqlite3",
+    ]
     # The next start finds it current and does nothing.
     assert _start(path) is None
     assert _events(capsys) == []
