@@ -387,6 +387,14 @@ class _Volume:
                 ).fetchone()[0],
             }
 
+    def counted(self) -> dict[str, int]:
+        """The live requests since the last regeneration, by task, as the
+        upgrade notice reads them (#2155)."""
+        with sqlite3.connect(self.database) as connection:
+            return dict.fromkeys(TASKS, 0) | dict(
+                connection.execute("SELECT task,requests FROM reviewer_requests")
+            )
+
     def daily(self) -> list[tuple[object, ...]]:
         with sqlite3.connect(self.database) as connection:
             return connection.execute(
@@ -441,8 +449,10 @@ def test_a_regeneration_asks_the_reviewer_nothing_again(
     }
     assert len(rows) == (6 if kept else 0)
     assert volume.published() == first
+    assert volume.counted() == first
 
     volume.regenerate()
+    assert volume.counted() == dict.fromkeys(TASKS, 0)
     assert volume.kept_rows() == rows
     # The regeneration dropped everything published from the answers, so the
     # second read has to publish it again.
@@ -451,6 +461,8 @@ def test_a_regeneration_asks_the_reviewer_nothing_again(
         pass
     again = volume.taken()
     assert volume.published() == first
+    # A kept answer adds nothing to the notice's count; a live one adds one.
+    assert volume.counted() == again
     if kept:
         assert again == dict.fromkeys(TASKS, 0)
         # A kept taste answer is not a paid request: the day's count is the
@@ -479,11 +491,15 @@ def test_one_changed_description_asks_one_description_only(volume: _Volume) -> N
     )
     with volume.composed(kept=True):
         pass
-    assert volume.taken() == {
-        "description_rewrite": 1,
-        "cover_observation": 0,
-        "cover_taste_judge": 0,
-    }
+    assert (
+        volume.taken()
+        == volume.counted()
+        == {
+            "description_rewrite": 1,
+            "cover_observation": 0,
+            "cover_taste_judge": 0,
+        }
+    )
 
 
 def _change(volume: _Volume, change: str, monkeypatch: pytest.MonkeyPatch) -> str:

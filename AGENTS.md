@@ -172,13 +172,14 @@ Every change must include the smallest appropriate combination of:
   startup accepts only absent or exact-current state; an adoption may be an
   explicit offline operation over reconstructible derived objects only, never
   a generic migration, import, repair, downgrade, or canonical-data conversion.
-  The one exception to both, for the application database (ADR-0108), is the
-  owner-run offline `regenerate-derived` command: for derived regeneration
-  and, from C6, code-defined exact-predecessor ledger migrations. A change
-  that moves the derived digest takes a new `DERIVED_VERSION` and declares
-  **Derived regeneration required**; a change to plain indexes on derived
-  tables alone moves only the index pin, which `regenerate-derived` updates
-  in place, and declares **Index update**; a ledger change takes a new
+  The one exception to both, for the application database (ADR-0108), is
+  `regenerate-derived`, which the container entry point runs before the
+  server starts and the owner can run offline: for derived regeneration and
+  code-defined exact-predecessor ledger migrations. A change that moves the
+  derived digest takes a new `DERIVED_VERSION` and declares **Derived
+  regeneration required**; a change to plain indexes on derived tables alone
+  moves only the index pin, which `regenerate-derived` updates in place when
+  the container starts, and declares **Index update**; a ledger change takes a new
   `LEDGER_FORMAT_VERSION` and declares **Ledger migration**, with one
   migration step from the previous version and that version's frozen
   fixture, or **Clean rebuild required** when its meaning cannot be kept;

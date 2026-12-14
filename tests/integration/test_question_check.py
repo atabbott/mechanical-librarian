@@ -293,7 +293,7 @@ def test_a_changed_question_or_target_asks_the_field_again(
 
 # --- A waiting write across a re-read and a regeneration (#2162) ---------------------
 
-_ACROSS = ("reread", "regeneration", "regeneration_with_flag")
+_ACROSS = ("reread", "regeneration", "regeneration_with_flag", "regeneration_on_start")
 
 
 def _across(
@@ -304,7 +304,7 @@ def _across(
     waiting, no longer current (`stale`, `authority`), and the question
     check is retried, as the schedule does once scan progress is composed
     (the test applier composes none); or through an upgrade, with or
-    without `--retire-pending`."""
+    without `--retire-pending`, or when the container starts (#2155)."""
     if across == "reread":
         scheduler, service, plan_id = applied
         _reread(library, at)
@@ -313,7 +313,12 @@ def _across(
             service.apply(plan_id)
         library.root.retry_question_checks(None, at + 2)
     else:
-        regenerate(library, at, retire_pending=across == "regeneration_with_flag")
+        regenerate(
+            library,
+            at,
+            retire_pending=across == "regeneration_with_flag",
+            entry="start" if across == "regeneration_on_start" else "command",
+        )
 
 
 def _written_as(library: Library, owner: str | None, writes: list[str]) -> list[str]:

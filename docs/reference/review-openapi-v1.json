@@ -15172,6 +15172,72 @@
         "title": "_SessionResponse",
         "type": "object"
       },
+      "_SetAsideItem": {
+        "additionalProperties": false,
+        "description": "One work's field the upgrade set aside (#2155).",
+        "properties": {
+          "connection": {
+            "title": "Connection",
+            "type": "string"
+          },
+          "destination": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Destination",
+            "type": "string"
+          },
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "resume_closed",
+              "description_asked",
+              "cover_asked"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "library": {
+            "title": "Library",
+            "type": "string"
+          },
+          "review_case_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Case Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "kind",
+          "connection",
+          "library",
+          "item_id",
+          "destination",
+          "title",
+          "review_case_id"
+        ],
+        "title": "_SetAsideItem",
+        "type": "object"
+      },
       "_SettingsWriteRequest": {
         "additionalProperties": false,
         "properties": {
@@ -16408,7 +16474,7 @@
       },
       "_UpgradeNotice": {
         "additionalProperties": false,
-        "description": "The answers a regeneration kept and asked again, until dismissed.",
+        "description": "The answers a regeneration kept and asked again, and what it set\naside, until dismissed.",
         "properties": {
           "asked_again": {
             "minimum": 0.0,
@@ -16425,6 +16491,10 @@
             "title": "Not Yet Checked",
             "type": "integer"
           },
+          "policy_check_settled": {
+            "title": "Policy Check Settled",
+            "type": "boolean"
+          },
           "preparing": {
             "title": "Preparing",
             "type": "boolean"
@@ -16434,6 +16504,23 @@
             "minLength": 1,
             "title": "Regeneration Id",
             "type": "string"
+          },
+          "reviewer_requests": {
+            "minimum": 0.0,
+            "title": "Reviewer Requests",
+            "type": "integer"
+          },
+          "set_aside": {
+            "items": {
+              "$ref": "#/components/schemas/_SetAsideItem"
+            },
+            "title": "Set Aside",
+            "type": "array"
+          },
+          "set_aside_total": {
+            "minimum": 0.0,
+            "title": "Set Aside Total",
+            "type": "integer"
           }
         },
         "required": [
@@ -16441,7 +16528,11 @@
           "preparing",
           "kept",
           "asked_again",
-          "not_yet_checked"
+          "not_yet_checked",
+          "set_aside",
+          "set_aside_total",
+          "policy_check_settled",
+          "reviewer_requests"
         ],
         "title": "_UpgradeNotice",
         "type": "object"
@@ -16460,8 +16551,8 @@
             ]
           },
           "schema_version": {
-            "const": "upgrade-notice-v1",
-            "default": "upgrade-notice-v1",
+            "const": "upgrade-notice-v2",
+            "default": "upgrade-notice-v2",
             "title": "Schema Version",
             "type": "string"
           }

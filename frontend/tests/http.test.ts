@@ -34,6 +34,7 @@ import {
 import activationCapture from './wire/post-metadata-policy-activate.200.json'
 import libraryProgressCapture from './wire/get-library-progress.200.json'
 import upgradeNoticeCapture from './wire/get-upgrade-notice.200.json'
+import upgradeNoticeSetAsideCapture from './wire/get-upgrade-notice-set-aside.200.json'
 import labsCapture from './wire/get-reviewer-access-labs.200.json'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 
@@ -8291,12 +8292,27 @@ describe('the upgrade notice wire (#2039)', () => {
     kept: 12,
     asked_again: 3,
     not_yet_checked: 0,
+    set_aside: [
+      {
+        kind: 'resume_closed',
+        connection: 'primary',
+        library: 'ebooks',
+        item_id: 'item-1',
+        destination: 'authors',
+        title: 'Dune',
+        review_case_id: null,
+      },
+    ],
+    set_aside_total: 1,
+    policy_check_settled: true,
+    reviewer_requests: 2,
   }
 
   it('reads the notice, and nothing once there is none', async () => {
     for (const body of [
       upgradeNoticeCapture.body,
-      { schema_version: 'upgrade-notice-v1', notice },
+      upgradeNoticeSetAsideCapture.body,
+      { schema_version: 'upgrade-notice-v2', notice },
     ]) {
       const { client, fetchMock } = answering(body)
       await expect(client.getUpgradeNotice()).resolves.toEqual(body)
@@ -8307,10 +8323,21 @@ describe('the upgrade notice wire (#2039)', () => {
   it('refuses a notice with a negative count', async () => {
     await expect(
       answering({
-        schema_version: 'upgrade-notice-v1',
+        schema_version: 'upgrade-notice-v2',
         notice: { ...notice, kept: -1 },
       }).client.getUpgradeNotice(),
     ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
+  })
+
+  it('refuses a settled policy check as a listed work, and a v1 notice', async () => {
+    const policy = { ...notice.set_aside[0], kind: 'policy_settled' }
+    for (const body of [
+      { schema_version: 'upgrade-notice-v2', notice: { ...notice, set_aside: [policy] } },
+      { schema_version: 'upgrade-notice-v1', notice },
+    ])
+      await expect(answering(body).client.getUpgradeNotice()).rejects.toMatchObject({
+        name: 'ResponseDecodeError',
+      })
   })
 
   it('dismisses the named regeneration and accepts the 204', async () => {

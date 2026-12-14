@@ -68,7 +68,11 @@ def _prepare(
     *,
     retry: bool = False,
     reuse_only: bool = False,
+    counted: list[int] | None = None,
 ) -> DescriptionAdviceCandidate | None:
+    """Prepare one description in a new store; `counted` receives the
+    store's count of live reviewer requests, as the upgrade notice reads it
+    (#2155)."""
     root.mkdir(mode=0o700)
     repository = open_repository(root / "reports.sqlite")
     report, category, option, _ = _automatic_no_change_inputs("description_preserved")
@@ -117,6 +121,14 @@ def _prepare(
             reuse_only=reuse_only,
         )
     finally:
+        if counted is not None:
+            counted.extend(
+                requests
+                for (requests,) in repository._connection.execute(
+                    "SELECT COALESCE(SUM(requests),0) FROM reviewer_requests "
+                    "WHERE task='description_rewrite'"
+                )
+            )
         repository.close()
 
 
@@ -162,14 +174,17 @@ def test_a_kept_answer_is_used_without_a_request(
     tmp_path: Path, answers: SQLiteReviewerAnswerStore
 ) -> None:
     asked = _Reviewer()
-    live = _prepare(tmp_path / "first", answers, asked)
+    counted: list[int] = []
+    live = _prepare(tmp_path / "first", answers, asked, counted=counted)
     assert live is not None and len(asked.requests) == 1
     kept = _kept(answers)
     assert [task for task, _key, _text in kept] == ["description_rewrite"]
 
     silent = _Reviewer()
-    reused = _prepare(tmp_path / "again", answers, silent)
+    reused = _prepare(tmp_path / "again", answers, silent, counted=counted)
     assert reused is not None and silent.requests == []
+    # The upgrade notice counts the live request, never the kept answer.
+    assert counted == [1, 0]
     _same_answer(reused, live)
     assert reused.attempt_id != live.attempt_id
     assert _kept(answers) == kept
@@ -211,8 +226,13 @@ def test_a_retry_asks_and_replaces_the_kept_answer(
     assert _prepare(tmp_path / "first", answers, _Reviewer()) is not None
     ((task, key, _text),) = _kept(answers)
     asked = _Reviewer("A retried synthetic rewrite.")
-    candidate = _prepare(tmp_path / "again", answers, asked, retry=True)
+    counted: list[int] = []
+    candidate = _prepare(
+        tmp_path / "again", answers, asked, retry=True, counted=counted
+    )
     assert candidate is not None and len(asked.requests) == 1
+    # The owner's Try again is not a question the upgrade asked (#2155).
+    assert counted == [0]
     assert "A retried synthetic rewrite." in answers.get(task, key)  # type: ignore[arg-type,operator]  # reason: the retry's answer replaced the kept one
 
 

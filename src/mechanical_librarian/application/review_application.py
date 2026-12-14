@@ -140,7 +140,7 @@ from mechanical_librarian.domain.preparation_presentation import (
 )
 from mechanical_librarian.domain.proposal_set import work_route_cover_offered
 from mechanical_librarian.domain.provider_recovery import MAX_TIMESTAMP
-from mechanical_librarian.domain.upgrade_notice import UpgradeNotice
+from mechanical_librarian.domain.upgrade_notice import SetAsideItem, UpgradeNotice
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 if TYPE_CHECKING:
@@ -2372,6 +2372,21 @@ class ReviewApplication:
             notice.kept,
             notice.asked_again,
             notice.not_yet_checked,
+            tuple(
+                SetAsideItem(
+                    work.kind,
+                    work.connection,
+                    work.library,
+                    work.item_id,
+                    work.destination,
+                    work.title,
+                    work.review_case_id,
+                )
+                for work in notice.set_aside
+            ),
+            notice.set_aside_total,
+            notice.policy_check_settled,
+            notice.reviewer_requests,
         )
 
     def _preparation_running(self) -> bool:
