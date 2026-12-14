@@ -14,6 +14,8 @@ Issues #1599 and #1657 amend policy activation for waiting plans, and #1658
 amends preparation.
 Issue #2188 amends capability suspension: see
 [Server errors around a write](#server-errors-around-a-write).
+Issue #2200 amends reconciliation for a write kept across an upgrade: see
+[Read-back across an upgrade](#read-back-across-an-upgrade).
 
 ## Context
 
@@ -211,6 +213,15 @@ nothing lifted it.
    hour after its last answer, on the first pass after the upgrade. A plan
    that a hold had already made stale before this amendment stays stale.
 7. Activity says the field waits before trying again.
+
+### Read-back across an upgrade
+
+A write kept for read-back across an upgrade (ADR-0108, #2200) is reconciled
+with its authority withdrawn. Its read alone decides it: `verified`, not
+written (`not_applied`), or a third value. A lost connection keeps it waiting
+for its connection with no attempt limit and nothing recorded, and
+withdrawing authority or consent never closes it unread. It is never sent
+again.
 
 ## Consequences
 

@@ -21,6 +21,12 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command (in progress)
 
+- An upgrade no longer waits on a page when Audiobookshelf may have received a
+  write the previous build sent. The new build reads that field back first:
+  the change is recorded as written or not, or stops for you on another
+  value, and nothing is sent again. While Audiobookshelf can't be reached,
+  only that field waits. The command's report and the upgrade notice count
+  these writes (#2200).
 - **Ledger migration.** An unexpected answer from Audiobookshelf around a
   write no longer stops writes to that field for good. A `5xx`, `408` or `429`
   answer is waited out as Audiobookshelf being unavailable, like a lost

@@ -19,7 +19,8 @@
 - Superseded by: none
 - Amended by: [plain indexes updated in place](#amendment-plain-indexes-updated-in-place-2149)
   (#2149, accepted 2026-12-09); [upgrade on start](#amendment-upgrade-on-start-2155)
-  (#2155, accepted 2026-12-11)
+  (#2155, accepted 2026-12-11); [a write of unknown outcome is read back after the run](#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)
+  (#2200, accepted 2026-12-14)
 
 ## Owner answers this record rests on
 
@@ -631,16 +632,16 @@ a provider, and is composed with no network client.
    derived partition still runs. The volume must hold the
    retained backup plus three file sizes (the rollback journal and crash
    recovery's copies of the file and journal).
-2. **The gate, from ledger rows only.** It always refuses while a plan is
-   `applying` or `reconciling`, or `retryable`, `claimed` or `stale` for its
-   connection after an `applying` event (a retry whose earlier outcome is
-   still unknown).
-   Without `--retire-pending` it also stops while a Resume request is open or
-   the active policy generation's transition is still `processing`; with the
-   flag, step 4 closes these instead. A plan `planned`, or `claimed`, `stale`
-   for its connection or `retryable` with no `applying` event, never stops a
+2. **The gate, from ledger rows only.** No plan stops a run. Without
+   `--retire-pending` it stops while a Resume request is open or the active
+   policy generation's transition is still `processing`; with the flag,
+   step 4 closes these instead. A plan `planned`, or `claimed`, `stale` for
+   its connection or `retryable` with no `applying` event, never stops a
    run: step 4 closes it ([upgrade on start](#amendment-upgrade-on-start-2155),
-   decision 2). It names, per blocking item,
+   decision 2). A plan `applying` or `reconciling`, or `retryable`, `claimed`
+   or `stale` for its connection after an `applying` event (a write whose
+   outcome is still unknown), never stops one either: step 4 keeps it for
+   read-back ([amendment](#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)). It names, per blocking item,
    the reasons it can compute offline (writes paused, a destination or
    connection suspended, preparation paused, the library no longer
    configured), and otherwise says to start the previous build and read
@@ -658,20 +659,25 @@ a provider, and is composed with no network client.
    and otherwise asked again; a Put back or a larger copy is asked again; (5) plans stopped for the owner, which leave Activity's
    owner-action count and no longer stop a run: an owner's answer among them
    is asked again, and Automatic decides its own field again from the next
-   read. Counts are upper bounds. It also says when
+   read. Counts are upper bounds. It also counts, in a list of their own
+   that stops nothing, the writes Audiobookshelf may have received, which
+   the server reads back. It also says when
    an earlier retained copy will be replaced.
-4. **Decision rule.** With no flag it proceeds only when nothing blocks, no
+4. **Decision rule.** With no flag it proceeds only when no
    Resume request or policy transition is open;
    otherwise it prints the report, writes
-   nothing and exits non-zero. Every run moves `claimed` plans with no
+   nothing and exits non-zero. Every run first keeps each write that may
+   have reached Audiobookshelf for read-back: a `retryable`, `claimed` or
+   connection-stale plan after an `applying` event moves to `reconciling`
+   (`restart_readback`) with a targeted read pending, and one `applying` or
+   `reconciling` is left as it is ([amendment](#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)). Every run moves `claimed` plans with no
    `applying` event to `retryable` (`not_sent`), and closes them, `planned`
    plans, and `retryable` and connection-stale plans with no `applying` event
    as `superseded` (`authority_superseded`) through the existing revocation.
    `--retire-pending` is the owner's confirmation after reading the report:
    it also closes open Resume requests
    `resume_superseded`, and settles a `processing` transition as
-   `completed_with_failures`. The plans step 2 always refuses for refuse even
-   with the flag.
+   `completed_with_failures`.
 5. **Retained backup.** Before the transaction, under the held lock, it fills a
    private scratch copy with `VACUUM INTO`, syncs it, verifies it with
    `integrity_check` and a digest of every table against the source, and renames
@@ -725,7 +731,8 @@ regeneration, until dismissed, that counts the answers kept and the answers
 asked again from the regeneration's first new cases, covers included. Since
 #2155 it also lists what the run set aside, says the restore point is kept
 and which write permissions lapsed, and counts the questions the reviewer
-was asked that it had not answered before.
+was asked that it had not answered before. Since #2200 it also says how many
+writes Audiobookshelf may have received just before the run.
 
 **Activity's automatic rows of earlier cases are lost at a regeneration** until
 a later change keeps them (owner, 2026-11-24, "Later, as its own change"), as
@@ -886,10 +893,10 @@ markers, [Upgrades](../../operations/upgrades.md),
 - The retained backup holds a secret-bearing copy in store mode and stops
   artifact cleanup until the owner deletes it; a restore sets the
   provider-recovery store aside and loses its pending jobs.
-- The gate can stay shut while writes are paused, a connection is down or a
-  write's outcome is unknown; `applying`, `reconciling`, and `retryable`,
-  `claimed` or connection-stale after an `applying` event need the previous
-  release to finish them.
+- Without `--retire-pending` the gate can stay shut while writes are paused
+  or a connection is down, until an open Resume request or policy check
+  finishes. A field whose write is unconfirmed after a run waits while
+  Audiobookshelf cannot be reached ([amendment](#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)).
 - C2 is large (about 15 product files and 36 test files), and C2 and C4' cost
   owners one more clean rebuild.
 
@@ -1151,11 +1158,10 @@ smallest upgrade also needs it run by hand.
    for the owner no longer stops a run: an owner's record answer is asked
    again, and Automatic decides its own field again from the next read, as
    on any new case.
-3. **What blocks a run on start.** A plan `applying`, `reconciling`, or
-   `retryable` after an `applying` event, because only the previous build
-   can settle a write that may have reached Audiobookshelf; a refusal for
-   space, integrity, an unsafe backup folder or the lock; a ledger from a
-   newer build; and a reset step (decision 8).
+3. **What blocks a run on start.** A refusal for space, integrity, an
+   unsafe backup folder or the lock; a ledger from a newer build; and a
+   reset step (decision 8). A write that may have reached Audiobookshelf no
+   longer blocks one: the run keeps it for read-back ([amendment](#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)).
 4. **The waiting page.** When a run is blocked the entry point does not
    exit. It serves liveness, readiness (`upgrade_waiting`, not ready) and
    one fixed page that names the reason and the next step, with no title,
@@ -1235,7 +1241,8 @@ This amendment reverses that rejection in part, by the owner's answer. A
 run on start may set aside owner choices that are not yet written, without
 asking first. It is not silent: every item is listed afterwards with its
 work, a verified restore point is kept, nothing in Audiobookshelf changes,
-and no run starts while a write to Audiobookshelf is unsettled. Startup's
+and no write is sent again, and none is recorded as written or not written
+until it is read back ([amendment](#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)). Startup's
 new authority is the command's, no wider.
 
 ### Effect on the plain-index amendment
@@ -1306,3 +1313,51 @@ without a request and without counting against the daily cap
 ([ADR-0112](0112-keep-the-reviewers-answers.md)). Cover review and description
 advice likewise send no request for a question already answered; only new
 questions are paid for.
+
+## Amendment: a write of unknown outcome is read back after the run (#2200)
+
+A write the previous build sent but did not confirm stopped every run, so a
+container that updated while Audiobookshelf restarted served only the waiting
+page until the owner started the previous build. The new build can settle the
+write itself: its plan, history and pending read are ledger state, and the
+server already reads such a write back on every restart.
+
+1. **It no longer blocks.** Upgrade-on-start decision 3 no longer lists a
+   plan `applying`, `reconciling`, or `retryable`, `claimed` or
+   connection-stale after an `applying` event. Such a plan stops no run, on
+   start or by the command, with or without the flag.
+2. **The run keeps it for read-back.** In step 4, before the revocation,
+   every run moves each such `retryable`, `claimed` or connection-stale plan
+   to `reconciling` (`restart_readback`) with a targeted read pending,
+   keeping its attempt, claim token and whole history; a plan already
+   `applying` or `reconciling` is left as it is. The revocation then
+   withdraws its authority like every other, so it is never sent again; it
+   can only be read back.
+3. **The new build reads it back first.** The server reads each one back
+   through ADR-0039's reconciliation at start. Until it is settled, the
+   field's ready plans wait unclaimed and its pending decisions are not
+   planned, as under a field hold. The read decides: the desired value is
+   `verified`; the value from before closes it `stale` (`not_applied`), an
+   owner answer stays an unwritten answer and is carried as decision 2
+   carries one, and Automatic decides its field again from the next read; a
+   third value stops it for the owner, as today.
+4. **Nothing is guessed.** A read-back that meets a lost connection
+   (ADR-0039's list) records nothing about the outcome; the plan waits for
+   its connection and is read again once the connection is reached, with no
+   attempt limit, since it sends nothing. A definite refusal for the book, a
+   `4xx` other than `408` or `429` and a `404` included, closes it `stale`
+   (`restart_readback`): not confirmed, assumed neither written nor not.
+5. **What is said.** The command's report counts these writes in their own
+   list, which stops nothing. The upgrade notice in Activity says how many
+   there were when there were any; each read-back's outcome is an ordinary
+   row in Activity. The waiting page loses this reason.
+6. **The restore point is unchanged.** Putting it back with the previous
+   release finds each such plan as it was before the run, and the previous
+   build reads it back itself.
+
+This replaces "no run starts while a write to Audiobookshelf is unsettled"
+under "Effect on Regenerate silently at startup" with "no write is sent
+again, and none is recorded as written or not written until it is read
+back". The negative consequence "the gate can stay shut while … a write's
+outcome is unknown" no longer holds for a write; in its place, a field whose
+write is unconfirmed waits while Audiobookshelf cannot be reached.
