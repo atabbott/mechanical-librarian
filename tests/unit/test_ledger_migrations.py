@@ -410,7 +410,10 @@ def test_a_rewritten_resolution_carries_that_librarys_consents(
     assert after["consented_destinations"] == before["consented_destinations"]
     assert after["lapsed_consents"] == []
     (resolved_policy_id,) = _resolved_policy_ids(path)
-    assert _consents(path) == sorted(_carried_rows(rows, resolved_policy_id, 2))
+    # The run's epoch, read back: `_exact` regenerates first wherever the
+    # fixture's derived partition is from another build (its Unicode data).
+    (epoch,) = _query(path, "SELECT derived_epoch FROM ledger_meta")[0]
+    assert _consents(path) == sorted(_carried_rows(rows, resolved_policy_id, epoch))
     assert _counts(path)[-1][:2] == (4, 0)
 
 
