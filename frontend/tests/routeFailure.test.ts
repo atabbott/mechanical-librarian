@@ -6,7 +6,7 @@ import {
   ResponseDecodeError,
   SessionExpiredError,
 } from '../src/api/http'
-import { routeFailureCopy } from '../src/routeFailure'
+import { routeFailureCopy, type RouteFailureCopy } from '../src/routeFailure'
 
 const network =
   "Couldn't reach the server. Check that Mechanical Librarian is running, then try again."
@@ -24,7 +24,7 @@ const decodeFailure = new ResponseDecodeError({
 
 // #1756: one row per reason a route can fail, each pinning the whole copy.
 describe('routeFailureCopy', () => {
-  it.each([
+  it.each<{ id: string; error: unknown; copy: RouteFailureCopy }>([
     {
       id: 'session expired',
       error: new SessionExpiredError(),

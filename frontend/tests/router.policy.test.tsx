@@ -360,7 +360,7 @@ describe('Policy route', () => {
       return { http, policyCommand, readsBefore }
     }
 
-    it.each([
+    it.each<[string, ApiError]>([
       ['a server failure', new ApiError(503, 'persistence')],
       ['a lost answer', new AmbiguousMutationError()],
     ])(
