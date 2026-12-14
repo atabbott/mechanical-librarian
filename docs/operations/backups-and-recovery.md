@@ -81,7 +81,8 @@ of them is a way to export credentials.
    reference, unless a regeneration restore point is kept.
 3. Restore the matching deploy-side files. They must pass the same validation
    as at any start.
-4. Start the container.
+4. Start the container. If you checked out another version to match the
+   backup, build it as you start it: `docker compose up --build -d`.
 
 Restore only into a build whose schemas match the backup. Otherwise startup
 refuses the stores without changing them. When only what preparation makes

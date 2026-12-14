@@ -737,10 +737,10 @@ None of these has target-write, media-write or startup authority.
 - `regenerate-derived`
   ([ADR-0108](decisions/0108-ledger-and-derived-state.md)) alone writes the
   canonical database outside the server: each container start runs it with
-  `--retire-pending` first, and the owner can run it on the stopped volume. Under the binding's lock, contacting nothing, it
-  keeps a verified backup, then in one transaction replaces derived state or
-  its plain indexes, migrates an earlier ledger, revokes authority and closes
-  unsent writes, Resume requests and policy checks. Its report names no
+  `--retire-pending` first, and owners can run it on the stopped volume. Under the binding's lock, contacting nothing, it
+  keeps a verified backup, then in one transaction updates only plain
+  indexes, or replaces derived state, migrates an earlier ledger, revokes
+  authority and closes unsent writes, Resume requests and policy checks. Its report names no
   title, path, value or credential.
 - [Reviewer cost measurement](../development/reviewer-cost-measurement.md)
   is read-only by default; paid runs need explicit confirmation and a

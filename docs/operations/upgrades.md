@@ -75,7 +75,7 @@ done. It refuses while a server holds the volume.
 4. If it stops at its report, read it, then run it again with
    `--retire-pending` ([The report](#the-report)).
 5. When it prints `Regenerated.` or `Updated in place.`, start the server
-   with `docker compose up -d`.
+   with `docker compose up -d`, which runs the image step 2 built.
 
 The command exits 0 when it regenerated, updated in place or found nothing to
 do, 1 when it
@@ -107,7 +107,9 @@ right the same way.
 ### Writes still under way
 
 A start and the command first check for work the previous build has to
-finish. A write that may have reached Audiobookshelf always stops them. The
+finish. A write that may have reached Audiobookshelf always stops a
+regeneration, including an index update that fell back to one; an index
+update that succeeds goes ahead. The
 start then changes nothing and the [waiting page](#the-waiting-page) says
 "Audiobookshelf may have received a write the previous build sent, so
 nothing was changed. Start the previous build with the connection reachable
@@ -128,7 +130,8 @@ To let the work finish on the previous build:
 1. Check out the version you ran before, and start it with
    `docker compose up --build -d`.
 2. With the connection reachable, wait until Activity shows the work done.
-3. Stop the container, check out the new version again, and start it.
+3. Stop the container, check out the new version again, and start it with
+   `docker compose up --build -d`.
 
 ### The report
 

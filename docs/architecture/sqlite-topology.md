@@ -41,7 +41,8 @@ tables stay separate is recorded in
   opens the application database: it updates plain indexes on derived
   tables in place, regenerates derived state from another build, and
   migrates an earlier ledger format. When it cannot, the server shows the
-  waiting page and changes nothing; each reason says how to recover (free
+  waiting page and leaves the database as it was, though an index update
+  may already have replaced the restore point; each reason says how to recover (free
   space, restore the backup after a failed integrity check, start the
   previous or newer build), as
   [Upgrades](../operations/upgrades.md#the-waiting-page) lists. Only a
