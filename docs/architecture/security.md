@@ -203,9 +203,9 @@ revision check and the settings and secret update are one transaction. A
 secret is 1 to 2,048 printable non-whitespace ASCII characters with no scheme
 prefix; reads show only presence and, from eight characters, the last four.
 Reviewer paths are never browser fields. When `/data/config.json` exists,
-covered writes are refused and the store is not read. Delete restore point
-removes only `regenerate-derived`'s private copies, via the bound `/data`,
-following no link, and writes no database.
+covered writes are refused and the store is not read. Restore point deletes
+(Settings or 30-day) remove only `regenerate-derived`'s files, via bound
+`/data`, following no link, writing no database.
 
 New settings start a dormant successor runtime under one cutover lock. A
 commit failure keeps the predecessor; a fault after commit stops the server

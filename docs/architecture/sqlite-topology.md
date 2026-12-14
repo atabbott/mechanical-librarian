@@ -695,7 +695,8 @@ cannot see update-only changes or rolled-back work.
   refuse as before.
 - `regenerate-derived` opens the file through the server's binding, so it
   refuses while a server holds it, and validates the ledger alone. It keeps a
-  verified copy in `regeneration-backup/`, then in one `BEGIN EXCLUSIVE`
+  verified copy in `regeneration-backup/`, deleted after 30 days, then in one
+  `BEGIN EXCLUSIVE`
   transaction drops every object outside the ledger, revokes every current
   authority, advances the epoch, recreates the
   derived objects and their seed rows, appends its audit row and runs the
