@@ -85,9 +85,11 @@ indexes the database is read through. When they are the only difference, the
 container updates them in place when it starts, before the server opens the
 database. It takes the [restore point](#the-restore-point) first, keeps every
 answer, write and prepared work, reads no library again and shows no notice.
-A write still under way does not stop it. If the volume or its temporary
-space fills, it undoes the change and shows the
-[waiting page](#the-waiting-page), which names `regenerate-derived`.
+A write still under way does not stop it. If the volume fills while it takes
+the restore point, it changes nothing and the
+[waiting page](#the-waiting-page) says the volume is too full. If the volume
+or its temporary space fills while it builds the indexes, it undoes the
+change and the waiting page names `regenerate-derived`.
 `regenerate-derived` does the same update when you run it, printing
 `Updated in place.`, with no report and no `--retire-pending`; if space runs
 out there, it goes on as a regeneration with the same restore point. Any
@@ -360,8 +362,11 @@ one whose `private/` holds kept stores.
 
 ## The waiting page
 
-When a start cannot go ahead, the container keeps running, changes nothing
-and shows one page at its usual address that says why and what to do. It
+When a start cannot go ahead, the container keeps running, leaves the
+database as it was and shows one page at its usual address that says why and
+what to do. A start that stopped during an index update may already have
+taken the [restore point](#the-restore-point), replacing a copy of the same
+database, or removed that copy to make room for it. It
 needs no sign-in and shows nothing from your library. `/health/ready` answers
 `503 upgrade_waiting`, so Docker reports the container unhealthy, and the log
 has one `upgrade_waiting` line naming the reason

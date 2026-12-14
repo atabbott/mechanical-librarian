@@ -253,8 +253,10 @@ never falls back, imports, migrates or repairs. The one exception is an
 upgrade that changes only the database's indexes: the container updates them
 in place before the server starts, as `regenerate-derived` does. When an
 upgrade cannot go ahead, it stays up and shows the
-[waiting page](upgrades.md#the-waiting-page) instead of exiting. What to do
-after a refusal is in [upgrades](upgrades.md).
+[waiting page](upgrades.md#the-waiting-page) instead of exiting; a database
+that needs a clean rebuild, or whose ledger was altered, still stops it with
+one line of guidance. What to do after a refusal is in
+[upgrades](upgrades.md).
 
 **Crash recovery.** After a crash the container can recover one interrupted
 database transaction on its own. It checks a private copy first and needs free

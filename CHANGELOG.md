@@ -24,7 +24,8 @@ brackets are GitHub issues.
   container starts: answers, writes and prepared work are kept, no library is
   read again and no notice is shown. When an upgrade cannot go ahead, the
   container no longer exits and restarts: it stays up, reports not ready and
-  shows a page that says why and what to do (#2163).
+  shows a page that says why and what to do. A database that needs a clean
+  rebuild, or whose ledger was altered, still stops the start (#2163).
 - **Ledger migration.** A cover you chose that is not yet written is kept
   across an upgrade when the work's new covers include the same picture, and
   is written once you allow it. Otherwise the cover is asked again and says
