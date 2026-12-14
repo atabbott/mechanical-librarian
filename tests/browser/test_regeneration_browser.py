@@ -464,7 +464,9 @@ def test_activity_lists_what_was_set_aside_and_each_work_opens_its_field() -> No
             expect(notice.get_by_role("link", name="Set aside work 2")).to_have_count(0)
             notice.get_by_role("button", name="Show all 7", exact=True).click()
             expect(items).to_have_count(7)
-            sixth = notice.get_by_role("link", name="Set aside work 6", exact=True)
+            sixth = notice.get_by_role(
+                "link", name="Set aside work 6, Title", exact=True
+            )
             expect(sixth).to_be_focused()
             # The next Tab stays in the notice, after the revealed works.
             page.keyboard.press("Tab")
@@ -474,7 +476,9 @@ def test_activity_lists_what_was_set_aside_and_each_work_opens_its_field() -> No
             )
             assert page.evaluate(_NO_SIDEWAYS_SCROLL)
 
-            notice.get_by_role("link", name="Set aside work 1", exact=True).click()
+            notice.get_by_role(
+                "link", name="Set aside work 1, Title", exact=True
+            ).click()
             expect(page).to_have_url(
                 re.compile(
                     rf"/library\?(?=.*preview={cases['item-b']})(?=.*field=title)"
@@ -486,9 +490,15 @@ def test_activity_lists_what_was_set_aside_and_each_work_opens_its_field() -> No
 
 
 # Each linked work in the set-aside list is a 44px target, inside the notice,
-# and no two overlap.
+# and no two overlap; each link is its whole row, the field included; and the
+# rows after the first (the long title) are one height, linked or not.
 _LINK_TARGETS = """(notice) => {
   const box = notice.getBoundingClientRect()
+  const rows = [...notice.querySelectorAll('li')]
+  const whole = rows.filter(li => li.querySelector('a'))
+    .every(li => li.querySelector('a').textContent === li.textContent
+      && li.textContent.endsWith(', Title'))
+  const rowHeights = rows.slice(1).map(li => Math.round(li.getBoundingClientRect().height))
   const links = [...notice.querySelectorAll('li a')].map(a => a.getBoundingClientRect())
   const small = links.filter(r => r.width < 44 || r.height < 44)
   const outside = links.filter(r => r.left < box.left - 1 || r.right > box.right + 1)
@@ -496,7 +506,8 @@ _LINK_TARGETS = """(notice) => {
     r.top < links[i].bottom - 0.5 && links[i].top < r.bottom - 0.5
     && r.left < links[i].right && links[i].left < r.right)
   return {links: links.length, small: small.length, outside: outside.length,
-    overlapping: overlapping.length, heights: links.map(r => Math.round(r.height))}
+    overlapping: overlapping.length, heights: links.map(r => Math.round(r.height)),
+    whole, rowHeights, evenRows: new Set(rowHeights).size === 1}
 }"""
 
 _LONG_TITLE = (
@@ -513,9 +524,10 @@ _LONG_TITLE = (
 def test_each_set_aside_work_is_a_44px_target_and_long_titles_wrap(
     width: int, text: str
 ) -> None:
-    """Activity's linked works are 44px targets that never overlap, with a
-    long title wrapping inside its link rather than widening the page
-    (#2155)."""
+    """Activity's linked works are 44px targets that never overlap, each the
+    whole row with its field, and rows are evenly spaced, linked or not; a
+    long title wraps inside its link, field included, rather than widening
+    the page (#2155)."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         cases = _regenerated_library(root)
@@ -530,6 +542,8 @@ def test_each_set_aside_work_is_a_44px_target_and_long_titles_wrap(
                 set_root_text(page, text)
             measured = notice.evaluate(_LINK_TARGETS)
             assert measured["links"] == 2, measured
+            assert measured["whole"], (width, text, measured)
+            assert measured["evenRows"], (width, text, measured)
             assert (
                 measured["small"],
                 measured["outside"],
@@ -539,7 +553,9 @@ def test_each_set_aside_work_is_a_44px_target_and_long_titles_wrap(
                 0,
                 0,
             ), (width, text, measured)
-            long_link = notice.get_by_role("link", name=_LONG_TITLE, exact=True)
+            long_link = notice.get_by_role(
+                "link", name=f"{_LONG_TITLE}, Title", exact=True
+            )
             line = long_link.evaluate(
                 "a => parseFloat(getComputedStyle(a).lineHeight)"
                 " || parseFloat(getComputedStyle(a).fontSize) * 1.2"

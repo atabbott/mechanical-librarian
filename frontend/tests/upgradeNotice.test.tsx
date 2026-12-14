@@ -416,12 +416,12 @@ describe('what the upgrade set aside (#2155)', () => {
       'Work 3, Cover',
     ])
     // A work with a case links to the field asked again in Library, as
-    // Attention does; one preparation has not reached does not.
-    expect(within(section).getByRole('link', { name: 'Work 1' })).toHaveAttribute(
-      'href',
-      '/library?lens=all&preview=case-1&field=authors',
-    )
-    expect(within(section).queryByRole('link', { name: 'Work 3' })).toBeNull()
+    // Attention does, the whole line its name; one preparation has not
+    // reached does not.
+    const first = within(section).getByRole('link', { name: 'Work 1, Authors' })
+    expect(first).toHaveAttribute('href', '/library?lens=all&preview=case-1&field=authors')
+    expect(first.closest('li')?.textContent).toBe(first.textContent)
+    expect(within(section).queryByRole('link', { name: /^Work 3/ })).toBeNull()
     expect(within(section).getByRole('link', { name: 'Delete it in Settings' })).toHaveAttribute(
       'href',
       '/settings?group=access',
@@ -460,10 +460,10 @@ describe('what the upgrade set aside (#2155)', () => {
     )
     renderRoute('/activity', httpWith(setAside(items)))
     await user.click(await screen.findByRole('button', { name: 'Show all 7' }))
-    const sixth = screen.getByRole('link', { name: 'Work 6' })
+    const sixth = screen.getByRole('link', { name: /^Work 6, / })
     await waitFor(() => expect(sixth).toHaveFocus())
     await user.tab()
-    expect(screen.getByRole('link', { name: 'Work 7' })).toHaveFocus()
+    expect(screen.getByRole('link', { name: /^Work 7, / })).toHaveFocus()
   })
 
   it('links an untitled work with a case to its field, with the untitled words', async () => {
@@ -492,7 +492,7 @@ describe('what the upgrade set aside (#2155)', () => {
     const section = sectionOf(button)
     await user.click(button)
     expect(section.querySelectorAll('li')).toHaveLength(5_000)
-    expect(within(section).getByRole('link', { name: 'Work 5000' })).toBeVisible()
+    expect(within(section).getByRole('link', { name: /^Work 5000, / })).toBeVisible()
   }, 30_000)
 
   it('counts in Show all the works it will show, never the run total', async () => {

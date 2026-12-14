@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import type { ReactNode, RefObject } from 'react'
+import type { RefObject } from 'react'
 
 import { ApiError, TARGET_DESTINATIONS, refusalCopy, uncertainWriteOutcome } from '../api/http'
 import type {
@@ -154,25 +154,23 @@ const SetAsideWork = ({
   const focusable = { ref: focusRef, tabIndex: focusRef ? -1 : undefined }
   // A work preparation has not read again yet has no case to open. One that
   // has opens in Library on the field that is asked again, as Attention does,
-  // titled or not.
-  const opened = (text: string): ReactNode =>
-    item.review_case_id === null ? (
-      text
-    ) : (
-      <Link to="/library" search={{ ...bookSearch(item.review_case_id), field: item.destination }}>
-        {text}
-      </Link>
-    )
-  if (item.title === null)
-    return (
-      <li {...focusable}>
-        {opened(upgradeNoticeCopy.untitledWork(field, libraryName(item.library)))}
-      </li>
-    )
+  // titled or not; the whole line is the link, so its name says the field.
+  const text =
+    item.title === null
+      ? upgradeNoticeCopy.untitledWork(field, libraryName(item.library))
+      : `${item.title}${upgradeNoticeCopy.workField(field)}`
   return (
     <li {...focusable}>
-      {opened(item.title)}
-      {upgradeNoticeCopy.workField(field)}
+      {item.review_case_id === null ? (
+        <span>{text}</span>
+      ) : (
+        <Link
+          to="/library"
+          search={{ ...bookSearch(item.review_case_id), field: item.destination }}
+        >
+          {text}
+        </Link>
+      )}
     </li>
   )
 }
