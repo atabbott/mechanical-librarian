@@ -1117,18 +1117,19 @@ def test_only_a_plain_index_difference_is_updated_in_place(
     assert opens(path)
 
 
-@pytest.mark.parametrize("blocked", [False, True], ids=["regenerates", "gate"])
+@pytest.mark.parametrize("sent", [False, True], ids=["planned", "sent"])
 def test_a_full_temporary_area_rolls_back_and_continues_as_a_regeneration(
     owner: OwnerStore,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    blocked: bool,
+    sent: bool,
 ) -> None:
     """A full temporary area or volume while the indexes are built rolls the
     update back; the run goes on as a regeneration under every rule of one,
-    with the one backup it took (#2149)."""
+    with the one backup it took (#2149), a write that may have been sent
+    included (#2200)."""
     operation = owner.plan(owner.decide("accept", GENRES, destination="genres"))
-    if blocked:
+    if sent:
         _stage(owner, operation.plan.plan_id, "applying")
     owner.close()
     path = owner.root / "owner.sqlite"
@@ -1149,18 +1150,14 @@ def test_a_full_temporary_area_rolls_back_and_continues_as_a_regeneration(
     status, _, outcome = _run(path, retire_pending=True)
     assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
         {"event": "derived_index_update", "outcome": "full"},
-        *([] if blocked else _REGENERATION_EVENTS),
+        *_REGENERATION_EVENTS,
     ]
     assert backups == [True]
     assert os.listdir(path.parent / "regeneration-backup") == ["epoch-0.sqlite3"]
-    if blocked:
-        assert (status, outcome.kind) == (1, "gate")
-        assert (_sha(path), _objects(path)) == before
-        assert _regenerations(path) == 0
-    else:
-        assert (status, outcome.kind) == (0, "regenerated")
-        assert _regenerations(path) == 1
-        assert opens(path)
+    assert (status, outcome.kind) == (0, "regenerated")
+    assert (_sha(path), _objects(path)) != before
+    assert _regenerations(path) == 1
+    assert opens(path)
 
 
 @pytest.mark.parametrize(
@@ -1168,10 +1165,10 @@ def test_a_full_temporary_area_rolls_back_and_continues_as_a_regeneration(
     [
         ("planned", False, False, "indexes_updated", ["epoch-1.sqlite3"]),
         ("planned", True, True, "regenerated", ["epoch-1.sqlite3"]),
-        ("applying", True, True, "gate", ["epoch-0.sqlite3", "epoch-1.sqlite3"]),
+        ("applying", True, True, "regenerated", ["epoch-1.sqlite3"]),
         ("resume", True, False, "report", ["epoch-0.sqlite3", "epoch-1.sqlite3"]),
     ],
-    ids=["updated", "regenerates", "gate", "report"],
+    ids=["updated", "regenerates", "sent", "report"],
 )
 def test_an_earlier_restore_point_is_kept_until_something_is_saved(
     tmp_path: Path,
@@ -1184,9 +1181,9 @@ def test_an_earlier_restore_point_is_kept_until_something_is_saved(
 ) -> None:
     """The index update keeps the restore point of the regeneration before it
     until the update or its fallback regeneration commits; a fallback that
-    then stops at the gate or the report keeps both copies (#2149). An open
-    Resume request stops it at the report, as a write never sent no longer
-    does (#2162)."""
+    then stops at the report keeps both copies (#2149). An open Resume
+    request stops it at the report, as neither a write never sent (#2162)
+    nor one that may have been sent (#2200) does."""
     root = tmp_path / "owner"
     root.mkdir(mode=0o700)
     directory = root / "regeneration-backup"
@@ -1209,7 +1206,7 @@ def test_an_earlier_restore_point_is_kept_until_something_is_saved(
     if full:
         _fails_in_the_transaction(monkeypatch, "_update_plain_indexes", _sqlite_full())
     status, _, outcome = _run(path, retire_pending=retire_pending)
-    assert (status, outcome.kind) == (int(kind in {"gate", "report"}), kind)
+    assert (status, outcome.kind) == (int(kind == "report"), kind)
     assert sorted(os.listdir(directory)) == kept
     if "epoch-0.sqlite3" in kept:
         assert (directory / "epoch-0.sqlite3").read_bytes() == earlier
@@ -1626,20 +1623,10 @@ _RETRIED_AFTER_SENDING = (
 )
 
 
-@pytest.mark.parametrize(
-    "state",
-    ["applying", "reconciling", *_RETRIED_AFTER_SENDING],
-    ids=["applying", "reconciling", *_RETRIED_AFTER_SENDING],
-)
-def test_a_write_that_reached_audiobookshelf_blocks_even_with_the_flag(
-    owner: OwnerStore, state: str
-) -> None:
-    """A write that was sent once stays unsettled while it is retried: when
-    its connection is down at the retry (`stale`, which the previous build
-    revives to `retryable` and settles by read-back) or it was claimed again
-    when the server stopped. No run closes it as a write never sent (#2162
-    review: closing it would tell the owner a write Audiobookshelf may hold
-    was never written)."""
+def _sent_write(owner: OwnerStore, state: str) -> str:
+    """A write that was sent once, left `state` when the server stopped:
+    sent and unconfirmed, being read back, or retried after its send while
+    its connection was down or claimed again."""
     operation = owner.plan(owner.decide("accept", GENRES, destination="genres"))
     plan_id = operation.plan.plan_id
     if state in _RETRIED_AFTER_SENDING:
@@ -1653,73 +1640,149 @@ def test_a_write_that_reached_audiobookshelf_blocks_even_with_the_flag(
             owner.repository.claim_field_effect(
                 plan_id, "retryable", "d" * 64, owner.clock()
             )
-        assert (
-            owner.repository.get_field_effect(plan_id).state
-            == {
-                "retryable-after-applying": "retryable",
-                "connection-after-applying": "stale",
-                "claimed-after-applying": "claimed",
-            }[state]
-        )
     else:
-        _stage(owner, operation.plan.plan_id, state)
+        _stage(owner, plan_id, "applying")
+        if state == "reconciling":
+            owner.repository.schedule_field_effect_reconciliation(
+                plan_id, "applying", owner.clock()
+            )
+    return plan_id
+
+
+def _plan_rows(path: Path, plan_id: str) -> tuple[Any, ...]:
+    connection = sqlite3.connect(path)
+    try:
+        return (
+            connection.execute(
+                "SELECT state,json_extract(document,'$.failure'),"
+                "json_extract(document,'$.attempt'),"
+                "json_extract(document,'$.claim_token') FROM field_effects "
+                "WHERE plan_id=?",
+                (plan_id,),
+            ).fetchone(),
+            connection.execute(
+                "SELECT kind,state FROM field_effect_actions WHERE plan_id=?",
+                (plan_id,),
+            ).fetchall(),
+            [
+                (kind, failure)
+                for kind, failure in connection.execute(
+                    "SELECT json_extract(document,'$.state'),"
+                    "json_extract(document,'$.failure') FROM field_effect_events "
+                    "WHERE plan_id=? ORDER BY sequence",
+                    (plan_id,),
+                )
+            ],
+            connection.execute(
+                "SELECT count(*) FROM field_effect_authorities WHERE current=1"
+            ).fetchone()[0],
+        )
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    "flag", [False, True], ids=["without_the_flag", "with_the_flag"]
+)
+@pytest.mark.parametrize(
+    "state",
+    ["applying", "reconciling", *_RETRIED_AFTER_SENDING],
+    ids=["applying", "reconciling", *_RETRIED_AFTER_SENDING],
+)
+def test_a_write_that_may_have_reached_audiobookshelf_is_kept_for_its_read_back(
+    owner: OwnerStore, state: str, flag: bool
+) -> None:
+    """A write that was sent once stops no run, flag or not (#2200). A
+    retry, claim or connection wait after its send moves to `reconciling`
+    (`restart_readback`) with its targeted read pending, keeping its attempt,
+    claim token and history; one already applying or being read back is left
+    as it is. The revocation then withdraws its authority like every other
+    and closes none of them, so none is sent again or closed unread: the
+    server reads each back. The report counts it on its own line, and the
+    audit counts it."""
+    plan_id = _sent_write(owner, state)
     target = owner.case.target
+    before = owner.repository.get_field_effect(plan_id)
     path = _closed(owner)
-    for flag in (False, True):
-        _, lines, outcome = _refuses_unchanged(path, retire_pending=flag)
-        assert outcome.kind == "gate"
-        assert [item.reason for item in outcome.items] == [Reason.MAY_HAVE_RECEIVED]
-        assert lines == [
-            cli.MUST_FINISH,
-            f"{cli.REASONS[Reason.MAY_HAVE_RECEIVED]} {cli.FINISH_REACHABLE}",
-            f"  {target['connection']}/{target['library']}, work {target['item']}, "
-            "Genres",
-        ]
+    history = _plan_rows(path, plan_id)[2]
+    status, lines, outcome = _run(path, retire_pending=flag)
+    assert (status, outcome.kind) == (0, "regenerated")
+    assert lines == [
+        f"{target['connection']}/{target['library']}",
+        "  " + cli.UNWRITTEN.format(n=1),
+        "  " + cli.READBACK.format(n=1),
+        cli.UPPER_LIMITS,
+        cli.REGENERATED_AS_LISTED,
+    ]
+    assert outcome.reports[0].readback == 1
+    assert opens(path)
+    row, actions, events, current = _plan_rows(path, plan_id)
+    kept = state in _RETRIED_AFTER_SENDING
+    expected_state = "applying" if state == "applying" else "reconciling"
+    assert row == (
+        expected_state,
+        "restart_readback" if kept else before.failure,
+        before.attempt,
+        before.claim_token,
+    )
+    assert actions == ([] if state == "applying" else [("targeted_read", "pending")])
+    assert events == [
+        *history,
+        *([("reconciling", "restart_readback")] if kept else []),
+    ]
+    assert current == 0
+    counts = _counts(path)
+    assert (counts["writes_kept_for_readback"], counts["plans_retired"]) == (1, 0)
 
 
-def test_a_sent_write_blocks_beside_unsent_and_stopped_ones(owner: OwnerStore) -> None:
-    """A write that may have reached Audiobookshelf stops the run, flag or
-    not, with the database unchanged, and is the only item named, though a
-    write never sent and one stopped for the owner sit beside it (#2162)."""
+def test_a_sent_write_is_kept_beside_unsent_and_stopped_ones(
+    owner: OwnerStore,
+) -> None:
+    """A write that may have reached Audiobookshelf goes ahead with the run
+    beside a write never sent, which closes, and one stopped for the owner,
+    which stays as it is (#2162, #2200)."""
     stopped = owner.plan(
         owner.decide(
             "accept", {"kind": "list", "value": ["Espionage"]}, destination="tags"
         ),
         seed=False,
     )
-    assert owner.service.apply(stopped.plan.plan_id).state == "stale"
-    owner.plan(
+    stopped_failure = owner.service.apply(stopped.plan.plan_id).failure
+    unsent = owner.plan(
         owner.decide(
             "accept", {"kind": "list", "value": ["Example, Ada"]}, destination="authors"
         )
     )
-    sent = owner.plan(owner.decide("accept", GENRES, destination="genres"))
-    _stage(owner, sent.plan.plan_id, "applying")
-    target = owner.case.target
+    sent = _sent_write(owner, "retryable-after-applying")
     path = _closed(owner)
-    for flag in (False, True):
-        _, lines, outcome = _refuses_unchanged(path, retire_pending=flag)
-        assert outcome.kind == "gate"
-        assert [(item.reason, item.destination) for item in outcome.items] == [
-            (Reason.MAY_HAVE_RECEIVED, "genres")
-        ]
-        assert lines == [
-            cli.MUST_FINISH,
-            f"{cli.REASONS[Reason.MAY_HAVE_RECEIVED]} {cli.FINISH_REACHABLE}",
-            f"  {target['connection']}/{target['library']}, work {target['item']}, "
-            "Genres",
-        ]
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated")
+    assert "  " + cli.READBACK.format(n=1) in lines
+    assert "  " + cli.STOPPED.format(n=1) in lines
+    assert lines.index("  " + cli.READBACK.format(n=1)) > lines.index(
+        "  " + cli.STOPPED.format(n=1)
+    )
+    assert _plan_rows(path, sent)[0][:2] == ("reconciling", "restart_readback")
+    assert _plan_rows(path, unsent.plan.plan_id)[0][:2] == (
+        "superseded",
+        "authority_superseded",
+    )
+    assert _plan_rows(path, stopped.plan.plan_id)[0][:2] == ("stale", stopped_failure)
+    counts = _counts(path)
+    assert (counts["writes_kept_for_readback"], counts["plans_retired"]) == (1, 1)
 
 
-def test_the_gate_names_what_it_can_see_offline(owner: OwnerStore) -> None:
-    operation = owner.plan(owner.decide("accept", GENRES, destination="genres"))
-    _stage(owner, operation.plan.plan_id, "applying")
-    path = _closed(owner)
+def test_a_waiting_item_names_what_it_can_see_offline(tmp_path: Path) -> None:
+    root = tmp_path / "owner"
+    root.mkdir(mode=0o700)
+    path = _resume_after_a_regeneration(root)
+    _another_build(path)
     rewrite(path, "UPDATE field_effect_control SET paused=1")
     rewrite(path, "UPDATE review_preparation_owner_control SET paused=1")
     configured = SimpleNamespace(libraries=())
     _, lines, outcome = _refuses_unchanged(path, configuration=lambda: configured)
     (item,) = outcome.items
+    assert item.reason is Reason.RESUME
     assert item.causes == (
         Cause.WRITES_PAUSED,
         Cause.PREPARATION_PAUSED,
@@ -1728,14 +1791,14 @@ def test_the_gate_names_what_it_can_see_offline(owner: OwnerStore) -> None:
     # The causes follow the reason; a library no longer configured can never
     # finish, so the line ends by asking for it back.
     assert lines[1] == (
-        "Audiobookshelf may have received this write. Writes are paused. "
+        "Resume automatic handling is waiting for its scan. Writes are paused. "
         "Preparation is paused. This library is no longer in the settings. Add "
         "the library back in Settings on the previous build."
     )
-    # In store mode, a store with no settings names no library reason.
+    # In store mode, the store's own settings name the library.
     _, lines, stored = _refuses_unchanged(path)
     assert stored.items[0].causes == (Cause.WRITES_PAUSED, Cause.PREPARATION_PAUSED)
-    assert lines[1].endswith("Preparation is paused. " + cli.FINISH_REACHABLE)
+    assert lines[1].endswith("Preparation is paused. " + cli.READ_ACTIVITY)
 
 
 def test_open_resume_and_processing_policy_predicates() -> None:
@@ -1780,7 +1843,7 @@ def test_the_waiting_items_render_grouped_with_their_action_last() -> None:
     names (copy v2): repeated items do not repeat the sentence, and a policy
     check names no work."""
     waiting = regeneration.BlockingItem(
-        Reason.MAY_HAVE_RECEIVED, (), "home", "Books", "item-1", "title"
+        Reason.RESUME, (), "home", "Books", "item-1", "title"
     )
     lines: list[str] = []
     cli.render(
@@ -1789,7 +1852,12 @@ def test_the_waiting_items_render_grouped_with_their_action_last() -> None:
             items=(
                 waiting,
                 regeneration.BlockingItem(
-                    Reason.RESUME, (), "home", "Books", "item-1", "description"
+                    Reason.RESUME,
+                    (Cause.LIBRARY_NOT_CONFIGURED,),
+                    "home",
+                    "Old",
+                    "item-1",
+                    "description",
                 ),
                 dataclasses.replace(waiting, item_id="item-2", destination="series"),
                 regeneration.BlockingItem(Reason.POLICY, (Cause.PREPARATION_PAUSED,)),
@@ -1799,13 +1867,14 @@ def test_the_waiting_items_render_grouped_with_their_action_last() -> None:
     )
     assert [line.rstrip("\n") for line in lines] == [
         cli.STILL_WAITING,
-        "Audiobookshelf may have received this write. Start the previous build "
-        "with the connection reachable and let it finish.",
-        "  home/Books, work item-1, Title",
-        "  home/Books, work item-2, Series",
         "Resume automatic handling is waiting for its scan. Start the previous "
         "build and read Activity.",
-        "  home/Books, work item-1, Description",
+        "  home/Books, work item-1, Title",
+        "  home/Books, work item-2, Series",
+        "Resume automatic handling is waiting for its scan. This library is no "
+        "longer in the settings. Add the library back in Settings on the "
+        "previous build.",
+        "  home/Old, work item-1, Description",
         "A policy change is still checking works. Preparation is paused. Start "
         "the previous build and read Activity.",
         cli.GO_AHEAD,
@@ -1870,7 +1939,6 @@ class _Store:
         return self.session
 
 
-_SENT = BlockingItem(Reason.MAY_HAVE_RECEIVED, (), "home", "Books", "item-1", "title")
 _RESUME = BlockingItem(Reason.RESUME, (), "home", "Books", "item-2", "genres")
 _AUTHORED = LibraryReport(
     "home", "Books", authored=(regeneration.WorkField("item-3", "description"),)
@@ -1881,6 +1949,7 @@ _ONLY_LIST_1 = LibraryReport(
 _STOPPED_AND_LIST_1 = dataclasses.replace(
     _ONLY_LIST_1, stopped=(regeneration.WorkField("item-5", "genres"),)
 )
+_READBACK = dataclasses.replace(_ONLY_LIST_1, readback=2)
 _LIST_4 = LibraryReport(
     "home",
     "Books",
@@ -1890,20 +1959,22 @@ _LIST_4 = LibraryReport(
 
 
 @pytest.mark.parametrize(
-    ("blocking", "retirable", "report", "flag", "kind", "items"),
+    ("retirable", "report", "flag", "kind", "items"),
     [
-        ((_SENT,), (_RESUME,), _AUTHORED, False, "gate", (_SENT,)),
-        ((_SENT,), (_RESUME,), _AUTHORED, True, "gate", (_SENT,)),
-        ((), (_RESUME,), _ONLY_LIST_1, False, "report", (_RESUME,)),
-        ((), (), _AUTHORED, False, "regenerated", ()),
-        ((), (_RESUME,), _AUTHORED, True, "regenerated", ()),
-        ((), (), _ONLY_LIST_1, False, "regenerated", ()),
-        ((), (), _STOPPED_AND_LIST_1, False, "regenerated", ()),
-        ((), (), _LIST_4, False, "regenerated", ()),
+        ((_RESUME,), _READBACK, False, "report", (_RESUME,)),
+        ((), _READBACK, True, "regenerated", ()),
+        ((), _READBACK, False, "regenerated", ()),
+        ((_RESUME,), _ONLY_LIST_1, False, "report", (_RESUME,)),
+        ((), _AUTHORED, False, "regenerated", ()),
+        ((_RESUME,), _AUTHORED, True, "regenerated", ()),
+        ((), _ONLY_LIST_1, False, "regenerated", ()),
+        ((), _STOPPED_AND_LIST_1, False, "regenerated", ()),
+        ((), _LIST_4, False, "regenerated", ()),
     ],
     ids=[
-        "sent_write_stops_without_the_flag",
-        "sent_write_stops_with_the_flag",
+        "sent_write_beside_an_open_resume_stops_for_the_report",
+        "sent_write_goes_ahead_with_the_flag",
+        "sent_write_goes_ahead_without_the_flag",
         "open_resume_stops_for_the_report",
         "list_3_goes_ahead",
         "flag_confirms_the_report",
@@ -1913,20 +1984,19 @@ _LIST_4 = LibraryReport(
     ],
 )
 def test_the_decision_rule(
-    blocking: tuple[BlockingItem, ...],
     retirable: tuple[BlockingItem, ...],
     report: LibraryReport,
     flag: bool,
     kind: str,
     items: tuple[BlockingItem, ...],
 ) -> None:
-    """ADR-0108 step 4: a write that may have reached Audiobookshelf stops
-    the run, flag or not, and only it is named; without the flag, an open
-    Resume request or policy check, and list 4, stop the run with the
-    report, so the flag only confirms what was printed, while unwritten
-    answers, chosen descriptions (#2153) and writes stopped for the owner do
-    not (#2162); nothing is written unless the run goes ahead."""
-    session = _Session(Inspection(blocking, retirable, (report,), False))
+    """ADR-0108 step 4: without the flag, an open Resume request or policy
+    check, and list 4, stop the run with the report, so the flag only
+    confirms what was printed, while unwritten answers, chosen descriptions
+    (#2153), writes stopped for the owner (#2162) and writes that may have
+    reached Audiobookshelf (#2200) do not; nothing is written unless the run
+    goes ahead."""
+    session = _Session(Inspection(retirable, (report,), False))
     outcome = regenerate_derived(
         _Store(session), retire_pending=flag, configuration=_store_mode
     )
@@ -1940,11 +2010,10 @@ def test_the_decision_rule(
 
 
 @pytest.mark.parametrize(
-    ("blocking", "retirable", "report", "updated", "kind", "written"),
+    ("retirable", "report", "updated", "kind", "written"),
     [
-        ((), (), _ONLY_LIST_1, 2, "indexes_updated", ["backup keep_earlier", "update"]),
+        ((), _ONLY_LIST_1, 2, "indexes_updated", ["backup keep_earlier", "update"]),
         (
-            (_SENT,),
             (_RESUME,),
             _AUTHORED,
             2,
@@ -1953,15 +2022,12 @@ def test_the_decision_rule(
         ),
         (
             (),
-            (),
-            _ONLY_LIST_1,
+            _READBACK,
             None,
             "regenerated",
             ["backup keep_earlier", "update", "regenerate retire_pending=False"],
         ),
-        ((_SENT,), (), _ONLY_LIST_1, None, "gate", ["backup keep_earlier", "update"]),
         (
-            (),
             (_RESUME,),
             _ONLY_LIST_1,
             None,
@@ -1971,15 +2037,13 @@ def test_the_decision_rule(
     ],
     ids=[
         "updated_in_place",
-        "no_gate_and_no_report",
+        "no_report",
         "full_continues_as_a_regeneration",
-        "full_then_the_gate",
         "full_then_the_report",
     ],
 )
 def test_the_decision_rule_for_an_index_update(
     capsys: pytest.CaptureFixture[str],
-    blocking: tuple[BlockingItem, ...],
     retirable: tuple[BlockingItem, ...],
     report: LibraryReport,
     updated: int | None,
@@ -1987,11 +2051,11 @@ def test_the_decision_rule_for_an_index_update(
     written: list[str],
 ) -> None:
     """When only plain indexes differ the run takes the backup, keeping any
-    earlier copy, and updates them, with no gate or report, as it retires
+    earlier copy, and updates them, with no report, as it retires
     nothing. A full volume rolls the update back and the run goes on as a
     regeneration under every rule of one, without a second backup (#2149)."""
     session = _Session(
-        Inspection(blocking, retirable, (report,), False),
+        Inspection(retirable, (report,), False),
         plain_only=True,
         updated=updated,
     )
