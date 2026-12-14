@@ -158,7 +158,7 @@ def _patched_volume(root: Path) -> Any:
     )
 
 
-_V3 = Path(__file__).parents[1] / "fixtures" / "ledger" / "v3.sqlite3"
+_LEDGERS = Path(__file__).parents[1] / "fixtures" / "ledger"
 _PLAIN_ONLY = "DROP INDEX review_cases_report"
 _CLAIM = claim_token_digest("t" * 43)
 
@@ -199,9 +199,19 @@ def _newer_ledger(database: Path) -> None:
     )
 
 
-def _earlier_ledger(database: Path) -> None:
-    shutil.copyfile(_V3, database)
-    database.chmod(0o600)
+def _earlier_ledger(version: int) -> Callable[[Path], None]:
+    def copy(database: Path) -> None:
+        shutil.copyfile(_LEDGERS / f"v{version}.sqlite3", database)
+        database.chmod(0o600)
+
+    return copy
+
+
+def _claimed_of_another_build(database: Path) -> None:
+    _claimed(database)
+    rewrite(
+        database, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
+    )
 
 
 def _claimed_plain_only(database: Path) -> None:
@@ -217,12 +227,9 @@ _START_CASES: list[tuple[str, Callable[[Path], None] | None, object]] = [
     ("absent", None, _SETUP),
     ("exact", lambda database: open_repository(database).close(), _SETUP),
     ("plain_only", _sql(_PLAIN_ONLY), _SETUP),
-    ("derived_of_another_build", _another_build, Waiting.COMMAND),
-    (
-        "earlier_ledger",
-        _earlier_ledger,
-        Waiting.COMMAND,
-    ),
+    ("derived_of_another_build", _another_build, _SETUP),
+    ("earlier_ledger_v3", _earlier_ledger(3), FirstBootMode.NORMAL),
+    ("earlier_ledger_v4", _earlier_ledger(4), FirstBootMode.NORMAL),
     ("newer_ledger", _newer_ledger, Waiting.NEWER_BUILD),
     ("no_ledger_meta", _sql("DROP TABLE ledger_meta"), LedgerRebuildRequired),
     (
@@ -233,11 +240,24 @@ _START_CASES: list[tuple[str, Callable[[Path], None] | None, object]] = [
     (
         "altered_derived_object",
         _sql("CREATE TABLE planted(value TEXT)"),
-        Waiting.COMMAND,
+        _SETUP,
     ),
+    ("setup_claimed_of_another_build", _claimed_of_another_build, _RESUME),
     ("setup_claimed", _claimed, _RESUME),
     ("setup_claimed_plain_only", _claimed_plain_only, _RESUME),
 ]
+
+
+# The starts that regenerate and migrate before serving (#2155).
+_REGENERATED = frozenset(
+    {
+        "derived_of_another_build",
+        "earlier_ledger_v3",
+        "earlier_ledger_v4",
+        "altered_derived_object",
+        "setup_claimed_of_another_build",
+    }
+)
 
 
 @pytest.mark.parametrize("mode", ["file", "store"], ids=["file", "store"])
@@ -258,7 +278,8 @@ def test_the_start_matrix(
     indexes are updated and the server starts as before; a start that cannot
     go ahead serves the waiting page instead, with the database unchanged and
     no exit; a clean rebuild and an altered ledger object refuse as today
-    (#2163). The fake server opens the database as the real one does."""
+    (#2163). A derived partition of another build and an earlier ledger are
+    regenerated and migrated, then served (#2155). The fake server opens the database as the real one does."""
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
     database = root / "application.sqlite3"
@@ -314,14 +335,20 @@ def test_the_start_matrix(
         first_boot_mode=served,
     )
     updated = case.endswith("plain_only")
+    regenerated = case in _REGENERATED
     assert sorted(os.listdir(root)) == sorted(
         {*before, "application.sqlite3"}
-        | ({"regeneration-backup"} if updated else set())
+        | ({"regeneration-backup"} if updated or regenerated else set())
     )
-    # Only an update logs, and it shows no notice.
+    # An update and a regeneration log; a start that needs neither does not.
     assert events == (
         [{"event": "derived_index_update", "outcome": "updated", "tables": 1}]
         if updated
+        else [
+            {"event": "derived_regeneration", "outcome": "started"},
+            {"event": "derived_regeneration", "outcome": "regenerated"},
+        ]
+        if regenerated
         else []
     )
 

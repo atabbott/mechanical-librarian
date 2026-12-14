@@ -1097,7 +1097,8 @@ def undo_2038_tables(
     its events or the question check's outcomes (#2040), but the manual holds again, empty, with the refresh
     triggers the record's took over where the store has those. A producer's
     own cover selection table, when it kept an older one, is
-    `cover_selections_sql`."""
+    `cover_selections_sql`. No producer kept the upgrade notice's reviewer
+    request count (#2155) either."""
     watched = connection.execute(
         "SELECT 1 FROM sqlite_schema WHERE type='trigger' "
         "AND name='owner_field_answers_refresh_attention_insert'"
@@ -1105,6 +1106,7 @@ def undo_2038_tables(
     connection.executescript(
         "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
         "DROP TABLE owner_answer_ordinal;DROP TABLE carry_outcomes;"
+        "DROP TABLE reviewer_requests;"
         + PRE_2038_MANUAL_HOLDS_SQL
         + ";"
         + "".join(

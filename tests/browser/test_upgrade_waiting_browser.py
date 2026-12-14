@@ -45,26 +45,6 @@ from tests.support.ports import ReservedPort
 
 _NO_SIDEWAYS_SCROLL = "() => document.documentElement.scrollWidth <= window.innerWidth"
 _PAGE_COLOUR = "() => getComputedStyle(document.body).backgroundColor"
-# How many lines each word of the command takes, by its text's line boxes.
-_COMMAND_LINES = """() => Object.fromEntries([...document.querySelectorAll('main code')]
-  .map((word) => {
-    const range = document.createRange();
-    range.selectNodeContents(word);
-    return [word.textContent, new Set([...range.getClientRects()].map((r) => r.top)).size];
-  }))"""
-# Whether the comma after the command sits on the line its last word ends.
-_COMMA_WITH_COMMAND = """() => {
-  const last = [...document.querySelectorAll('main code')].at(-1);
-  const word = document.createRange();
-  word.selectNodeContents(last);
-  const comma = document.createRange();
-  comma.setStart(last.nextSibling, 0);
-  comma.setEnd(last.nextSibling, 1);
-  const end = [...word.getClientRects()].at(-1);
-  const mark = comma.getBoundingClientRect();
-  const middle = (mark.top + mark.bottom) / 2;
-  return comma.toString() === ',' && end.top < middle && middle < end.bottom;
-}"""
 # The mark keeps its 32 px and its initials stay inside it.
 _BRAND_CONTAINED = """() => {
   const mark = document.querySelector('.brand-mark');
@@ -217,7 +197,7 @@ def test_the_waiting_page_reads_at_every_width_theme_and_text_size(
                     expect(page.get_by_role("main")).to_have_count(1)
                     assert page.evaluate(_PAGE_COLOUR) == colour
                     guide = page.locator("main p a")
-                    if reason in {Waiting.NEWER_BUILD, Waiting.COMMAND}:
+                    if reason in {Waiting.NEWER_BUILD, Waiting.MAY_HAVE_RECEIVED}:
                         expect(guide).to_have_text(COPY["guide"])
                         expect(guide).to_have_attribute("href", _GUIDE)
                         expect(guide).to_have_attribute("rel", "noreferrer")
@@ -228,15 +208,8 @@ def test_the_waiting_page_reads_at_every_width_theme_and_text_size(
                         assert page.evaluate(_NO_SIDEWAYS_SCROLL), (width, size)
                         assert page.locator("main p").is_visible()
                         assert page.evaluate(_BRAND_CONTAINED), (width, size)
-                        if reason is Waiting.COMMAND:
-                            assert page.evaluate(_COMMA_WITH_COMMAND), (width, size)
-                        lines = page.evaluate(_COMMAND_LINES)
-                        if reason is Waiting.COMMAND and not size:
-                            # At the default text size every word fits the
-                            # card, so none is split; at 200% a word wider
-                            # than the card may break.
-                            assert set(lines.values()) == {1}, (width, size, lines)
-                            assert {"--rm", "mechanical-librarian"} <= set(lines)
+                        # No reason names a command since #2155.
+                        expect(page.locator("main code")).to_have_count(0)
                 finally:
                     page.context.close()
         ready = browser.new_context(ignore_https_errors=True)

@@ -1,9 +1,11 @@
-"""The container start's upgrade (#2163): update plain indexes, or wait.
+"""The container start's upgrade (#2163, #2155): run the command's steps
+with `--retire-pending`, or wait.
 
 `upgrade_on_start` runs before the server opens the database. Its decision
 rule and the lock's bounded wait run over fakes; every reason a start waits,
-and the update itself, run over real stores the product's own writers made,
-changed the way an upgrade or a fault leaves them.
+and the update, regeneration and migration themselves, run over real stores
+the product's own writers made, changed the way an upgrade or a fault leaves
+them.
 """
 
 from __future__ import annotations
@@ -25,6 +27,8 @@ from mechanical_librarian.adapters.persistence.metadata_reports import open_repo
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
+from mechanical_librarian.application import regenerate_derived
+from mechanical_librarian.application.configuration import ApplicationConfiguration
 from mechanical_librarian.application.metadata_report import (
     DerivedRegenerationRequired,
     LedgerFromNewerBuild,
@@ -32,8 +36,11 @@ from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
 )
 from mechanical_librarian.application.regenerate_derived import (
+    BlockingItem,
     Inspection,
     InsufficientSpace,
+    Outcome,
+    Reason,
     Refusal,
     RegenerationRefusal,
     Waiting,
@@ -54,13 +61,18 @@ from tests.unit.test_regenerate_derived import (
     _ledger,
     _objects,
     _regenerations,
+    _resume_after_a_regeneration,
     _sha,
     _sqlite_full,
     _stage,
 )
 
-_V3 = Path(__file__).parents[1] / "fixtures" / "ledger" / "v3.sqlite3"
+_FIXTURES = Path(__file__).parents[1] / "fixtures" / "ledger"
 _BACKUP = "regeneration-backup"
+_REGENERATED = [
+    {"event": "derived_regeneration", "outcome": "started"},
+    {"event": "derived_regeneration", "outcome": "regenerated"},
+]
 
 
 @pytest.fixture
@@ -82,11 +94,25 @@ def _waiting(reason: str) -> dict[str, object]:
     return {"event": "upgrade_waiting", "reason": reason}
 
 
+def _store_mode() -> ApplicationConfiguration:
+    """No configuration file: the run reads the store's settings."""
+    raise FileNotFoundError
+
+
 def _start(path: Path, grace_seconds: float = 0) -> Waiting | None:
     return upgrade_on_start(
         SQLiteRegenerationStore(path, lambda: 1_700_000_000),
+        configuration=_store_mode,
         grace_seconds=grace_seconds,
     )
+
+
+def _rows(path: Path, sql: str) -> list[tuple[Any, ...]]:
+    connection = sqlite3.connect(path)
+    try:
+        return connection.execute(sql).fetchall()
+    finally:
+        connection.close()
 
 
 def _volume(path: Path) -> tuple[str, list[str]]:
@@ -98,8 +124,14 @@ def _volume(path: Path) -> tuple[str, list[str]]:
 # --- The decision rule, over fakes ------------------------------------------
 
 
+_SENT = BlockingItem(Reason.MAY_HAVE_RECEIVED, (), "home", "Books", "item-1", "genres")
+_RESUME = BlockingItem(Reason.RESUME, (), "home", "Books", "item-2", "title")
+
+
 class _Session:
-    """An admitted database; `fail` names the step that raises `error`."""
+    """An admitted database; `fail` names the step that raises `error`. A
+    run reads the store's libraries, inspects and regenerates, always with
+    the flag."""
 
     def __init__(
         self,
@@ -108,6 +140,7 @@ class _Session:
         free: int = 1,
         plain_only: bool = True,
         updated: int | None = 1,
+        blocking: tuple[BlockingItem, ...] = (),
         fail: str | None = None,
         error: BaseException | None = None,
     ) -> None:
@@ -115,6 +148,7 @@ class _Session:
         self.free = free
         self.plain_only = plain_only
         self.updated = updated
+        self.inspection = Inspection(blocking, (_RESUME,), (), False)
         self.fail = fail
         self.error = error
         self.calls: list[str] = []
@@ -145,13 +179,16 @@ class _Session:
         return self.updated
 
     def store_libraries(self) -> None:
-        pytest.fail("a start reads no configuration")
+        self._call("store_libraries")
 
     def inspect(self, _configured: object) -> Inspection:
-        pytest.fail("a start never inspects")
+        self._call("inspect")
+        return self.inspection
 
     def regenerate(self, *, retire_pending: bool, inspection: Inspection) -> None:
-        pytest.fail("a start never regenerates")
+        assert retire_pending is True
+        assert inspection is self.inspection
+        self._call("regenerate")
 
     def close(self) -> None:
         self._call("close")
@@ -172,42 +209,70 @@ class _Store:
         return self.session
 
 
+def _upgrade(store: _Store, **keywords: Any) -> Waiting | None:
+    return upgrade_on_start(store, configuration=_store_mode, **keywords)
+
+
+_READ = ["up_to_date", "store_libraries", "inspect", "free_space"]
 _UPDATE = ["back_up keep_earlier=True", "update_indexes"]
+_UPDATED = [{"event": "derived_index_update", "outcome": "updated", "tables": 1}]
 
 
 @pytest.mark.parametrize(
     ("session", "expected", "calls", "events"),
     [
         (_Session(current=True), None, ["up_to_date"], []),
-        (
-            _Session(free=0),
-            Waiting.NO_SPACE,
-            ["up_to_date", "free_space"],
-            [_waiting("no_space")],
-        ),
+        (_Session(free=0), Waiting.NO_SPACE, _READ, [_waiting("no_space")]),
         (
             _Session(plain_only=False),
-            Waiting.COMMAND,
-            ["up_to_date", "free_space", "indexes_only"],
-            [_waiting("command")],
+            None,
+            [*_READ, "indexes_only", "back_up keep_earlier=False", "regenerate"],
+            _REGENERATED,
         ),
         (
             _Session(updated=2),
             None,
-            ["up_to_date", "free_space", "indexes_only", *_UPDATE],
+            [*_READ, "indexes_only", *_UPDATE],
             [{"event": "derived_index_update", "outcome": "updated", "tables": 2}],
         ),
         (
             _Session(updated=None),
-            Waiting.COMMAND,
-            ["up_to_date", "free_space", "indexes_only", *_UPDATE],
+            None,
+            [*_READ, "indexes_only", *_UPDATE, "regenerate"],
+            [{"event": "derived_index_update", "outcome": "full"}, *_REGENERATED],
+        ),
+        (
+            _Session(plain_only=False, blocking=(_SENT,)),
+            Waiting.MAY_HAVE_RECEIVED,
+            [*_READ, "indexes_only"],
+            [_waiting("may_have_received")],
+        ),
+        (
+            _Session(updated=None, blocking=(_SENT,)),
+            Waiting.MAY_HAVE_RECEIVED,
+            [*_READ, "indexes_only", *_UPDATE],
             [
                 {"event": "derived_index_update", "outcome": "full"},
-                _waiting("command"),
+                _waiting("may_have_received"),
             ],
         ),
+        (
+            _Session(updated=2, blocking=(_SENT,)),
+            None,
+            [*_READ, "indexes_only", *_UPDATE],
+            [{"event": "derived_index_update", "outcome": "updated", "tables": 2}],
+        ),
     ],
-    ids=["current", "short", "another_build", "updated", "full"],
+    ids=[
+        "current",
+        "short",
+        "another_build",
+        "updated",
+        "full",
+        "gate",
+        "full_then_the_gate",
+        "updated_beside_a_sent_write",
+    ],
 )
 def test_the_decision_rule(
     capsys: pytest.CaptureFixture[str],
@@ -216,14 +281,47 @@ def test_the_decision_rule(
     calls: list[str],
     events: list[dict[str, object]],
 ) -> None:
-    """A current database serves; a short volume and anything but plain
-    indexes wait; plain indexes are updated with the command's own steps, and
-    a full volume that rolled the update back waits for the command."""
+    """The start runs the command's own steps with the flag (#2155): a
+    current database serves; a short volume waits; plain indexes are updated
+    in place, with no gate; anything else, and an update a full volume
+    rolled back, is regenerated with the flag's closures, after the gate; a
+    write that may have reached Audiobookshelf waits. The open Resume
+    request never stops it."""
     store = _Store(session)
-    assert upgrade_on_start(store, grace_seconds=0) is expected
+    assert _upgrade(store, grace_seconds=0) is expected
     assert session.calls == [*calls, "close"]
     assert store.admitted == 1
     assert _events(capsys) == events
+
+
+def test_the_report_never_stops_a_start(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With the flag the run never stops at its report; were it to, the
+    start would show `stopped` rather than serve what it did not do."""
+    monkeypatch.setattr(
+        regenerate_derived, "_run", lambda *_arguments: Outcome("report")
+    )
+    session = _Session()
+    assert _upgrade(_Store(session), grace_seconds=0) is Waiting.STOPPED
+    assert _events(capsys) == [_waiting("stopped")]
+
+
+def test_the_run_is_the_commands_own_with_the_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The start calls `_run` once, with `retire_pending` True and the
+    configuration it was given; it has no step of its own."""
+    seen: list[tuple[object, ...]] = []
+
+    def run(*arguments: object) -> Outcome:
+        seen.append(arguments)
+        return Outcome("nothing_to_do")
+
+    monkeypatch.setattr(regenerate_derived, "_run", run)
+    session = _Session()
+    assert _upgrade(_Store(session), grace_seconds=0) is None
+    assert seen == [(session, True, _store_mode)]
 
 
 @pytest.mark.parametrize(
@@ -268,34 +366,71 @@ def test_admission_refusals_map_by_exact_type(
     names wait, and any other failure is `stopped`, never today's exit."""
     session = _Session()
     store = _Store(session, error)
-    assert upgrade_on_start(store, grace_seconds=0) is expected
+    assert _upgrade(store, grace_seconds=0) is expected
     assert session.calls == []
     assert store.admitted == 1
     assert _events(capsys) == ([] if expected is None else [_waiting(expected)])
 
 
+_REGENERATE = {"plain_only": False}
+
+
 @pytest.mark.parametrize(
-    ("fail", "error", "expected"),
+    ("fail", "error", "expected", "shape"),
     [
         (
             "back_up keep_earlier=True",
             RegenerationRefusal(Refusal.BACKUP_UNSAFE),
             Waiting.BACKUP_UNSAFE,
+            {},
         ),
-        ("back_up keep_earlier=True", InsufficientSpace(1, 2, False), Waiting.NO_SPACE),
+        (
+            "back_up keep_earlier=True",
+            InsufficientSpace(1, 2, False),
+            Waiting.NO_SPACE,
+            {},
+        ),
         (
             "back_up keep_earlier=True",
             RegenerationRefusal(Refusal.BACKUP_MISMATCH),
             Waiting.STOPPED,
+            {},
         ),
         (
             "update_indexes",
             RegenerationRefusal(Refusal.ROLLED_BACK),
             Waiting.STOPPED,
+            {},
         ),
-        ("update_indexes", InsufficientSpace(1, 2, True), Waiting.NO_SPACE),
-        ("up_to_date", LedgerRebuildRequired(), Waiting.STOPPED),
-        ("indexes_only", OSError("unreadable"), Waiting.STOPPED),
+        ("update_indexes", InsufficientSpace(1, 2, True), Waiting.NO_SPACE, {}),
+        (
+            "back_up keep_earlier=False",
+            RegenerationRefusal(Refusal.BACKUP_UNSAFE),
+            Waiting.BACKUP_UNSAFE,
+            _REGENERATE,
+        ),
+        (
+            "back_up keep_earlier=False",
+            InsufficientSpace(1, 2, False),
+            Waiting.NO_SPACE,
+            _REGENERATE,
+        ),
+        (
+            "regenerate",
+            RegenerationRefusal(Refusal.ROLLED_BACK),
+            Waiting.STOPPED,
+            _REGENERATE,
+        ),
+        (
+            "regenerate",
+            RegenerationRefusal(Refusal.BACKUP_MISMATCH),
+            Waiting.STOPPED,
+            _REGENERATE,
+        ),
+        ("regenerate", InsufficientSpace(1, 2, True), Waiting.NO_SPACE, _REGENERATE),
+        ("inspect", MetadataReportError("unreadable"), Waiting.STOPPED, {}),
+        ("up_to_date", LedgerRebuildRequired(), Waiting.STOPPED, {}),
+        ("indexes_only", OSError("unreadable"), Waiting.STOPPED, {}),
     ],
     ids=[
         "backup_unsafe",
@@ -303,6 +438,12 @@ def test_admission_refusals_map_by_exact_type(
         "backup_mismatch",
         "rolled_back",
         "update_no_space",
+        "regeneration_backup_unsafe",
+        "regeneration_backup_no_space",
+        "regeneration_rolled_back",
+        "regeneration_backup_mismatch",
+        "regeneration_no_space",
+        "inspection",
         "startup_refusal",
         "os_error",
     ],
@@ -312,11 +453,12 @@ def test_a_failure_after_admission_waits(
     fail: str,
     error: BaseException,
     expected: Waiting,
+    shape: dict[str, Any],
 ) -> None:
     """Once admitted, a failure never falls back to today's exit: the start
     names it, or shows `stopped`, and the session is closed."""
-    session = _Session(fail=fail, error=error)
-    assert upgrade_on_start(_Store(session), grace_seconds=0) is expected
+    session = _Session(fail=fail, error=error, **shape)
+    assert _upgrade(_Store(session), grace_seconds=0) is expected
     assert session.calls[-2:] == [fail, "close"]
     assert _events(capsys)[-1] == _waiting(expected)
 
@@ -326,33 +468,52 @@ def test_a_failure_after_admission_waits(
     [
         _Session(current=True, fail="close", error=OSError("cleanup failed")),
         _Session(
-            plain_only=False, fail="close", error=MetadataReportError("cleanup failed")
+            plain_only=False,
+            blocking=(_SENT,),
+            fail="close",
+            error=MetadataReportError("cleanup failed"),
         ),
-        _Session(updated=None, fail="close", error=OSError("cleanup failed")),
+        _Session(free=0, fail="close", error=OSError("cleanup failed")),
     ],
-    ids=["current_store", "command", "rolled_back_update"],
+    ids=["current_store", "gate", "no_space"],
 )
 def test_a_failed_close_with_nothing_saved_waits(
     capsys: pytest.CaptureFixture[str], session: _Session
 ) -> None:
     """Releasing the database can fail; when the start saved nothing, it
     shows `stopped`, which is then true, rather than going on to the server."""
-    assert upgrade_on_start(_Store(session), grace_seconds=0) is Waiting.STOPPED
+    assert _upgrade(_Store(session), grace_seconds=0) is Waiting.STOPPED
     assert session.calls[-1] == "close"
     assert _events(capsys)[-1] == _waiting("stopped")
 
 
-def test_a_failed_close_after_a_saved_update_goes_on(
+@pytest.mark.parametrize(
+    ("shape", "steps", "events"),
+    [
+        ({}, _UPDATE, _UPDATED),
+        (
+            _REGENERATE,
+            ["back_up keep_earlier=False", "regenerate"],
+            _REGENERATED,
+        ),
+    ],
+    ids=["updated", "regenerated"],
+)
+def test_a_failed_close_after_a_saved_run_goes_on(
     capsys: pytest.CaptureFixture[str],
+    shape: dict[str, Any],
+    steps: list[str],
+    events: list[dict[str, object]],
 ) -> None:
-    """A saved update left the database current, so a failed release does
-    not stop the start: the server's open recovers what the release left."""
-    session = _Session(fail="close", error=MetadataReportError("cleanup failed"))
-    assert upgrade_on_start(_Store(session), grace_seconds=0) is None
-    assert session.calls[-3:] == [*_UPDATE, "close"]
-    assert _events(capsys) == [
-        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
-    ]
+    """A saved update or regeneration left the database current, so a failed
+    release does not stop the start: the server's open recovers what the
+    release left."""
+    session = _Session(
+        fail="close", error=MetadataReportError("cleanup failed"), **shape
+    )
+    assert _upgrade(_Store(session), grace_seconds=0) is None
+    assert session.calls[-len(steps) - 1 :] == [*steps, "close"]
+    assert _events(capsys) == events
 
 
 class _Clock:
@@ -380,7 +541,7 @@ def test_a_held_lock_waits_out_the_grace_period_then_the_page(
     clock = _Clock()
     session = _Session()
     store = _Store(session, *(_in_use() for _ in range(100)))
-    waited = upgrade_on_start(store, grace_seconds=10, clock=clock, sleep=clock.sleep)
+    waited = _upgrade(store, grace_seconds=10, clock=clock, sleep=clock.sleep)
     assert waited is Waiting.IN_USE
     assert clock.slept == [1] * 10
     assert store.admitted == 11
@@ -392,21 +553,16 @@ def test_a_holder_that_stops_in_time_leaves_one_attempt(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """When the other holder stops before the deadline, the start admits once
-    with the lock held and runs one update."""
+    with the lock held and runs once."""
     clock = _Clock()
-    session = _Session()
+    session = _Session(plain_only=False)
     store = _Store(session, _in_use(), _in_use())
-    assert (
-        upgrade_on_start(store, grace_seconds=610, clock=clock, sleep=clock.sleep)
-        is None
-    )
+    assert _upgrade(store, grace_seconds=610, clock=clock, sleep=clock.sleep) is None
     assert clock.slept == [1, 1]
     assert store.admitted == 3
-    assert session.calls.count("update_indexes") == 1
+    assert session.calls.count("regenerate") == 1
     assert session.calls[-1] == "close"
-    assert _events(capsys) == [
-        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
-    ]
+    assert _events(capsys) == _REGENERATED
 
 
 @pytest.mark.parametrize(
@@ -416,14 +572,14 @@ def test_a_holder_that_stops_in_time_leaves_one_attempt(
 )
 def test_a_waiting_result_is_never_retried(refusals: tuple[BaseException, ...]) -> None:
     clock = _Clock()
-    session = _Session(fail="update_indexes", error=OSError("disk"))
+    session = _Session(plain_only=False, fail="regenerate", error=OSError("disk"))
     store = _Store(session, *refusals)
     assert (
-        upgrade_on_start(store, grace_seconds=610, clock=clock, sleep=clock.sleep)
+        _upgrade(store, grace_seconds=610, clock=clock, sleep=clock.sleep)
         is Waiting.STOPPED
     )
     assert store.admitted == len(refusals) + 1
-    assert session.calls.count("update_indexes") == 1
+    assert session.calls.count("regenerate") == 1
 
 
 # --- Real stores --------------------------------------------------------------
@@ -499,23 +655,6 @@ def _newer_build(path: Path, _monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _derived_of_another_build(path: Path, _monkeypatch: pytest.MonkeyPatch) -> None:
-    _another_build(path)
-
-
-def _earlier_ledger(path: Path, _monkeypatch: pytest.MonkeyPatch) -> None:
-    shutil.copyfile(_V3, path)
-
-
-def _altered_derived_object(path: Path, _monkeypatch: pytest.MonkeyPatch) -> None:
-    _change(path, "CREATE TABLE planted(value TEXT)")
-
-
-def _full_temporary_area(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _change(path, _PLAIN_ONLY)
-    _fails_in_the_transaction(monkeypatch, "_update_plain_indexes", _sqlite_full())
-
-
 def _stopped(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _change(path, _PLAIN_ONLY)
     monkeypatch.setattr(
@@ -532,10 +671,6 @@ def _stopped(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (_integrity, Waiting.INTEGRITY, None),
         (_backup_unsafe, Waiting.BACKUP_UNSAFE, []),
         (_newer_build, Waiting.NEWER_BUILD, None),
-        (_derived_of_another_build, Waiting.COMMAND, None),
-        (_earlier_ledger, Waiting.COMMAND, None),
-        (_altered_derived_object, Waiting.COMMAND, None),
-        (_full_temporary_area, Waiting.COMMAND, ["epoch-0.sqlite3"]),
         (_stopped, Waiting.STOPPED, []),
     ],
     ids=[
@@ -543,10 +678,6 @@ def _stopped(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "integrity",
         "backup_unsafe",
         "newer_build",
-        "derived_of_another_build",
-        "earlier_ledger",
-        "altered_derived_object",
-        "full_temporary_area",
         "stopped",
     ],
 )
@@ -573,6 +704,117 @@ def test_each_reason_waits_and_changes_nothing(
         assert not backup.exists()
     else:
         assert sorted(os.listdir(backup)) == copies
+
+
+# --- A run on start (#2155) ----------------------------------------------------
+
+
+def _derived_of_another_build(path: Path, _monkeypatch: pytest.MonkeyPatch) -> int:
+    _another_build(path)
+    return 1
+
+
+def _earlier_ledger(version: int) -> Callable[[Path, pytest.MonkeyPatch], int]:
+    def change(path: Path, _monkeypatch: pytest.MonkeyPatch) -> int:
+        shutil.copyfile(_FIXTURES / f"v{version}.sqlite3", path)
+        path.chmod(0o600)
+        # Each frozen fixture was regenerated once when it was made.
+        return 2
+
+    return change
+
+
+def _altered_derived_object(path: Path, _monkeypatch: pytest.MonkeyPatch) -> int:
+    _change(path, "CREATE TABLE planted(value TEXT)")
+    return 1
+
+
+def _full_temporary_area(path: Path, monkeypatch: pytest.MonkeyPatch) -> int:
+    _change(path, _PLAIN_ONLY)
+    _fails_in_the_transaction(monkeypatch, "_update_plain_indexes", _sqlite_full())
+    return 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _derived_of_another_build,
+        *(
+            _earlier_ledger(version)
+            for version in range(1, schema.LEDGER_FORMAT_VERSION)
+        ),
+        _altered_derived_object,
+        _full_temporary_area,
+    ],
+    ids=[
+        "derived_of_another_build",
+        *(f"ledger_v{version}" for version in range(1, schema.LEDGER_FORMAT_VERSION)),
+        "altered_derived_object",
+        "full_temporary_area",
+    ],
+)
+def test_a_start_regenerates_and_migrates_then_serves(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: Callable[[Path, pytest.MonkeyPatch], int],
+) -> None:
+    """Another build's derived state, every earlier ledger the chain reaches,
+    an altered derived object and an index update a full temporary area
+    rolled back are regenerated with the flag before the server opens the
+    database (AC1): it opens, one more audit row records the flag at this
+    ledger format, and one restore point is kept, of the epoch before."""
+    path = _fresh(tmp_path / "data")
+    regenerations = change(path, monkeypatch)
+    (epoch,) = _rows(path, "SELECT derived_epoch FROM ledger_meta")[0]
+    capsys.readouterr()
+    assert _start(path) is None
+    events = _events(capsys)
+    assert events[-2:] == _REGENERATED
+    assert events[:-2] in ([], [{"event": "derived_index_update", "outcome": "full"}])
+    monkeypatch.undo()
+    assert opens(path)
+    assert _rows(
+        path,
+        "SELECT retire_pending,ledger_format_version_after FROM derived_regenerations "
+        "ORDER BY regeneration_id",
+    )[-1] == (1, schema.LEDGER_FORMAT_VERSION)
+    assert _regenerations(path) == regenerations
+    assert _rows(
+        path, "SELECT ledger_format_version,derived_epoch FROM ledger_meta"
+    ) == [(schema.LEDGER_FORMAT_VERSION, epoch + 1)]
+    assert os.listdir(path.parent / _BACKUP) == [f"epoch-{epoch}.sqlite3"]
+    # The next start finds it current and does nothing.
+    assert _start(path) is None
+    assert _events(capsys) == []
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["applying", "retryable-after-applying"],
+    ids=["applying", "retryable_after_applying"],
+)
+def test_a_write_that_may_have_reached_audiobookshelf_waits_unchanged(
+    owner: OwnerStore, capsys: pytest.CaptureFixture[str], state: str
+) -> None:
+    """Over another build's derived state, a write sent once stops the run
+    with the flag: the start waits with `may_have_received`, the database is
+    byte for byte as it was and no restore point is taken (AC2)."""
+    operation = owner.plan(owner.decide("accept", GENRES, destination="genres"))
+    if state == "applying":
+        _stage(owner, operation.plan.plan_id, "applying")
+    else:
+        owner.target.fail_next = True
+        assert owner.service.apply(operation.plan.plan_id).state == "retryable"
+    owner.close()
+    path = owner.root / "owner.sqlite"
+    _another_build(path)
+    before = _volume(path)
+    capsys.readouterr()
+    assert _start(path) is Waiting.MAY_HAVE_RECEIVED
+    assert _volume(path) == before
+    assert not (path.parent / _BACKUP).exists()
+    assert _events(capsys) == [_waiting("may_have_received")]
 
 
 def test_a_running_server_makes_the_start_wait(
@@ -653,15 +895,24 @@ def test_an_absent_database_is_left_to_todays_path(
     assert _events(capsys) == []
 
 
+@pytest.mark.parametrize(
+    "run", ["update", "regeneration"], ids=["update", "regeneration"]
+)
 def test_the_start_contacts_no_network(
-    owner: OwnerStore, monkeypatch: pytest.MonkeyPatch
+    owner: OwnerStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run: str
 ) -> None:
-    """Neither the real update nor the decision rule opens a connection; the
-    fake session fails if the start inspects or regenerates."""
-    owner.plan(owner.decide("accept", GENRES, destination="genres"))
-    owner.close()
-    path = owner.root / "owner.sqlite"
-    _change(path, _PLAIN_ONLY)
+    """Neither a real update nor a real regeneration that closes an open
+    Resume request opens a connection, and neither does the decision rule,
+    whose fake regenerates only with the flag (#2155)."""
+    if run == "update":
+        owner.plan(owner.decide("accept", GENRES, destination="genres"))
+        owner.close()
+        path = owner.root / "owner.sqlite"
+        _change(path, _PLAIN_ONLY)
+    else:
+        (tmp_path / "library").mkdir(mode=0o700)
+        path = _resume_after_a_regeneration(tmp_path / "library")
+        _another_build(path)
 
     def refused(*_arguments: object) -> Any:
         raise AssertionError("the start opened a network connection")
@@ -671,5 +922,12 @@ def test_the_start_contacts_no_network(
     monkeypatch.setattr(socket, "create_connection", refused)
     assert _start(path) is None
     assert opens(path)
+    if run == "regeneration":
+        (counts,) = _rows(
+            path,
+            "SELECT counts_document FROM derived_regenerations "
+            "ORDER BY regeneration_id DESC LIMIT 1",
+        )[0]
+        assert json.loads(counts)["resume_requests_closed"] == 1
     for session in (_Session(), _Session(plain_only=False), _Session(updated=None)):
-        upgrade_on_start(_Store(session), grace_seconds=0)
+        _upgrade(_Store(session), grace_seconds=0)

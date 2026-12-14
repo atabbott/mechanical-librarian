@@ -28,6 +28,9 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     COVER_TAKEN_OVER_SQL,
 )
+from mechanical_librarian.adapters.persistence.regeneration_notice import (
+    count_reviewer_request,
+)
 from mechanical_librarian.adapters.persistence.retained_covers import (
     live_retained_cover,
     release_kept_retained_covers,
@@ -1083,6 +1086,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         occurred_at: int,
         preparation_kind: str = "automatic_prepared",
         reviewer_access_revision: int | None = None,
+        reviewer_asked: bool = False,
     ) -> str:
         try:
             value = json.loads(document)
@@ -1168,6 +1172,8 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             self._record_cover_consideration_event(
                 consideration_id, review_case_id, preparation_kind, occurred_at
             )
+            if reviewer_asked:
+                count_reviewer_request(self._connection, "cover_observation")
             self._connection.execute(
                 "DELETE FROM cover_automatic_held WHERE review_case_id=?",
                 (review_case_id,),

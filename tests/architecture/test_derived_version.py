@@ -50,6 +50,7 @@ PINNED: dict[int, tuple[str, int]] = {
     7: ("26e8f5d6794ae4b8c292c74eb832e41188a0081c4f442148c013e718791e8778", 1353),
     8: ("b1a32d0c60eb0956f9016dae7e29a9eb181ded24feab2fa544e21e83ac6ef3af", 2149),
     9: ("76a1eeb9fcd54db927e362f2315f349a9696e73a84086bce00e0afdbd864bc29", 2154),
+    10: ("52ba21b9dd6ec37e877d63af101c600c66c71cb8367d1ae10a69ea7067c81868", 2155),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -149,6 +150,8 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
             "scripts.qualify_container_lifecycle",
             "CONTAINER_LIFECYCLE_EVIDENCE_SCHEMA",
         ),
+        # A wire document read from ledger rows; nothing stores it (#2155).
+        ("mechanical_librarian.domain.upgrade_notice", "UPGRADE_NOTICE_SCHEMA"),
     }
 )
 
