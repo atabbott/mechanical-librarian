@@ -705,6 +705,32 @@ def test_superseding_a_retry_is_only_a_withdrawal(
             ).transition("superseded", at=6, failure="authority_superseded")
 
 
+def test_a_retry_or_connection_wait_is_kept_for_read_back_only_as_such(
+    effects: _EffectEnvironment,
+) -> None:
+    """An upgrade keeps a write that may have been sent for its read-back
+    (#2200): a retry or a connection wait moves to `reconciling` only as
+    `restart_readback`, keeping its attempt and claim; no other stale does."""
+    operation = _plan(effects, suffix="1")
+    for state, failure in (("retryable", "target_failure"), ("stale", "connection")):
+        current = FieldEffectOperation(operation.plan, state, 2, 5, failure, "1" * 64)
+        kept = current.transition("reconciling", at=6, failure="restart_readback")
+        assert (kept.state, kept.failure, kept.attempt, kept.claim_token) == (
+            "reconciling",
+            "restart_readback",
+            2,
+            "1" * 64,
+        )
+        for other in (None, "ambiguous", "target_failure", "readback"):
+            with pytest.raises(FieldEffectError, match="invalid_transition"):
+                current.transition("reconciling", at=6, failure=other)
+    for failure in ("connection_exhausted", "capability", "authority", "not_applied"):
+        with pytest.raises(FieldEffectError, match="invalid_transition"):
+            FieldEffectOperation(
+                operation.plan, "stale", 1, 5, failure, "1" * 64
+            ).transition("reconciling", at=6, failure="restart_readback")
+
+
 @pytest.mark.parametrize("cleanup", ("completed", "pending"))
 def test_a_revived_superseded_cover_reopens_cleanly(
     effects: _EffectEnvironment, cleanup: str
@@ -1424,3 +1450,253 @@ def test_only_a_waiting_cover_may_lack_its_cleanup(
             open_repository(effects.database_path, create=False)
     effects.database_path.write_bytes(pristine)
     effects.repository = open_repository(effects.database_path, create=False)
+
+
+# --- A write kept for its read-back with its decision withdrawn (#2200) -------
+
+
+def _withdrawn_read_back(effects: _EffectEnvironment) -> FieldEffectOperation:
+    """A write sent and unconfirmed, kept for its read-back after its decision
+    was withdrawn, as an upgrade's run leaves every such write."""
+    operation = _plan(effects, suffix="1")
+    plan_id = operation.plan.plan_id
+    effects.repository.claim_field_effect(plan_id, "planned", "1" * 64, effects.clock())
+    effects.repository.transition_field_effect(
+        plan_id, "claimed", "applying", effects.clock()
+    )
+    kept = effects.repository.schedule_field_effect_reconciliation(
+        plan_id, "applying", effects.clock(), "restart_readback"
+    )
+    effects.authority.revoked.add(operation.plan.authority.decision_id)
+    return kept
+
+
+def _reads(effects: _EffectEnvironment) -> list[str]:
+    """Count every read of the fake library."""
+    reads: list[str] = []
+    read = effects.target.read
+
+    def counted(plan):
+        reads.append(plan.plan_id)
+        return read(plan)
+
+    effects.target.read = counted  # type: ignore[method-assign]  # reason: the fake's read is the seam counted here, so a waiting read-back is proven not to be read again.
+    return reads
+
+
+def _suspensions(effects: _EffectEnvironment) -> list[tuple[str, str, str]]:
+    return effects.repository._connection.execute(
+        "SELECT scope,destination,reason FROM field_effect_suspensions ORDER BY 1,2"
+    ).fetchall()
+
+
+def _read_action(effects: _EffectEnvironment, plan_id: str) -> tuple[str, ...]:
+    return effects.repository._connection.execute(
+        "SELECT state FROM field_effect_actions WHERE plan_id=? "
+        "AND kind='targeted_read'",
+        (plan_id,),
+    ).fetchone()
+
+
+@pytest.mark.parametrize(
+    ("landed", "outcome"),
+    [
+        ("desired", ("verified", None)),
+        ("pre", ("stale", "not_applied")),
+        ("third", ("stale", "third_value")),
+    ],
+    ids=["holds_the_change", "holds_the_value_from_before", "holds_a_third_value"],
+)
+def test_a_withdrawn_write_is_decided_by_its_read_alone(
+    effects: _EffectEnvironment, landed: str, outcome: tuple[str, object]
+) -> None:
+    """Its read decides it, as ADR-0039 says: the change is verified, the
+    value from before is not written (`not_applied`, not a retry that ran
+    out), and a third value stops it for the owner. Nothing is sent."""
+    kept = _withdrawn_read_back(effects)
+    sent = _sent(effects)
+    key = effects.target._key(kept.plan)
+    if landed == "desired":
+        effects.target._values[key] = kept.plan.desired_value
+    elif landed == "third":
+        effects.target._values[key] = "something else"
+    result = effects.service.reconcile(kept.plan.plan_id)
+    assert (result.state, result.failure) == outcome
+    assert result.attempt == kept.attempt
+    assert sent == []
+    assert _read_action(effects, kept.plan.plan_id) == ("completed",)
+
+
+def test_a_current_write_holding_the_value_from_before_is_retried_as_before(
+    effects: _EffectEnvironment,
+) -> None:
+    """Normal running is unchanged where the decision still stands: the
+    value from before makes the write retryable (`not_applied`)."""
+    kept = _withdrawn_read_back(effects)
+    effects.authority.revoked.clear()
+    result = effects.service.reconcile(kept.plan.plan_id)
+    assert (result.state, result.failure) == ("retryable", "not_applied")
+
+
+def test_a_withdrawn_read_back_waits_for_its_lost_connection(
+    effects: _EffectEnvironment,
+) -> None:
+    """A lost connection records nothing about the outcome: the plan stays
+    `reconciling` with its read claimed, the connection's loss is recorded,
+    and no pass claims, recovers or reads it again until the connection is
+    observed, however many times that happens. Once reached, its read
+    decides it. Nothing is sent."""
+    kept = _withdrawn_read_back(effects)
+    plan_id = kept.plan.plan_id
+    sent = _sent(effects)
+    reads = _reads(effects)
+    effects.capabilities.category = "connection_unavailable"
+    repository = effects.repository
+    for round_number in range(1, 6):
+        effects.target.unavailable_scope_next = "connection"
+        effects.target.unavailable_reason_next = "connection_unavailable"
+        waiting = effects.service.reconcile(plan_id)
+        assert (waiting.state, waiting.failure, waiting.attempt) == (
+            "reconciling",
+            "restart_readback",
+            kept.attempt,
+        )
+        assert _read_action(effects, plan_id) == ("claimed",)
+        assert _suspensions(effects) == [("connection", "", "connection_unavailable")]
+        assert repository.pending_field_effect_plan_ids(100) == ()
+        assert repository.pending_field_effect_action_plan_ids(100) == ()
+        assert repository.field_effect_readbacks_waiting() == frozenset(
+            {("primary", "books")}
+        )
+        assert repository.next_field_effect_connection_replan(
+            "primary", "books", None
+        ) == (plan_id, "book-1", "title")
+        assert effects.service.recover_startup() == (0, 0, 0)
+        assert effects.service.reconcile(plan_id).state == "reconciling"
+        assert reads == [plan_id] * round_number
+        # The connection's observation clears the loss.
+        repository.clear_field_effect_capability_suspension(
+            scope="connection",
+            connection="primary",
+            destination="",
+            reason="connection_unavailable",
+            observed_at=effects.clock() + 1,
+        )
+        assert repository.pending_field_effect_action_plan_ids(100) == (plan_id,)
+    effects.target._values[effects.target._key(kept.plan)] = kept.plan.desired_value
+    result = effects.service.reconcile(plan_id)
+    assert (result.state, result.failure) == ("verified", None)
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    ("scope", "reason", "reached", "suspensions"),
+    [
+        ("connection", "connection_unavailable", True, []),
+        (
+            "destination",
+            "unexpected_effect_behavior",
+            False,
+            [("destination", "title", "unexpected_effect_behavior")],
+        ),
+        (
+            "destination",
+            "insufficient_permission",
+            False,
+            [("destination", "title", "insufficient_permission")],
+        ),
+        (None, None, False, []),
+    ],
+    ids=["book_refused", "field_held", "permission_refused", "unrecognised_failure"],
+)
+def test_a_withdrawn_read_back_that_is_refused_is_not_confirmed(
+    effects: _EffectEnvironment,
+    scope: str | None,
+    reason: str | None,
+    reached: bool,
+    suspensions: list[tuple[str, str, str]],
+) -> None:
+    """A definite refusal for the book, which the capability check tells
+    from a service not reached, a field refusal (held or suspended as any
+    other) or any other failure closes it `stale` (`restart_readback`): not
+    confirmed, assumed neither written nor not. Nothing is sent."""
+    kept = _withdrawn_read_back(effects)
+    sent = _sent(effects)
+    if scope is None:
+        effects.target.fail_read_next = True
+    else:
+        effects.target.unavailable_scope_next = scope  # type: ignore[assignment]  # reason: the parameter names one of the fake's two scopes.
+        effects.target.unavailable_reason_next = reason  # type: ignore[assignment]  # reason: the parameter names one of the fake's reasons.
+    effects.capabilities.category = "connection_unavailable"
+    effects.capabilities.connection_reached = reached
+    result = effects.service.reconcile(kept.plan.plan_id)
+    assert (result.state, result.failure) == ("stale", "restart_readback")
+    assert _read_action(effects, kept.plan.plan_id) == ("completed",)
+    assert _suspensions(effects) == suspensions
+    assert sent == []
+
+
+def test_the_lane_observes_a_waiting_read_back_and_plans_nothing_on_its_field(
+    effects: _EffectEnvironment,
+) -> None:
+    """Over the real store and lane (#2200): while a withdrawn write waits for
+    its read-back, its field's decisions are not planned and nothing is
+    observed for them; a lost connection leaves the read claimed and no pass
+    reads it again, while each pass observes the connection through its
+    work; once the connection answers, the next pass reads it, its read
+    decides it, and the schedule starts over. Nothing is sent for it."""
+    decisions, lane = _description_and_tags_lane(effects)
+    description = next(
+        value for value in decisions if value.destination == "description"
+    )
+    (plan_id,) = (
+        row[0]
+        for row in effects.repository._connection.execute(
+            "SELECT plan_id FROM field_effects WHERE destination='description'"
+        )
+    )
+    repository = effects.repository
+    repository.claim_field_effect(plan_id, "planned", "1" * 64, effects.clock())
+    repository.transition_field_effect(plan_id, "claimed", "applying", effects.clock())
+    kept = repository.schedule_field_effect_reconciliation(
+        plan_id, "applying", effects.clock(), "restart_readback"
+    )
+    repository.revoke_field_effect_authority(description.decision_id, effects.clock())
+    assert repository.field_effect_readback_pending(
+        "primary", "ebooks", kept.plan.work_id, "description"
+    )
+    probes = _probes(effects.capabilities)
+    assert not lane._schedule_decision(
+        description, lane._schedule_generation, lane._notice_epoch, set()
+    )
+    assert probes == []
+    sent = _sent(effects)
+    reads = _reads(effects)
+    effects.capabilities.category = "connection_unavailable"
+    effects.target.unavailable_scope_next = "connection"
+    effects.target.unavailable_reason_next = "connection_unavailable"
+    # Restart recovery reads it once and is not stuck on it.
+    assert lane._recover_startup()[:2] == (1, 0)
+    for _ in range(3):
+        lane._run_until_idle()
+    assert reads.count(plan_id) == 1
+    assert probes.count("description") >= 3
+    waiting = repository.get_field_effect(plan_id)
+    assert (waiting.state, waiting.failure) == ("reconciling", "restart_readback")
+    assert _read_action(effects, plan_id) == ("claimed",)
+    effects.capabilities.category = "allowed"
+    effects.target._values[effects.target._key(kept.plan)] = kept.plan.desired_value
+    # The pass that observes the connection clears its loss; the next one
+    # reads the write, and its settling starts the schedule over.
+    lane._run_until_idle()
+    assert reads.count(plan_id) == 1
+    generation = lane._schedule_generation
+    lane._run_until_idle()
+    assert reads.count(plan_id) == 2
+    settled = repository.get_field_effect(plan_id)
+    assert (settled.state, settled.failure) == ("verified", None)
+    assert lane._schedule_generation > generation
+    assert not repository.field_effect_readback_pending(
+        "primary", "ebooks", kept.plan.work_id, "description"
+    )
+    assert plan_id not in sent

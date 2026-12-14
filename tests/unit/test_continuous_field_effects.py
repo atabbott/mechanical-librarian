@@ -77,6 +77,12 @@ class _Repository:
             for plan_id, library in self.ready
         }
 
+    def field_effect_readback_pending(self, *_field):
+        return False
+
+    def field_effect_readbacks_waiting(self):
+        return frozenset()
+
     def field_effect_connection_replan(self, decision_id):
         return None
 
@@ -268,6 +274,12 @@ class _PagedRepository:
 
     def field_effect_connection_replan(self, decision_id):
         return None
+
+    def field_effect_readback_pending(self, *_field):
+        return False
+
+    def field_effect_readbacks_waiting(self):
+        return frozenset()
 
     def pending_field_effect_plan_entries(self, per_group, limit, library_order):
         def library_of(value) -> str:
@@ -1111,6 +1123,9 @@ def test_guarded_suspension_commit_flushes_affected_cases_before_propagating(
                 affected_review_case_ids=(),
             )
             self.suspension_committed = False
+
+        def field_effect_readback_pending(self, *_field):
+            return False
 
         def get_field_effect(self, _plan_id):
             return self.operation

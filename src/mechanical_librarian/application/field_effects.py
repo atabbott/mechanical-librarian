@@ -874,10 +874,22 @@ class GuardedFieldApplication:
         operation = self._repository.get_field_effect(plan_id)
         if operation.state != "reconciling":
             return operation
+        # A write whose decision was withdrawn while its outcome was unknown,
+        # as an upgrade withdraws every decision's, is never sent again: its
+        # read alone decides it (ADR-0039, ADR-0108, #2200).
+        withdrawn = not all(
+            self._authority.current(member.authority)
+            for member in (operation.plan, operation.plan.subtitle_plan())
+            if member is not None
+        )
         try:
             with self._timing.measure("reconciliation", "recovery"):
                 observed = self._target.read(operation.plan)
         except Exception as error:
+            if withdrawn:
+                return self._withdrawn_read_failed(
+                    operation, error, affected_review_case_ids
+                )
             # Same undeclared target seam as ``_execute_claimed``: the failure
             # is recorded on the operation as ``target_failure`` and the action
             # is completed, so the reconciliation obligation is never stranded.
@@ -899,6 +911,14 @@ class GuardedFieldApplication:
                 self._cover_rescan(operation.plan.connection, operation.plan.library)
             return result
         if observed.matches(operation.plan, desired=False):
+            if withdrawn:
+                # Not written: an owner answer stays unwritten and carried,
+                # and Automatic decides the field again from the next read.
+                result = self._repository.complete_field_effect_reconciliation(
+                    plan_id, "stale", "not_applied", self._clock()
+                )
+                self._recover_cleanup(result)
+                return result
             if (
                 all(
                     self._authority.current(member.authority)
@@ -925,6 +945,54 @@ class GuardedFieldApplication:
         )
         self._recover_cleanup(result)
         return result
+
+    def _withdrawn_read_failed(
+        self,
+        operation: FieldEffectOperation,
+        error: Exception,
+        affected_review_case_ids: set[str] | None,
+    ) -> FieldEffectOperation:
+        """Settle a withdrawn write's read that failed, guessing nothing.
+
+        A lost connection records nothing about the outcome: the plan keeps
+        its claimed read and waits for the connection, which its observation
+        clears, with no attempt limit, as it sends nothing. The capability
+        check tells a book the service refused from a service not reached.
+        A refused book, a field refusal (held as any other) or any other
+        failure closes it `stale` (`restart_readback`): not confirmed,
+        assumed neither written nor not (#2200).
+        """
+        plan = operation.plan
+        if isinstance(error, TargetServiceUnavailable) and (
+            error.scope,
+            error.reason,
+        ) == ("connection", "connection_unavailable"):
+            try:
+                observed = self._capabilities.observe(plan)
+                refused = (
+                    observed.category == "connection_unavailable"
+                    and observed.connection_reached
+                )
+            except Exception:
+                # An observation that did not arrive proves nothing reached.
+                refused = False
+            if not refused:
+                return self._with_affected_review_cases(
+                    operation,
+                    self._persist_target_suspension(
+                        plan, error, affected_review_case_ids
+                    ),
+                )
+            affected: tuple[str, ...] = ()
+        else:
+            affected = self._persist_target_suspension(
+                plan, error, affected_review_case_ids
+            )
+        result = self._repository.complete_field_effect_reconciliation(
+            plan.plan_id, "stale", "restart_readback", self._clock()
+        )
+        self._recover_cleanup(result)
+        return self._with_affected_review_cases(result, affected)
 
     def supersede(self, decision_id: str) -> int:
         count = self._repository.revoke_field_effect_authority(

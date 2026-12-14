@@ -1201,6 +1201,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def pending_field_effect_action_plan_ids(self, limit: int) -> tuple[str, ...]:
         return self._field_effects.pending_field_effect_action_plan_ids(limit)
 
+    def field_effect_readback_pending(
+        self, connection: str, library: str, work_id: str, destination: str
+    ) -> bool:
+        return self._field_effects.field_effect_readback_pending(
+            connection, library, work_id, destination
+        )
+
+    def field_effect_readbacks_waiting(self) -> frozenset[tuple[str, str]]:
+        return self._field_effects.field_effect_readbacks_waiting()
+
     def field_effect_activity_summary(self) -> dict[str, object]:
         return self._field_effect_activity.field_effect_activity_summary()
 

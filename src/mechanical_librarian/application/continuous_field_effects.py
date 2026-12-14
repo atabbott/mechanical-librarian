@@ -240,6 +240,10 @@ class ContinuousFieldEffectRepository(Protocol):
     def next_field_effect_connection_replan(
         self, connection: str, library: str, after: str | None
     ) -> tuple[str, str, str] | None: ...
+    def field_effect_readback_pending(
+        self, connection: str, library: str, work_id: str, destination: str
+    ) -> bool: ...
+    def field_effect_readbacks_waiting(self) -> frozenset[tuple[str, str]]: ...
     def next_field_effect_plan_id(
         self, last_library: str | None
     ) -> tuple[str, str] | None: ...
@@ -680,8 +684,11 @@ class ContinuousGuardedApplication:
         decides, using one of its bounded attempts; a decision with no plan is
         planned for the first time and spends none.
         """
+        # A read-back waiting for its connection is observed the same way,
+        # through its own work (#2200).
+        readbacks = self._repository.field_effect_readbacks_waiting()
         with self._schedule_lock:
-            waiting = sorted(self._replans_waiting)
+            waiting = sorted(self._replans_waiting | readbacks)
         affected_review_case_ids: set[str] = set()
         try:
             for key in waiting:
@@ -966,6 +973,14 @@ class ContinuousGuardedApplication:
     def reconcile(self, plan_id: str) -> FieldEffectOperation:
         operation = self._repository.get_field_effect(plan_id)
         application = self._application(operation)
+        plan = operation.plan
+        # A field whose kept read-back settles has decisions the schedule
+        # passed over while it waited, so it starts over (#2200).
+        kept = operation.state == "reconciling" and (
+            self._repository.field_effect_readback_pending(
+                plan.connection, plan.library, plan.work_id, plan.destination
+            )
+        )
         affected_review_case_ids: set[str] = set()
         completed = False
         delegated_error: BaseException | None = None
@@ -973,6 +988,8 @@ class ContinuousGuardedApplication:
             with self._slot:
                 reconciled = application.reconcile(plan_id, affected_review_case_ids)
             completed = True
+            if kept and reconciled.state != "reconciling":
+                self.wake()
             return reconciled
         except BaseException as error:
             delegated_error = error
@@ -1170,6 +1187,20 @@ class ContinuousGuardedApplication:
         application = self._applications.get(key)
         capability = self._capabilities.get(key)
         if application is None or capability is None:
+            return False
+        # A field whose write is kept for its read-back across an upgrade
+        # plans nothing until the read settles it, as under a field hold;
+        # the settled read starts the schedule over (ADR-0108, #2200).
+        if any(
+            self._repository.field_effect_readback_pending(
+                snapshot.connection, snapshot.library, snapshot.work_id, destination
+            )
+            for destination in (
+                (snapshot.destination, "subtitle")
+                if snapshot.paired_bundle_id is not None
+                else (snapshot.destination,)
+            )
+        ):
             return False
         try:
             consent = self._repository.current_field_effect_consent(

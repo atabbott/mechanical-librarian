@@ -153,6 +153,35 @@ _COVERED_OWNER_ANSWERS_SQL = (
 )
 
 
+# A read-back waiting for its lost connection (#2200): a reconciling plan
+# whose targeted read was claimed and left so, which only a read-back whose
+# decision was withdrawn does, while its connection is recorded lost. No
+# pass claims or recovers it again until the connection's observation clears
+# the loss, so a read that cannot succeed is not repeated on every pass and
+# restart recovery is not read as stuck. A claim a crash left behind waits
+# the same way and is read once the connection is observed.
+_READBACK_WAITING_SQL = (
+    "(plan.state='reconciling' AND EXISTS (SELECT 1 FROM field_effect_actions "
+    "waiting WHERE waiting.plan_id=plan.plan_id AND waiting.kind='targeted_read' "
+    "AND waiting.state='claimed') AND EXISTS (SELECT 1 FROM "
+    "field_effect_suspensions lost WHERE lost.scope='connection' "
+    "AND lost.connection_name=plan.connection_name AND lost.destination='' "
+    "AND lost.reason='connection_unavailable'))"
+)
+# A write kept for its read-back whose decision was withdrawn, as every
+# decision is when an upgrade regenerates (ADR-0108, #2200), on one field of
+# one work: its title plan carries a paired subtitle. Bound by connection,
+# library, work and the destination twice.
+_READBACK_PENDING_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM field_effects plan WHERE "
+    "plan.connection_name=? AND plan.library_name=? AND plan.work_id=? "
+    "AND plan.state='reconciling' AND (plan.destination=? OR (?='subtitle' "
+    "AND json_extract(plan.document,'$.plan.subtitle_companion') IS NOT NULL)) "
+    "AND NOT EXISTS (SELECT 1 FROM field_effect_authorities authority "
+    "WHERE authority.decision_id=plan.decision_id AND authority.current=1))"
+)
+
+
 class SQLiteFieldEffectRepository(ConnectionScoped):
     """Plan, claim, transition, suspend and retire one library's field effects."""
 
@@ -1094,6 +1123,36 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             raise FieldEffectError("persistence") from error
 
     @local_operation
+    def field_effect_readback_pending(
+        self, connection: str, library: str, work_id: str, destination: str
+    ) -> bool:
+        """Whether a write kept for its read-back across an upgrade, its
+        decision withdrawn, still holds this field (#2200)."""
+        try:
+            row: tuple[object, ...] | None = self._connection.execute(
+                _READBACK_PENDING_SQL,
+                (connection, library, work_id, destination, destination),
+            ).fetchone()
+            return row == (1,)
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+
+    @local_operation
+    def field_effect_readbacks_waiting(self) -> frozenset[tuple[str, str]]:
+        """The (connection, library) pairs with a read-back waiting for its
+        lost connection (#2200)."""
+        try:
+            return frozenset(
+                (row[0], row[1])
+                for row in self._connection.execute(
+                    "SELECT DISTINCT plan.connection_name,plan.library_name "
+                    "FROM field_effects plan WHERE " + _READBACK_WAITING_SQL
+                ).fetchall()
+            )
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+
+    @local_operation
     def pending_field_effect_action_plan_ids(self, limit: int) -> tuple[str, ...]:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise FieldEffectError("invalid_limit")
@@ -1101,8 +1160,11 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             return tuple(
                 row[0]
                 for row in self._connection.execute(
-                    "SELECT DISTINCT plan_id FROM field_effect_actions WHERE state IN "
-                    "('pending','claimed') ORDER BY updated_at,plan_id LIMIT ?",
+                    "SELECT DISTINCT action.plan_id FROM field_effect_actions action "
+                    "WHERE action.state IN ('pending','claimed') AND NOT EXISTS "
+                    "(SELECT 1 FROM field_effects plan WHERE plan.plan_id=action.plan_id "
+                    "AND " + _READBACK_WAITING_SQL + ") "
+                    "ORDER BY action.updated_at,action.plan_id LIMIT ?",
                     (limit,),
                 ).fetchall()
             )
@@ -1525,11 +1587,15 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         """Choose the next plan waiting for this connection, wrapping around."""
         try:
             for bound in (after or "", ""):
+                # A read-back waiting for its connection is observed through
+                # its own work as a released plan is (#2200).
                 row = self._connection.execute(
-                    "SELECT plan_id,work_id,destination FROM field_effects "
-                    "WHERE connection_name=? AND library_name=? AND state='stale' "
-                    "AND json_extract(document,'$.failure')='connection' AND plan_id>? "
-                    "ORDER BY plan_id LIMIT 1",
+                    "SELECT plan.plan_id,plan.work_id,plan.destination "
+                    "FROM field_effects plan WHERE plan.connection_name=? "
+                    "AND plan.library_name=? AND ((plan.state='stale' "
+                    "AND json_extract(plan.document,'$.failure')='connection') OR "
+                    + _READBACK_WAITING_SQL
+                    + ") AND plan.plan_id>? ORDER BY plan.plan_id LIMIT 1",
                     (connection, library, bound),
                 ).fetchone()
                 if row is not None:
@@ -2138,12 +2204,20 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         try:
             transaction.begin()
             parameters: tuple[object, ...] = () if plan_id is None else (plan_id,)
-            where = "state IN ('pending','claimed')"
+            # A read-back waiting for its connection is not claimed until
+            # the connection is observed again (#2200).
+            where = (
+                "action.state IN ('pending','claimed') AND NOT EXISTS "
+                "(SELECT 1 FROM field_effects plan WHERE "
+                "plan.plan_id=action.plan_id AND " + _READBACK_WAITING_SQL + ")"
+            )
             if plan_id is not None:
-                where += " AND plan_id=?"
+                where += " AND action.plan_id=?"
             row = self._connection.execute(
-                "SELECT action_id,plan_id,kind,state,attempt FROM field_effect_actions "
-                f"WHERE {where} ORDER BY CASE kind WHEN 'targeted_read' THEN 0 ELSE 1 END,updated_at,action_id LIMIT 1",
+                "SELECT action.action_id,action.plan_id,action.kind,action.state,"
+                "action.attempt FROM field_effect_actions action "
+                f"WHERE {where} ORDER BY CASE action.kind WHEN 'targeted_read' "
+                "THEN 0 ELSE 1 END,action.updated_at,action.action_id LIMIT 1",
                 parameters,
             ).fetchone()
             if row is None:
@@ -2217,9 +2291,10 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         return tuple(
             row[0]
             for row in self._connection.execute(
-                "SELECT plan_id FROM field_effects "
-                "WHERE state IN ('claimed','applying','reconciling') "
-                "ORDER BY updated_at,plan_id LIMIT ?",
+                "SELECT plan.plan_id FROM field_effects plan "
+                "WHERE plan.state IN ('claimed','applying','reconciling') "
+                "AND NOT " + _READBACK_WAITING_SQL + " "
+                "ORDER BY plan.updated_at,plan.plan_id LIMIT ?",
                 (limit,),
             ).fetchall()
         )
