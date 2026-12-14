@@ -37,13 +37,13 @@ tables stay separate is recorded in
   ([ADR-0013](decisions/0013-pre-release-clean-schema.md)), apart from the
   application database's ledger migrations. What open-time admission checks
   is stated once in [Schema admission](security.md#schema-admission).
-  The container entry point updates the application database's plain
-  indexes on derived tables in place before the server opens it. Recovery
-  from a refusal is `regenerate-derived` when only its derived state is
-  from another build, or when its ledger is an earlier format this build
-  migrates; going back to the newer build or its restore point when a newer
-  build upgraded the ledger; and otherwise a clean rebuild. All three are
-  in [Upgrades](../operations/upgrades.md).
+  The container entry point runs `regenerate-derived` before the server
+  opens the application database: it updates plain indexes on derived
+  tables in place, regenerates derived state from another build, and
+  migrates an earlier ledger format. Recovery from any other refusal is
+  going back to the newer build or its restore point when a newer build
+  upgraded the ledger, and otherwise a clean rebuild. Both are in
+  [Upgrades](../operations/upgrades.md).
 - **Owner-only files.** The application, session, provider-response and
   catalogue databases are created `0600` and must be owned by the runtime
   user. The application and catalogue databases refuse a parent directory
@@ -679,8 +679,9 @@ cannot see update-only changes or rolled-back work.
   the derived version (`DERIVED_VERSION`) and schema digest, and the derived
   epoch, which proposal identity binds so no case id recurs across a
   regeneration. `derived_regenerations` is the append-only audit of each run,
-  and `regeneration_notice_dismissals` records one dismissal of each run's
-  notice.
+  `regeneration_set_aside` (ledger format 5) lists by key what each run set
+  aside, and `regeneration_notice_dismissals` records one dismissal of each
+  run's notice.
 - The server's open reads `ledger_meta` first. Derived state from another
   build refuses and names the offline `regenerate-derived` command, and an
   earlier ledger format this build's migrations reach also names it, and so
@@ -688,11 +689,8 @@ cannot see update-only changes or rolled-back work.
   tables; a later ledger format refuses and says a newer build upgraded the
   database; a missing record or any other ledger format refuses as needing a
   clean rebuild; any other extra or altered object refuses as before. The
-  server's open never drops, creates, regenerates or migrates. Before it, the
-  container entry point runs the same admission and index update as
-  `regenerate-derived` and shows the waiting page for the cases it cannot
-  handle, apart from a clean rebuild and an altered ledger object, which
-  refuse as before.
+  server's open never drops, creates, regenerates or migrates; the container
+  entry point runs `regenerate-derived --retire-pending` before it.
 - `regenerate-derived` opens the file through the server's binding, so it
   refuses while a server holds it, and validates the ledger alone. It keeps a
   verified copy in `regeneration-backup/`, then in one `BEGIN EXCLUSIVE`
@@ -705,7 +703,7 @@ cannot see update-only changes or rolled-back work.
   `ledger_migrations.py` straight after the drop. A step that changes an owner
   decision, its order, the record or its events, or makes authority current,
   stops the run and leaves the file as it was. The owner's steps are in
-  [Upgrades](../operations/upgrades.md#upgrading-with-a-regeneration).
+  [Upgrades](../operations/upgrades.md#upgrading).
 - When only plain indexes on derived tables differ, `regenerate-derived`,
   or the container entry point when it starts, keeps the same verified copy, then in one `BEGIN EXCLUSIVE` transaction,
   sorting in temporary files, drops the stored plain indexes of each affected
@@ -713,5 +711,5 @@ cannot see update-only changes or rolled-back work.
   validation. It writes no ledger row, keeps the epoch and every table row,
   and appends no audit row. A copy of an earlier epoch is kept until the
   update or the regeneration commits. A full volume or temporary area rolls it back and
-  the run goes on as a regeneration, or the start shows the waiting page
+  the run goes on as a regeneration, on start too
   ([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-plain-indexes-updated-in-place-2149)).

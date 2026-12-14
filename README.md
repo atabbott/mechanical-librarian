@@ -16,13 +16,13 @@ back to confirm it.
 ## Status
 
 Mechanical Librarian is pre-release. It has no published image yet. You can
-build and run it from source. An upgrade that changes only what preparation
-rebuilds needs the offline `regenerate-derived` command, which keeps your
-settings, consents and write history, and each answer and cover choice as its
-report lists. An upgrade that changes anything else
-stored needs a clean rebuild, which empties Mechanical Librarian's database
-and leaves Audiobookshelf as it is. The [changelog](CHANGELOG.md) marks each
-change that needs either.
+build and run it from source. When a new build changes what preparation makes
+or how your answers are stored, the container updates the database when it
+starts. It keeps your settings, consents, write history and answers, keeps a
+restore point, and lists in Activity anything it set aside. A build that
+cannot convert the stored format needs a clean rebuild, which empties
+Mechanical Librarian's database and leaves Audiobookshelf as it is. The
+[changelog](CHANGELOG.md) marks each change that needs either.
 
 What works today:
 
@@ -51,9 +51,8 @@ What works today:
 
 [GitHub milestones](https://github.com/atabbott/mechanical-librarian/milestones)
 hold what comes next, and the [roadmap](docs/product/roadmap.md) summarises
-them. The next milestones make an upgrade need no command, improve audiobook
-matching, cover choice and series handling, and lead to the 1.0.0 first public
-release.
+them. The next milestones improve audiobook matching, cover choice and series
+handling, and lead to the 1.0.0 first public release.
 
 ## Running it
 

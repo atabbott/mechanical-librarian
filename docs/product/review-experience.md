@@ -12,8 +12,8 @@ This is the product contract for the workspace you sign in to.
 - Every decision covers one field of one library item and stands alone.
 - Review makes no destructive changes ([PRODUCT.md](../../PRODUCT.md)).
 - The server holds every decision. A refresh, another device, a restart or an
-  upgrade cannot lose an acknowledged one, unless the upgrade needs a clean
-  rebuild or you confirm regenerate-derived's report. Browser storage holds
+  upgrade cannot lose an acknowledged one, barring a clean rebuild or a
+  closed Resume request. Browser storage holds
   preferences only.
 
 ## Review cases
@@ -543,8 +543,8 @@ Retry failed works shows only while some remain.
 Activity is always in the masthead, with no badge. While a change waits for
 you, such as a description to restore in Audiobookshelf, the page never says
 no action is needed. Pausing writes and removing a library's write
-permission are in a section you open. An upgrade notice here and in Attention
-counts answers kept and asked again until dismissed.
+permission are in a section you open. An upgrade's notice here and in
+Attention says what it kept, asked again and set aside, until dismissed.
 
 ### Write permission
 

@@ -249,9 +249,9 @@ empty volume (kept answers and covers aside), a resumable setup, or
 exact-current stores with complete settings. It stops without changing anything if it finds a
 schema mismatch, missing or incomplete settings, a volume owned by another
 user, an invalid configuration or bootstrap file, or a permission failure. It
-never falls back, imports, migrates or repairs. The one exception is an
-upgrade that changes only the database's indexes: the container updates them
-in place before the server starts, as `regenerate-derived` does. When an
+never falls back, imports or repairs. The one exception is an upgrade that
+needs an index update, a regeneration or a ledger migration: the container
+runs it before the server starts, as `regenerate-derived` does. When an
 upgrade cannot go ahead, it stays up and shows the
 [waiting page](upgrades.md#the-waiting-page) instead of exiting; a database
 that needs a clean rebuild, or whose ledger was altered, still stops it with
@@ -267,7 +267,8 @@ startup. Do not delete journal or alias files by hand. The procedure is in
 **Readiness.** The service reports ready only after the stores open and
 Activity's history has been loaded into memory, so a large history adds
 startup time. Each start first checks the database's integrity, which adds
-time on a large library. While the waiting page shows, `/health/ready`
+time on a large library. A regeneration or a migration on start answers
+nothing at the address until it finishes. While the waiting page shows, `/health/ready`
 answers `503 upgrade_waiting` and the container reports unhealthy. Restart
 resumes in-flight work from its last durable checkpoint.
 
@@ -428,11 +429,11 @@ Recovery of interrupted writes is in
 ## Commands in the image
 
 The container's entrypoint, `mechanical-librarian-container`, prepares `/data`,
-updates plain indexes in place when they are all an upgrade changed, and
+runs the index update, regeneration or ledger migration an upgrade needs, and
 starts the review server, or the [waiting page](upgrades.md#the-waiting-page)
 when an upgrade cannot go ahead. Given `regenerate-derived`, with or without
 `--retire-pending`, it runs that offline command on the stopped volume
-instead ([upgrades](upgrades.md#upgrading-with-a-regeneration)); any other
+instead ([upgrades](upgrades.md#reading-the-report-first)); any other
 argument exits 2 with a usage line before anything is opened. The image also installs the
 `mechanical-librarian` command with these subcommands, which use the same
 configuration and data paths:

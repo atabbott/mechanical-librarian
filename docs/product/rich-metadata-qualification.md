@@ -29,8 +29,9 @@ that compares it with the digest in the code.
 
 Mechanical Librarian rejects a stored decision that carries any digest other
 than the current one. Automatic decisions are rebuilt by preparation, so
-upgrading across a change to a record's digest needs `regenerate-derived`
-([upgrades](../operations/upgrades.md#upgrading-with-a-regeneration)).
+upgrading across a change to a record's digest needs a regeneration, which
+the container runs when it starts
+([upgrades](../operations/upgrades.md#upgrading)).
 
 ### Ebook rich-metadata results
 

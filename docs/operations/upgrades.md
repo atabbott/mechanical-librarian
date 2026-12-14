@@ -1,16 +1,16 @@
 # Upgrades
 
-Mechanical Librarian is pre-release: an upgrade either starts normally,
-updating the database's indexes first when that is all that changed, asks you
-to run the offline `regenerate-derived` command, or refuses a store that
-needs a clean rebuild, under the rule in
+Mechanical Librarian is pre-release: pulling or building a new image and
+starting it is the whole upgrade. When the database needs a regeneration, a
+ledger migration or an index update, the container does it before the server
+starts. A store that needs a clean rebuild is refused, under the rule in
 [Compatibility](../reference/compatibility.md#the-clean-state-rule).
 
-[CHANGELOG.md](../../CHANGELOG.md) marks every change that needs the command
-with **Derived regeneration required** or **Ledger migration**, every change
-that needs a rebuild with **Clean rebuild required**, and a change the
-container applies itself as it starts with **Index update**. Read the entries
-between your build and the new one before you upgrade.
+[CHANGELOG.md](../../CHANGELOG.md) marks a change the container applies as it
+starts with **Derived regeneration required**, **Ledger migration** or
+**Index update**, and a change that needs a rebuild with **Clean rebuild
+required**. Read the entries between your build and the new one before you
+upgrade.
 
 ## Before every upgrade
 
@@ -24,39 +24,39 @@ between your build and the new one before you upgrade.
    secret and TLS file it references; in store mode, the
    `review-bootstrap.json` document and its TLS material.
 
-## Upgrading without a rebuild
+## Upgrading
 
-If no entry since your build is marked **Derived regeneration required**,
-**Ledger migration** or **Clean rebuild required**, rebuild and start as
-usual; an **Index update** is applied as the container starts
-([Index updates](#index-updates)):
+Pull or build the new image and start it with `docker compose up -d`
+(`docker compose up --build -d` from a checkout). When the database needs a
+regeneration, a ledger migration or an index update, the container does it
+before the server starts. Nothing answers at the address until it finishes,
+and the log has a `derived_regeneration` line when it starts and when it is
+done ([Observability](observability.md)). A regeneration reads every library
+again.
 
-```text
-docker compose up --build -d
-```
+A **Derived regeneration required** entry changes only what preparation
+rebuilds from the library, its providers and your decisions. A **Ledger
+migration** entry also changes the format your answers, settings and write
+history are stored in, and the same start converts them. Either way the start
+takes the [restore point](#the-restore-point) first. It keeps your settings,
+consents and write history, and each answer and cover choice as
+[the report](#the-report) describes, drops everything preparation made, and
+leaves preparation to make it again. It closes an open Resume automatic
+handling request and a policy change still checking works, as
+`--retire-pending` does, and Activity's notice lists what it set aside
+([After a regeneration](#after-a-regeneration)). It contacts neither
+Audiobookshelf nor any provider. A write that may have reached Audiobookshelf
+stops it: see [Writes still under way](#writes-still-under-way).
 
 Startup opens the existing stores, and restart recovery resumes any work that
 was in flight. Reload any browser tab left open: the workspace refuses changes
 from a page built for a different bundle.
 
-## Upgrading with a regeneration
+### Reading the report first
 
-A **Derived regeneration required** entry changes only what preparation
-rebuilds from the library, its providers and your decisions. A **Ledger
-migration** entry also changes the format your answers, settings and write
-history are stored in, and the command converts them in the same run, after
-it takes the restore point. The container does not start the server on such
-a database: it changes nothing and shows the
-[waiting page](#the-waiting-page), which says "This database was prepared by
-another build. Stop the container, run docker compose run --rm
-mechanical-librarian regenerate-derived, then start it again. Upgrades has the
-steps."
-
-`regenerate-derived` keeps your settings, consents and write history, and each
-answer and cover choice as its report lists. It drops everything preparation
-made and leaves preparation to make it again. It runs on the stopped volume,
-refuses while a server holds it, and contacts neither Audiobookshelf nor any
-provider.
+To see what a regeneration would set aside before anything is set aside, run
+`regenerate-derived` yourself on the stopped volume before you start the new
+build. It refuses while a server holds the volume.
 
 1. Stop the container and back up `/data`, as in
    [Before every upgrade](#before-every-upgrade).
@@ -89,10 +89,9 @@ A write still under way does not stop it. If the volume fills while it takes
 the restore point, it leaves the database as it was and the
 [waiting page](#the-waiting-page) says the volume is too full. If the volume
 or its temporary space fills while it builds the indexes, it undoes the
-change and the waiting page names `regenerate-derived`.
+change and goes on as a regeneration with the same restore point.
 `regenerate-derived` does the same update when you run it, printing
-`Updated in place.`, with no report and no `--retire-pending`; if space runs
-out there, it goes on as a regeneration with the same restore point. Any
+`Updated in place.`, with no report and no `--retire-pending`. Any
 other index difference is a regeneration or a refusal, as before. The restore
 point from the last regeneration is kept until the update or the regeneration
 is saved. A plain index on a derived table added or removed by hand is put
@@ -100,11 +99,17 @@ right the same way.
 
 ### Writes still under way
 
-The command first lists work the previous build has to finish, grouped by
-reason, then each work by library, work item id and field. A write that may
-have reached Audiobookshelf always stops it, with or without the flag. A
-Resume automatic handling waiting for its scan and a policy change still
-checking works are listed above the report; the run goes ahead only with
+A start and the command first check for work the previous build has to
+finish. A write that may have reached Audiobookshelf always stops them. The
+start then changes nothing and the [waiting page](#the-waiting-page) says
+"Audiobookshelf may have received a write the previous build sent, so
+nothing was changed. Start the previous build with the connection reachable
+and let it finish. Upgrades has the steps." The command lists such work
+grouped by reason, then each work by library, work item id and field.
+
+A Resume automatic handling waiting for its scan and a policy change still
+checking works do not stop a start: it closes them and lists them. The
+command lists them above the report and goes ahead only with
 `--retire-pending`, which closes them. Where it can tell offline, the reason
 says why the work cannot finish now: writes paused, a suspension,
 preparation paused, or a library no longer in the configuration. Each reason
@@ -116,14 +121,14 @@ To let the work finish on the previous build:
 1. Check out the version you ran before, and start it with
    `docker compose up --build -d`.
 2. With the connection reachable, wait until Activity shows the work done.
-3. Stop the container, check out the new version again, and run the command
-   again.
+3. Stop the container, check out the new version again, and start it.
 
 ### The report
 
 Before it changes anything, the command reports per library, naming works
-only by item id and field, never by title, author, path or value. A list
-with nothing in it is left out:
+only by item id and field, never by title, author, path or value. A start
+keeps and asks again by the same rules without printing it. A list with
+nothing in it is left out:
 
 - answers not yet written, as a count, each kept if the next read asks the
   same question and asked again otherwise (an answer under an open Resume
@@ -157,7 +162,8 @@ it listed, and prints the report again as done. The answer under a Resume it
 closes is asked again. A policy change it closes reads as finished with
 failures and cannot be retried.
 
-Every run closes a write that was never sent, and keeps your answer: the next
+Every run, on start or by the command, closes a write that was never sent,
+and keeps your answer: the next
 read writes it once if it asks the same question, and asks again otherwise. A
 field whose write stopped for your decision is asked again on the next read,
 or decided again by Automatic where Automatic chose it. A write that was sent
@@ -166,8 +172,8 @@ stops the run like any other.
 
 ### The restore point
 
-Before it changes anything, the command copies the application database,
-checks the copy against it, and keeps it as
+Before it changes anything, the start or the command copies the application
+database, checks the copy against it, and keeps it as
 `/data/regeneration-backup/epoch-<n>.sqlite3`, replacing any earlier copy. The
 folder is private (`0700`) and the file owner-only (`0600`). A
 `regeneration-backup` that is not such a folder, or that holds anything else,
@@ -177,11 +183,11 @@ backups.
 
 The volume needs free space for four times the application database: the
 copy, the rollback journal, and crash recovery's copies of the file and
-journal. The command checks this before its first write, and a volume that
+journal. Each run checks this before its first write, and a volume that
 fills while it runs stops it with the same message. After an interrupted run,
 while nothing has changed the database since, the copy that run left counts as
-free space, since running the command again replaces it: the command removes
-it just before taking the new copy. Any other earlier copy takes space;
+free space, since the next run replaces it: it removes it just before taking
+the new copy. Any other earlier copy takes space;
 deleting `/data/regeneration-backup` frees it.
 
 While the folder holds anything, unused cover files in `/data/artifacts` are
@@ -246,12 +252,21 @@ asked again. Activity keeps your rows, every write and every "no change
 required" row, but loses Automatic's other rows from before the
 regeneration. Provider recovery jobs from before it fail closed.
 
+Activity shows a notice until you dismiss it. It counts the answers kept and
+asked again, and lists what the run set aside: each Resume request it closed,
+with its work and field; a policy change it stopped, which reads as finished
+with failures; and each description chosen before 0.40.0 and each Put back or
+larger cover copy it asks again. It also says how many questions the reviewer
+was asked that it had not answered before, which write permissions lapsed,
+and that the restore point is kept, with a link to delete it in Settings. The
+Attention rail shows its first sentence.
+
 ## Clean rebuild
 
 A clean rebuild means starting the application with an absent application
 database and an empty artifact store. It is needed when the changelog says
 **Clean rebuild required**, or when startup refuses the application database
-without naming `regenerate-derived` or a newer build.
+without naming a newer build.
 
 What you lose from Mechanical Librarian: reports, proposals, review cases,
 owner and automatic decisions, consents, cover work, guarded-write history and
@@ -361,9 +376,9 @@ one whose `private/` holds kept stores.
   consent again in Activity; nothing is planned, claimed or scheduled until you
   do. Activating a new metadata policy does not lapse consent.
 - **A different Python can need a regeneration.** If the new build's Python
-  has different Unicode data, startup names `regenerate-derived`
-  ([Compatibility](../reference/compatibility.md#the-clean-state-rule)).
-  Follow [Upgrading with a regeneration](#upgrading-with-a-regeneration).
+  has different Unicode data, the container regenerates when it starts
+  ([Compatibility](../reference/compatibility.md#the-clean-state-rule)), as
+  in [Upgrading](#upgrading).
 - **Open pages must be reloaded.** A page from an older bundle is refused on
   every unsafe request.
 
@@ -371,7 +386,7 @@ one whose `private/` holds kept stores.
 
 When a start cannot go ahead, the container keeps running, leaves the
 database as it was and shows one page at its usual address that says why and
-what to do. A start that stopped during an index update may already have
+what to do. A start that stopped during an index update or a regeneration may already have
 taken the [restore point](#the-restore-point), replacing a copy of the same
 database, or removed that copy to make room for it. It
 needs no sign-in and shows nothing from your library. `/health/ready` answers
@@ -389,19 +404,20 @@ that is the next attempt.
 | "/data/regeneration-backup is not a private folder Mechanical Librarian made. Move it out of /data, then restart the container." | Move the folder out of the volume, then restart. |
 | "Another container is using /data. When it stops, restart this one." | Let the other container or `regenerate-derived` run finish, or stop it, then restart. |
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
-| "This database was prepared by another build. Stop the container, run docker compose run --rm mechanical-librarian regenerate-derived, then start it again. Upgrades has the steps." | [Upgrading with a regeneration](#upgrading-with-a-regeneration). |
+| "Audiobookshelf may have received a write the previous build sent, so nothing was changed. Start the previous build with the connection reachable and let it finish. Upgrades has the steps." | [Writes still under way](#writes-still-under-way). |
 | "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
 
 ## What is refused
 
 The container does not start the server on the application database in these
-cases, in file and store mode alike, and changes nothing. The first two show
-the [waiting page](#the-waiting-page); a clean rebuild still exits with one
-line on standard error and exit status 1:
+cases, in file and store mode alike, and changes nothing. A newer build's
+database shows the [waiting page](#the-waiting-page); a clean rebuild still
+exits with one line on standard error and exit status 1. A database prepared
+by another build, or stored in an earlier format this build converts, is
+regenerated or migrated as the container starts ([Upgrading](#upgrading)):
 
 | Startup says | Cause | What to do |
 | --- | --- | --- |
-| "This database was prepared by another build. …" | What preparation made is from another build, or your answers and settings are stored in an earlier format this build converts | [Upgrading with a regeneration](#upgrading-with-a-regeneration) |
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | A newer build converted your answers and settings to its format | Start that build again, or put back the [restore point](#the-restore-point) its upgrade took; if a later run replaced it, your backup from before the upgrade |
 | "This database is from a build this one cannot read, so it needs a clean rebuild. Upgrades has the steps." | Your answers and settings are stored in an earlier format this build cannot convert, or in one from before this format existed | [Clean rebuild](#clean-rebuild) |
 

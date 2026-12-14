@@ -582,15 +582,16 @@ Startup stays read-only before any mutation and reads `ledger_meta` first:
 | --- | --- |
 | absent | created fresh |
 | ledger exact, derived exact | opens |
-| ledger exact, derived from another build | refuses before any write and names `regenerate-derived`; the container shows the waiting page naming the command until #2155 |
+| ledger exact, derived from another build | refuses before any write and names `regenerate-derived`; the container entry point regenerates before the server starts, or shows the waiting page |
 | ledger exact, derived this build's apart from plain indexes on derived tables | the container entry point updates them in place before the server starts ([decision 11](#amendment-upgrade-on-start-2155)); the server's own open still refuses ([amendment](#amendment-plain-indexes-updated-in-place-2149)) |
 | ledger from a newer build | refuses before any write and says a newer build upgraded the database: start that build again or put back the restore point (#2152); the container shows the waiting page in these words |
-| ledger from an earlier build, or no `ledger_meta` | refuses: clean rebuild required until C6; after C6, names `regenerate-derived`, which migrates the ledger; for an earlier ledger, the container shows the waiting page naming the command until #2155 |
+| ledger from an earlier build, or no `ledger_meta` | refuses: clean rebuild required until C6; after C6, names `regenerate-derived`, which migrates the ledger; for an earlier ledger, the container entry point migrates before the server starts, or shows the waiting page |
 | an extra or altered ledger object | refuses, as today |
-| an extra or altered derived object | refuses before any write; the container shows the waiting page naming `regenerate-derived` until #2155 |
+| an extra or altered derived object | refuses before any write; the container entry point regenerates before the server starts, or shows the waiting page |
 
 The server process never drops, migrates or regenerates; the container
-entry point runs the index update before it. Each refusal raises one
+entry point runs the index update, the regeneration or the migration before
+it. Each refusal raises one
 exception family, `PersistedStateRefusal`, which first-boot detection passes
 through unchanged, so the owner sees the message in file and store mode;
 the entry point shows the waiting page for these, except a clean rebuild's,
@@ -602,7 +603,9 @@ as it does today.
 The only operation that changes derived state outside ordinary work. When
 only plain indexes on derived tables differ it updates them in place instead
 of regenerating ([amendment](#amendment-plain-indexes-updated-in-place-2149)).
-The owner runs it on the stopped volume after their own backup:
+The container entry point runs the same steps before the server starts
+([decision 1](#amendment-upgrade-on-start-2155)); running it by hand on the
+stopped volume is how an owner reads the report first:
 `docker compose run --rm mechanical-librarian regenerate-derived`. The
 container entrypoint accepts exactly three argument vectors: none (the
 server, unchanged), `regenerate-derived`, and
@@ -704,7 +707,8 @@ a provider, and is composed with no network client.
    5. one append-only `derived_regenerations` row: epochs and versions before
       and after, build, times, the backup's digest, `decision_ordinal_hwm`
       (the owner-answer counter's value, so a decision at or below it is of
-      an earlier epoch) and the counts of every list and every step;
+      an earlier epoch) and the counts of every list and every step, with
+      each item the run set aside beside it;
    6. commit.
 
    A crash anywhere rolls the transaction back and the next run starts again.
@@ -717,8 +721,10 @@ settled counts and Retry refuses for a generation with no item rows, review
 history shows earlier decisions from ledger copies, and provider-recovery jobs
 from before fail closed. Activity and Attention show one notice per
 regeneration, until dismissed, that counts the answers kept and the answers
-asked again from the regeneration's first new cases, covers included; its words go to the owner
-before C3 is pushed.
+asked again from the regeneration's first new cases, covers included. Since
+#2155 it also lists what the run set aside, says the restore point is kept
+and which write permissions lapsed, and counts the questions the reviewer
+was asked that it had not answered before.
 
 **Activity's automatic rows of earlier cases are lost at a regeneration** until
 a later change keeps them (owner, 2026-11-24, "Later, as its own change"), as
@@ -730,13 +736,16 @@ and owner rows survive, with the display copies above, and so do all
 no-change rows, Automatic's (`automatic_policy`) included: they are ledger
 audit under the criterion above, so Activity keeps its "no change required"
 rows. The owner's deferral covers only the derived rows listed here. The
-cover taste judge runs again, within the ledger's daily cap, for the current
-comparisons, so until it has, Automatic switches no cover by taste.
+cover taste judge runs again, within the ledger's daily cap, for current
+comparisons it has not judged before
+([ADR-0112](0112-keep-the-reviewers-answers.md)), so until it has, Automatic
+switches no cover by taste.
 
 ### Ledger format and migrations
 
 - `ledger_format_version` is 1 at the cutover; startup accepts only the exact
-  version. Format 4 (#2154) admits a cover's `carry_outcomes` row.
+  version. Format 4 (#2154) admits a cover's `carry_outcomes` row. Format 5
+  (#2155) keeps what each regeneration set aside.
 - A **ledger migration** is a forward-only, code-defined function from exactly
   version `n` to `n+1`. It runs only inside `regenerate-derived`, after
   admission and the retained backup, in the same transaction as the derived
@@ -871,8 +880,8 @@ markers, [Upgrades](../../operations/upgrades.md),
   values with the same lineage rules for different reasons still carries.
 - Activity's automatic rows of earlier cases are lost at each regeneration
   until the later change.
-- Cover review, description advice and taste judging are paid again for
-  current comparisons; undecided fields are asked again.
+- Cover review, description advice and taste judging are paid again only
+  for questions not already answered; undecided fields are asked again.
 - The retained backup holds a secret-bearing copy in store mode and stops
   artifact cleanup until the owner deletes it; a restore sets the
   provider-recovery store aside and loses its pending jobs.
@@ -967,7 +976,9 @@ admission, evaluation, planning query and planner:
   client, the three argument vectors, and `PersistedStateRefusal` in both
   modes; and the measuring bar above.
 - **C6:** a frozen synthetic v1 ledger migrates to v2 inside the command and
-  matches the expected dump, a newer ledger is refused, and a kill during the
+  matches the expected dump, a newer ledger is refused ("This database was
+  upgraded by a newer build. Start that build again, or put back the restore
+  point."), and a kill during the
   migration rolls back with the retained backup intact.
 
 ## Amendment: plain indexes updated in place (#2149)
@@ -1158,8 +1169,8 @@ smallest upgrade also needs it run by hand.
    work: an authored description or a cover choice that could not be kept
    (decisions 7 and 10), a Resume request closed and a policy check
    settled. It also says that a restore point exists, which libraries'
-   consents lapsed, and that reviewer work for current comparisons is
-   being done again.
+   consents lapsed, and that reviewer work is being done again, only when
+   some is and only for questions not already answered.
 6. **The restore point** is kept until the next run replaces it or the
    owner deletes it from Settings. Nothing deletes it on a timer. Cover-
    file cleanup and retained-cover removals wait while it exists, as
@@ -1249,13 +1260,11 @@ Decision 6's refusal wording lands first and by itself (#2152). Then each
 of these lands with its own change: decision 2, for the command (#2162);
 decisions 4 and 11, the index update on start and the waiting page (#2163);
 decision 6's Settings control (#2164); and decisions 1, 3, 5 and 9, the run
-on start (#2155), last of the four. Until #2155 lands, a start that needs a
-regeneration or a ledger migration, an index update that would go on as
-one included, shows the waiting page and names the command. Decision 7
+on start (#2155), last of the four. Decision 7
 lands with its own change (#2154), before or after; decision 10 lands with
 #2153. Decision 7 landed with #2154 (ledger format 4). Decisions 4 and 11
 landed with #2163. Decision 6's Settings control landed with #2164.
-Decision 8 is permitted now and built with the first change that needs it.
+Decisions 1, 3, 5 and 9 landed with #2155 (ledger format 5). Decision 8 is permitted now and built with the first change that needs it.
 
 ### Consequences
 

@@ -28,6 +28,12 @@ Checkpoints 0.1.0 to 0.29.2 built the product up to its current state:
 - Plain words in the workspace, which is built to WCAG 2.2 AA and holds
   still on phones and at 200% text.
 
+Later checkpoints delivered:
+
+- 0.40.0 Upgrades without a command. Pulling a new image and starting it is
+  the whole upgrade. Choices you made carry across it when the question is the
+  same.
+
 The [changelog](../../CHANGELOG.md) lists each change you can see.
 
 ## In progress
@@ -67,9 +73,6 @@ The [changelog](../../CHANGELOG.md) lists each change you can see.
 - 0.39.0 Owner trust. You can correct what Mechanical Librarian wrote without
   waiting. You can also change policy or access and know what the change will
   do.
-- 0.40.0 Upgrades without a command. Pulling a new image and starting it is
-  the whole upgrade. Choices you made carry across it when the question is the
-  same.
 
 ## 1.0.0 first public release
 
