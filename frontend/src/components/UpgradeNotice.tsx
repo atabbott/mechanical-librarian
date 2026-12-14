@@ -58,17 +58,20 @@ const upgradeNoticeCopy = {
 }
 
 // The notice's sentences, or null when it says nothing. The fields the new
-// version also writes come last, so the rail's first sentence names them
-// only when nothing else is said.
+// version also writes come last on Activity; the rail says only that
+// sentence whenever there is one.
 const noticeSentences = (notice: UpgradeNoticeData, showAllKept: boolean): string[] | null => {
   const answers = answerSentences(notice, showAllKept)
-  const added = notice.added_destinations
-  if (!added.length) return answers
-  return [
-    ...(answers ?? []),
-    upgradeNoticeCopy.alsoWrites(listPhrase(added.map(destinationPhrase))),
-  ]
+  const added = alsoWrites(notice)
+  if (added === null) return answers
+  return [...(answers ?? []), added]
 }
+
+// The sentence naming the fields the new version also writes, or null.
+const alsoWrites = (notice: UpgradeNoticeData): string | null =>
+  notice.added_destinations.length
+    ? upgradeNoticeCopy.alsoWrites(listPhrase(notice.added_destinations.map(destinationPhrase)))
+    : null
 
 // What the notice says about the owner's answers, or null when nothing.
 const answerSentences = (notice: UpgradeNoticeData, showAllKept: boolean): string[] | null => {
@@ -103,7 +106,7 @@ export const UpgradeNotice = ({
   showAllKept = SHOW_ALL_KEPT_NOTICE,
 }: {
   http: ReviewHttp
-  /** Only the first sentence, so the notice takes one line where width allows (the Attention rail). */
+  /** One sentence, the added fields' when there are any (the Attention rail). */
   brief?: boolean
   /** The surface's heading, which takes focus when a dismissal removes the notice. */
   focusAfterDismiss?: RefObject<HTMLElement | null>
@@ -139,7 +142,9 @@ export const UpgradeNotice = ({
   if (!notice) return null
   const sentences = noticeSentences(notice, showAllKept)
   if (sentences === null) return null
-  const text = brief ? sentences[0] : sentences.join(' ')
+  // The rail says one sentence: the added fields' when there are any, so a
+  // field newly written in the owner's libraries is never left unsaid there.
+  const text = brief ? (alsoWrites(notice) ?? sentences[0]) : sentences.join(' ')
   const stale = dismissal.error instanceof ApiError && dismissal.error.code === 'stale'
   return (
     // No live region: the counts re-read every 15 s while preparing and are

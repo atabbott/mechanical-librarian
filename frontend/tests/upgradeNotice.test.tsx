@@ -176,17 +176,24 @@ describe('upgrade notice in brief, for the Attention rail', () => {
     [notice(1, 0, false, 4), '1 of your answers was kept after the upgrade.'],
     [notice(0, 0, false, 4), null],
     [notice(0, 0), null],
-    // The added fields are said in the rail only when nothing else is (#2184).
+    // The added fields are what the rail says whenever there are any (#2184).
     [
       notice(0, 0, false, 0, ['narrators']),
       'Mechanical Librarian now also writes the narrators in each library with write permission.',
     ],
     [
       notice(12, 3, false, 0, ['narrators']),
-      '3 of your answers are asked again after the upgrade.',
+      'Mechanical Librarian now also writes the narrators in each library with write permission.',
     ],
-    [notice(0, 0, true, 0, ['narrators']), 'Preparing your library after the upgrade.'],
-  ])('says only the first sentence of %o: %s', async (current, expected) => {
+    [
+      notice(12, 3, false, 4, ['explicit', 'tags']),
+      'Mechanical Librarian now also writes the explicit content and tags in each library with write permission.',
+    ],
+    [
+      notice(0, 0, true, 0, ['narrators']),
+      'Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
+  ])('says one sentence of %o: %s', async (current, expected) => {
     expect(await noticeText(current, undefined, true)).toBe(expected)
   })
 
