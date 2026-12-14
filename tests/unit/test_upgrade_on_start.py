@@ -324,19 +324,35 @@ def test_a_failure_after_admission_waits(
 @pytest.mark.parametrize(
     "session",
     [
-        _Session(fail="close", error=MetadataReportError("cleanup failed")),
         _Session(current=True, fail="close", error=OSError("cleanup failed")),
+        _Session(
+            plain_only=False, fail="close", error=MetadataReportError("cleanup failed")
+        ),
+        _Session(updated=None, fail="close", error=OSError("cleanup failed")),
     ],
-    ids=["after_an_update", "after_a_current_store"],
+    ids=["current_store", "command", "rolled_back_update"],
 )
-def test_a_failed_close_waits_instead_of_serving(
+def test_a_failed_close_with_nothing_saved_waits(
     capsys: pytest.CaptureFixture[str], session: _Session
 ) -> None:
-    """Releasing the database can fail after the start's work is done; the
-    start then shows `stopped` rather than going on to the server."""
+    """Releasing the database can fail; when the start saved nothing, it
+    shows `stopped`, which is then true, rather than going on to the server."""
     assert upgrade_on_start(_Store(session), grace_seconds=0) is Waiting.STOPPED
     assert session.calls[-1] == "close"
     assert _events(capsys)[-1] == _waiting("stopped")
+
+
+def test_a_failed_close_after_a_saved_update_goes_on(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A saved update left the database current, so a failed release does
+    not stop the start: the server's open recovers what the release left."""
+    session = _Session(fail="close", error=MetadataReportError("cleanup failed"))
+    assert upgrade_on_start(_Store(session), grace_seconds=0) is None
+    assert session.calls[-3:] == [*_UPDATE, "close"]
+    assert _events(capsys) == [
+        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
+    ]
 
 
 class _Clock:
@@ -595,6 +611,37 @@ def test_a_current_store_is_admitted_without_a_copy_or_a_reserve(
     assert _volume(path) == before
     assert os.listdir(path.parent) == ["application.sqlite3"]
     assert _events(capsys) == []
+
+
+def test_the_server_recovers_what_a_failed_release_left_after_an_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The release fails to remove the start's binding alias after the update
+    is saved. The release still drops the lock, so the server's own open, as
+    the container makes it, binds, recovers the alias and opens."""
+    path = _fresh(tmp_path / "data")
+    _change(path, _PLAIN_ONLY)
+    rows = _ledger(path)
+    unlink = os.unlink
+
+    def kept_alias(name: str | Path, *, dir_fd: int | None = None) -> None:
+        if str(name).startswith(".metadata-report-binding-"):
+            raise PermissionError("synthetic: the alias cannot be removed")
+        unlink(name, dir_fd=dir_fd)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "unlink", kept_alias)
+        assert _start(path) is None
+    left = [name for name in os.listdir(path.parent) if name.startswith(".metadata")]
+    assert len(left) == 1 and left[0].startswith(".metadata-report-binding-")
+    server = open_repository(path, create=False, recover_stale_bindings=True)
+    server.close()
+    assert sorted(os.listdir(path.parent)) == ["application.sqlite3", _BACKUP]
+    assert opens(path)
+    assert _ledger(path) == rows
+    assert _events(capsys) == [
+        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
+    ]
 
 
 def test_an_absent_database_is_left_to_todays_path(

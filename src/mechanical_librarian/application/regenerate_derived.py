@@ -390,31 +390,37 @@ def upgrade_on_start(
                 continue
             return _waiting(_refused_at_admission(error))
         break
+    saved = False
     try:
-        reason = _start(session)
+        reason, saved = _start(session)
     except (MetadataReportError, OSError) as error:
         reason = _failed(error)
     finally:
         try:
             session.close()
         except (MetadataReportError, OSError):
-            # Releasing the lock or the binding failed: never go on to the
-            # server with the volume in that state.
-            reason = Waiting.STOPPED
+            # Releasing the database failed. A saved update left it current,
+            # and the close released the lock: the server's open recovers a
+            # leftover binding as after a crash. Otherwise nothing was
+            # changed, and the start stops rather than serve.
+            if not saved:
+                reason = Waiting.STOPPED
     return _waiting(reason)
 
 
-def _start(session: RegenerationSession) -> Waiting | None:
+def _start(session: RegenerationSession) -> tuple[Waiting | None, bool]:
+    """The reason the start waits, if any, and whether it saved an update."""
     if session.up_to_date():
-        return None
+        return None, False
     free, needed = session.free_space()
     if free < needed:
-        return Waiting.NO_SPACE
+        return Waiting.NO_SPACE, False
     # Another build's derived state, an earlier ledger or an altered derived
     # object needs the command's regeneration, which a start never runs.
     if not session.indexes_only():
-        return Waiting.COMMAND
-    return None if _update_in_place(session) else Waiting.COMMAND
+        return Waiting.COMMAND, False
+    saved = _update_in_place(session)
+    return None if saved else Waiting.COMMAND, saved
 
 
 def _refused_at_admission(error: MetadataReportError | OSError) -> Waiting | None:
