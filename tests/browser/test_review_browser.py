@@ -9682,6 +9682,30 @@ def test_sign_in_returns_to_the_requested_page_and_root_opens_library() -> None:
                 page.wait_for_url(re.compile(re.escape(origin) + r"/library(\?.*)?$"))
                 assert errors == []
 
+                # #2109: a link opened from another site, a local file or a
+                # chat is a cross-site top-level navigation, and it opens the
+                # page signed in rather than asking for the password again.
+                # No route on this page: an intercepted request reports none of
+                # the Sec-Fetch headers the browser adds, so the site could not
+                # be read back.
+                linked = context.new_page()
+                linked.on("pageerror", partial(_record_page_error, errors))
+                linked.goto(
+                    "data:text/html,"
+                    + quote(f'<a href="{origin}{deep_link}">Open the book</a>')
+                )
+                with linked.expect_request(origin + deep_link) as link_request:
+                    linked.get_by_role("link", name="Open the book").click()
+                assert (
+                    link_request.value.all_headers()["sec-fetch-site"] == "cross-site"
+                )
+                linked.wait_for_url(re.compile(re.escape(origin) + r"/(review|login)"))
+                assert linked.url == origin + deep_link
+                expect(linked.locator("#main-content")).to_have_attribute(
+                    "data-restored-path", deep_link
+                )
+                assert errors == []
+
             for refused in (
                 "//evil.invalid/library",
                 "https://evil.invalid/library",
