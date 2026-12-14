@@ -772,6 +772,52 @@ def test_the_notice_lists_what_the_start_set_aside_as_the_ledger_says(
         connection.close()
 
 
+def test_the_notice_lists_every_work_set_aside_with_no_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list is complete however long the run's list is, so "Each is
+    listed below" holds: owner actions bound it, a few rows per work at most
+    (#2155). Rows are appended as a run appends them, past the 1,000 an
+    earlier draft returned."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    path = set_aside_of_each_kind(root, monkeypatch)
+    connection = sqlite3.connect(path)
+    try:
+        with connection:
+            ((regeneration, last),) = connection.execute(
+                "SELECT regeneration_id,MAX(position) FROM regeneration_set_aside "
+                "GROUP BY regeneration_id"
+            ).fetchall()
+            connection.executemany(
+                "INSERT INTO regeneration_set_aside VALUES(?,?,?,?,?,?,?)",
+                [
+                    (
+                        regeneration,
+                        last + index,
+                        "cover_asked",
+                        "primary",
+                        "ebooks",
+                        f"appended-{index}",
+                        "cover",
+                    )
+                    for index in range(1, 1_201)
+                ],
+            )
+    finally:
+        connection.close()
+    repository = open_repository(path, create=False)
+    try:
+        notice = repository.regeneration_notice_store().read_regeneration_notice(
+            _CONFIGURED
+        )
+    finally:
+        repository.close()
+    assert notice is not None
+    assert notice.set_aside_total == len(notice.set_aside) == 1_203
+    assert notice.set_aside[-1].item_id == "appended-1200"
+
+
 def _start_again(path: Path) -> None:
     assert (
         rewrite(

@@ -466,6 +466,35 @@ describe('what the upgrade set aside (#2155)', () => {
     expect(screen.getByRole('link', { name: 'Work 7' })).toHaveFocus()
   })
 
+  it('links an untitled work with a case to its field, with the untitled words', async () => {
+    renderRoute(
+      '/activity',
+      httpWith(
+        setAside([
+          item('description_asked', 2, { title: null, review_case_id: 'case-2' }),
+          item('cover_asked', 3, { title: null }),
+        ]),
+      ),
+    )
+    const link = await screen.findByRole('link', { name: 'Description of a work in fiction' })
+    expect(link).toHaveAttribute('href', '/library?lens=all&preview=case-2&field=description')
+    // With no case it stays plain text.
+    expect(screen.getByText('Cover of a work in fiction').closest('a')).toBeNull()
+  })
+
+  it('shows all of a 5,000-work list when asked, the last work included', async () => {
+    const user = userEvent.setup()
+    const items = Array.from({ length: 5_000 }, (_, index) =>
+      item('cover_asked', index + 1, { review_case_id: `case-${String(index + 1)}` }),
+    )
+    renderRoute('/activity', httpWith(setAside(items)))
+    const button = await screen.findByRole('button', { name: 'Show all 5,000' })
+    const section = sectionOf(button)
+    await user.click(button)
+    expect(section.querySelectorAll('li')).toHaveLength(5_000)
+    expect(within(section).getByRole('link', { name: 'Work 5000' })).toBeVisible()
+  }, 30_000)
+
   it('counts in Show all the works it will show, never the run total', async () => {
     const items = Array.from({ length: 7 }, (_, index) => item('cover_asked', index + 1))
     renderRoute('/activity', httpWith(setAside(items, { set_aside_total: 1_200 })))

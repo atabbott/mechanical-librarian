@@ -998,13 +998,14 @@ describe('live invalidation', () => {
       ['attention'],
       ['covers'],
       ['duplicates'],
+      ['upgrade-notice'],
     ])
     expect(invalidationKeys({ sequence: 1, subject: null, topic: 'activity' })).toEqual([
       ['activity'],
     ])
     // Only a resync, which is the server admitting it cannot say what changed,
     // is answered by asking about everything.
-    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(7)
+    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(8)
   })
 
   it('collapses a burst of announcements into one refetch of each distinct query', () => {
@@ -1042,6 +1043,7 @@ describe('live invalidation', () => {
       ['attention'],
       ['covers'],
       ['duplicates'],
+      ['upgrade-notice'],
     ])
     stop()
   })
@@ -1090,6 +1092,7 @@ describe('live invalidation', () => {
       ['attention'],
       ['covers'],
       ['duplicates'],
+      ['upgrade-notice'],
       ['activity'],
       ['review-case'],
     ])
@@ -1144,6 +1147,7 @@ describe('live invalidation', () => {
       ['attention'],
       ['covers'],
       ['duplicates'],
+      ['upgrade-notice'],
     ])
     stop()
   })
@@ -1211,6 +1215,7 @@ describe('live invalidation', () => {
       ['attention'],
       ['covers'],
       ['duplicates'],
+      ['upgrade-notice'],
     ])
     stop()
   })

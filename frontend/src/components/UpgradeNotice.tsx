@@ -152,23 +152,26 @@ const SetAsideWork = ({
 }) => {
   const field = fieldName(item.destination)
   const focusable = { ref: focusRef, tabIndex: focusRef ? -1 : undefined }
-  if (item.title === null)
-    return (
-      <li {...focusable}>{upgradeNoticeCopy.untitledWork(field, libraryName(item.library))}</li>
-    )
   // A work preparation has not read again yet has no case to open. One that
-  // has opens in Library on the field that is asked again, as Attention does.
-  const title: ReactNode =
+  // has opens in Library on the field that is asked again, as Attention does,
+  // titled or not.
+  const opened = (text: string): ReactNode =>
     item.review_case_id === null ? (
-      item.title
+      text
     ) : (
       <Link to="/library" search={{ ...bookSearch(item.review_case_id), field: item.destination }}>
-        {item.title}
+        {text}
       </Link>
+    )
+  if (item.title === null)
+    return (
+      <li {...focusable}>
+        {opened(upgradeNoticeCopy.untitledWork(field, libraryName(item.library)))}
+      </li>
     )
   return (
     <li {...focusable}>
-      {title}
+      {opened(item.title)}
       {upgradeNoticeCopy.workField(field)}
     </li>
   )

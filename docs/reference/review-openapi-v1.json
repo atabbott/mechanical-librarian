@@ -16502,7 +16502,6 @@
             "items": {
               "$ref": "#/components/schemas/_SetAsideItem"
             },
-            "maxItems": 1000,
             "title": "Set Aside",
             "type": "array"
           },

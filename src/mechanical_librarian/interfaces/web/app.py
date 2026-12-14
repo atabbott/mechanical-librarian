@@ -2997,8 +2997,9 @@ class _UpgradeNotice(_ClosedModel):
     asked_again: int = Field(ge=0)
     # Answers no new case has checked yet; some can stay so for good.
     not_yet_checked: int = Field(ge=0)
-    # In the upgrade's order, at most 1,000 of `set_aside_total`.
-    set_aside: list[_SetAsideItem] = Field(max_length=1000)
+    # In the upgrade's order, all of them: owner actions bound it, a few
+    # rows per work at most (#2155).
+    set_aside: list[_SetAsideItem]
     set_aside_total: int = Field(ge=0)
     policy_check_settled: bool
     # Questions preparation has sent the reviewer since, with no kept answer.

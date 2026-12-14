@@ -479,6 +479,19 @@ def test_activity_lists_what_was_set_aside_and_each_work_opens_its_field() -> No
             ).to_be_visible()
 
 
+# Where Dismiss sits against the brief's sentence: beside it on the same
+# line, below it, or neither (overlapping it or outside the notice).
+_DISMISS_PLACE = """(notice) => {
+  const box = notice.getBoundingClientRect()
+  const text = notice.querySelector('p').getBoundingClientRect()
+  const button = notice.querySelector('button').getBoundingClientRect()
+  if (button.left < box.left - 1 || button.right > box.right + 1) return 'outside'
+  if (button.top < text.bottom && text.top < button.bottom
+      && button.left >= text.right) return 'beside'
+  if (button.top >= text.bottom) return 'below'
+  return 'overlapping'
+}"""
+
 # The brief's sentence keeps a readable width, never a column of single
 # letters: at least 5rem, or most of the notice where that is narrower, with
 # the notice inside the rail.
@@ -494,15 +507,16 @@ _BRIEF_READS_WHOLE = """(notice) => {
 
 @pytest.mark.parametrize(
     ("width", "text"),
-    ((1440, ""), (390, ""), (320, "200%")),
-    ids=["1440", "390", "320_text_200"],
+    ((1440, ""), (390, ""), (390, "200%"), (320, "200%")),
+    ids=["1440", "390", "390_text_200", "320_text_200"],
 )
 def test_the_brief_reads_whole_in_the_rail_in_both_themes(
     width: int, text: str
 ) -> None:
     """The Attention brief stays one sentence inside the rail at every width,
-    light and dark; with 200% text at 320 pixels Dismiss wraps below the
-    sentence instead of squeezing it to a column (#2155)."""
+    light and dark, with Dismiss beside it; with 200% text at 390 and 320
+    pixels Dismiss wraps below the sentence instead of squeezing it to a
+    column (#2155)."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         cases = _regenerated_library(root)
@@ -532,6 +546,9 @@ def test_the_brief_reads_whole_in_the_rail_in_both_themes(
                         timeout=5_000,
                     )
                 assert brief.evaluate(_BRIEF_READS_WHOLE), (width, text, scheme)
+                assert brief.evaluate(_DISMISS_PLACE) == (
+                    "below" if text else "beside"
+                ), (width, text, scheme)
                 assert page.evaluate(_NO_SIDEWAYS_SCROLL), (width, text, scheme)
 
 

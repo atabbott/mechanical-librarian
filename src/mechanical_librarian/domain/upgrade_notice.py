@@ -52,8 +52,8 @@ class UpgradeNotice:
     dismissal's path names it; `preparing` says review preparation is running
     now, so the counts are so far. `not_yet_checked` counts the answers no
     new case has checked yet, so an idle notice that still has some says
-    no total. `set_aside` lists what the upgrade set aside, in order and at
-    most 1,000 of `set_aside_total`; `policy_check_settled` says it settled a
+    no total. `set_aside` lists everything the upgrade set aside, in order,
+    and `set_aside_total` counts it; `policy_check_settled` says it settled a
     policy check; `reviewer_requests` counts the questions preparation has
     sent the reviewer since, with no kept answer (#2155).
     """

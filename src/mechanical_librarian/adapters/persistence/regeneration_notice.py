@@ -35,7 +35,6 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
 from mechanical_librarian.adapters.persistence.transactions import ConnectionScoped
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.regeneration_notice import (
-    SET_ASIDE_LIMIT,
     RegenerationNotice,
     RegenerationNoticeDismissalInvalid,
     SetAsideKind,
@@ -134,7 +133,7 @@ _SET_ASIDE_SQL = (
     "ON lineage.connection_name=aside.connection_name "
     "AND lineage.library_name=aside.library_name AND lineage.item_id=aside.item_id "
     "WHERE aside.regeneration_id=:regeneration AND aside.kind<>'policy_settled' "
-    "ORDER BY aside.position LIMIT :limit"
+    "ORDER BY aside.position"
 )
 _SET_ASIDE_COUNTS_SQL = (
     "SELECT COALESCE(SUM(kind<>'policy_settled'),0),"
@@ -180,7 +179,7 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                     _NOT_YET_CHECKED_SQL,
                     {**bounds, "configured": json.dumps(sorted(configured))},
                 ).fetchone()
-                listed = {"regeneration": regeneration_id, "limit": SET_ASIDE_LIMIT}
+                listed = {"regeneration": regeneration_id}
                 set_aside = tuple(
                     SetAsideWork(
                         cast(SetAsideKind, kind),

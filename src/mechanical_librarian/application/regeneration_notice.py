@@ -22,9 +22,6 @@ class RegenerationNoticeDismissalInvalid(MetadataReportError):
         super().__init__("regeneration notice dismissal is invalid")
 
 
-# The most set-aside works one read returns; `set_aside_total` counts all.
-SET_ASIDE_LIMIT = 1000
-
 SetAsideKind = Literal["resume_closed", "description_asked", "cover_asked"]
 
 
@@ -71,8 +68,8 @@ class RegenerationNotice:
     asked_again: int
     not_yet_checked: int
     dismissed: bool
-    # What the regeneration set aside, in its order, at most
-    # `SET_ASIDE_LIMIT`; `set_aside_total` counts every one, and
+    # What the regeneration set aside, in its order, every one;
+    # `set_aside_total` counts them, and
     # `policy_check_settled` says it settled a policy check (#2155).
     set_aside: tuple[SetAsideWork, ...] = ()
     set_aside_total: int = 0
@@ -101,7 +98,6 @@ class RegenerationNoticeStore(Protocol):
 
 
 __all__ = [
-    "SET_ASIDE_LIMIT",
     "RegenerationNotice",
     "RegenerationNoticeDismissalInvalid",
     "RegenerationNoticeStore",
