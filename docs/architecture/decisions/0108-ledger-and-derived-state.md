@@ -21,7 +21,7 @@
   (#2149, accepted 2026-12-09); [upgrade on start](#amendment-upgrade-on-start-2155)
   (#2155, accepted 2026-12-11); [the restore point is deleted after 30
   days](#amendment-the-restore-point-is-deleted-after-30-days-2187) (#2187,
-  proposed 2026-12-14)
+  accepted 2026-12-14)
 
 ## Owner answers this record rests on
 
@@ -1301,7 +1301,7 @@ questions are paid for.
 
 ## Amendment: the restore point is deleted after 30 days (#2187)
 
-- Status: proposed (2026-12-14), waiting for the owner's answer.
+- Status: accepted (2026-12-14, the owner's own answer), as drafted.
 
 It replaces decision 6 of the upgrade-on-start amendment and its answer "Keep
 until I delete", step 5's sentence on the artifact sweep, the plain-index
