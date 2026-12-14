@@ -482,12 +482,35 @@ def database_kept_files(
         return KeptFiles("", None)
 
 
+def database_lists_artifacts(
+    connection: sqlite3.Connection,
+    binding: _LinuxDatabaseBinding | None,
+    store: Path,
+) -> bool:
+    """Whether `store` is the artifact store beside the open database, the
+    only one a copy's list names. Any doubt is no, so a sweep of another
+    store keeps every file while a restore point is held."""
+    try:
+        with database_parent(connection, binding) as parent:
+            if parent is None:
+                return False
+            beside = os.stat("artifacts", dir_fd=parent, follow_symlinks=False)
+        configured = os.stat(store)
+    except OSError:
+        return False
+    return stat.S_ISDIR(beside.st_mode) and (beside.st_dev, beside.st_ino) == (
+        configured.st_dev,
+        configured.st_ino,
+    )
+
+
 __all__ = [
     "BACKUP_DIRECTORY",
     "RESTORE_POINT_DAYS",
     "KeptFiles",
     "backup_held",
     "database_kept_files",
+    "database_lists_artifacts",
     "database_parent",
     "delete_restore_point",
     "held_copies",

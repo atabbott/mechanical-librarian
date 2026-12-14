@@ -65,12 +65,15 @@ class RestorePointLapse:
         """Stop checking; a check under way finishes."""
         self._stopped.set()
 
-    def join(self, timeout: float) -> None:
-        """Wait up to `timeout` seconds for a check under way to finish."""
+    def join(self, timeout: float) -> bool:
+        """Wait up to `timeout` seconds for a check under way to finish;
+        False while one is still under way."""
         with self._lock:
             thread = self._thread
         if thread is not None:
             thread.join(timeout)
+            return not thread.is_alive()
+        return True
 
     def _run(self) -> None:
         # The first check runs however soon `stop` follows the start.

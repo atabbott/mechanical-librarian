@@ -1480,9 +1480,11 @@ class ReviewApplication:
                 failures.append(error)
         if not browse_drained:
             failures.append(ReviewApplicationError("unavailable"))
-        if self._restore_point_lapse is not None:
-            # A check under way holds the gate over the state owner.
-            self._restore_point_lapse.join(max(0.0, deadline - time.monotonic()))
+        if self._restore_point_lapse is not None and not self._restore_point_lapse.join(
+            max(0.0, deadline - time.monotonic())
+        ):
+            # A check still under way uses the state owner, so it stays open.
+            failures.append(ReviewApplicationError("unavailable"))
         if failures:
             first, *later = failures
             for failure in later:

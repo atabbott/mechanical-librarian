@@ -3284,6 +3284,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def artifact_is_referenced(self, digest: str) -> bool:
         return self._reports.artifact_is_referenced(digest)
 
+    def artifact_reference_check(self, store: Path) -> Callable[[str], bool]:
+        return self._reports.artifact_reference_check(store)
+
     def close(self) -> None:
         if self._library_catalogue is not None:
             self._library_catalogue.close()

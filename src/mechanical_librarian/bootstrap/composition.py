@@ -1046,7 +1046,9 @@ def run_metadata_report_loaded(
         )
         try:
             if recover_artifacts:
-                artifacts.recover_unreferenced(repository.artifact_is_referenced)
+                artifacts.recover_unreferenced(
+                    repository.artifact_reference_check(artifact_store_path)
+                )
             return repository
         except Exception:
             repository.close()
@@ -1434,7 +1436,7 @@ def _pipeline_repositories(
                     int(time.time())
                 )
                 artifacts.recover_unreferenced(
-                    recovery_repository.artifact_is_referenced
+                    recovery_repository.artifact_reference_check(artifact_store_path)
                 )
             finally:
                 recovery_repository.close()

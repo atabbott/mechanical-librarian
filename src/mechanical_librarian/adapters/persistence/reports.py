@@ -21,6 +21,7 @@ import hashlib
 import sqlite3
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
+from pathlib import Path
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
@@ -29,6 +30,7 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
     KeptFiles,
     database_kept_files,
+    database_lists_artifacts,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_WAITING_STATES_SQL,
@@ -418,12 +420,25 @@ class SQLiteReportRepository(ConnectionScoped):
             raise MetadataReportError("persisted cover is unavailable")
         return rows[0][0]
 
+    def artifact_reference_check(self, store: Path) -> Callable[[str], bool]:
+        """`artifact_is_referenced` for one sweep of the artifact store at
+        `store`. A held restore point's lists name only the store beside the
+        database, so a sweep of any other store keeps every file while a
+        restore point is held (#2187)."""
+        listed = self._artifacts_listed(store)
+        return lambda digest: self.artifact_is_referenced(digest, listed=listed)
+
     @local_operation
-    def artifact_is_referenced(self, digest: str) -> bool:
+    def _artifacts_listed(self, store: Path) -> bool:
+        return database_lists_artifacts(self._connection, self._binding, store)
+
+    @local_operation
+    def artifact_is_referenced(self, digest: str, *, listed: bool = True) -> bool:
         """Check one cleanup candidate without semantically auditing history.
 
         A file a kept restore point's list names counts as referenced, as
-        does every file while a held copy has no readable list, so the copy
+        does every file while a held copy has no readable list, or the store
+        swept is not the one the lists name (`listed` false), so the copy
         and the artifacts stay a pair; then the derived references and the
         ledger's own (ADR-0108, #2187)."""
         if (
@@ -436,7 +451,9 @@ class SQLiteReportRepository(ConnectionScoped):
             self._kept = database_kept_files(
                 self._connection, self._binding, self._kept
             )
-            if self._kept is not None and self._kept.keeps_artifact(digest):
+            if self._kept is not None and (
+                not listed or self._kept.keeps_artifact(digest)
+            ):
                 return True
             row = self._connection.execute(
                 "SELECT 1 FROM metadata_report_cover_references WHERE artifact_id=? OR preview_digest=? LIMIT 1",

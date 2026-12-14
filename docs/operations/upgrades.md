@@ -205,7 +205,8 @@ deleting `/data/regeneration-backup` frees it.
 While a copy is kept, every file its list names stays, so the copy and the
 artifact store stay a pair. Cover files and released originals added since
 are removed as usual once nothing uses them. A copy without a readable list,
-such as one an earlier build took, keeps every file. An empty folder holds
+such as one an earlier build took, keeps every file, and so does an artifact
+store configured anywhere but beside the database. An empty folder holds
 nothing back.
 
 After a **Ledger migration**, the build before it refuses the database until

@@ -814,3 +814,38 @@ def test_a_restore_point_that_changes_during_the_lapse_is_kept(
         with pytest.raises(RestorePointChanged):
             lapse_restore_point(parent, _TAKEN + _DAYS, _nothing)
     assert sorted(os.listdir(folder)) == ["epoch-0.sqlite3", "epoch-1.sqlite3"]
+
+
+def test_a_sweep_of_another_artifact_store_keeps_every_file_while_held(
+    tmp_path: Path,
+) -> None:
+    """A copy's list names the artifact store beside the database. A sweep of
+    a store configured elsewhere keeps every file while the restore point is
+    held, since no list says what that store held when the copy was taken;
+    the store beside the database removes what its lists leave out (#2187)."""
+    path = _regenerated(tmp_path)
+    assert (path.parent / "regeneration-backup" / "epoch-0.files").exists()
+    (path.parent / "artifacts").mkdir(mode=0o700, exist_ok=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    strays = []
+    for folder in (path.parent / "artifacts", elsewhere):
+        stray = folder / ("e" * 64)
+        stray.write_bytes(b"added after the copy")
+        stray.chmod(0o600)
+        strays.append(stray)
+    beside, other = strays
+
+    def sweep(store: Path) -> None:
+        repository = open_repository(path, create=False)
+        try:
+            CoverArtifactStore(store).recover_unreferenced(
+                repository.artifact_reference_check(store)
+            )
+        finally:
+            repository.close()
+
+    sweep(elsewhere)
+    assert other.exists()
+    sweep(path.parent / "artifacts")
+    assert not beside.exists()

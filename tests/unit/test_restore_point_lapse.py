@@ -142,12 +142,32 @@ def test_the_first_check_runs_when_it_starts_and_it_stops_on_drain() -> None:
     restore.start()
     assert checked.wait(10)
     restore.stop()
-    restore.join(10)
+    assert restore.join(10)
     assert calls == ["check"]
     # Once stopped it does not start again.
     restore.start()
-    restore.join(1)
+    assert restore.join(1)
     assert calls == ["check"]
+
+
+def test_join_says_a_check_is_still_under_way() -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    def lapse() -> bool:
+        entered.set()
+        release.wait(10)
+        return False
+
+    restore = _lapse(lapse, _NOW)
+    # Never started: nothing is under way.
+    assert restore.join(0)
+    restore.start()
+    assert entered.wait(10)
+    restore.stop()
+    assert not restore.join(0.05)
+    release.set()
+    assert restore.join(10)
 
 
 def test_a_check_refused_admission_as_it_stops_is_not_logged(

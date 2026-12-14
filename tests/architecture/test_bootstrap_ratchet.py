@@ -143,7 +143,7 @@ CEILING = {
     # was loaded, as before, rather than by its type. 3400 since #2187 asks
     # both served generations to delete the restore point after 30 days: one
     # keyword each, no decision added.
-    "composition.py": 3400,
+    "composition.py": 3402,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -186,7 +186,7 @@ RESIDUAL: dict[str, int | None] = {
     # 190 since #1353 passes the scheduled search's two marks and refresh flag.
     # 195 since #2151 passes the observer the cover-download store and the
     # same refresh flag.
-    _C + "run_metadata_report_loaded": 195,
+    _C + "run_metadata_report_loaded": 197,
     # Chooses an adapter class per provider configuration; needs the adapters.
     # 107 since #1064 passes each adapter its response reuse.
     _C + "_metadata_provider": 107,
