@@ -1735,13 +1735,18 @@ export class ApiError extends Error {
     this.name = 'ApiError'
   }
 }
+// Each failure class below carries a type-only private brand. Without it the
+// class is the same type as ApiError (or Error), so TypeScript can collapse a
+// union of failures into the wrong one. Nothing is added at runtime.
 export class SessionExpiredError extends ApiError {
+  declare private readonly nominal: never
   constructor() {
     super(401, 'session_expired')
     this.name = 'SessionExpiredError'
   }
 }
 export class CsrfRenewedError extends ApiError {
+  declare private readonly nominal: never
   constructor() {
     super(403, 'csrf_renewed')
     this.name = 'CsrfRenewedError'
@@ -1751,6 +1756,7 @@ export const sessionRefreshedCopy = 'Your session was refreshed. Press again.'
 export const refusalCopy = (error: unknown, fallback: string) =>
   error instanceof CsrfRenewedError ? sessionRefreshedCopy : fallback
 export class BuildMismatchError extends ApiError {
+  declare private readonly nominal: never
   constructor() {
     super(409, 'frontend_build_mismatch')
     this.name = 'BuildMismatchError'
@@ -1760,12 +1766,14 @@ export class BuildMismatchError extends ApiError {
 // arrived. Deliberately not an ApiError: nothing is uncertain, and no caller's
 // ApiError branch changes meaning (#1754).
 export class NetworkUnavailableError extends Error {
+  declare private readonly nominal: never
   constructor() {
     super('The server could not be reached.')
     this.name = 'NetworkUnavailableError'
   }
 }
 export class AmbiguousMutationError extends ApiError {
+  declare private readonly nominal: never
   constructor() {
     super(0, 'mutation_outcome_unknown')
     this.name = 'AmbiguousMutationError'
