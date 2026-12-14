@@ -437,7 +437,8 @@ def test_only_plain_indexes_are_updated_on_start(
 ) -> None:
     """The start puts the missing plain index back, even with a write under
     way, and keeps every ledger and derived row; no regeneration is recorded,
-    so no notice shows, and one restore point is taken (AC1)."""
+    so no notice shows, and the restore point it takes is deleted once the
+    update is saved, leaving the folder (AC1, #2187)."""
     decision = owner.decide("accept", GENRES, destination="genres")
     if pending != "none":
         operation = owner.plan(decision)
@@ -455,7 +456,7 @@ def test_only_plain_indexes_are_updated_on_start(
     assert _objects(path) == expected
     assert (_ledger(path), _derived(path)) == (ledger, derived)
     assert _regenerations(path) == 0
-    assert os.listdir(path.parent / _BACKUP) == ["epoch-0.sqlite3"]
+    assert os.listdir(path.parent / _BACKUP) == []
     assert opens(path)
     assert _start(path) is None
     assert _events(capsys) == []
@@ -535,7 +536,7 @@ def _stopped(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (_derived_of_another_build, Waiting.COMMAND, None),
         (_earlier_ledger, Waiting.COMMAND, None),
         (_altered_derived_object, Waiting.COMMAND, None),
-        (_full_temporary_area, Waiting.COMMAND, ["epoch-0.sqlite3"]),
+        (_full_temporary_area, Waiting.COMMAND, ["epoch-0.files", "epoch-0.sqlite3"]),
         (_stopped, Waiting.STOPPED, []),
     ],
     ids=[

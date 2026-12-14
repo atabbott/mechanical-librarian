@@ -10,17 +10,20 @@ import {
   uncertainWriteOutcome,
 } from '../api/http'
 import type { ReviewHttp, RestorePointView } from '../api/http'
+import { formatDate } from '../dates'
 import { descriptionId } from '../fieldControls'
 import { invalidateForegroundQueries, queryWorkClass, useRequiredQuery } from '../queryWork'
 import { Button } from './Button'
 import { FieldRow } from './FieldRow'
 import { StaleBuildRead } from './StaleBuildRead'
 
-/** Every word the restore point row shows, in one place (#2164). */
+/** Every word the restore point row shows, in one place (#2164, #2187). */
 const restorePointCopy = {
   title: 'Restore point',
-  description:
-    'A copy of the database from before an upgrade. While it is kept, unused cover files are kept too.',
+  description: (day: string | null) =>
+    day === null
+      ? 'A copy of the database from before an upgrade.'
+      : `A copy of the database from before an upgrade, kept until ${day}.`,
   trigger: 'Delete restore point',
   question: 'Delete the restore point? It cannot be undone.',
   confirmGroup: 'Confirm delete restore point',
@@ -153,6 +156,7 @@ export const RestorePointSettings = ({
   })
 
   const revision = query.data?.revision ?? null
+  const deletesAt = query.data?.deletes_at ?? null
 
   const remove = async (expected: string) => {
     // The page's state survives a remount, when this row's ref starts over.
@@ -179,7 +183,7 @@ export const RestorePointSettings = ({
       sending.current = false
     }
     if (next.kind === 'done')
-      client.setQueryData<RestorePointView>(restorePointKey, { revision: null })
+      client.setQueryData<RestorePointView>(restorePointKey, { revision: null, deletes_at: null })
     setState(next)
     if (next.kind !== 'stale' && next.kind !== 'unconfirmed')
       await invalidateForegroundQueries(client, { queryKey: restorePointKey })
@@ -200,7 +204,9 @@ export const RestorePointSettings = ({
       fieldId="restore-point"
       group
       title={restorePointCopy.title}
-      description={restorePointCopy.description}
+      description={restorePointCopy.description(
+        deletesAt === null ? null : formatDate(deletesAt, new Date()),
+      )}
     >
       <div className="settings-password" ref={row}>
         {state.kind === 'done' ? (

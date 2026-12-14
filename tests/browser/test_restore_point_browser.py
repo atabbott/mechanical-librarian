@@ -1,28 +1,40 @@
 """Settings deletes the restore point an upgrade keeps, in file and store
-mode, and shows nothing while none is kept (#2164).
+mode, and shows nothing while none is kept (#2164); the server deletes it on
+its own 30 days after it was taken, and the row says on which day (#2187).
 
 The server's `/data` holds a private `regeneration-backup` with a whole copy
 of its database, as `regenerate-derived` leaves it. Access and diagnostics
-shows the row after Other browsers; Delete restore point asks once more, Keep
-restore point leaves it, and the second Delete removes the folder and says
-so. A reload then offers nothing. The row fits a 320 px window at 200% text
-in both themes, and the whole delete is done with the keyboard.
+shows the row after Other browsers, with the day; Delete restore point asks
+once more, Keep restore point leaves it, and the second Delete removes the
+folder and says so. A reload then offers nothing. A copy 31 days old when the
+server starts is gone before the first read. The row fits a 320 px window at
+200% text in both themes, and the whole delete is done with the keyboard.
 """
 
 from __future__ import annotations
 
+import calendar
 import os
 import re
 import sqlite3
 import tempfile
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 import pytest
 from argon2 import PasswordHasher
-from playwright.sync_api import Browser, ConsoleMessage, Page, expect, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    BrowserContext,
+    ConsoleMessage,
+    Page,
+    expect,
+    sync_playwright,
+)
 
 from tests.browser.test_review_browser import (
     _PASSWORD,
@@ -34,9 +46,14 @@ from tests.browser.test_review_browser import (
 from tests.browser.text_size import set_root_text
 from tests.support.ports import ReservedPort
 
+# The copy is deleted at noon UTC on 15 July this year, which the browser,
+# in en-GB and UTC, reads without the year.
+_DELETES_AT = calendar.timegm((datetime.now(UTC).year, 7, 15, 12, 0, 0))
+_TAKEN = _DELETES_AT - 30 * 86_400
+_DAY = datetime.fromtimestamp(_DELETES_AT, UTC)
 _DESCRIPTION = (
-    "A copy of the database from before an upgrade. While it is kept, unused "
-    "cover files are kept too."
+    "A copy of the database from before an upgrade, kept until "
+    f"{_DAY:%a} {_DAY.day} {_DAY:%b}."
 )
 _QUESTION = "Delete the restore point? It cannot be undone."
 _DONE = "The restore point was deleted."
@@ -45,10 +62,14 @@ _DONE = "The restore point was deleted."
 @contextmanager
 def _restore_point_server(
     mode: Literal["file", "store"],
+    *,
+    before_start: Callable[[Path], object] = lambda _root: None,
+    lapse_at: int | None = None,
 ) -> Iterator[tuple[Browser, str, Path]]:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         os.chmod(root, 0o700)
+        before_start(root)
         hash_path = root / "owner.hash"
         hash_path.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
         os.chmod(hash_path, 0o600)
@@ -63,6 +84,7 @@ def _restore_point_server(
                 key=key,
                 port=reserved_port,
                 owner_password=mode,
+                restore_point_lapse_at=lapse_at,
             ) as (origin, _case_id),
         ):
             browser = playwright.chromium.launch(headless=True)
@@ -86,7 +108,18 @@ def _keep_restore_point(root: Path) -> Path:
         target.close()
         source.close()
     copy.chmod(0o600)
+    os.utime(copy, (_TAKEN, _TAKEN))
     return folder
+
+
+def _context(browser: Browser, width: int, height: int) -> BrowserContext:
+    """A context that reads dates as the expected lines are written."""
+    return browser.new_context(
+        ignore_https_errors=True,
+        viewport={"width": width, "height": height},
+        locale="en-GB",
+        timezone_id="UTC",
+    )
 
 
 def _access(page: Page, origin: str) -> None:
@@ -111,9 +144,7 @@ def _console_errors(page: Page) -> list[str]:
 @pytest.mark.parametrize("mode", ["file", "store"], ids=["file", "store"])
 def test_settings_deletes_the_restore_point(mode: Literal["file", "store"]) -> None:
     with _restore_point_server(mode) as (browser, origin, root):
-        context = browser.new_context(
-            ignore_https_errors=True, viewport={"width": 1440, "height": 900}
-        )
+        context = _context(browser, 1440, 900)
         with _closing_context(context):
             page = context.new_page()
             errors = _console_errors(page)
@@ -173,9 +204,7 @@ def test_the_row_fits_small_windows_at_200_percent_text_in_both_themes(
 ) -> None:
     with _restore_point_server("store") as (browser, origin, root):
         folder = _keep_restore_point(root)
-        context = browser.new_context(
-            ignore_https_errors=True, viewport={"width": width, "height": 800}
-        )
+        context = _context(browser, width, 800)
         with _closing_context(context):
             page = context.new_page()
             errors = _console_errors(page)
@@ -244,4 +273,44 @@ def test_the_row_fits_small_windows_at_200_percent_text_in_both_themes(
             )
             assert widths[0] <= widths[1]
             assert not folder.exists()
+            assert errors == []
+
+
+def _old_copy(root: Path) -> None:
+    """A copy taken 31 days before the server starts."""
+    folder = root / "regeneration-backup"
+    folder.mkdir(mode=0o700)
+    copy = folder / "epoch-0.sqlite3"
+    copy.write_bytes(b"a copy from an upgrade 31 days ago")
+    copy.chmod(0o600)
+    taken = _DELETES_AT - 31 * 86_400
+    os.utime(copy, (taken, taken))
+
+
+@pytest.mark.parametrize("mode", ["file", "store"], ids=["file", "store"])
+def test_the_server_deletes_a_restore_point_30_days_old(
+    mode: Literal["file", "store"],
+) -> None:
+    with _restore_point_server(mode, before_start=_old_copy, lapse_at=_DELETES_AT) as (
+        browser,
+        origin,
+        root,
+    ):
+        folder = root / "regeneration-backup"
+        # The first check runs as the server starts serving.
+        deadline = time.monotonic() + 10
+        while folder.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not folder.exists()
+        context = _context(browser, 1440, 900)
+        with _closing_context(context):
+            page = context.new_page()
+            errors = _console_errors(page)
+            _login(page, origin)
+            _access(page, origin)
+            page.wait_for_load_state("networkidle")
+            expect(page.get_by_text("Restore point", exact=True)).to_have_count(0)
+            expect(
+                page.get_by_role("button", name="Delete restore point")
+            ).to_have_count(0)
             assert errors == []

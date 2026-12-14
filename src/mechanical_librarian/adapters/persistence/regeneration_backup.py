@@ -1,15 +1,20 @@
-"""`regenerate-derived`'s restore point: whether it is kept, and its delete
-from Settings (ADR-0108, #2164).
+"""`regenerate-derived`'s restore point: whether it is kept, its list of
+cover files, its day and its delete (ADR-0108, #2164, #2187).
 
 The command keeps its verified copy in `regeneration-backup` beside the
-database. While that folder holds anything, the copy and the artifact store
-are a pair: the artifact sweep keeps every file and retained-cover removals
-wait, for every caller. A leaf module, so the command, the sweep's reference
-check, the removal queue and the Settings delete read one rule.
+database, and beside it `epoch-<n>.files`, the cover files in the artifact
+store and the retained-cover store when the copy was taken. While a copy is
+kept, the copy and those stores are a pair: the artifact sweep keeps every
+file a held copy's list names and retained-cover removals skip those
+originals, for every caller; a copy without a readable list keeps every
+file. A leaf module, so the command, the sweep's reference check, the
+removal queue, the server's lapse and the Settings delete read one rule.
 
-The delete removes the copies in place, the newest last, so that `backup_held`
-stays True until the last copy is gone and an interrupted delete leaves the
-newest copy whole, or nothing.
+The delete removes each list before its copy and the copies in place, the
+newest last, so that `backup_held` stays True until the last copy is gone and
+an interrupted delete leaves the newest copy whole, or nothing. The server
+deletes the restore point the same way 30 days after its newest copy was
+taken.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ import sqlite3
 import stat
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
@@ -33,8 +39,19 @@ from mechanical_librarian.application.regenerate_derived import (
 )
 
 BACKUP_DIRECTORY = "regeneration-backup"
+# The server deletes the restore point this many days after its newest copy
+# was taken (#2187).
+RESTORE_POINT_DAYS = 30
 _BACKUP_COPY = re.compile(r"epoch-(0|[1-9][0-9]*)\.sqlite3")
+_BACKUP_LIST = re.compile(r"epoch-(0|[1-9][0-9]*)\.files")
 _FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_LIST_FORMAT = "restore-point-files-v1"
+_LIST_KEYS = frozenset({"artifacts", "format", "retained", "taken_at"})
+# A list longer than this is unreadable, so its copy keeps every file.
+_MAXIMUM_LIST_BYTES = 64 * 1024 * 1024
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_ARTIFACT = re.compile(r"([0-9a-f]{64})")
+_RETAINED = re.compile(r"([0-9a-f]{64})\.retained")
 
 
 def backup_held(parent_descriptor: int) -> bool:
@@ -62,22 +79,164 @@ def backup_held(parent_descriptor: int) -> bool:
         os.close(directory)
 
 
-def held_copies(directory: int) -> list[str]:
-    """The names in the opened folder, oldest epoch first, each an
-    `epoch-<n>.sqlite3` regular file the runtime user owns; anything else
-    refuses as unsafe."""
+def list_name(copy: str) -> str:
+    """The name of the list beside the copy named `copy`."""
+    return copy.removesuffix(".sqlite3") + ".files"
+
+
+def _held(directory: int) -> tuple[list[str], set[str]]:
+    """The copies in the opened folder, oldest epoch first, and its lists;
+    each an `epoch-<n>.sqlite3` or `epoch-<n>.files` regular file the
+    runtime user owns, and anything else refuses as unsafe."""
     copies: list[tuple[int, str]] = []
+    lists: set[str] = set()
     for name in os.listdir(directory):
         entry = os.stat(name, dir_fd=directory, follow_symlinks=False)
         copy = _BACKUP_COPY.fullmatch(name)
         if (
-            copy is None
+            (copy is None and _BACKUP_LIST.fullmatch(name) is None)
             or not stat.S_ISREG(entry.st_mode)
             or entry.st_uid != os.geteuid()
         ):
             raise RegenerationRefusal(Refusal.BACKUP_UNSAFE)
-        copies.append((int(copy[1]), name))
-    return [name for _epoch, name in sorted(copies)]
+        if copy is None:
+            lists.add(name)
+        else:
+            copies.append((int(copy[1]), name))
+    return [name for _epoch, name in sorted(copies)], lists
+
+
+def held_copies(directory: int) -> list[str]:
+    """The copies in the opened folder, oldest epoch first; the folder holds
+    only copies and their lists, or it refuses as unsafe."""
+    return _held(directory)[0]
+
+
+@contextmanager
+def _opened_folder(parent_descriptor: int) -> Iterator[int]:
+    """`regeneration-backup`, opened without following a link, when it is a
+    folder the command keeps: `0700` and the runtime user's."""
+    directory = os.open(BACKUP_DIRECTORY, _FOLDER, dir_fd=parent_descriptor)
+    try:
+        information = os.fstat(directory)
+        if (
+            information.st_uid != os.geteuid()
+            or stat.S_IMODE(information.st_mode) != 0o700
+        ):
+            raise RegenerationRefusal(Refusal.BACKUP_UNSAFE)
+        yield directory
+    finally:
+        os.close(directory)
+
+
+def _names_in(parent: int, *path: str, pattern: re.Pattern[str]) -> list[str]:
+    """The first group of each regular file's name in the folder `path`
+    under `parent` that `pattern` matches, sorted; an absent folder names
+    nothing. No link is followed."""
+    descriptors: list[int] = []
+    try:
+        folder = parent
+        for name in path:
+            try:
+                folder = os.open(name, _FOLDER, dir_fd=folder)
+            except FileNotFoundError:
+                return []
+            descriptors.append(folder)
+        names = []
+        for name in os.listdir(folder):
+            match = pattern.fullmatch(name)
+            if match is not None and stat.S_ISREG(
+                os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode
+            ):
+                names.append(match[1])
+        return sorted(names)
+    finally:
+        for descriptor in descriptors:
+            os.close(descriptor)
+
+
+def restore_point_list(parent_descriptor: int, taken_at: int) -> bytes:
+    """The list a copy taken now keeps beside it: the cover files in the
+    artifact store and the retained-cover store under the database's folder,
+    as the sweep and the removals name them. An `OSError` means no list."""
+    document = {
+        "artifacts": _names_in(parent_descriptor, "artifacts", pattern=_ARTIFACT),
+        "format": _LIST_FORMAT,
+        "retained": _names_in(
+            parent_descriptor, "private", "retained-covers", pattern=_RETAINED
+        ),
+        "taken_at": taken_at,
+    }
+    return json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
+
+
+@dataclass(frozen=True)
+class _FileList:
+    taken_at: int
+    artifacts: frozenset[str]
+    retained: frozenset[str]
+
+
+def _digests(value: object) -> frozenset[str] | None:
+    """A list's sorted, unique, lowercase 64-hex names, or None."""
+    if type(value) is not list or not all(
+        type(name) is str and _DIGEST.fullmatch(name) is not None for name in value
+    ):
+        return None
+    if value != sorted(set(value)):
+        return None
+    return frozenset(value)
+
+
+def _read_list(directory: int, name: str) -> _FileList | None:
+    """The list `name` in the opened folder, or None when it is absent, not
+    an owner-only regular file of ours, too long or not a list."""
+    try:
+        descriptor = os.open(
+            name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
+        )
+    except OSError:
+        return None
+    try:
+        information = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(information.st_mode)
+            or information.st_uid != os.geteuid()
+            or stat.S_IMODE(information.st_mode) != 0o600
+            or information.st_size > _MAXIMUM_LIST_BYTES
+        ):
+            return None
+        chunks: list[bytes] = []
+        size = 0
+        while size <= _MAXIMUM_LIST_BYTES and (
+            chunk := os.read(descriptor, 1024 * 1024)
+        ):
+            chunks.append(chunk)
+            size += len(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(descriptor)
+    if size > _MAXIMUM_LIST_BYTES:
+        return None
+    try:
+        document = json.loads(b"".join(chunks))
+    except ValueError:
+        return None
+    if type(document) is not dict or set(document) != _LIST_KEYS:
+        return None
+    taken_at = document["taken_at"]
+    artifacts = _digests(document["artifacts"])
+    retained = _digests(document["retained"])
+    if (
+        document["format"] != _LIST_FORMAT
+        or type(taken_at) is not int
+        or taken_at < 0
+        or artifacts is None
+        or retained is None
+    ):
+        return None
+    return _FileList(taken_at, artifacts, retained)
 
 
 def _revision(parent_descriptor: int) -> str:
@@ -131,6 +290,90 @@ def restore_point_revision(parent_descriptor: int) -> str | None:
     return _revision(parent_descriptor)
 
 
+@dataclass(frozen=True)
+class KeptFiles:
+    """What a held restore point keeps from cleanup: the artifact names and
+    retained-cover digests its copies' lists name, or None for every file.
+    `key` is the folder's stat-only revision the value was read under."""
+
+    key: str
+    names: tuple[frozenset[str], frozenset[str]] | None
+
+    def keeps_artifact(self, name: str) -> bool:
+        return self.names is None or name in self.names[0]
+
+
+def kept_files(parent_descriptor: int, cached: KeptFiles | None) -> KeptFiles | None:
+    """None when no restore point is kept; otherwise the union of the held
+    copies' lists, or every file when a copy has no readable list or the
+    folder is unsafe or unreadable. An orphan list names nothing. `cached`
+    is returned while the folder's revision is unchanged, so the lists are
+    read once per restore point state, not per file."""
+    if not backup_held(parent_descriptor):
+        return None
+    key = _revision(parent_descriptor)
+    if cached is not None and cached.key == key:
+        return cached
+    names: tuple[frozenset[str], frozenset[str]] | None = None
+    try:
+        with _opened_folder(parent_descriptor) as directory:
+            copies = held_copies(directory)
+            lists = [_read_list(directory, list_name(copy)) for copy in copies]
+            readable = [listed for listed in lists if listed is not None]
+            if len(readable) == len(lists):
+                names = (
+                    frozenset().union(*(listed.artifacts for listed in readable)),
+                    frozenset().union(*(listed.retained for listed in readable)),
+                )
+    except (OSError, RegenerationRefusal):
+        names = None
+    return KeptFiles(key, names)
+
+
+def restore_point_deletes_at(parent_descriptor: int) -> int | None:
+    """The second the server deletes the restore point: `RESTORE_POINT_DAYS`
+    after its newest copy was taken. A copy was taken at the later of the
+    time its list records and its file's modification time, rounded up, so
+    resetting file times never moves the day earlier than the list's. None
+    when no copy is held, or the folder is unsafe or unreadable."""
+    if not backup_held(parent_descriptor):
+        return None
+    taken: list[int] = []
+    try:
+        with _opened_folder(parent_descriptor) as directory:
+            for copy in held_copies(directory):
+                modified = os.stat(
+                    copy, dir_fd=directory, follow_symlinks=False
+                ).st_mtime_ns
+                listed = _read_list(directory, list_name(copy))
+                taken.append(
+                    max(
+                        -(-modified // 1_000_000_000),
+                        0 if listed is None else listed.taken_at,
+                    )
+                )
+    except (OSError, RegenerationRefusal):
+        return None
+    if not taken:
+        return None
+    return max(taken) + RESTORE_POINT_DAYS * 86_400
+
+
+def lapse_restore_point(
+    parent_descriptor: int, now: int, current: Callable[[], None]
+) -> bool:
+    """Delete the restore point once its day has come, with Settings' delete
+    and its checks: False when none is kept or it is not due, True once
+    deleted; raises what `delete_restore_point` raises."""
+    revision = restore_point_revision(parent_descriptor)
+    if revision is None:
+        return False
+    deletes_at = restore_point_deletes_at(parent_descriptor)
+    if deletes_at is None or now < deletes_at:
+        return False
+    return delete_restore_point(parent_descriptor, revision, current)
+
+
 def delete_restore_point(
     parent_descriptor: int, expected: str, current: Callable[[], None]
 ) -> bool:
@@ -138,8 +381,9 @@ def delete_restore_point(
     True once its copies and folder are gone.
 
     A changed restore point, or one Mechanical Librarian did not make, is
-    refused with nothing removed. The copies go in place, the newest last
-    with a sync before it, so an interrupted delete leaves the newest copy
+    refused with nothing removed. Orphan lists and the older copies go
+    first, each list before its copy, then the newest list and the newest
+    copy, each after a sync, so an interrupted delete leaves the newest copy
     whole, or an empty folder that is not held. A failure once removal began
     is a plain `MetadataReportError`, as some older copies may be gone.
     """
@@ -158,7 +402,7 @@ def delete_restore_point(
             or stat.S_IMODE(information.st_mode) != 0o700
         ):
             raise RegenerationRefusal(Refusal.BACKUP_UNSAFE)
-        copies = held_copies(directory)
+        copies, lists = _held(directory)
         # The name still names the opened folder, and nothing in it changed
         # since the page read it: the last check before the first unlink.
         if (
@@ -167,13 +411,21 @@ def delete_restore_point(
         ):
             raise RestorePointChanged()
         current()
+        newest = copies[-1:]
+        first = sorted(lists - {list_name(copy) for copy in copies})
+        for copy in copies[:-1]:
+            first += [name for name in (list_name(copy),) if name in lists] + [copy]
+        last = [
+            *(name for name in map(list_name, newest) if name in lists),
+            *newest,
+        ]
         try:
-            if len(copies) > 1:
-                for name in copies[:-1]:
+            if first:
+                for name in first:
                     os.unlink(name, dir_fd=directory)
                 os.fsync(directory)
-            if copies:
-                os.unlink(copies[-1], dir_fd=directory)
+            for name in last:
+                os.unlink(name, dir_fd=directory)
                 os.fsync(directory)
             if _names(parent_descriptor, information):
                 os.rmdir(BACKUP_DIRECTORY, dir_fd=parent_descriptor)
@@ -215,23 +467,33 @@ def database_parent(
         os.close(parent)
 
 
-def database_backup_held(
-    connection: sqlite3.Connection, binding: _LinuxDatabaseBinding | None
-) -> bool:
-    """`backup_held` for the open database; an unreadable folder is held."""
+def database_kept_files(
+    connection: sqlite3.Connection,
+    binding: _LinuxDatabaseBinding | None,
+    cached: KeptFiles | None,
+) -> KeptFiles | None:
+    """`kept_files` for the open database; an unreadable folder keeps every
+    file."""
     try:
         with database_parent(connection, binding) as parent:
-            return parent is not None and backup_held(parent)
+            return None if parent is None else kept_files(parent, cached)
     except OSError:
-        return True
+        return KeptFiles("", None)
 
 
 __all__ = [
     "BACKUP_DIRECTORY",
+    "RESTORE_POINT_DAYS",
+    "KeptFiles",
     "backup_held",
-    "database_backup_held",
+    "database_kept_files",
     "database_parent",
     "delete_restore_point",
     "held_copies",
+    "kept_files",
+    "lapse_restore_point",
+    "list_name",
+    "restore_point_deletes_at",
+    "restore_point_list",
     "restore_point_revision",
 ]

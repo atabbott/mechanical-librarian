@@ -79,6 +79,7 @@ from mechanical_librarian.application.regeneration_notice import (
     RegenerationNoticeDismissalInvalid,
     RegenerationNoticeStore,
 )
+from mechanical_librarian.application.restore_point_lapse import RestorePointLapse
 from mechanical_librarian.application.review_covers import (
     CoverBrowseStore,
     cover_calibration,
@@ -211,10 +212,15 @@ class BrowserStateOwner(IdentifierImportStore, Protocol):
     def regeneration_notice_store(self) -> RegenerationNoticeStore: ...
 
     # The restore point `regenerate-derived` keeps (#2164): its opaque
-    # revision, None when none is kept, and its delete under that revision.
+    # revision, None when none is kept, and its delete under that revision;
+    # the second the server deletes it, and that delete once due (#2187).
     def restore_point_revision(self) -> str | None: ...
 
+    def restore_point_deletes_at(self) -> int | None: ...
+
     def delete_restore_point(self, expected_revision: str) -> bool: ...
+
+    def lapse_restore_point(self, now: int) -> bool: ...
 
     def record_library_visit(
         self, listing: ListingPositions | None, now: int
@@ -726,6 +732,7 @@ class ReviewApplication:
         owner_search: OwnerSearchService | None = None,
         identifier_import: IdentifierImportService | None = None,
         duplicates: DuplicateWorks | None = None,
+        restore_point_lapse: RestorePointLapse | None = None,
     ) -> None:
         self._updates = updates
         self._state_owner = state_owner
@@ -772,6 +779,7 @@ class ReviewApplication:
         self._owner_search = owner_search
         self._identifier_import = identifier_import
         self._duplicates = duplicates
+        self._restore_point_lapse = restore_point_lapse
 
     @property
     def owner_search(self) -> OwnerSearchService | None:
@@ -1341,6 +1349,8 @@ class ReviewApplication:
             self._field_application.start()
         if self._preparation is not None:
             self._preparation.start()
+        if self._restore_point_lapse is not None:
+            self._restore_point_lapse.start()
 
     def start_dormant(self) -> None:
         """Perform fallible startup while every scheduler latch stays closed."""
@@ -1370,6 +1380,8 @@ class ReviewApplication:
             self._preparation.admit()
         if self._admit_activity_projection is not None:
             self._admit_activity_projection()
+        if self._restore_point_lapse is not None:
+            self._restore_point_lapse.start()
 
     def stop_admission(self) -> None:
         """Suspend only scheduler claims while captured HTTP may finish."""
@@ -1387,6 +1399,8 @@ class ReviewApplication:
 
     def begin_drain(self) -> None:
         """Stop admitting successor work while captured requests finish."""
+        if self._restore_point_lapse is not None:
+            self._restore_point_lapse.stop()
         with self._browse_lifetime:
             self._browse_closed = True
         self._updates.close()
@@ -1403,6 +1417,8 @@ class ReviewApplication:
 
     def stop(self) -> None:
         deadline = time.monotonic() + self._graceful_shutdown_seconds
+        if self._restore_point_lapse is not None:
+            self._restore_point_lapse.stop()
         with self._browse_lifetime:
             self._browse_closed = True
         # Every shutdown step below must be attempted even after an earlier one
@@ -1464,6 +1480,9 @@ class ReviewApplication:
                 failures.append(error)
         if not browse_drained:
             failures.append(ReviewApplicationError("unavailable"))
+        if self._restore_point_lapse is not None:
+            # A check under way holds the gate over the state owner.
+            self._restore_point_lapse.join(max(0.0, deadline - time.monotonic()))
         if failures:
             first, *later = failures
             for failure in later:
@@ -2398,10 +2417,19 @@ class ReviewApplication:
             # store is unavailable.
             raise ReviewApplicationError("stale") from error
 
-    def restore_point(self) -> str | None:
-        """The kept restore point's revision, or None when none is kept."""
+    def restore_point(self) -> tuple[str | None, int | None]:
+        """The kept restore point's revision and the second the server
+        deletes it, from one read; the revision is None when none is kept,
+        and the second when it has no day (#2187)."""
+
+        def read() -> tuple[str | None, int | None]:
+            revision = self._state_owner.restore_point_revision()
+            if revision is None:
+                return None, None
+            return revision, self._state_owner.restore_point_deletes_at()
+
         try:
-            return self.serialized(self._state_owner.restore_point_revision)
+            return self.serialized(read)
         except ReviewApplicationError:
             raise
         except Exception as error:
@@ -2704,8 +2732,11 @@ def compose_review_application(
     align_book_matching: Callable[[int], object] | None = None,
     owner_search: OwnerSearchService | None = None,
     mount_paths: Mapping[str, str] | None = None,
+    restore_point_lapse: bool = False,
 ) -> ReviewApplication:
-    """Compose every operation before the HTTP adapter is created."""
+    """Compose every operation before the HTTP adapter is created. Only a
+    served generation passes `restore_point_lapse`, which deletes the
+    restore point on its day (#2187)."""
     gate = operation_lock or RLock()
     admission = admission or OperationAdmission()
 
@@ -2808,6 +2839,13 @@ def compose_review_application(
             library_configured=owner_search.library_configured,
             clock=clock,
         ),
+        restore_point_lapse=RestorePointLapse(
+            lapse=lambda: serialized(lambda: state_owner.lapse_restore_point(clock())),
+            deletes_at=lambda: serialized(state_owner.restore_point_deletes_at),
+            clock=clock,
+        )
+        if restore_point_lapse
+        else None,
     )
     return application
 

@@ -348,7 +348,8 @@ def test_a_written_cover_keeps_its_preview_across_two_regenerations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Design 14.5 case 3, the written choice: the owner writes cover A. The
-    sweep keeps every file while the restore point is kept; once it is
+    sweep keeps every file present when the restore point was taken while it
+    is kept, and removes an unreferenced file added since (#2187); once it is
     discarded, A's original and preview still read, because the ledger
     references them, and still do after a second regeneration whose copy is
     discarded too. Files only derived rows referenced are removed."""
@@ -392,6 +393,9 @@ def test_a_written_cover_keeps_its_preview_across_two_regenerations(
     assert _rows(path, "SELECT selection_id FROM owner_cover_pointers") == [
         (selection["selection_id"],)
     ]
+    late = tmp_path / "artifacts" / ("f" * 64)
+    late.write_bytes(b"staged after the restore point was taken")
+    late.chmod(0o600)
     assert sweep() == files
     shutil.rmtree(tmp_path / "regeneration-backup")
     kept = sweep()

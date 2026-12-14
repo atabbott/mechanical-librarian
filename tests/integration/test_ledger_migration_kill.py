@@ -12,6 +12,7 @@ with every decision, the record and its events as they were.
 from __future__ import annotations
 
 import hashlib
+import os
 import signal
 import sqlite3
 import subprocess
@@ -108,6 +109,8 @@ def test_a_kill_during_the_migration_rolls_back_and_the_rerun_completes(
     finally:
         connection.close()
     assert ledger_dump(retained) == before
+    # The migration's copy has its list beside it (#2187).
+    assert sorted(os.listdir(retained.parent)) == ["epoch-1.files", "epoch-1.sqlite3"]
     # Startup under the build that migrates: it recovers nothing it would
     # have to write and names the command.
     chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, identity(4), current=5)

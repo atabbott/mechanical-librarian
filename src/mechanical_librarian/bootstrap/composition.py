@@ -2508,6 +2508,7 @@ def compose_store_runtime_generation(
                 clock=lambda: int(time.time()),
                 session_lifetime_seconds=review.session_lifetime_seconds,
                 graceful_shutdown_seconds=review.graceful_shutdown_seconds,
+                restore_point_lapse=True,
                 close_state_owner=True,
                 preparation=preparation,
                 policy_libraries=tuple(
@@ -3111,6 +3112,7 @@ def run_review_server(
                     clock=lambda: int(time.time()),
                     session_lifetime_seconds=review.session_lifetime_seconds,
                     graceful_shutdown_seconds=review.graceful_shutdown_seconds,
+                    restore_point_lapse=True,
                     close_state_owner=True,
                     preparation=preparation,
                     policy_libraries=tuple(

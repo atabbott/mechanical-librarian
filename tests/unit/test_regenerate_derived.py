@@ -491,8 +491,13 @@ def _held_after_a_stopped_run(path: Path, monkeypatch: pytest.MonkeyPatch) -> Pa
     assert _run(path)[2].refusal is regeneration.Refusal.ROLLED_BACK
     monkeypatch.undo()
     held = path.parent / "regeneration-backup" / "epoch-0.sqlite3"
-    assert os.listdir(held.parent) == [held.name]
+    assert sorted(os.listdir(held.parent)) == _pair(held)
     return held
+
+
+def _pair(copy: Path) -> list[str]:
+    """A copy's name and its list's, as the folder lists them (#2187)."""
+    return sorted([copy.name, copy.with_suffix(".files").name])
 
 
 def _fits_only_with(
@@ -530,6 +535,8 @@ def test_a_held_copy_the_rerun_replaces_counts_as_free_space(
             # The new copy's scratch file exists and is still empty.
             scratch = path.parent.glob(".metadata-report-recovery-*/database.sqlite")
             events.append(("unlink", [copy.stat().st_size for copy in scratch]))
+        elif name == held.with_suffix(".files").name and (held.parent / name).exists():
+            events.append("unlink_list")
         real_unlink(name, *arguments, **keywords)
 
     def verify(source: sqlite3.Connection, copy: Path) -> None:
@@ -540,8 +547,9 @@ def test_a_held_copy_the_rerun_replaces_counts_as_free_space(
     monkeypatch.setattr(regeneration, "_verify_copy", verify)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert events == [("unlink", [0]), "copy_taken"]
-    assert os.listdir(held.parent) == [held.name]
+    # The held copy's list goes before the held copy.
+    assert events == ["unlink_list", ("unlink", [0]), "copy_taken"]
+    assert sorted(os.listdir(held.parent)) == _pair(held)
     assert _ledger(held) == ledger
     assert _ledger(path, but=_WRITTEN_BY_THE_RUN) == {
         table: rows
@@ -591,10 +599,11 @@ def test_without_the_credit_at_the_gate_the_copy_is_replaced_after_the_new_one(
     monkeypatch.setattr(regeneration.os, "unlink", unlink)
     assert _run(path)[0] == 0
     assert held.name not in removed
-    assert os.listdir(held.parent) == [held.name]
+    assert sorted(os.listdir(held.parent)) == _pair(held)
 
 
 def _another_epoch(held: Path, _monkeypatch: pytest.MonkeyPatch) -> Path:
+    held.with_suffix(".files").rename(held.with_name("epoch-7.files"))
     return held.rename(held.with_name("epoch-7.sqlite3"))
 
 
@@ -686,7 +695,7 @@ def test_a_held_copy_that_does_not_qualify_refuses_for_space_and_is_kept(
     assert (outcome.kind, outcome.free, outcome.needed) == ("no_space", free, needed)
     assert outcome.backup_held
     assert lines == [_no_space_line(outcome)]
-    assert os.listdir(kept.parent) == [kept.name]
+    assert sorted(os.listdir(kept.parent)) == _pair(kept)
     assert _sha(kept) == before
 
 
@@ -839,7 +848,9 @@ def test_a_volume_that_fills_during_the_run_refuses_with_the_free_space_line(
     backups = path.parent / "regeneration-backup"
     # Only the transaction runs after a retained copy; it keeps it (step 5).
     held = sorted(os.listdir(backups)) if backups.exists() else []
-    assert held == (["epoch-0.sqlite3"] if full is _full_in_the_transaction else [])
+    assert held == (
+        ["epoch-0.files", "epoch-0.sqlite3"] if full is _full_in_the_transaction else []
+    )
     assert outcome.backup_held is bool(held)
     monkeypatch.undo()
     assert _run(path)[0] == 0
@@ -1069,7 +1080,8 @@ def test_a_plain_index_difference_is_updated_in_place(
     assert opens(path)
     assert _run(path)[1] == [cli.NOTHING_TO_DO]
     _change(path, "CREATE INDEX planted ON review_cases(report_id,review_case_id)")
-    assert _run(path)[:2] == (0, [cli.REPLACED, cli.INDEXES_UPDATED])
+    # Each update deleted its own copy, so none is replaced (#2187).
+    assert _run(path)[:2] == (0, [cli.INDEXES_UPDATED])
     assert _objects(path) == expected
     assert opens(path)
 
@@ -1146,7 +1158,10 @@ def test_a_full_temporary_area_rolls_back_and_continues_as_a_regeneration(
         {"event": "derived_index_update", "outcome": "full"}
     ]
     assert backups == [True]
-    assert os.listdir(path.parent / "regeneration-backup") == ["epoch-0.sqlite3"]
+    assert sorted(os.listdir(path.parent / "regeneration-backup")) == [
+        "epoch-0.files",
+        "epoch-0.sqlite3",
+    ]
     if blocked:
         assert (status, outcome.kind) == (1, "gate")
         assert (_sha(path), _objects(path)) == before
@@ -1160,10 +1175,10 @@ def test_a_full_temporary_area_rolls_back_and_continues_as_a_regeneration(
 @pytest.mark.parametrize(
     ("state", "full", "retire_pending", "kind", "kept"),
     [
-        ("planned", False, False, "indexes_updated", ["epoch-1.sqlite3"]),
-        ("planned", True, True, "regenerated", ["epoch-1.sqlite3"]),
-        ("applying", True, True, "gate", ["epoch-0.sqlite3", "epoch-1.sqlite3"]),
-        ("resume", True, False, "report", ["epoch-0.sqlite3", "epoch-1.sqlite3"]),
+        ("planned", False, False, "indexes_updated", ["epoch-0"]),
+        ("planned", True, True, "regenerated", ["epoch-1"]),
+        ("applying", True, True, "gate", ["epoch-0", "epoch-1"]),
+        ("resume", True, False, "report", ["epoch-0", "epoch-1"]),
     ],
     ids=["updated", "regenerates", "gate", "report"],
 )
@@ -1176,11 +1191,11 @@ def test_an_earlier_restore_point_is_kept_until_something_is_saved(
     kind: str,
     kept: list[str],
 ) -> None:
-    """The index update keeps the restore point of the regeneration before it
-    until the update or its fallback regeneration commits; a fallback that
-    then stops at the gate or the report keeps both copies (#2149). An open
-    Resume request stops it at the report, as a write never sent no longer
-    does (#2162)."""
+    """The index update keeps the restore point of the regeneration before
+    it, and once saved deletes its own copy (#2187); its fallback
+    regeneration replaces it once saved, and a fallback that stops at the
+    gate or the report keeps both copies (#2149). An open Resume request
+    stops it at the report, as a write never sent no longer does (#2162)."""
     root = tmp_path / "owner"
     root.mkdir(mode=0o700)
     directory = root / "regeneration-backup"
@@ -1204,8 +1219,10 @@ def test_an_earlier_restore_point_is_kept_until_something_is_saved(
         _fails_in_the_transaction(monkeypatch, "_update_plain_indexes", _sqlite_full())
     status, _, outcome = _run(path, retire_pending=retire_pending)
     assert (status, outcome.kind) == (int(kind in {"gate", "report"}), kind)
-    assert sorted(os.listdir(directory)) == kept
-    if "epoch-0.sqlite3" in kept:
+    assert sorted(os.listdir(directory)) == [
+        f"{copy}.{kind}" for copy in kept for kind in ("files", "sqlite3")
+    ]
+    if "epoch-0" in kept:
         assert (directory / "epoch-0.sqlite3").read_bytes() == earlier
 
 
@@ -1248,6 +1265,7 @@ def test_the_index_update_takes_the_verified_restore_point_first(
     path = _fresh(tmp_path / "data")
     _change(path, _PLAIN_ONLY)
     ledger = _ledger(path)
+    backup = path.parent / "regeneration-backup" / "epoch-0.sqlite3"
     order: list[str] = []
     for name, step in (
         ("_verify_copy", "verified"),
@@ -1257,16 +1275,19 @@ def test_the_index_update_takes_the_verified_restore_point_first(
 
         def recorded(*arguments: Any, _real: Any = real, _step: str = step) -> Any:
             order.append(_step)
+            if _step == "update":
+                # The copy as the update starts, before it is saved.
+                assert backup.stat().st_mode & 0o777 == 0o600
+                assert _ledger(backup) == ledger
+                with pytest.raises(DerivedIndexUpdateRequired):
+                    open_repository(backup, create=False)
             return _real(*arguments)
 
         monkeypatch.setattr(regeneration, name, recorded)
     assert _run(path)[:2] == (0, [cli.INDEXES_UPDATED])
     assert order == ["verified", "update"]
-    backup = path.parent / "regeneration-backup" / "epoch-0.sqlite3"
-    assert backup.stat().st_mode & 0o777 == 0o600
-    assert _ledger(backup) == ledger
-    with pytest.raises(DerivedIndexUpdateRequired):
-        open_repository(backup, create=False)
+    # Once saved, the update deleted its own copy and its list (#2187).
+    assert os.listdir(backup.parent) == []
 
 
 def test_the_restore_point_is_private_verified_and_restorable(tmp_path: Path) -> None:
@@ -1276,9 +1297,10 @@ def test_the_restore_point_is_private_verified_and_restorable(tmp_path: Path) ->
     assert _run(path)[0] == 0
     directory = path.parent / "regeneration-backup"
     backup = directory / "epoch-0.sqlite3"
-    assert os.listdir(directory) == ["epoch-0.sqlite3"]
+    assert sorted(os.listdir(directory)) == _pair(backup)
     assert directory.stat().st_mode & 0o777 == 0o700
     assert backup.stat().st_mode & 0o777 == 0o600
+    assert (directory / "epoch-0.files").stat().st_mode & 0o777 == 0o600
     # It is the database as it stood, ledger and derived partition alike.
     assert _ledger(backup) == ledger
     with pytest.raises(DerivedRegenerationRequired):
@@ -1295,7 +1317,7 @@ def test_the_restore_point_is_private_verified_and_restorable(tmp_path: Path) ->
     # A later run replaces it with the next epoch's copy.
     _another_build(path)
     assert _run(path)[0] == 0
-    assert os.listdir(directory) == ["epoch-1.sqlite3"]
+    assert sorted(os.listdir(directory)) == ["epoch-1.files", "epoch-1.sqlite3"]
     # Recovery and the next open ignore the directory.
     open_repository(path, create=False, recover_stale_bindings=True).close()
 
@@ -1997,15 +2019,13 @@ def test_the_decision_rule_for_an_index_update(
     ]
 
 
-@pytest.mark.parametrize("held", [False, True], ids=["first", "replaced"])
-def test_an_index_update_says_what_was_kept(held: bool) -> None:
+@pytest.mark.parametrize("held", [False, True], ids=["none_held", "held"])
+def test_an_index_update_replaces_no_restore_point(held: bool) -> None:
+    """It deletes its own copy and keeps any earlier one (#2187)."""
     lines: list[str] = []
     status = cli.render(Outcome("indexes_updated", backup_held=held), lines.append)
     assert status == 0
-    assert lines == [
-        *([cli.REPLACED + "\n"] if held else []),
-        cli.INDEXES_UPDATED + "\n",
-    ]
+    assert lines == [cli.INDEXES_UPDATED + "\n"]
 
 
 def test_an_unwritten_answer_is_reported_and_the_run_goes_ahead(
@@ -2277,9 +2297,10 @@ def test_a_policy_change_still_checking_settles_with_the_flag(tmp_path: Path) ->
 def test_the_sweep_keeps_every_file_while_the_restore_point_is_kept(
     owner: OwnerStore,
 ) -> None:
-    """After a regeneration the artifact sweep removes nothing while
-    `regeneration-backup` holds the copy, and removes an unreferenced file
-    once the owner deletes the folder."""
+    """After a regeneration the artifact sweep keeps every file its copy's
+    list names while `regeneration-backup` holds the copy, removes an
+    unreferenced file written since, and removes the listed one once the
+    owner deletes the folder (#2187)."""
     import shutil
 
     from mechanical_librarian.adapters.persistence.cover_artifacts import (
@@ -2288,13 +2309,18 @@ def test_the_sweep_keeps_every_file_while_the_restore_point_is_kept(
 
     owner.decide("accept", GENRES, destination="genres")
     path = _closed(owner)
-    assert _run(path)[0] == 0
-    backup = path.parent / "regeneration-backup"
-    assert os.listdir(backup) == ["epoch-0.sqlite3"]
-    store = CoverArtifactStore(path.parent / "artifacts")
-    stray = path.parent / "artifacts" / ("e" * 64)
+    artifacts = path.parent / "artifacts"
+    artifacts.mkdir(mode=0o700, exist_ok=True)
+    stray = artifacts / ("e" * 64)
     stray.write_bytes(b"left by an earlier epoch")
     stray.chmod(0o600)
+    assert _run(path)[0] == 0
+    backup = path.parent / "regeneration-backup"
+    assert sorted(os.listdir(backup)) == ["epoch-0.files", "epoch-0.sqlite3"]
+    store = CoverArtifactStore(artifacts)
+    late = artifacts / ("d" * 64)
+    late.write_bytes(b"written after the copy was taken")
+    late.chmod(0o600)
 
     def sweep() -> None:
         repository = open_repository(path, create=False)
@@ -2305,6 +2331,7 @@ def test_the_sweep_keeps_every_file_while_the_restore_point_is_kept(
 
     sweep()
     assert stray.exists()
+    assert not late.exists()
     shutil.rmtree(backup)
     sweep()
     assert not stray.exists()
@@ -2675,3 +2702,157 @@ def test_an_answer_is_written_by_its_companion_write_or_its_own_rows() -> None:
         for answer in (subtitle, authored, unwritten)
     ]
     assert written == [1, 1, 0]
+
+
+# --- The list beside each copy (#2187) ---------------------------------------
+
+
+def test_a_run_admits_a_folder_of_copies_and_their_lists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lists are the command's own files: a folder of earlier copies, their
+    lists and an orphan list is admitted, and the earlier ones go once the
+    run is saved, each list before the copies."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    directory = path.parent / "regeneration-backup"
+    directory.mkdir(mode=0o700)
+    for name in ("epoch-5.sqlite3", "epoch-5.files", "epoch-3.files"):
+        (directory / name).write_bytes(b"earlier")
+        (directory / name).chmod(0o600)
+    real_unlink = os.unlink
+    removed: list[str] = []
+
+    def unlink(name: Any, *arguments: Any, **keywords: Any) -> None:
+        removed.append(str(name))
+        real_unlink(name, *arguments, **keywords)
+
+    monkeypatch.setattr(regeneration.os, "unlink", unlink)
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    assert sorted(os.listdir(directory)) == ["epoch-0.files", "epoch-0.sqlite3"]
+    earlier = [name for name in removed if name.startswith(("epoch-3", "epoch-5"))]
+    assert sorted(earlier[:2]) == ["epoch-3.files", "epoch-5.files"]
+    assert earlier[2:] == ["epoch-5.sqlite3"]
+
+
+def test_the_list_names_the_cover_files_present_when_the_copy_was_taken(
+    tmp_path: Path,
+) -> None:
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    artifacts = path.parent / "artifacts"
+    artifacts.mkdir(mode=0o700, exist_ok=True)
+    retained = path.parent / "private" / "retained-covers"
+    retained.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for folder, name in (
+        (artifacts, "b" * 64),
+        (artifacts, "a" * 64),
+        (artifacts, "A" * 64),
+        (artifacts, "a" * 63),
+        (artifacts, "c" * 64 + ".partial"),
+        (retained, "d" * 64 + ".retained"),
+        (retained, "e" * 64),
+        (retained, "f" * 63 + ".retained"),
+    ):
+        (folder / name).write_bytes(b"cover")
+    # Neither a folder nor a link is a cover file.
+    (artifacts / ("9" * 64)).mkdir()
+    (artifacts / ("8" * 64)).symlink_to(artifacts / ("a" * 64))
+    assert _run(path)[0] == 0
+    listed = path.parent / "regeneration-backup" / "epoch-0.files"
+    assert listed.stat().st_mode & 0o777 == 0o600
+    assert json.loads(listed.read_bytes()) == {
+        "artifacts": ["a" * 64, "b" * 64],
+        "format": "restore-point-files-v1",
+        "retained": ["d" * 64],
+        # The store's clock when the copy was taken.
+        "taken_at": 1_700_000_000,
+    }
+    # Canonical: sorted keys and no spaces.
+    assert (
+        listed.read_bytes()
+        == json.dumps(
+            json.loads(listed.read_bytes()), sort_keys=True, separators=(",", ":")
+        ).encode()
+    )
+
+
+def test_absent_cover_folders_are_empty_lists(tmp_path: Path) -> None:
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    for name in ("artifacts", "private"):
+        if (path.parent / name).exists():
+            import shutil
+
+            shutil.rmtree(path.parent / name)
+    assert _run(path)[0] == 0
+    listed = path.parent / "regeneration-backup" / "epoch-0.files"
+    document = json.loads(listed.read_bytes())
+    assert (document["artifacts"], document["retained"]) == ([], [])
+
+
+def test_a_listing_failure_leaves_a_copy_that_keeps_every_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    monkeypatch.setattr(
+        regeneration,
+        "restore_point_list",
+        _fails_with(OSError(errno.EACCES, "unreadable")),
+    )
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    assert os.listdir(path.parent / "regeneration-backup") == ["epoch-0.sqlite3"]
+    assert _no_scratch_left(path)
+    assert opens(path)
+
+
+def test_the_replaced_copys_list_goes_before_the_new_copy_is_renamed_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale list would name too few files for the new copy."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    held = _held_after_a_stopped_run(path, monkeypatch)
+    order: list[str] = []
+    real_unlink, real_rename = os.unlink, os.rename
+
+    def unlink(name: Any, *arguments: Any, **keywords: Any) -> None:
+        order.append(f"unlink {name}")
+        real_unlink(name, *arguments, **keywords)
+
+    def rename(source: Any, target: Any, *arguments: Any, **keywords: Any) -> None:
+        order.append(f"rename {target}")
+        real_rename(source, target, *arguments, **keywords)
+
+    monkeypatch.setattr(regeneration.os, "unlink", unlink)
+    monkeypatch.setattr(regeneration.os, "rename", rename)
+    assert _run(path)[0] == 0
+    order = [step for step in order if " epoch-" in step]
+    assert order == [
+        "unlink epoch-0.files",
+        "rename epoch-0.sqlite3",
+        "rename epoch-0.files",
+    ]
+    assert sorted(os.listdir(held.parent)) == _pair(held)
+
+
+def test_a_failed_removal_after_the_update_keeps_its_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The update is saved, so a removal that fails is not its failure."""
+    path = _fresh(tmp_path / "data")
+    _change(path, _PLAIN_ONLY)
+    real_unlink = os.unlink
+
+    def unlink(name: Any, *arguments: Any, **keywords: Any) -> None:
+        if name == "epoch-0.sqlite3":
+            raise OSError(errno.EIO, "lost")
+        real_unlink(name, *arguments, **keywords)
+
+    monkeypatch.setattr(regeneration.os, "unlink", unlink)
+    assert _run(path)[:2] == (0, [cli.INDEXES_UPDATED])
+    assert os.listdir(path.parent / "regeneration-backup") == ["epoch-0.sqlite3"]
+    assert _run(path)[1] == [cli.NOTHING_TO_DO]

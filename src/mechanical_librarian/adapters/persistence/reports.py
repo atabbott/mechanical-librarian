@@ -27,7 +27,8 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
 )
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
-    database_backup_held,
+    KeptFiles,
+    database_kept_files,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_WAITING_STATES_SQL,
@@ -99,6 +100,8 @@ class SQLiteReportRepository(ConnectionScoped):
     ) -> None:
         super().__init__(connection, binding)
         self.current_review_package = current_review_package
+        # What the restore point keeps, reused while its folder is unchanged.
+        self._kept: KeptFiles | None = None
 
     def publish(
         self,
@@ -419,9 +422,10 @@ class SQLiteReportRepository(ConnectionScoped):
     def artifact_is_referenced(self, digest: str) -> bool:
         """Check one cleanup candidate without semantically auditing history.
 
-        Every file counts as referenced while a regeneration's restore point
-        is kept, so the copy and the artifacts stay a pair; then the derived
-        references and the ledger's own (ADR-0108)."""
+        A file a kept restore point's list names counts as referenced, as
+        does every file while a held copy has no readable list, so the copy
+        and the artifacts stay a pair; then the derived references and the
+        ledger's own (ADR-0108, #2187)."""
         if (
             type(digest) is not str
             or len(digest) != 64
@@ -429,7 +433,10 @@ class SQLiteReportRepository(ConnectionScoped):
         ):
             raise MetadataReportError("persisted cover references are invalid")
         try:
-            if database_backup_held(self._connection, self._binding):
+            self._kept = database_kept_files(
+                self._connection, self._binding, self._kept
+            )
+            if self._kept is not None and self._kept.keeps_artifact(digest):
                 return True
             row = self._connection.execute(
                 "SELECT 1 FROM metadata_report_cover_references WHERE artifact_id=? OR preview_digest=? LIMIT 1",

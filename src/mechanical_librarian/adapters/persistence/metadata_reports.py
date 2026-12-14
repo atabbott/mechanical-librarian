@@ -109,6 +109,8 @@ from mechanical_librarian.adapters.persistence.recovery_outbox import (
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
     database_parent,
     delete_restore_point,
+    lapse_restore_point,
+    restore_point_deletes_at,
     restore_point_revision,
 )
 from mechanical_librarian.adapters.persistence.regeneration_notice import (
@@ -3292,11 +3294,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         """The upgrade notice's state for C3 (#2039; contract S14)."""
         return self._regeneration_notice
 
-    # The restore point `regenerate-derived` keeps beside the database, and
-    # its delete from Settings (#2164). Neither touches the database.
+    # The restore point `regenerate-derived` keeps beside the database, its
+    # day, its delete from Settings (#2164) and the server's own delete on
+    # that day (#2187). None touches the database.
     def restore_point_revision(self) -> str | None:
         with database_parent(self._connection, self._binding) as parent:
             return None if parent is None else restore_point_revision(parent)
+
+    def restore_point_deletes_at(self) -> int | None:
+        with database_parent(self._connection, self._binding) as parent:
+            return None if parent is None else restore_point_deletes_at(parent)
 
     def delete_restore_point(self, expected_revision: str) -> bool:
         binding = self._binding
@@ -3304,6 +3311,15 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             return parent is not None and delete_restore_point(
                 parent,
                 expected_revision,
+                (lambda: None) if binding is None else binding.require_current,
+            )
+
+    def lapse_restore_point(self, now: int) -> bool:
+        binding = self._binding
+        with database_parent(self._connection, binding) as parent:
+            return parent is not None and lapse_restore_point(
+                parent,
+                now,
                 (lambda: None) if binding is None else binding.require_current,
             )
 

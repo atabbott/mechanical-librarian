@@ -139,8 +139,10 @@ CEILING = {
     # serves the upgrade waiting page on the same listener: one import, one
     # helper and one server, no decision added. The helper returns the
     # loaded bootstrap itself, so the server picks store mode by whether one
-    # was loaded, as before, rather than by its type.
-    "composition.py": 3398,
+    # was loaded, as before, rather than by its type. 3400 since #2187 asks
+    # both served generations to delete the restore point after 30 days: one
+    # keyword each, no decision added.
+    "composition.py": 3400,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -229,8 +231,9 @@ RESIDUAL: dict[str, int | None] = {
     # repository: one keyword, wrapped over three lines. 270 since #2116
     # marked that repository as the request connection: one keyword. 279
     # since #2151 opens the cover-download store for its owner search, passes
-    # it, and closes it with the generation.
-    _C + "compose_store_runtime_generation": 279,
+    # it, and closes it with the generation. 280 since #2187 asks it to delete
+    # the restore point after 30 days: one keyword.
+    _C + "compose_store_runtime_generation": 280,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file-authority branch still duplicates
@@ -245,8 +248,9 @@ RESIDUAL: dict[str, int | None] = {
     # as the request connection: one keyword. 388 since #2151 opens file
     # mode's cover-download store for its owner search, passes it, and closes
     # it with the generation. 368 since #2163 moved its listener loading
-    # into _review_listener.
-    _C + "run_review_server": 368,
+    # into _review_listener. 369 since #2187 asks file mode's generation to
+    # delete the restore point after 30 days: one keyword.
+    _C + "run_review_server": 369,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79

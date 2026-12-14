@@ -10,12 +10,13 @@ empty derived partition, the state the next startup validates.
 
 The gate and the report read ledger rows only. The
 retained backup is a verified `VACUUM INTO` copy renamed into
-`regeneration-backup`. On a short volume, a held copy of the same epoch whose
-ledger matches the database's, as an interrupted run or an index update
-leaves it, counts as free space and is removed just before the new copy is
-taken. The
+`regeneration-backup`, then its list of the cover files that exist (#2187).
+On a short volume, a held copy of the same epoch whose ledger matches the
+database's, as an interrupted run leaves it, counts as free space and is
+removed just before the new copy is taken. The
 regeneration itself is one transaction, and so is the index update, which
-recreates a derived table's plain indexes when they alone differ (#2149).
+recreates a derived table's plain indexes when they alone differ (#2149) and,
+once saved, deletes its own copy and keeps the earlier ones.
 """
 
 from __future__ import annotations
@@ -70,6 +71,8 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     BACKUP_DIRECTORY,
     backup_held,
     held_copies,
+    list_name,
+    restore_point_list,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     DERIVED_VERSION,
@@ -1005,12 +1008,14 @@ class SQLiteRegenerationSession:
     def back_up(self, *, keep_earlier: bool = False) -> None:
         """Fill a scratch copy with `VACUUM INTO`, sync and verify it, and
         rename it to `regeneration-backup/epoch-<n>.sqlite3`, replacing any
-        earlier copy (ADR-0108 step 5). With `keep_earlier` the copies of
-        earlier epochs stay until the run's transaction commits, so a run
-        that then stops at the gate or the report still holds them (#2149);
-        a copy of the current epoch is replaced as before. A full
-        volume is the free-space refusal; any other error stops the run with
-        nothing changed."""
+        earlier copy (ADR-0108 step 5), then write its list beside it
+        (#2187). With `keep_earlier` the copies of earlier epochs stay until
+        the run's transaction commits, so a run that then stops at the gate
+        or the report still holds them (#2149); a copy of the current epoch
+        is replaced as before. A full volume is the free-space refusal; any
+        other error before the rename stops the run with nothing changed,
+        and a list that cannot be written leaves a copy that keeps every
+        file."""
         with self._named_failures():
             self._back_up(keep_earlier)
 
@@ -1033,10 +1038,21 @@ class SQLiteRegenerationSession:
                 finally:
                     os.close(copy)
                 _verify_copy(self._connection, path)
+                # The replaced copy's list names too few files for the new
+                # copy, so it goes first: a kill until the new list is in
+                # leaves a copy without one, which keeps every file.
+                try:
+                    os.unlink(list_name(retained), dir_fd=directory)
+                except FileNotFoundError:
+                    pass
+                else:
+                    os.fsync(directory)
                 os.rename(
                     _SCRATCH_COPY, retained, src_dir_fd=scratch, dst_dir_fd=directory
                 )
-            os.fsync(directory)
+                os.fsync(directory)
+                with suppress(OSError):
+                    self._write_list(scratch, directory, list_name(retained))
             if not keep_earlier:
                 _remove_earlier(directory, retained)
             os.fsync(self._binding.parent_descriptor)
@@ -1045,8 +1061,31 @@ class SQLiteRegenerationSession:
         self._backup_sha256 = digest.hexdigest()
         self._kept_beside = retained if keep_earlier else None
 
+    def _write_list(self, scratch: int, directory: int, name: str) -> None:
+        """Write the new copy's list under the scratch copy's name, which the
+        rename has freed and crash recovery cleans, sync it and rename it in
+        beside the copy."""
+        document = restore_point_list(self._binding.parent_descriptor, self._clock())
+        created = os.open(
+            _SCRATCH_COPY,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=scratch,
+        )
+        try:
+            os.fchmod(created, 0o600)
+            written = 0
+            while written < len(document):
+                written += os.write(created, document[written:])
+            os.fsync(created)
+        finally:
+            os.close(created)
+        os.rename(_SCRATCH_COPY, name, src_dir_fd=scratch, dst_dir_fd=directory)
+        os.fsync(directory)
+
     def _remove_kept(self) -> None:
-        """After a commit, remove the earlier copies `back_up` kept."""
+        """After a regeneration's commit, remove the earlier copies `back_up`
+        kept."""
         retained, self._kept_beside = self._kept_beside, None
         if retained is None:
             return
@@ -1059,10 +1098,28 @@ class SQLiteRegenerationSession:
             finally:
                 os.close(directory)
 
+    def _remove_own(self) -> None:
+        """After an index update's commit, remove the copy it took, its list
+        first, and keep the earlier copies (#2187)."""
+        retained, self._kept_beside = self._kept_beside, None
+        if retained is None:
+            return
+        # The update has committed, so a failed removal is not its failure:
+        # the copy stays and is deleted with the restore point.
+        with suppress(OSError, RegenerationRefusal):
+            directory = self._backup_directory()
+            try:
+                for name in (list_name(retained), retained):
+                    with suppress(FileNotFoundError):
+                        os.unlink(name, dir_fd=directory)
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+
     def _remove_held(self, directory: int, retained: str) -> None:
-        """Remove the held copy the free-space gate counted as free, only if
-        it is still the file admission checked; otherwise refuse for space,
-        as without it, and leave it."""
+        """Remove the held copy the free-space gate counted as free, its list
+        first, only if it is still the file admission checked; otherwise
+        refuse for space, as without it, and leave it."""
         held = self._held
         if held is not None and held.name == retained:
             descriptor = _open_held(directory, retained)
@@ -1072,6 +1129,8 @@ class SQLiteRegenerationSession:
                 finally:
                     os.close(descriptor)
                 if same:
+                    with suppress(FileNotFoundError):
+                        os.unlink(list_name(retained), dir_fd=directory)
                     os.unlink(retained, dir_fd=directory)
                     return
         raise _no_space(self._binding.parent_descriptor, self._binding.descriptor)
@@ -1104,12 +1163,13 @@ class SQLiteRegenerationSession:
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
                 raise
-        self._remove_kept()
         return result
 
     def regenerate(self, *, retire_pending: bool, inspection: Inspection) -> None:
-        """Run step 6 in one transaction; any failure rolls it back."""
+        """Run step 6 in one transaction; any failure rolls it back. Once
+        saved, the copies of earlier epochs `back_up` kept go."""
         self._exclusive(lambda: self._transaction(retire_pending, inspection))
+        self._remove_kept()
 
     def indexes_only(self) -> bool:
         """Only plain indexes on derived tables differ from this build's."""
@@ -1120,9 +1180,10 @@ class SQLiteRegenerationSession:
         """Recreate the plain indexes of each derived table whose plain
         indexes differ, then run the open's whole validation, which includes
         `integrity_check`, in one transaction after the verified backup;
-        return how many tables it updated. A full volume or temporary area
+        return how many tables it updated. Once saved, its own copy goes and
+        the earlier copies stay (#2187). A full volume or temporary area
         rolls it back and returns None, so the run continues as a
-        regeneration (#2149)."""
+        regeneration with that copy (#2149)."""
         connection = self._connection
         with self._named_failures():
             # Each index is sorted in temporary files, never without bound
@@ -1137,9 +1198,11 @@ class SQLiteRegenerationSession:
             return tables
 
         try:
-            return self._exclusive(update)
+            tables = self._exclusive(update)
         except InsufficientSpace:
             return None
+        self._remove_own()
+        return tables
 
     def _transaction(self, retire_pending: bool, inspection: Inspection) -> None:
         """Step 6 inside `BEGIN EXCLUSIVE`, in ADR-0108's order:
@@ -1229,11 +1292,12 @@ class SQLiteRegenerationSession:
 
 
 def _remove_earlier(directory: int, retained: str) -> None:
-    """Remove every copy in `regeneration-backup` but the retained one, and
-    sync the directory."""
-    for name in os.listdir(directory):
-        if name != retained:
-            os.unlink(name, dir_fd=directory)
+    """Remove every copy in `regeneration-backup` but the retained one and
+    its list, the lists first, and sync the directory."""
+    kept = {retained, list_name(retained)}
+    earlier = [name for name in os.listdir(directory) if name not in kept]
+    for name in sorted(earlier, key=lambda name: not name.endswith(".files")):
+        os.unlink(name, dir_fd=directory)
     os.fsync(directory)
 
 
