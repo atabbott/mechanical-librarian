@@ -45,8 +45,9 @@ tables stay separate is recorded in
   may already have replaced the restore point; each reason says how to recover (free
   space, restore the backup after a failed integrity check, start the
   previous or newer build), as
-  [Upgrades](../operations/upgrades.md#the-waiting-page) lists. Only a
-  ledger format this build cannot convert needs a
+  [Upgrades](../operations/upgrades.md#the-waiting-page) lists. A database
+  with no ledger record, or a ledger format this build cannot convert,
+  instead exits with status 1 and needs a
   [clean rebuild](../operations/upgrades.md#clean-rebuild).
 - **Owner-only files.** The application, session, provider-response and
   catalogue databases are created `0600` and must be owned by the runtime

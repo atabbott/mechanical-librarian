@@ -8,12 +8,13 @@ This is the product contract for the workspace you sign in to.
 
 - Items stay available in Audiobookshelf while curation runs in the background.
 - Mechanical Librarian settles qualified, non-destructive work without you.
-  Attention holds only work where your decision can help.
+  Attention holds only work your decision can help.
 - Every decision covers one field of one library item and stands alone.
 - Review makes no destructive changes ([PRODUCT.md](../../PRODUCT.md)).
-- The server holds every decision. A refresh, another device, a restart or an
-  upgrade cannot lose an acknowledged one, barring a clean rebuild or a
-  closed Resume request. Browser storage holds
+- The server holds every decision. A refresh, another device, a restart or
+  upgrade cannot lose an acknowledged one, barring a clean rebuild or
+  unwritten choices an upgrade
+  [asks again](../operations/upgrades.md#the-report). Browser storage holds
   preferences only.
 
 ## Review cases

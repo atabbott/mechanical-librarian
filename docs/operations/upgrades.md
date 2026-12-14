@@ -277,7 +277,7 @@ Library, as Attention does. The Attention rail shows its first sentence.
 A clean rebuild means starting the application with an absent application
 database and an empty artifact store. It is needed when the changelog says
 **Clean rebuild required**, or when startup refuses the application database
-without naming a newer build.
+because it has no ledger record or a ledger format this build cannot convert.
 
 What you lose from Mechanical Librarian: reports, proposals, review cases,
 owner and automatic decisions, consents, cover work, guarded-write history and
