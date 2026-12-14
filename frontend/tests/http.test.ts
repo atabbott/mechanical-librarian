@@ -4702,7 +4702,7 @@ describe('deferred Activity permission contract', () => {
     }
     const { backup_ready, capabilities, configured_libraries } = currentActivity
     const lapsed_consents = [
-      { connection: 'primary', library: 'Fiction', reason: 'destinations_changed' },
+      { connection: 'primary', library: 'Fiction', reason: 'policy_changed' },
     ]
     const response = { backup_ready, capabilities, configured_libraries, lapsed_consents, waiting }
     const history = await readActivity({ ...currentActivity, lapsed_consents, waiting })

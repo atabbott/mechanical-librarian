@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import threading
@@ -1961,7 +1962,7 @@ def test_activity_states_a_lapse_only_for_a_configured_library() -> None:
     """A removed library's lapse has no offer beside it, so it is not stated (#1370)."""
     decision = _decisions(1)[0]
     lapsed = [
-        {"connection": "primary", "library": "alpha", "reason": "destinations_changed"},
+        {"connection": "primary", "library": "alpha", "reason": "policy_changed"},
         {"connection": "primary", "library": "removed", "reason": "library_unresolved"},
     ]
 
@@ -2635,6 +2636,42 @@ def test_capability_recovery_requeues_a_candidate_behind_the_retained_cursor() -
     assert repository.suspensions == {}
     assert service.schedule(1) == 1
     assert planner.planned == [repository.decisions[0].decision_id]
+
+
+def test_a_destination_an_upgrade_added_is_suspended_when_refused_not_planned() -> None:
+    """A consent an upgrade granted for a destination its build adds was
+    given without a capability observation (#2184): planning observes it
+    first, and a refusal suspends the destination and plans nothing."""
+
+    class ConsentedRepository(_PagedRepository):
+        def current_field_effect_consent(self, *_context):
+            return object()
+
+    class AddedDestination(_Authority):
+        def resolve(self, decision):
+            return dataclasses.replace(
+                super().resolve(decision), destination="explicit"
+            )
+
+    repository = ConsentedRepository(_decisions(1, "explicit"))
+    planner = _Planner()
+    service = ContinuousGuardedApplication(
+        repository,
+        cast(
+            "dict[tuple[str, str], GuardedFieldApplication]",
+            {("primary", "alpha"): planner},
+        ),
+        {("primary", "alpha"): _DeniedCapability()},
+        AddedDestination(),
+        (("primary", "alpha"),),
+        lambda: 1,
+        lambda *_: None,
+    )
+
+    assert service.schedule(1) == 0
+    assert planner.planned == []
+    assert {key[-1] for key in repository.suspensions} == {"explicit"}
+    assert set(repository.suspensions.values()) == {("insufficient_permission", 1)}
 
 
 def test_background_cycle_bounds_permission_waiting_work_to_one_candidate() -> None:

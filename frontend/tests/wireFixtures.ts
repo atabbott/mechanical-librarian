@@ -500,7 +500,7 @@ export const activityResponse = (overrides: Overrides = {}) => ({
   paused: false,
   prepared: { automatic: 0, human: 0, total: 0 },
   provider_recovery: [],
-  schema_version: 'continuous-field-activity-v6',
+  schema_version: 'continuous-field-activity-v7',
   suspensions: [],
   waiting: { applying: 0, awaiting_permission: 0, held_for_recovery: 0, retrying: 0, scheduled: 0 },
   ...overrides,

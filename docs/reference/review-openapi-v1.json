@@ -2842,7 +2842,6 @@
           },
           "reason": {
             "enum": [
-              "destinations_changed",
               "library_unresolved",
               "policy_changed"
             ],
@@ -3172,7 +3171,7 @@
             "type": "array"
           },
           "schema_version": {
-            "const": "continuous-field-activity-v6",
+            "const": "continuous-field-activity-v7",
             "title": "Schema Version",
             "type": "string"
           },
