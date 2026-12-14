@@ -24,6 +24,7 @@ const notice = (kept: number, asked: number, preparing = false, unchecked = 0): 
   set_aside_total: 0,
   policy_check_settled: false,
   reviewer_requests: 0,
+  writes_kept_for_readback: 0,
 })
 const httpWith = (current: Notice | null) => {
   const http = createHttp()
@@ -374,7 +375,7 @@ describe('what the upgrade set aside (#2155)', () => {
       item('description_asked', 2, { title: null }),
       item('cover_asked', 3),
     ],
-    { policy_check_settled: true, reviewer_requests: 2 },
+    { policy_check_settled: true, reviewer_requests: 2, writes_kept_for_readback: 2 },
   )
   const fullHttp = () => {
     const http = httpWith(everything)
@@ -405,7 +406,8 @@ describe('what the upgrade set aside (#2155)', () => {
       'Resume automatic handling was closed for these fields, and each is asked again:',
       'Descriptions you chose before 0.40.0 that were not yet in Audiobookshelf are asked again:',
       'Originals you put back and larger copies of the current cover that were not yet written are asked again:',
-      'A policy change that was still checking works was stopped. It reads as finished with failures. ' +
+      'Audiobookshelf may have received 2 changes just before the upgrade. Each is checked there, and Activity shows what was found. ' +
+        'A policy change that was still checking works was stopped. It reads as finished with failures. ' +
         'Since the upgrade, the reviewer has been asked 2 questions it had not answered before. ' +
         'Write permission for fiction lapsed because it was given under a policy that is no longer active. ' +
         'A copy of the database from before the upgrade is kept. Delete it in Settings once you are satisfied.',
@@ -511,6 +513,35 @@ describe('what the upgrade set aside (#2155)', () => {
   ])('says the reviewer line for %i questions only when there are some', async (asked, line) => {
     const text = await noticeText({ ...notice(0, 0), reviewer_requests: asked })
     expect(text).toBe(line)
+  })
+
+  it.each([
+    [0, null],
+    [
+      1,
+      'Audiobookshelf may have received 1 change just before the upgrade. It is checked there, and Activity shows what was found.',
+    ],
+    [
+      1_234,
+      'Audiobookshelf may have received 1,234 changes just before the upgrade. Each is checked there, and Activity shows what was found.',
+    ],
+  ])('says the writes read back for %i only when there are some (#2200)', async (writes, line) => {
+    const text = await noticeText({ ...notice(0, 0), writes_kept_for_readback: writes })
+    expect(text).toBe(line)
+  })
+
+  it('says the writes read back first in the tail, and never in the Attention rail', async () => {
+    const readBack =
+      'Audiobookshelf may have received 1 change just before the upgrade. It is checked there, and Activity shows what was found.'
+    const reviewer =
+      'Since the upgrade, the reviewer has been asked 1 question it had not answered before.'
+    const both = { ...notice(0, 0), writes_kept_for_readback: 1, reviewer_requests: 1 }
+    expect(await noticeText(both)).toBe(`${readBack} ${reviewer}`)
+    expect(await noticeText(both, undefined, true)).toBe(reviewer)
+    // The writes alone are a notice in Activity, and none in the rail.
+    expect(
+      await noticeText({ ...notice(0, 0), writes_kept_for_readback: 1 }, undefined, true),
+    ).toBe(null)
   })
 
   it('says the restore point while one is kept, and reads it only while a notice shows', async () => {
