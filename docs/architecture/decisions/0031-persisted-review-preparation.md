@@ -195,7 +195,7 @@ keeps that failure's closed reason until the scan moves on.
 
 ## Amendment: a book that cannot be prepared does not stop its library's schedule (#2198)
 
-Status: proposed (#2198)
+Status: accepted (accepted by the owner on 2026-12-14) (#2198)
 
 The #2013 amendment kept a library on its schedule when its only failed works
 were books with no file. Every other failed work still ended its scan

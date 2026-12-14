@@ -1309,7 +1309,7 @@ questions are paid for.
 
 ## Amendment: a Resume follows its own book's work (#2198)
 
-Status: proposed (#2198)
+Status: accepted (accepted by the owner on 2026-12-14) (#2198)
 
 A requested scan that ends with failures used to write `resume_failed` for
 every open Resume on it. Since ADR-0031's #2198 amendment a scan with failed
