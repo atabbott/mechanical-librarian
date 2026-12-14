@@ -46,14 +46,23 @@ from tests.browser.test_review_browser import (
 from tests.browser.text_size import set_root_text
 from tests.support.ports import ReservedPort
 
-# The copy is deleted at noon UTC on 15 July this year, which the browser,
-# in en-GB and UTC, reads without the year.
-_DELETES_AT = calendar.timegm((datetime.now(UTC).year, 7, 15, 12, 0, 0))
+# The copy is deleted at noon UTC 20 days from now, a day still ahead, which
+# the browser, in en-GB and UTC, reads with the year only in another year
+# ("Sun 20 Dec", "Sun, 3 Jan 2027").
+_TODAY = datetime.now(UTC)
+_DELETES_AT = calendar.timegm((_TODAY.year, _TODAY.month, _TODAY.day, 12, 0, 0)) + (
+    20 * 86_400
+)
 _TAKEN = _DELETES_AT - 30 * 86_400
 _DAY = datetime.fromtimestamp(_DELETES_AT, UTC)
+_KEPT_UNTIL = (
+    f"{_DAY:%a} {_DAY.day} {_DAY:%b}"
+    if _DAY.year == _TODAY.year
+    else f"{_DAY:%a}, {_DAY.day} {_DAY:%b} {_DAY.year}"
+)
+# Playwright's text match reads the day's no-break spaces as spaces.
 _DESCRIPTION = (
-    "A copy of the database from before an upgrade, kept until "
-    f"{_DAY:%a} {_DAY.day} {_DAY:%b}."
+    f"A copy of the database from before an upgrade, kept until {_KEPT_UNTIL}."
 )
 _QUESTION = "Delete the restore point? It cannot be undone."
 _DONE = "The restore point was deleted."
@@ -165,7 +174,12 @@ def test_settings_deletes_the_restore_point(mode: Literal["file", "store"]) -> N
             other = titles.nth(0 if mode == "file" else 1)
             expect(other).to_have_text("Other browsers")
             expect(titles.nth(1 if mode == "file" else 2)).to_have_text("Restore point")
-            expect(page.get_by_text(_DESCRIPTION)).to_be_visible()
+            description = page.get_by_text(_DESCRIPTION)
+            expect(description).to_be_visible()
+            # The day stays on one line.
+            assert description.text_content() == _DESCRIPTION.replace(
+                _KEPT_UNTIL, _KEPT_UNTIL.replace(" ", "\u00a0")
+            )
 
             # Keep leaves it, and focus returns to the button.
             trigger.click()

@@ -39,6 +39,13 @@ const restorePointCopy = {
   staleLead: 'The restore point was not deleted.',
 } as const
 
+// The day the server deletes the restore point, kept on one line; none once
+// it has passed, since the next check deletes it (#2187).
+const keptUntil = (deletesAt: number | null, now: Date) =>
+  deletesAt === null || deletesAt * 1000 <= now.getTime()
+    ? null
+    : formatDate(deletesAt, now).replaceAll(' ', '\u00a0')
+
 /**
  * What Settings' restore point row shows. `confirming` keeps the revision the
  * question was asked about, so a newer restore point read meanwhile is never
@@ -204,9 +211,7 @@ export const RestorePointSettings = ({
       fieldId="restore-point"
       group
       title={restorePointCopy.title}
-      description={restorePointCopy.description(
-        deletesAt === null ? null : formatDate(deletesAt, new Date()),
-      )}
+      description={restorePointCopy.description(keptUntil(deletesAt, new Date()))}
     >
       <div className="settings-password" ref={row}>
         {state.kind === 'done' ? (

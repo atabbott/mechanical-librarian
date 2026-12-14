@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   AmbiguousMutationError,
@@ -23,15 +23,22 @@ import { createHttp } from './fixtures'
 // cannot know is settled by reading again.
 
 const revision = 'a'.repeat(64)
-// Noon UTC, so the day is the same in every time zone the tests run in.
-const year = new Date().getFullYear()
+// Each test runs on 1 March 2026 at noon UTC; only Date is faked. Days are
+// at noon UTC, so each is the same in every time zone the tests run in.
+const year = 2026
+const now = Date.UTC(year, 2, 1, 12)
 const thisYear = Date.UTC(year, 5, 15, 12) / 1000
 const nextYear = Date.UTC(year + 1, 0, 12, 12) / 1000
+const lastMonth = Date.UTC(year, 1, 1, 12) / 1000
 // The words as shipped (option A, #2164; the day, #2187).
 const restorePointCopy = {
   title: 'Restore point',
-  description: (deletesAt: number) =>
-    `A copy of the database from before an upgrade, kept until ${formatDate(deletesAt, new Date())}.`,
+  // The day's spaces are no-break; Testing Library's text match reads them
+  // as spaces, so only `noBreak` keeps them.
+  description: (deletesAt: number, noBreak = false) => {
+    const day = formatDate(deletesAt, new Date())
+    return `A copy of the database from before an upgrade, kept until ${noBreak ? day.replaceAll(' ', '\u00a0') : day}.`
+  },
   undated: 'A copy of the database from before an upgrade.',
   trigger: 'Delete restore point',
   question: 'Delete the restore point? It cannot be undone.',
@@ -97,6 +104,13 @@ const asked = async (http: ReviewHttp) => {
 }
 
 describe('Restore point', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it('shows nothing while none is kept', async () => {
     const { client, container } = setup(httpWith([null]))
     await settled(client)
@@ -129,7 +143,7 @@ describe('Restore point', () => {
     expect(screen.getByText(description)).toBeVisible()
     expect(screen.getAllByRole('button')).toHaveLength(1)
     expect(button).toHaveClass('button-danger')
-    expect(button).toHaveAccessibleDescription(description)
+    expect(button).toHaveAccessibleDescription(restorePointCopy.description(thisYear, true))
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
@@ -144,6 +158,24 @@ describe('Restore point', () => {
     expect(description).toBeVisible()
     expect(description.textContent.includes(String(year + 1))).toBe(withYear)
     expect(description.textContent.includes(String(year))).toBe(false)
+  })
+
+  it('keeps the day on one line', async () => {
+    setup(httpWith([revision], undefined, thisYear))
+    await screen.findByRole('button', { name: restorePointCopy.trigger })
+    const description = screen.getByText(restorePointCopy.description(thisYear))
+    expect(formatDate(thisYear, new Date())).toContain(' ')
+    expect(description.textContent).toBe(restorePointCopy.description(thisYear, true))
+  })
+
+  it.each([
+    ['passed', lastMonth],
+    ['come', now / 1000],
+  ])('says no day once the day has %s', async (_name, deletesAt) => {
+    setup(httpWith([revision], undefined, deletesAt))
+    const button = await screen.findByRole('button', { name: restorePointCopy.trigger })
+    expect(screen.getByText(restorePointCopy.undated)).toBeVisible()
+    expect(button).toHaveAccessibleDescription(restorePointCopy.undated)
   })
 
   it('says no day when the restore point has none', async () => {
