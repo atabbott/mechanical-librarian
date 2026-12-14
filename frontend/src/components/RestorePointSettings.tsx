@@ -10,10 +10,9 @@ import {
   uncertainWriteOutcome,
 } from '../api/http'
 import type { ReviewHttp, RestorePointView } from '../api/http'
-import { formatDate } from '../dates'
 import { descriptionId } from '../fieldControls'
-import { timerDelay } from '../providerThrottling'
 import { invalidateForegroundQueries, queryWorkClass, useRequiredQuery } from '../queryWork'
+import { useKeptUntil } from '../restorePointDay'
 import { Button } from './Button'
 import { FieldRow } from './FieldRow'
 import { StaleBuildRead } from './StaleBuildRead'
@@ -39,13 +38,6 @@ const restorePointCopy = {
   noAnswer: 'No answer came back. Try again.',
   staleLead: 'The restore point was not deleted.',
 } as const
-
-// The day the server deletes the restore point, kept on one line; none once
-// it has passed, since the next check deletes it (#2187).
-const keptUntil = (deletesAt: number | null, now: Date) =>
-  deletesAt === null || deletesAt * 1000 <= now.getTime()
-    ? null
-    : formatDate(deletesAt, now).replaceAll(' ', '\u00a0')
 
 /**
  * What Settings' restore point row shows. `confirming` keeps the revision the
@@ -164,17 +156,7 @@ export const RestorePointSettings = ({
   })
 
   const revision = query.data?.revision ?? null
-  const deletesAt = query.data?.deletes_at ?? null
-  // Re-read on the day, so a row left open drops a day that has passed.
-  const [deadline, setDeadline] = useState(0)
-  useEffect(() => {
-    if (deletesAt === null || deletesAt * 1000 <= Date.now()) return
-    const timer = window.setTimeout(
-      () => setDeadline((value) => value + 1),
-      timerDelay(deletesAt * 1000, Date.now()),
-    )
-    return () => window.clearTimeout(timer)
-  }, [deletesAt, deadline])
+  const keptDay = useKeptUntil(query.data?.deletes_at ?? null)
 
   const remove = async (expected: string) => {
     // The page's state survives a remount, when this row's ref starts over.
@@ -222,7 +204,7 @@ export const RestorePointSettings = ({
       fieldId="restore-point"
       group
       title={restorePointCopy.title}
-      description={restorePointCopy.description(keptUntil(deletesAt, new Date()))}
+      description={restorePointCopy.description(keptDay)}
     >
       <div className="settings-password" ref={row}>
         {state.kind === 'done' ? (

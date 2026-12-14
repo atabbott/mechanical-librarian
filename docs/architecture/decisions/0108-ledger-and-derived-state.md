@@ -1332,7 +1332,7 @@ cleanup.
    modification time, on the container's clock. A folder with no copy, or
    one Settings would refuse, has no day and is not deleted on a timer.
    The waiting page and setup delete nothing. Settings shows the day, and
-   so does the upgrade notice once #2185 adds it.
+   so does the upgrade notice.
 2. **Cleanup beside the copy.** Each copy has `epoch-<n>.files`, the names
    in the artifact store and the retained-cover store when it was taken,
    written after the copy's rename and deleted before the copy. While a
