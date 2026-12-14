@@ -901,20 +901,28 @@ function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: strin
       select(firstOpen.review_case_id, true)
   })
   // The first book Show more added takes focus once the list holds it: the
-  // fetch can settle before the new page reaches the list.
-  const focusAdded = useRef<number | null>(null)
+  // fetch can settle before the new page reaches the list. Another tab, a
+  // failed fetch or an empty page drops it, so no other book takes focus.
+  const focusAdded = useRef<{ tab: CoverTab; index: number } | null>(null)
   useEffect(() => {
-    const index = focusAdded.current
-    if (index === null || works.length <= index) return
+    const pending = focusAdded.current
+    if (pending === null) return
+    if (pending.tab !== tab) {
+      focusAdded.current = null
+      return
+    }
+    if (works.length <= pending.index) return
     focusAdded.current = null
     focusLater(() =>
-      document.querySelector<HTMLElement>(`.covers-list [data-cover-index="${String(index)}"]`),
+      document.querySelector<HTMLElement>(
+        `.covers-list [data-cover-index="${String(pending.index)}"]`,
+      ),
     )
-  }, [works.length])
+  }, [tab, works.length])
   const showMore = () => {
-    focusAdded.current = works.length
+    focusAdded.current = { tab, index: works.length }
     void pages.fetchNextPage().then((result) => {
-      if (result.isError) focusAdded.current = null
+      if (result.isError || !result.data?.pages.at(-1)?.items.length) focusAdded.current = null
     })
   }
   return {
