@@ -184,8 +184,8 @@ What the main aggregates mean, where the table names alone do not say:
   library for one generation; `metadata_policy_transitions` and their items
   run one generation cutover and its per-item settlement.
 - **Preparation.** `review_preparation_work` holds a restartable row per item.
-  `review_preparation_absences` stages missing items so only a fully
-  successful scan can tombstone a lineage.
+  `review_preparation_absences` stages missing items so only a scan with no
+  discovery failure or stale work can tombstone a lineage.
   `review_preparation_connection_conditions` pauses only the work of a failed
   connection.
 - **Guarded field effects.** `field_effects` holds each write plan and its

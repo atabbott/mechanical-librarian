@@ -216,6 +216,7 @@ const connectedPreparation: PreparationView = {
       ready: 0,
       rescan_requested: false,
       discovery_failure: null,
+      next_scan_at: null,
       scan_id: null,
       state: 'idle' as const,
       total: 0,
@@ -2509,6 +2510,7 @@ describe('Library route', () => {
             ready: 0,
             rescan_requested: false,
             discovery_failure: null,
+            next_scan_at: null,
             scan_id: null,
             state: 'completed' as const,
             total: 1,
@@ -14293,6 +14295,7 @@ describe('Library route', () => {
             not_matched: 0,
             rescan_requested: false,
             discovery_failure: null,
+            next_scan_at: null,
             stages: [],
           },
         ],
@@ -14455,9 +14458,8 @@ describe('Provider evidence rail', () => {
         diagnosticReference: 'prep-transient',
         mediaHealth: [],
         provider: null,
-        reason: 'The automatic retries are used up.',
-        recovery:
-          'When this library finishes with failures, open Background activity and choose Retry.',
+        reason: 'Preparation stopped after three tries.',
+        recovery: 'Scan this library again to retry it.',
         recoveryAttempt: 0,
         stage: 'provider' as const,
         status: 'transient' as const,
@@ -14470,7 +14472,7 @@ describe('Provider evidence rail', () => {
     expect(await screen.findByRole('heading', { name: 'Could not finish' })).toBeVisible()
     expect(screen.queryByRole('heading', { name: 'No attention needed' })).toBeNull()
     expect(screen.getByRole('article', { name: 'Could not finish' })).toHaveTextContent(
-      'open Background activity and choose Retry',
+      'Scan this library again to retry it.',
     )
   })
 
@@ -16901,6 +16903,7 @@ describe('library provider throttling notice (#1282)', () => {
             not_matched: 0,
             rescan_requested: false,
             discovery_failure: null,
+            next_scan_at: null,
             stages: [],
           },
         ],

@@ -938,8 +938,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         """Complete the field's open Resume once its scan succeeded, in one
         transaction (ADR-0108, "Completion").
 
-        It waits, completing nothing, while a write of an owner answer the
-        request covers is claimed, applying or reconciling. Otherwise it
+        It waits, completing nothing, while the book's own work could not
+        finish (#2198), or while a write of an owner answer the request
+        covers is claimed, applying or reconciling. Otherwise it
         revokes those answers' authority, closing a planned or retryable
         plan of one as superseded, takes the record's answer back where the
         request covers it, re-arms the active generation's automatic
@@ -960,7 +961,15 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 "AND closing.kind IN ('resume_completed','resume_superseded'))",
                 (request_id, *key),
             ).fetchone()
-            if over is None:
+            if (
+                over is None
+                or self._connection.execute(
+                    "SELECT 1 FROM review_preparation_work WHERE connection_name=? "
+                    "AND library_name=? AND item_id=? AND state IN ('failed','stale')",
+                    key[:3],
+                ).fetchone()
+                is not None
+            ):
                 transaction.rollback()
                 return False
             covered = [

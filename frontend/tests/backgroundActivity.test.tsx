@@ -21,6 +21,7 @@ import type {
 import { BackgroundActivity } from '../src/components/BackgroundActivity'
 import { StatusIcon } from '../src/components/MastheadIcons'
 import { ThemeControl } from '../src/components/ThemeControl'
+import { formatWhen } from '../src/dates'
 import { providerRetryPressKey, useProviderRetry } from '../src/providerThrottling'
 import { createHttp, idlePreparation } from './fixtures'
 import { view as settingsView } from './settingsFixtures'
@@ -53,6 +54,7 @@ const library = (
   not_matched: 0,
   rescan_requested: false,
   discovery_failure: null,
+  next_scan_at: null,
   stages: [{ stage: 'providers', count: 7 }],
   ...overrides,
 })
@@ -773,5 +775,85 @@ describe('BackgroundActivity library reason (#2013)', () => {
     const article = within(popover).getByRole('article')
     expect(article).toHaveTextContent('Complete · some works could not finish')
     expect(within(article).queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+})
+
+describe('BackgroundActivity next automatic scan (#2198)', () => {
+  const start = new Date('2026-11-15T12:00:00Z')
+  const fakeClock = () => {
+    const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }
+    vi.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout'],
+      now: start,
+      shouldAdvanceTime: true,
+    })
+    onTestFinished(() => {
+      vi.useRealTimers()
+      Object.assign(globalThis, real)
+    })
+    return userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) })
+  }
+  const retrying = (next: number | null) =>
+    library({ state: 'completed_with_failures', next_scan_at: next })
+
+  it('says when a library that ended with failures is scanned again, as text only', async () => {
+    const user = fakeClock()
+    const next = start.getTime() / 1000 + 7_200
+    const http = {
+      ...createHttp(),
+      getPreparation: vi.fn(async () => preparation(null, { libraries: [retrying(next)] })),
+    }
+    renderActivity(http)
+    const article = within(await openPopover(user)).getByRole('article')
+    const line = within(article).getByText(`Next automatic scan ${formatWhen(next, start)}.`)
+    expect(line.tagName).toBe('SPAN')
+    expect(line.querySelector('a,button,[tabindex]')).toBeNull()
+    expect(within(article).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('turns to due now on one timer, without another preparation read', async () => {
+    const user = fakeClock()
+    const next = start.getTime() / 1000 + 90
+    const http = {
+      ...createHttp(),
+      getPreparation: vi.fn(async () => preparation(null, { libraries: [retrying(next)] })),
+    }
+    renderActivity(http)
+    const article = within(await openPopover(user)).getByRole('article')
+    const reads = http.getPreparation.mock.calls.length
+    await act(() => vi.advanceTimersByTimeAsync(80_000))
+    expect(article).toHaveTextContent('Next automatic scan')
+    await act(() => vi.advanceTimersByTimeAsync(11_000))
+    expect(article).toHaveTextContent('Automatic scan due now.')
+    expect(article).not.toHaveTextContent('Next automatic scan')
+    expect(http.getPreparation.mock.calls.length).toBe(reads)
+  })
+
+  it.each([
+    ['no time is set', null, {}],
+    ['preparation is paused', 0, { paused: true }],
+    ['preparation needs recovery', 0, { recovery_required: true }],
+  ] as const)('says nothing about it when %s', async (_case, offset, overrides) => {
+    const user = userEvent.setup()
+    const next = offset === null ? null : Math.floor(Date.now() / 1000) + 3_600
+    const http = {
+      ...createHttp(),
+      getPreparation: vi.fn(async () =>
+        preparation(null, { libraries: [retrying(next)], ...overrides }),
+      ),
+    }
+    renderActivity(http)
+    const popover = await openPopover(user)
+    expect(popover).not.toHaveTextContent(/automatic scan/iu)
+  })
+
+  it('says that works which could not finish are tried again', async () => {
+    const user = userEvent.setup()
+    const http = { ...createHttp(), getPreparation: vi.fn(async () => preparation(null)) }
+    renderActivity(http)
+    const popover = await openPopover(user)
+    expect(popover).toHaveTextContent(
+      'Works that could not finish are tried again after an hour, then less often. Scan now tries them at once.',
+    )
   })
 })

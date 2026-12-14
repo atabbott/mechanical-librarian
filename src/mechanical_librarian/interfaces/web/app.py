@@ -2892,6 +2892,10 @@ class _PreparationProgress(_ClosedModel):
         | None
     )
     stages: list[_PreparationStage] = Field(default_factory=list, max_length=10)
+    # When preparation scans a library whose scan ended with failures again by
+    # itself (#2198); null for any other library, while paused, or when none
+    # will run.
+    next_scan_at: int | None = Field(default=None, ge=0)
 
 
 class _PreparationConnection(_ClosedModel):

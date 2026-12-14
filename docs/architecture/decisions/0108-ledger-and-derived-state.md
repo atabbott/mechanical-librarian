@@ -1306,3 +1306,15 @@ without a request and without counting against the daily cap
 ([ADR-0112](0112-keep-the-reviewers-answers.md)). Cover review and description
 advice likewise send no request for a question already answered; only new
 questions are paid for.
+
+## Amendment: a Resume follows its own book's work (#2198)
+
+Status: proposed (#2198)
+
+A requested scan that ends with failures used to write `resume_failed` for
+every open Resume on it. Since ADR-0031's #2198 amendment a scan with failed
+works completes, so a Resume now follows its own book: it writes
+`resume_failed` when that book's work on the scan fails, and completes only
+once that work completes. A scan that still ends `completed_with_failures` (a
+discovery failure, or works still changing after three rediscoveries) fails
+every open Resume on it, as before.

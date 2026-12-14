@@ -359,6 +359,70 @@ def test_completion_waits_on_a_claimed_owner_write_and_revokes_a_planned_one(
     assert_record_recomputes(root._connection)
 
 
+def _copy_work_as(root: Any, item_id: str, work_id: str) -> None:
+    """Another book's work on the same scan, copied from this book's row."""
+    columns = [
+        row[1]
+        for row in root._connection.execute(
+            "PRAGMA table_info(review_preparation_work)"
+        )
+    ]
+    chosen = ",".join(
+        "?" if column in {"work_id", "item_id"} else column for column in columns
+    )
+    with root._connection:
+        root._connection.execute(
+            f"INSERT INTO review_preparation_work({','.join(columns)}) "
+            f"SELECT {chosen} FROM review_preparation_work LIMIT 1",
+            tuple(
+                work_id if column == "work_id" else item_id
+                for column in columns
+                if column in {"work_id", "item_id"}
+            ),
+        )
+
+
+@pytest.mark.parametrize("state", ("failed", "stale"))
+def test_completion_waits_while_the_books_own_work_could_not_finish(
+    library: Library, state: str
+) -> None:
+    """A Resume follows its own book (#2198, ADR-0108): it waits while that
+    book's work could not finish, and another book's failure does not hold
+    it."""
+    root = library.root
+    owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+    root.record_human_decision(owner)
+    request = request_resume(root, library.case_id(), "authors", 12)
+    assert request is not None
+    (own_state,) = root._connection.execute(
+        "SELECT state FROM review_preparation_work"
+    ).fetchone()
+    _copy_work_as(root, "another-book", "review_work_" + "e" * 64)
+    with root._connection:
+        root._connection.execute(
+            "UPDATE review_preparation_work SET state='failed',"
+            "failure_code='failed',outcome=NULL WHERE item_id='another-book'"
+        )
+        root._connection.execute(
+            "UPDATE review_preparation_work SET state=?,failure_code=?,"
+            "outcome=NULL WHERE item_id<>'another-book'",
+            (state, state),
+        )
+
+    assert not complete_resume(root, request, 13)
+    assert _record_row(root, "authors") == (owner.decision_id, request)
+
+    with root._connection:
+        root._connection.execute(
+            "UPDATE review_preparation_work SET state=?,failure_code=NULL,"
+            "outcome=? WHERE item_id<>'another-book'",
+            (own_state, "case" if own_state == "complete" else None),
+        )
+    assert complete_resume(root, request, 14)
+    assert _record_row(root, "authors") is None
+    assert_record_recomputes(root._connection)
+
+
 @pytest.mark.parametrize("plan", (False, True), ids=("unplanned", "planned"))
 def test_resume_with_nothing_to_rearm_settles_nothing(
     preview_library: Library, tmp_path: Path, plan: bool

@@ -87,9 +87,10 @@ Nothing else wakes dormant recovery: no environment variable, file watcher or
 configuration hash. A dormant authentication or authorisation scope wakes only
 through Retry now, and counts as recovered only once a job proves the fix.
 
-The same popover offers **Scan now**, and **Retry** after a run with
-failures. Both start a new preparation cycle for a
-library. They do not change the recovery schedule.
+The same popover offers **Scan now**, and **Retry** after a scan that ended
+with failures. Both start a new preparation cycle for a library, which tries
+its works that could not finish at once. They do not change the recovery
+schedule.
 
 ## What recovery does
 
@@ -140,8 +141,10 @@ other provider closes as `stale` without a request.
 
 ## What is not retried
 
-- A structural failure before a report is published is recorded as `unknown`
-  and is not retried. Fix the cause, then use **Scan now** or **Retry**.
+- A structural failure before a report is published is recorded as `unknown`.
+  Recovery does not retry it; preparation tries the book again on its own
+  schedule ([review case](review-case.md#preparation)). Fix the cause, then
+  use **Scan now** to try it at once.
 - Missing ISBNs, malformed evidence, too many candidates and insufficient input
   are final for that report.
 - A lookup the adapter itself failed is recorded as `adapter_fault` and is not

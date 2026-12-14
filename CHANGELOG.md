@@ -80,6 +80,12 @@ brackets are GitHub issues.
   hour, and starts again after a restart. The notice says when the next check is due; Check
   connection again still checks at once. A refused key, access or
   certificate still waits for you (#2186).
+- **Derived regeneration required.** A book that cannot be prepared no longer
+  stops its library's automatic scans. It stays listed as could not finish and
+  is tried again after an hour, then less often, or at once when its file
+  changes or you choose Scan now. A library whose scan still ends with
+  failures is scanned again by itself on the same schedule, and Background
+  activity says when (#2198).
 
 ## 0.39.0 — Owner trust (in progress)
 

@@ -980,6 +980,9 @@ def test_first_boot_presentation_survives_first_ready_until_terminal_measurement
         def connection_conditions(self):
             return ()
 
+        def next_scan_at(self, connection, library, progress):
+            return None
+
     preparation = Preparation()
     application = compose_review_application(
         state_owner=repository,
@@ -1113,6 +1116,90 @@ def test_preparation_view_says_when_a_connection_is_checked_again(
     # The owner's pause stops automatic checks, so no time is due.
     preparation.paused = True
     assert next_checks() == [None] * 4
+
+
+def test_preparation_view_says_when_a_library_is_scanned_again(
+    repository: FakeReviewRepository,
+) -> None:
+    def progress(library: str, state: str) -> PipelineProgress:
+        return PipelineProgress(
+            pipeline_scan_id("primary", library),
+            "primary",
+            library,
+            state,
+            7,
+            7,
+            5,
+            2,
+            0,
+            0,
+            False,
+            100,
+        )
+
+    progresses = (
+        progress("Books", "completed_with_failures"),
+        progress("Audio", "completed"),
+        None,
+    )
+    asked: list[tuple[str, str, PipelineProgress | None]] = []
+
+    class Preparation:
+        recovery_required = False
+        recovery_incidents = ()
+        libraries = (
+            ("primary", "Books", "books"),
+            ("primary", "Audio", "audio"),
+            ("primary", "New", "new"),
+        )
+        paused = False
+
+        def attach_updates(self, announce: object) -> None:
+            return None
+
+        def status(self):
+            return (progresses, self.paused)
+
+        def connection_conditions(self):
+            return ()
+
+        def next_scan_at(self, connection, library, progress):
+            # The supervisor's schedule, which sets a time for the first only.
+            asked.append((connection, library, progress))
+            return 3700 if library == "Books" else None
+
+    preparation = Preparation()
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        preparation=cast("ReviewPreparationSupervisor", preparation),
+    )
+
+    def next_scans() -> list[object]:
+        data = application.preparation().to_data()
+        _PreparationResponse.model_validate(data)
+        libraries = cast("list[dict[str, object]]", data["libraries"])
+        return [item["next_scan_at"] for item in libraries]
+
+    assert next_scans() == [3700, None, None]
+    assert asked == [
+        ("primary", "Books", progresses[0]),
+        ("primary", "Audio", progresses[1]),
+        ("primary", "New", None),
+    ]
+    # The owner's pause stops automatic scans, so no time is due.
+    preparation.paused = True
+    assert next_scans() == [None] * 3
 
 
 def test_first_boot_status_length_mismatch_keeps_typed_persistence_error(

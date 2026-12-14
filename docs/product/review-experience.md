@@ -150,8 +150,8 @@ finish". A rate in works a minute appears only while running.
 
 The masthead's background-work icon fills while libraries are prepared and
 marks what needs you. Its popover shows each library's scan state and works
-checked, or why it stopped, marks a library outside the current run, and offers
-Scan now and Pause. Pause stops new scans. Waiting source lookups keep their schedule. The popover fits the window
+checked, or why it stopped and its next automatic scan, marks a library
+outside the run, and offers Scan now and Pause. Pause stops new scans. Waiting source lookups keep their schedule. The popover fits the window
 below the masthead and scrolls inside itself. `Escape` closes it
 and returns focus to its trigger. The popover disables a pending command
 instead of removing it, so focus stays put and a second press sends nothing.
@@ -164,9 +164,6 @@ These controls retry different things:
 - `Retry now` retries every waiting source lookup in every library.
 - Retrying a cover or description consideration asks the reviewer about that
   one item again.
-
-A failure before a report has no automatic retry
-([provider recovery](../operations/provider-recovery.md)).
 
 The background-work control marks lookups waiting to retry: its popover lists
 each source and library with the reason, any lookups waiting and the next
@@ -181,8 +178,9 @@ A work whose preparation could not finish, including one Audiobookshelf could
 not give, stays in Library as a row that does not open, marked Could not
 finish. It keeps its title while the catalogue matches. Each failure code has
 one reason and one next step: your change and a scan, an
-automatic retry, or a new scan. A new scan queues a failed book again from the
-step that failed. That retry rereads what earlier steps saved. So when saved data could
+automatic retry, or a new scan. Failed books are retried from their failed step
+after an hour, then less often, or at once on Scan now. That retry rereads
+what earlier steps saved. So when saved data could
 not be read, the row says "Library has no step that fixes this." The row
 shows its reason, next step and a copyable reference, never a stage code, path
 or raw source response. Once the catalogue no longer matches, the row reads

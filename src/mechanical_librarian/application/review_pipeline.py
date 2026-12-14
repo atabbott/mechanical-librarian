@@ -60,6 +60,11 @@ _COOPERATIVE_ACTION_DWELL_SECONDS = 0.01
 # (#2186).
 _CONNECTION_CHECK_DELAYS = (60, 300, 900, 3600)
 
+# Seconds from a library's scan that ended with failures to its next automatic
+# scan, by how many automatic scans this process has made since; the last
+# repeats, and the polling interval is the least (#2198).
+_SCAN_RETRY_DELAYS = (3600, 7200, 14400, 28800, 57600, 86400)
+
 # Why a whole library's discovery stopped (#2013). The scans table's CHECK
 # repeats this list and a read-back test holds the two equal.
 DISCOVERY_FAILURE_CODES = (
@@ -617,8 +622,6 @@ class ReviewPipelineRepository(Protocol):
         owner: Callable[[PipelineAction | None], None] | None,
         publication_guard: Callable[[], AbstractContextManager[bool]] | None = None,
     ) -> None: ...
-
-    def bind_review_pipeline_cover_policy(self, reference: str | None) -> None: ...
 
     def require_current(self) -> None: ...
 
@@ -1325,11 +1328,6 @@ class ReviewPreparationPipeline:
                 repository.bind_review_pipeline_owner(
                     self._own, self._publication_claim_guard
                 )
-                # Settling a scan with failures asks whether a cover waits to
-                # be compared under this generation's policy (#2078).
-                repository.bind_review_pipeline_cover_policy(
-                    self._cover_policy_reference
-                )
                 with self._claim_lock:
                     if self._draining.is_set():
                         return False
@@ -1791,7 +1789,6 @@ class ReviewPreparationSupervisor:
         self._schedule_lock = threading.Lock()
         self._next_schedule_at: int | None = None
         self._schedule_paused = False
-        self._schedule_waiting_for_action = False
         self._admission = threading.Event()
         self._admission.set()
         self._startup_lock = threading.Lock()
@@ -1804,6 +1801,8 @@ class ReviewPreparationSupervisor:
         self._observation_open = False
         self._connection_check_lock = threading.Lock()
         self._connection_checks: dict[str, int] = {}
+        self._scan_retry_lock = threading.Lock()
+        self._scan_retries: dict[tuple[str, str], int] = {}
 
     @property
     def libraries(self) -> tuple[tuple[str, str, str], ...]:
@@ -1988,7 +1987,6 @@ class ReviewPreparationSupervisor:
     ) -> PipelineProgress:
         progress = self._pipeline.request(connection, library, trigger=trigger)
         with self._schedule_lock:
-            self._schedule_waiting_for_action = False
             self._next_schedule_at = None
         self._wake.set()
         return progress
@@ -1999,7 +1997,6 @@ class ReviewPreparationSupervisor:
         """Atomically admit or durably defer one configured library addition."""
         with self._schedule_lock:
             progress = self._pipeline.request_library_addition(connection, library)
-            self._schedule_waiting_for_action = False
             self._next_schedule_at = None
         self._wake.set()
         return progress
@@ -2018,7 +2015,6 @@ class ReviewPreparationSupervisor:
             self._pipeline.set_paused(paused)
             self._schedule_paused = paused
             if not paused:
-                self._schedule_waiting_for_action = False
                 self._next_schedule_at = None
         if not paused:
             self._schedule_due()
@@ -2092,6 +2088,31 @@ class ReviewPreparationSupervisor:
         return (
             condition.updated_at
             + _CONNECTION_CHECK_DELAYS[min(count, len(_CONNECTION_CHECK_DELAYS) - 1)]
+        )
+
+    def next_scan_at(
+        self, connection: str, library: str, progress: PipelineProgress | None
+    ) -> int | None:
+        """When preparation scans a library that ended with failures by itself.
+
+        Never sooner than the polling interval, and none without one. The
+        owner's pause needs a database read, so callers apply it themselves.
+        """
+        if (
+            progress is None
+            or progress.state != "completed_with_failures"
+            or self._polling_interval_seconds is None
+            or self._dormant_start
+            or self._stop.is_set()
+            or self._pipeline.recovery_required
+            or self._pipeline.draining
+        ):
+            return None
+        with self._scan_retry_lock:
+            count = self._scan_retries.get((connection, library), 0)
+        return progress.updated_at + max(
+            self._polling_interval_seconds,
+            _SCAN_RETRY_DELAYS[min(count, len(_SCAN_RETRY_DELAYS) - 1)],
         )
 
     def _check_connection_due(self) -> None:
@@ -2179,14 +2200,19 @@ class ReviewPreparationSupervisor:
         self._announce("preparation", None)
 
     def _schedule_due(self) -> None:
+        """Scan each library again once its polling interval has passed.
+
+        A library whose scan ended with failures is scanned again on its own
+        backoff (`next_scan_at`). The count lives in this supervisor only, so
+        a restart starts it again; a completed scan drops it, and the owner's
+        own scans leave it (#2198).
+        """
         with self._schedule_lock:
             if self._pipeline.recovery_required:
                 return
             if self._polling_interval_seconds is None:
                 return
             if self._schedule_paused:
-                return
-            if self._schedule_waiting_for_action:
                 return
             now = self._clock()
             if self._next_schedule_at is not None and now < self._next_schedule_at:
@@ -2197,30 +2223,48 @@ class ReviewPreparationSupervisor:
                 self._next_schedule_at = None
                 return
             next_schedule_at: int | None = None
-            only_actionable_failures = bool(progresses)
+            libraries = self.libraries
+            configured = {(connection, library) for connection, library, _ in libraries}
+            with self._scan_retry_lock:
+                for key in tuple(self._scan_retries):
+                    if key not in configured:
+                        del self._scan_retries[key]
             for (connection, library, _), progress in zip(
-                self.libraries, progresses, strict=True
+                libraries, progresses, strict=True
             ):
-                only_actionable_failures = only_actionable_failures and (
-                    progress is not None and progress.state == "completed_with_failures"
-                )
-                if progress is None or (
-                    progress.state == "completed"
-                    and now - progress.updated_at >= self._polling_interval_seconds
-                ):
-                    self._pipeline.request(connection, library)
+                due_at: int | None = None
+                if progress is not None and progress.state == "completed":
+                    with self._scan_retry_lock:
+                        self._scan_retries.pop((connection, library), None)
+                    due_at = progress.updated_at + self._polling_interval_seconds
+                elif progress is not None:
+                    due_at = self.next_scan_at(connection, library, progress)
+                if progress is None or (due_at is not None and due_at <= now):
+                    retrying = (
+                        progress is not None
+                        and progress.state == "completed_with_failures"
+                    )
+                    count = 0
+                    if retrying:
+                        with self._scan_retry_lock:
+                            count = self._scan_retries.get((connection, library), 0)
+                            self._scan_retries[(connection, library)] = count + 1
+                    requested = self._pipeline.request(connection, library)
+                    if retrying and requested.state == "completed_with_failures":
+                        # The first preparation of another library is still
+                        # running, so nothing was scanned (`request`).
+                        with self._scan_retry_lock:
+                            self._scan_retries[(connection, library)] = count
                     next_schedule_at = now + 1
                 elif progress.state in {"queued", "discovering", "processing"}:
                     next_schedule_at = now + 1
-                elif progress.state == "completed":
-                    due_at = progress.updated_at + self._polling_interval_seconds
+                elif due_at is not None:
                     next_schedule_at = (
                         due_at
                         if next_schedule_at is None
                         else min(next_schedule_at, due_at)
                     )
             self._next_schedule_at = next_schedule_at
-            self._schedule_waiting_for_action = only_actionable_failures
 
     def _run(self, lane: int) -> None:
         with (

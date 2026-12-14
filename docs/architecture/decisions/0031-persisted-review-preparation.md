@@ -192,3 +192,59 @@ file is listed as could not finish but does not end its scan with failures,
 so the library keeps polling and a file added in Audiobookshelf is picked up.
 Conditions of the library itself still fail its discovery, and the scan now
 keeps that failure's closed reason until the scan moves on.
+
+## Amendment: a book that cannot be prepared does not stop its library's schedule (#2198)
+
+Status: proposed (#2198)
+
+The #2013 amendment kept a library on its schedule when its only failed works
+were books with no file. Every other failed work still ended its scan
+`completed_with_failures`, and the schedule scans again only a library whose
+last scan completed. One book that could not be read therefore stopped its
+library's automatic scans until the owner pressed Retry or Scan now, and the
+scan discarded its absences, so books removed from Audiobookshelf stayed too.
+
+A failed work no longer ends its scan with failures. Like a book with no file,
+it stays listed as could not finish, the scan completes, and the library keeps
+its schedule. A failed work is a present item: it stages no absence and no
+longer stops the scan's confirmed absences and retirements from committing.
+Stale input still does: a scan whose works were still changing after three
+rediscoveries ends `completed_with_failures` and discards its absences, as
+before.
+
+Each discovery used to queue every unchanged failed work again, so a book that
+keeps failing would be read again at every poll. Discovery now carries an
+unchanged failed work's failure forward until it is due: 1 hour after it
+failed, then 2, 4, 8 and 16 hours after each later failure, then every 24
+hours. A changed file or source, a changed report producer (the settings a
+library's books are read under), or a requested refresh starts the work afresh
+at once, as before, and so does the owner's Scan now or Retry, which makes
+every failed work of its library due. A work that failed because a source
+refused its credentials or settings (`authentication`, `configuration`) is not
+tried again by itself, since time does not fix it (ADR-0032, ADR-0055): only a
+changed producer or the owner's Scan now or Retry tries it. A work that
+finishes drops its count. The count and the due time are kept on the work's
+derived row, so a regeneration starts the schedule again.
+
+A scan still ends `completed_with_failures` when its library's discovery fails
+or when works were still changing after three rediscoveries. The schedule now
+scans such a library again by itself 1 hour after the scan ended, then 2, 4, 8
+and 16 hours later, then every 24 hours, and never sooner than the library's
+polling interval. As with ADR-0055's automatic checks, the count is kept in
+memory only, so after a restart the first scan is due 1 hour after the scan
+ended. No automatic scan runs while the owner has paused preparation or while
+preparation is stopped for recovery, and the schedule no longer stops when
+every library ended with failures. This replaces ADR-0032's rule that the
+interval is measured only from a library's last successful scan. Retry stays
+and is never delayed by the schedule. The preparation view carries each
+library's next automatic scan time, null when none will run, so the popover can
+say when.
+
+The derived version moves for the work row's two new columns. An upgrade
+regenerates derived state on start (ADR-0108); no clean rebuild is needed.
+
+Because a scan with a failed work now completes, an owner's Resume on a book
+(ADR-0108) no longer fails or completes with the whole scan. It fails when that
+book's own work fails and completes only when that work completes; a scan that
+ends `completed_with_failures` still fails every open Resume on it. ADR-0108
+carries the matching amendment.

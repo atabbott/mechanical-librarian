@@ -939,6 +939,11 @@ _REVIEW_WORK_SQL = (
     # work afresh. It outlives a run already under way, which observed the
     # cover before the write, and is cleared when an extraction is claimed.
     "refresh_requested INTEGER NOT NULL DEFAULT 0 CHECK(refresh_requested IN (0,1)), "
+    # #2198, ADR-0031: a failed work's backoff. failed_retry_at is when the
+    # next discovery tries it again: 0 at once, NULL only on the owner's Scan
+    # now or Retry or a changed input.
+    "failure_count INTEGER NOT NULL DEFAULT 0 CHECK(failure_count BETWEEN 0 AND 5), "
+    "failed_retry_at INTEGER DEFAULT 0 CHECK(failed_retry_at IS NULL OR failed_retry_at>=0), "
     "updated_at INTEGER NOT NULL CHECK(updated_at>=0), "
     "CHECK((presentation_recovery_cycle_id IS NULL AND presentation_recovery_stage IS NULL AND presentation_recovery_outcome IS NULL) OR (presentation_recovery_cycle_id IS NOT NULL AND presentation_recovery_stage IS NOT NULL)), "
     "CHECK((state='complete')=(outcome IS NOT NULL)), "
@@ -2258,7 +2263,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 5
-DERIVED_VERSION = 10
+DERIVED_VERSION = 11
 
 
 def _whole(column: str, minimum: int) -> str:
