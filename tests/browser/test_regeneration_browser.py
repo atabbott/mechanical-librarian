@@ -58,6 +58,7 @@ from tests.browser.test_review_browser import (
     _login,
     _owner_search,
 )
+from tests.browser.text_size import set_root_text
 from tests.integration.test_owner_field_record import _regenerated
 from tests.integration.test_screens_across_regeneration import (
     _A,
@@ -438,6 +439,61 @@ def test_the_notice_names_a_field_the_upgrade_allowed_on_activity_and_in_the_rai
             in_rail = rail.locator(".cm-upgrade-notice")
             expect(in_rail.locator("p")).to_have_text(sentence)
             assert in_rail.evaluate(_BESIDE_DISMISS), width
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
+
+
+# The rail notice's sentence, measured: its width, the room the notice has
+# for it, the root text size, its line count, and whether Dismiss sits
+# beside it or under it.
+_BRIEF_LAYOUT = """(notice) => {
+  const text = notice.querySelector('p')
+  const box = text.getBoundingClientRect()
+  const button = notice.querySelector('button').getBoundingClientRect()
+  const style = getComputedStyle(notice)
+  return {
+    width: box.width,
+    room: notice.clientWidth - parseFloat(style.paddingLeft)
+      - parseFloat(style.paddingRight),
+    rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
+    lines: Math.round(box.height / parseFloat(getComputedStyle(text).lineHeight)),
+    beside: button.top < box.bottom && button.left >= box.right,
+    under: button.top >= box.bottom,
+  }
+}"""
+
+
+@pytest.mark.parametrize(("width", "size"), ((320, "200%"), (1440, "150%")))
+def test_the_rail_notice_reads_whole_at_enlarged_text(
+    width: int, size: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At enlarged text the rail's notice keeps a readable column: Dismiss
+    wraps under the sentence rather than squeezing it to a few letters a
+    line, and the sentence stays a short paragraph."""
+    sentence = (
+        "Mechanical Librarian now also writes the explicit content in each "
+        "library with write permission."
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        path = root / "owner.sqlite"
+        open_repository(path).close()
+        migrations._earlier_consents(path, monkeypatch)
+        migrations._from_the_earlier_format(monkeypatch)
+        assert migrations._run(path)[2].kind == "regenerated"
+        with _served(root) as origin, _page(width) as page:
+            _login(page, origin)
+            page.goto(f"{origin}/library?lens=all&attention=open")
+            in_rail = page.get_by_label("Attention queue", exact=True).locator(
+                ".cm-upgrade-notice"
+            )
+            expect(in_rail.locator("p")).to_have_text(sentence)
+            set_root_text(page, size)
+            layout = in_rail.evaluate(_BRIEF_LAYOUT)
+            assert layout["width"] >= min(10 * layout["rem"], layout["room"] - 1), (
+                layout
+            )
+            assert layout["beside"] or layout["under"], layout
+            assert layout["lines"] <= 12, layout
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
 
 
