@@ -53,9 +53,9 @@ brackets are GitHub issues.
   within seconds, other unused files at the next start or, in store mode,
   settings save (#2164).
 - The restore point an upgrade keeps in `/data/regeneration-backup` is deleted
-  30 days after it was taken, and Settings shows the day. While it is kept,
-  cover cleanup removes unused files added since and keeps the ones it can
-  name. An index update keeps the earlier restore point and deletes its own
+  30 days after it was taken, and Settings and the upgrade notice show the
+  day. While it is kept, cover cleanup removes unused files added since and
+  keeps the ones it can name. An index update keeps the earlier restore point and deletes its own
   copy. A restore point already 30 days old is deleted when this build starts
   (#2187).
 - **Ledger migration.** A cover you chose that is not yet written is kept
