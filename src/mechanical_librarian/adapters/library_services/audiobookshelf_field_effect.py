@@ -192,13 +192,18 @@ class AudiobookshelfFieldEffectTarget:
         """Read the exact pre-write cover for private recovery composition."""
         if plan.destination != "cover":
             raise ValueError("cover recovery destination invalid")
-        with self._client() as client:
-            status, headers, body = _bytes_response(
-                client,
-                f"{self._endpoint}/api/items/{quote(plan.work_id, safe='')}/cover",
-                {"raw": "1"},
-                8 * 1024 * 1024,
-            )
+        try:
+            with self._client() as client:
+                status, headers, body = _bytes_response(
+                    client,
+                    f"{self._endpoint}/api/items/{quote(plan.work_id, safe='')}/cover",
+                    {"raw": "1"},
+                    8 * 1024 * 1024,
+                )
+        except (httpx.TransportError, OSError) as error:
+            raise TargetServiceUnavailable(
+                "connection", "connection_unavailable"
+            ) from error
         if status == 404:
             return None
         if status != 200:
@@ -406,6 +411,10 @@ class AudiobookshelfFieldEffectTarget:
 def _bytes_response(client: httpx.Client, url: str, params: dict[str, str], maximum: int) -> tuple[int, dict[str, str], bytes]:
     """Read one identity-coded response without allocating beyond its bound."""
     with client.stream("GET", url, params=params, headers={"Accept-Encoding": "identity"}) as response:
+        if response.status_code != 200:
+            # A refusal is classified by its status alone; its body is never
+            # read, so an encoded or oversized error page cannot hide it.
+            return response.status_code, dict(response.headers), b""
         encoding = response.headers.get("content-encoding", "").lower()
         if encoding not in {"", "identity"}:
             raise ValueError("Audiobookshelf response encoding invalid")

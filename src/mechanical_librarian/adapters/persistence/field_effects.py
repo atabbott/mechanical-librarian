@@ -1579,7 +1579,8 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if existing is not None:
                 changed_at = max(changed_at, existing[0])
             # A new hold on a field takes the next step, so it lasts twice as
-            # long as the one before it, up to a day (#2188). An answer while
+            # long as the one before it, up to a day, unless a write to the
+            # field was verified since the last one (#2188). An answer while
             # the field is still held renews that hold at its own step.
             if (
                 scope == "destination"
@@ -1588,9 +1589,11 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             ):
                 self._connection.execute(
                     "INSERT INTO field_effect_hold_steps"
-                    "(connection_name,destination,step,updated_at) VALUES(?,?,1,?) "
+                    "(connection_name,destination,step,written,updated_at) "
+                    "VALUES(?,?,1,0,?) "
                     "ON CONFLICT(connection_name,destination) DO UPDATE SET "
-                    "step=min(step+1,?),updated_at=max(updated_at,excluded.updated_at)",
+                    "step=CASE WHEN written=1 THEN 1 ELSE min(step+1,?) END,"
+                    "written=0,updated_at=max(updated_at,excluded.updated_at)",
                     (connection, stored_destination, changed_at, FIELD_HOLD_LAST_STEP),
                 )
             document = canonical_effect_json(
@@ -1748,12 +1751,13 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     (scope, connection, destination, updated_at),
                 ).rowcount
                 # A hold an earlier build recorded has no step: it was the
-                # first, so the next one takes the second.
+                # first, so the next one takes the second. A field written
+                # since keeps its row, so its next hold starts at an hour.
                 if scope == "destination":
                     self._connection.execute(
                         "INSERT OR IGNORE INTO field_effect_hold_steps"
-                        "(connection_name,destination,step,updated_at) "
-                        "VALUES(?,?,1,?)",
+                        "(connection_name,destination,step,written,updated_at) "
+                        "VALUES(?,?,1,0,?)",
                         (connection, destination, updated_at),
                     )
             transaction.commit()
@@ -1765,15 +1769,23 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             raise FieldEffectError("persistence") from error
 
     def _forget_field_hold_steps(self, operation: FieldEffectOperation) -> None:
-        """A verified write starts its fields' next hold at an hour (#2188)."""
+        """A verified write starts its fields' next hold at an hour (#2188).
+
+        The step itself stays, so a hold still running when the write is
+        verified keeps the length it was recorded with; only the next hold
+        starts again at the first step.
+        """
         if operation.state != "verified":
             return
         for member in (operation.plan, operation.plan.subtitle_plan()):
             if member is not None:
                 self._connection.execute(
-                    "DELETE FROM field_effect_hold_steps "
-                    "WHERE connection_name=? AND destination=?",
-                    (member.connection, member.destination),
+                    "INSERT INTO field_effect_hold_steps"
+                    "(connection_name,destination,step,written,updated_at) "
+                    "VALUES(?,?,1,1,?) "
+                    "ON CONFLICT(connection_name,destination) DO UPDATE SET "
+                    "written=1,updated_at=max(updated_at,excluded.updated_at)",
+                    (member.connection, member.destination, operation.updated_at),
                 )
 
     @local_operation

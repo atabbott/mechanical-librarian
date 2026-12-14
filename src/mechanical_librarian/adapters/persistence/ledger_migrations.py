@@ -238,7 +238,7 @@ def _create_regeneration_set_aside(connection: sqlite3.Connection) -> None:
 # The table, frozen as format 6 creates it. It starts empty: a hold an earlier
 # build recorded reads as the first step, so it lifts an hour after its latest
 # unexpected answer.
-V6_FIELD_EFFECT_HOLD_STEPS_SQL = "CREATE TABLE field_effect_hold_steps (connection_name TEXT NOT NULL CHECK(length(connection_name) BETWEEN 1 AND 128), destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64), step INTEGER NOT NULL CHECK(typeof(step)='integer' AND step BETWEEN 1 AND 6), updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at>=0), PRIMARY KEY(connection_name,destination)) WITHOUT ROWID"
+V6_FIELD_EFFECT_HOLD_STEPS_SQL = "CREATE TABLE field_effect_hold_steps (connection_name TEXT NOT NULL CHECK(length(connection_name) BETWEEN 1 AND 128), destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64), step INTEGER NOT NULL CHECK(typeof(step)='integer' AND step BETWEEN 1 AND 6), written INTEGER NOT NULL CHECK(written IN (0,1)), updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at>=0), PRIMARY KEY(connection_name,destination)) WITHOUT ROWID"
 
 
 def _create_field_effect_hold_steps(connection: sqlite3.Connection) -> None:

@@ -1410,6 +1410,7 @@ FIELD_EFFECT_HOLD_STEPS_SQL = (
     "connection_name TEXT NOT NULL CHECK(length(connection_name) BETWEEN 1 AND 128), "
     "destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64), "
     "step INTEGER NOT NULL CHECK(typeof(step)='integer' AND step BETWEEN 1 AND 6), "
+    "written INTEGER NOT NULL CHECK(written IN (0,1)), "
     "updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at>=0), "
     "PRIMARY KEY(connection_name,destination)) WITHOUT ROWID"
 )

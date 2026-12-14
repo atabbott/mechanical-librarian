@@ -27,8 +27,9 @@ brackets are GitHub issues.
   connection. A `413` (request too large) stops only that change, after its
   retries. Any other unexpected answer holds the field for an hour, then twice
   as long after each repeat, up to a day, and for an hour again once a change
-  to it is written. A field held before this version is tried again within
-  an hour of the upgrade (#2188).
+  to it is written. A field held before this version is released within an
+  hour of the upgrade, so its new changes are written; a change that hold had
+  already stopped stays stopped (#2188).
 - **Ledger migration.** Building the new release and starting it is the
   whole upgrade. When the database needs a regeneration or a ledger
   migration, the container runs it before the server starts, keeping a

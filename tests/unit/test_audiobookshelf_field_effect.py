@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -1644,3 +1645,60 @@ def test_cover_read_status_holds_the_connection_for_a_service_not_answering(
     with pytest.raises(TargetServiceUnavailable) as raised:
         target.read_cover_bytes(plan)
     assert (raised.value.scope, raised.value.reason) == disposition
+
+
+@pytest.mark.parametrize(
+    "headers",
+    (
+        {"content-type": "text/html", "content-encoding": "gzip"},
+        {"content-type": "text/html"},
+    ),
+)
+def test_a_refusal_is_classified_by_its_status_before_its_body_is_read(
+    case: _Case, headers: dict[str, str]
+) -> None:
+    # A proxy's encoded or oversized error page never hides the status that
+    # says the service is not answering for now (#2188).
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = b"x" * 4096
+        if "content-encoding" in headers:
+            body = gzip.compress(body)
+        return httpx.Response(503, headers=headers, content=body)
+
+    target = AudiobookshelfFieldEffectTarget(
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handle)),
+        endpoint="https://abs.example.invalid",
+        library_id="library-1",
+        artifacts=case.artifacts,
+        maximum_response_bytes=1024,
+    )
+    for plan, read in (
+        (_plan("title", "Before", "After"), target.read),
+        (_plan("cover", None, case.cover), target.read_cover_bytes),
+    ):
+        with pytest.raises(TargetServiceUnavailable) as raised:
+            read(plan)
+        assert (raised.value.scope, raised.value.reason) == (
+            "connection",
+            "connection_unavailable",
+        )
+
+
+def test_a_lost_connection_during_the_recovery_cover_read_is_connection_loss(
+    case: _Case,
+) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadError("lost", request=request)
+
+    target = AudiobookshelfFieldEffectTarget(
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handle)),
+        endpoint="https://abs.example.invalid",
+        library_id="library-1",
+        artifacts=case.artifacts,
+    )
+    with pytest.raises(TargetServiceUnavailable) as raised:
+        target.read_cover_bytes(_plan("cover", None, case.cover))
+    assert (raised.value.scope, raised.value.reason) == (
+        "connection",
+        "connection_unavailable",
+    )

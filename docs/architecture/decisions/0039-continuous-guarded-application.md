@@ -194,7 +194,8 @@ nothing lifted it.
    then tried once a day for as long as the answers continue. A verified write
    to the field starts its next hold at an hour again. The field's step is
    ledger state (`field_effect_hold_steps`, ledger migration), kept across
-   the hold's lift and across restarts and upgrades.
+   the hold's lift and across restarts and upgrades. A write verified while a
+   hold still runs leaves that hold its recorded length.
 4. While a hold lasts, the field's ready plans wait unclaimed, as a plan
    deferred for its posture does (#1568), and its pending decisions are not
    planned. A plan whose read before the write meets the answer sent nothing,
@@ -202,9 +203,10 @@ nothing lifted it.
    observation still never clears a hold.
 5. When a hold's time has passed, the scheduler lifts it and starts the
    schedule over, so the field's waiting plans meet every guard again and its
-   pending decisions are planned. Each change keeps its three sends; the hold
-   only spaces them out, and only one change is tried per lift while the
-   answers continue.
+   pending decisions are planned. Each change keeps its three tries, counted
+   at the claim as before this amendment, so a try whose last read before the
+   write fails still counts; the hold only spaces them out, and only one
+   change is tried per lift while the answers continue.
 6. A hold recorded before this amendment reads as the first step and lifts an
    hour after its last answer, on the first pass after the upgrade. A plan
    that a hold had already made stale before this amendment stays stale.
