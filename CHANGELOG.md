@@ -64,8 +64,8 @@ brackets are GitHub issues.
   book is searched again (#2151).
 - Find this book shows Open Library cover previews (#2151).
 - When Audiobookshelf does not answer, preparation checks the connection
-  again by itself after 1, 5 and 15 minutes, then every hour, and starts
-  again after a restart. The notice says when the next check is due; Check
+  again by itself after 1 minute, then 5 and 15 minutes apart, then every
+  hour, and starts again after a restart. The notice says when the next check is due; Check
   connection again still checks at once. A refused key, access or
   certificate still waits for you (#2186).
 
