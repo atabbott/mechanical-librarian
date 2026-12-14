@@ -348,4 +348,74 @@ describe('Restore point', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByRole('group')).not.toBeInTheDocument()
   })
+
+  // The page keeps the row's state while the owner visits another section, so
+  // a delete still sending can end while the row is off the page.
+  const Page = ({ http, shown }: { http: ReviewHttp; shown: boolean }) => {
+    const state = useState<RestorePointState>({ kind: 'idle' })
+    return shown ? <RestorePointSettings http={http} state={state} /> : null
+  }
+  const heldDelete = (kept: (string | null)[]) => {
+    let answer: (error?: Error) => void = () => undefined
+    const http = httpWith(
+      kept,
+      () =>
+        new Promise<void>((resolve, reject) => {
+          answer = (error) => (error === undefined ? resolve() : reject(error))
+        }),
+    )
+    return { http, answer: (error?: Error) => answer(error) }
+  }
+  const page = async (http: ReviewHttp) => {
+    const user = userEvent.setup()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const at = (shown: boolean) => (
+      <QueryClientProvider client={client}>
+        <Page http={http} shown={shown} />
+      </QueryClientProvider>
+    )
+    const view = render(at(true))
+    await user.click(await screen.findByRole('button', { name: restorePointCopy.trigger }))
+    await user.click(confirm())
+    return {
+      user,
+      client,
+      leave: () => view.rerender(at(false)),
+      back: () => view.rerender(at(true)),
+    }
+  }
+
+  it('reads again after a lost answer that arrives while the row was left', async () => {
+    const { http, answer } = heldDelete([revision, null])
+    const { leave, back } = await page(http)
+    leave()
+    await act(async () => {
+      answer(new AmbiguousMutationError())
+      await Promise.resolve()
+    })
+    // Nothing observes the read while the row is off the page; it runs anyway.
+    await waitFor(() => expect(http.getRestorePoint).toHaveBeenCalledTimes(2))
+    back()
+    const status = await screen.findByRole('status')
+    expect(status).toHaveTextContent(restorePointCopy.done)
+    // An outcome already there when the row comes back moves no focus.
+    expect(status).not.toHaveFocus()
+  })
+
+  it('focuses the outcome of a delete that ends after the row was left and come back to', async () => {
+    const { http, answer } = heldDelete([revision, null])
+    const { leave, back } = await page(http)
+    leave()
+    back()
+    const sending = await screen.findByRole('button', { name: restorePointCopy.sending })
+    act(() => sending.focus())
+    await act(async () => {
+      answer()
+      await Promise.resolve()
+    })
+    const status = await screen.findByRole('status')
+    expect(status).toHaveTextContent(restorePointCopy.done)
+    await waitFor(() => expect(status).toHaveFocus())
+    expect(document.activeElement).not.toBe(document.body)
+  })
 })

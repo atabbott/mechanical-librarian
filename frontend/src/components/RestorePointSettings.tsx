@@ -123,7 +123,23 @@ export const RestorePointSettings = ({
   const question = useRef<HTMLParagraphElement>(null)
   const status = useRef<HTMLParagraphElement>(null)
   const reload = useRef<HTMLButtonElement>(null)
+  // The kind this row last showed. A delete that ends while the row is on the
+  // page moves focus to its outcome, even when the row was left and come back
+  // to while it was sending; an outcome already there when the row mounts
+  // moves nothing.
+  const shown = useRef(state.kind)
   useEffect(() => {
+    const was = shown.current
+    shown.current = state.kind
+    if (was === 'sending' && state.kind !== 'sending')
+      focusNext.current =
+        state.kind === 'done'
+          ? 'status'
+          : state.kind === 'stale'
+            ? 'reload'
+            : state.kind === 'idle'
+              ? undefined
+              : 'trigger'
     const target = focusNext.current
     if (target === undefined) return
     focusNext.current = undefined
@@ -148,8 +164,9 @@ export const RestorePointSettings = ({
       }
       // An answer that never came back is settled by the read after it, and
       // the row says Deleting… until then: none kept means it went through.
+      // The read runs even when the row was left meanwhile and nothing observes it.
       if (next.kind === 'unconfirmed') {
-        await invalidateForegroundQueries(client, { queryKey: restorePointKey })
+        await invalidateForegroundQueries(client, { queryKey: restorePointKey, refetchType: 'all' })
         if (client.getQueryData<RestorePointView>(restorePointKey)?.revision === null)
           next = { kind: 'done' }
       }
@@ -159,14 +176,6 @@ export const RestorePointSettings = ({
     if (next.kind === 'done')
       client.setQueryData<RestorePointView>(restorePointKey, { revision: null })
     setState(next)
-    focusNext.current =
-      next.kind === 'done'
-        ? 'status'
-        : next.kind === 'stale'
-          ? 'reload'
-          : next.kind === 'idle'
-            ? undefined
-            : 'trigger'
     if (next.kind !== 'stale' && next.kind !== 'unconfirmed')
       await invalidateForegroundQueries(client, { queryKey: restorePointKey })
   }
