@@ -97,6 +97,8 @@
   "tests/browser/test_react_platform_artifact.py::test_write_permission_panel_fits_a_phone_at_200_percent_text": 1.3,
   "tests/browser/test_react_platform_artifact.py::test_write_plan_groups_stay_in_their_cards_at_320px_and_200_percent_text": 1.0,
   "tests/browser/test_react_platform_artifact.py::test_write_plan_values_line_up_down_the_list": 1.0,
+  "tests/browser/test_restore_point_browser.py::test_settings_deletes_the_restore_point": 6.2,
+  "tests/browser/test_restore_point_browser.py::test_the_row_fits_small_windows_at_200_percent_text_in_both_themes": 5.4,
   "tests/browser/test_review_browser.py::test_a_companion_isbn_admission_is_explained_on_every_surface": 2.6,
   "tests/browser/test_review_browser.py::test_a_deep_link_to_a_work_off_the_current_page_shows_it": 2.4,
   "tests/browser/test_review_browser.py::test_a_lapsed_write_permission_is_stated_by_its_settings_name": 3.5,

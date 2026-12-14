@@ -68,9 +68,9 @@ const roundTrip = (decode: D<unknown>, body: unknown) => {
 describe('captured wire fixtures', () => {
   // 2a-i's 30, and the upgrade notice read (#2039), less the two Codex
   // operations removed with it (#2056), plus the labs read, write and clear
-  // (#2056) and the duplicates read (#1342).
+  // (#2056), the duplicates read (#1342) and the restore point read (#2164).
   it('has a capture for every operation 2a-i records', () => {
-    expect(Object.keys(captures)).toHaveLength(33)
+    expect(Object.keys(captures)).toHaveLength(34)
   })
 
   it.each(Object.entries(captures))('%s decodes by operation and status', (_file, wire) => {

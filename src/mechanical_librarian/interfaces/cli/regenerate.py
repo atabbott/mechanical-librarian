@@ -136,20 +136,20 @@ GO_AHEAD = "Nothing was changed. To go ahead, run regenerate-derived --retire-pe
 # printed report, whose lists say which answers are kept.
 REGENERATED = (
     "Regenerated. Your answers, settings and write history are kept. Start the "
-    "server to read every library again. Delete /data/regeneration-backup once "
-    "you are satisfied; while it is there, unused cover files are kept."
+    "server to read every library again. Delete the restore point in Settings "
+    "once you are satisfied; while it is there, unused cover files are kept."
 )
 REGENERATED_AS_LISTED = (
     "Regenerated. Your settings and write history are kept, and your answers as "
-    "listed above. Start the server to read every library again. Delete "
-    "/data/regeneration-backup once you are satisfied; while it is there, "
+    "listed above. Start the server to read every library again. Delete the "
+    "restore point in Settings once you are satisfied; while it is there, "
     "unused cover files are kept."
 )
 # Only plain indexes differed, so they were updated in place (#2149).
 INDEXES_UPDATED = (
     "Updated in place. Your answers, settings, write history and prepared work "
-    "are kept, and no library will be read again. Start the server. Delete "
-    "/data/regeneration-backup once you are satisfied."
+    "are kept, and no library will be read again. Start the server. Delete the "
+    "restore point in Settings once you are satisfied."
 )
 
 

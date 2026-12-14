@@ -494,6 +494,45 @@ def test_a_released_copy_waits_while_a_regeneration_restore_point_is_kept(
         RetainedCoverStore(_root(effects)).read(ORIGINAL_DIGEST)
 
 
+def test_a_released_copy_is_removed_once_settings_deletes_the_restore_point(
+    effects: _EffectEnvironment,
+) -> None:
+    """The same pair, with the restore point deleted the way Settings deletes
+    it (#2164): through the repository, under the revision it read. The
+    removal then runs on its usual pass, and the database is unchanged."""
+    application = _application(effects, [])
+    switch = _switch(effects, application)
+    assert application.apply(switch.plan.plan_id).state == "verified"
+    put_back = _plan(
+        effects, "cover", pre=SWITCHED, desired="cover_" + ORIGINAL_DIGEST, suffix="7"
+    )
+    _owner_put_back(effects, put_back.plan.authority.decision_id, switch.plan.plan_id)
+    assert application.apply(put_back.plan.plan_id).state == "verified"
+    retention = CoverRetention(
+        RetainedCoverStore(_root(effects)),
+        effects.repository,
+        lambda _: None,
+        effects.clock,
+    )
+    backup = effects.database_path.parent / "regeneration-backup"
+    backup.mkdir(mode=0o700)
+    (backup / "epoch-0.sqlite3").write_bytes(b"restore point")
+    (backup / "epoch-0.sqlite3").chmod(0o600)
+    assert retention.run_removals() == 0
+    database = hashlib.sha256(effects.database_path.read_bytes()).hexdigest()
+    revision = effects.repository.restore_point_revision()
+    assert revision is not None
+
+    assert effects.repository.delete_restore_point(revision) is True
+
+    assert not backup.exists()
+    assert effects.repository.restore_point_revision() is None
+    assert hashlib.sha256(effects.database_path.read_bytes()).hexdigest() == database
+    assert retention.run_removals() == 1
+    with pytest.raises(ValueError):
+        RetainedCoverStore(_root(effects)).read(ORIGINAL_DIGEST)
+
+
 # Signature-valid bytes the constrained decoder refuses.
 UNDECODABLE = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 UNDECODABLE_DIGEST = hashlib.sha256(UNDECODABLE).hexdigest()

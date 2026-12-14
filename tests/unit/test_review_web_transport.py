@@ -3749,6 +3749,8 @@ def test_openapi_is_deterministic_and_secret_free(
         ("post", "/api/v1/review-preparation/first-boot/acknowledge"),
         ("get", "/api/v1/upgrade-notice"),
         ("post", "/api/v1/upgrade-notice/{regeneration_id}/dismiss"),
+        ("get", "/api/v1/restore-point"),
+        ("delete", "/api/v1/restore-point"),
         # The live invalidation stream is a protected read like any other.
         ("get", "/api/v1/updates"),
         ("get", "/api/v1/review-cases/{review_case_id}"),
@@ -3783,6 +3785,20 @@ def test_openapi_is_deterministic_and_secret_free(
         (method, path): set(operation["responses"])
         for path, path_item in expected["paths"].items()
         for method, operation in path_item.items()
+    }
+    assert response_statuses[("get", "/api/v1/restore-point")] == {
+        "200",
+        "401",
+        "503",
+    }
+    assert response_statuses[("delete", "/api/v1/restore-point")] == {
+        "204",
+        "401",
+        "403",
+        "409",
+        "413",
+        "422",
+        "503",
     }
     assert response_statuses[("post", "/api/v1/session/login")] == {
         "200",

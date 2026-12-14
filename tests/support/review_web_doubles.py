@@ -25,6 +25,10 @@ from fastapi.testclient import TestClient
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
+from mechanical_librarian.adapters.persistence.regeneration_backup import (
+    delete_restore_point,
+    restore_point_revision,
+)
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.continuous_field_effects import (
     CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
@@ -241,6 +245,9 @@ class FakeReviewRepository:
         self.dismissed_regenerations: list[int] = []
         self.upgrade_notice_error: Exception | None = None
         self.notice_configured: frozenset[tuple[str, str]] | None = None
+        # The real private folder whose `regeneration-backup` the restore
+        # point reads and deletes (#2164); none by default, so none is kept.
+        self.restore_point_parent: Path | None = None
         # Each recorded use of Library, and what the next one answers (#1351).
         self.library_visits: list[tuple[ListingPositions | None, int]] = []
         self.library_visit_moves: bool | Exception = False
@@ -323,6 +330,24 @@ class FakeReviewRepository:
             raise PreparationPresentationError("not_dismissible")
         self.dismissed_preparation_runs.append(run_id)
         self.preparation_presentation_value = None
+
+    def restore_point_revision(self) -> str | None:
+        if self.restore_point_parent is None:
+            return None
+        parent = os.open(self.restore_point_parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            return restore_point_revision(parent)
+        finally:
+            os.close(parent)
+
+    def delete_restore_point(self, expected_revision: str) -> bool:
+        if self.restore_point_parent is None:
+            return False
+        parent = os.open(self.restore_point_parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            return delete_restore_point(parent, expected_revision, lambda: None)
+        finally:
+            os.close(parent)
 
     def regeneration_notice_store(self) -> RegenerationNoticeStore:
         return self

@@ -1,0 +1,8 @@
+{
+  "body": {
+    "revision": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  },
+  "method": "GET",
+  "path": "/api/v1/restore-point",
+  "status": 200
+}

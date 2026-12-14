@@ -7426,6 +7426,91 @@ describe('logoutOthers', () => {
   })
 })
 
+describe('the restore point (#2164)', () => {
+  const build = 'c'.repeat(64)
+  const route = '/api/v1/restore-point'
+  const revision = 'a'.repeat(64)
+  const refused = (status: number, code: string) => Response.json({ error: { code } }, { status })
+  const client = (fetchMock: typeof fetch) => {
+    const tokens = { current: () => token, renew: vi.fn(async () => renewedToken) }
+    return {
+      tokens,
+      client: new ReviewApiClient({
+        csrf: tokens,
+        fetch: fetchMock,
+        buildIdentity: build,
+        onSessionExpired: vi.fn(),
+        onBuildMismatch: vi.fn(),
+      }),
+    }
+  }
+
+  it('reads the revision, or null when none is kept', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+    fetchMock.mockResolvedValueOnce(Response.json({ revision }))
+    fetchMock.mockResolvedValueOnce(Response.json({ revision: null }))
+    const { client: http } = client(fetchMock)
+    await expect(http.getRestorePoint()).resolves.toEqual({ revision })
+    await expect(http.getRestorePoint()).resolves.toEqual({ revision: null })
+    const [path, init] = fetchMock.mock.calls[0] ?? []
+    expect(path).toBe(route)
+    expect(init?.method).toBeUndefined()
+  })
+
+  it('refuses a revision that is not a digest', async () => {
+    const { client: http } = client(
+      vi.fn<typeof fetch>(async () => Response.json({ revision: 'epoch-0' })),
+    )
+    await expect(http.getRestorePoint()).rejects.toBeInstanceOf(ApiError)
+  })
+
+  it('deletes with the revision it read, as JSON, with build identity and CSRF', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }))
+    const { client: http } = client(fetchMock)
+
+    await expect(http.deleteRestorePoint(revision)).resolves.toBeUndefined()
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const [path, init] = fetchMock.mock.calls[0] ?? []
+    expect(path).toBe(route)
+    expect(init?.method).toBe('DELETE')
+    expect(JSON.parse(init?.body as string)).toEqual({ expected_revision: revision })
+    const headers = new Headers(init?.headers)
+    expect(headers.get('content-type')).toBe('application/json')
+    expect(headers.get('x-ml-build-identity')).toBe(build)
+    expect(headers.get('x-csrf-token')).toBe(token)
+  })
+
+  it('sends it once more after a CSRF challenge', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+    fetchMock.mockResolvedValueOnce(refused(403, 'csrf'))
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    const { client: http, tokens } = client(fetchMock)
+
+    await expect(http.deleteRestorePoint(revision)).resolves.toBeUndefined()
+
+    expect(tokens.renew).toHaveBeenCalledOnce()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const resent = new Headers(fetchMock.mock.calls[1]?.[1]?.headers)
+    expect(resent.get('x-csrf-token')).toBe(renewedToken)
+  })
+
+  it('reads a 409 as a refusal and a 503 as uncertain', async () => {
+    for (const code of ['restore_point_changed', 'restore_point_unsafe']) {
+      const failure = await client(vi.fn<typeof fetch>(async () => refused(409, code)))
+        .client.deleteRestorePoint(revision)
+        .catch((error: unknown) => error)
+      expect(failure).toMatchObject({ status: 409, code })
+      expect(uncertainWriteOutcome(failure)).toBe(false)
+    }
+    const lost = await client(vi.fn<typeof fetch>(async () => refused(503, 'unavailable')))
+      .client.deleteRestorePoint(revision)
+      .catch((error: unknown) => error)
+    expect(lost).toMatchObject({ status: 503, code: 'unavailable' })
+    expect(uncertainWriteOutcome(lost)).toBe(true)
+  })
+})
+
 describe('the book link wire (#1477)', () => {
   const address = { connection: 'local', library: 'Books', item: 'item-1' }
   const answering = (document: unknown, status = 200) => {

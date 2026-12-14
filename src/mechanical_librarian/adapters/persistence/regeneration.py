@@ -24,7 +24,6 @@ import errno
 import hashlib
 import json
 import os
-import re
 import secrets
 import sqlite3
 import stat
@@ -70,6 +69,7 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
     BACKUP_DIRECTORY,
     backup_held,
+    held_copies,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     DERIVED_VERSION,
@@ -111,7 +111,6 @@ from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
 _INCOMPATIBLE = "database is unavailable or incompatible"
 _STOPPED = "regeneration could not continue"
 _SCRATCH_COPY = "database.sqlite"
-_BACKUP_COPY = re.compile(r"epoch-(0|[1-9][0-9]*)\.sqlite3")
 # The retained copy, then crash recovery's copies of the file and its
 # journal and the rollback journal itself (ADR-0108 step 1). Admission's
 # scratch copy of the ledger is deleted before the retained copy is made, so
@@ -997,14 +996,7 @@ class SQLiteRegenerationSession:
                 or stat.S_IMODE(information.st_mode) != 0o700
             ):
                 raise RegenerationRefusal(Refusal.BACKUP_UNSAFE)
-            for name in os.listdir(directory):
-                entry = os.stat(name, dir_fd=directory, follow_symlinks=False)
-                if (
-                    _BACKUP_COPY.fullmatch(name) is None
-                    or not stat.S_ISREG(entry.st_mode)
-                    or entry.st_uid != os.geteuid()
-                ):
-                    raise RegenerationRefusal(Refusal.BACKUP_UNSAFE)
+            held_copies(directory)
         except BaseException:
             os.close(directory)
             raise
