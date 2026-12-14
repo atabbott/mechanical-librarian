@@ -26,6 +26,11 @@ brackets are GitHub issues.
   container no longer exits and restarts: it stays up, reports not ready and
   shows a page that says why and what to do. A database that needs a clean
   rebuild, or whose ledger was altered, still stops the start (#2163).
+- Settings can delete the restore point an upgrade keeps in
+  `/data/regeneration-backup`, under Access and diagnostics, only while one is
+  kept. Unused cover files are then removed as usual: released originals
+  within seconds, other unused files at the next start or, in store mode,
+  settings save. Nothing deletes it on a timer (#2164).
 - **Ledger migration.** A cover you chose that is not yet written is kept
   across an upgrade when the work's new covers include the same picture, and
   is written once you allow it. Otherwise the cover is asked again and says

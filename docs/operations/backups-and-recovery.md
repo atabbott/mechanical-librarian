@@ -22,7 +22,7 @@ database rows, pointers or artifact files to force a store open.
 | Cover-download database | `/data/private/cover-downloads.sqlite` | Optional, up to 8 GiB. Losing it means covers are downloaded again. Delete it to free the space; it does not shrink on its own. Holds covers of your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
 | Session database | `/data/private/review-sessions.sqlite` | Optional. Losing it costs one sign-in. Holds only token and client digests. |
 | Catalogue database | `/data/catalogue.sqlite3` | Optional; regenerable. |
-| Regeneration restore point | `/data/regeneration-backup/` | Present after `regenerate-derived`, or a start that updated the indexes, until you delete it: a verified copy of the application database from before the run, secrets included in store mode. While it holds anything, cover files are not removed. See [the restore point](upgrades.md#the-restore-point). |
+| Regeneration restore point | `/data/regeneration-backup/` | Present after `regenerate-derived`, or a start that updated the indexes, until the next run replaces it or you delete it in Settings: a verified copy of the application database from before the run, secrets included in store mode. While it holds anything, cover files are not removed. See [the restore point](upgrades.md#the-restore-point). |
 | Retired reviewer directory | `/data/reviewer/` | Left by builds that ran the contained Codex reviewer, and may hold its sign-in. No reviewer uses it now; delete it rather than back it up. |
 | Deploy-side files | outside `/data` | Store mode: `review-bootstrap.json` and its TLS files. File mode: `/data/config.json` and every secret, password-hash and TLS file it names. |
 

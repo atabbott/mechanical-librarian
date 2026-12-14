@@ -215,15 +215,22 @@ To go back to the build before the regeneration:
 Anything you did in Mechanical Librarian since the regeneration is lost.
 Values already written to Audiobookshelf stay written.
 
-Once you are satisfied with the new build, delete `/data/regeneration-backup`.
-The container user (UID 65532) owns it, so from the volume's directory on the
-host run:
+The restore point stays until the next run replaces it or you delete it;
+nothing deletes it on a timer. Once you are satisfied with the new build,
+delete it in Settings, under Access and diagnostics: Delete restore point is
+there only while one is kept, and asks once more. It deletes the copies and
+their folder and changes nothing else. A delete that is interrupted leaves the
+newest copy whole, and Settings offers it again. Unused cover files are then
+removed as usual: released cover originals within seconds while writes run,
+and other unused files in `/data/artifacts` the next time the server prepares
+a library after a start or, in store mode, after a settings save.
+
+While the container is stopped, delete it by hand. The container user (UID
+65532) owns it, so from the volume's directory on the host run:
 
 ```text
 sudo rm -r regeneration-backup
 ```
-
-Unused cover files are then removed as usual.
 
 ### After a regeneration
 
