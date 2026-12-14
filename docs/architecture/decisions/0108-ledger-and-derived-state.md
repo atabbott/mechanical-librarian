@@ -1314,6 +1314,8 @@ resolution before the chain. After the revocation it carries every consent
 current under the previous format's envelope to this build's, as an
 activation does
 ([ADR-0039, Consent across upgrades](0039-continuous-guarded-application.md#consent-across-upgrades)).
+At an unbound generation 1, whose resolution is this build's code, every
+consent current for a resolved library carries.
 A destination this build adds is granted to each library whose consent was
 carried. A lapsed consent stays lapsed. A library with consent before the
 chain that resolves no policy after it, or whose resolution cannot be read,

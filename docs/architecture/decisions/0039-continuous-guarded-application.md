@@ -179,7 +179,8 @@ Proposed by #2184 (owner, 2026-12-14): no upgrade lapses write consent.
 1. Every upgrade run carries each library's consent that was current before
    it to the new build's envelope, in the run's own transaction, as an
    activation does. The consent records the run's epoch and the consent it
-   replaced.
+   replaced. At an unbound generation 1, whose resolution is this build's
+   code, every consent current for a resolved library carries.
 2. A destination the new build adds is granted to each library that held
    consent before the run, under the same connection. Its first write still
    needs a capability observation at plan and at claim, and a refusal
