@@ -1005,7 +1005,19 @@ describe('live invalidation', () => {
     ])
     // Only a resync, which is the server admitting it cannot say what changed,
     // is answered by asking about everything.
-    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(8)
+    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(9)
+  })
+
+  it('reads whether a restore point is kept again on a resync, and on no frame', () => {
+    // Another browser's delete announces nothing, so a foreground return or a
+    // reconnect is what tells this one (#2155).
+    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toContainEqual([
+      'restore-point',
+    ])
+    for (const topic of ['preparation', 'library', 'activity'] as const)
+      expect(invalidationKeys({ sequence: 1, subject: null, topic })).not.toContainEqual([
+        'restore-point',
+      ])
   })
 
   it('collapses a burst of announcements into one refetch of each distinct query', () => {
@@ -1093,6 +1105,7 @@ describe('live invalidation', () => {
       ['covers'],
       ['duplicates'],
       ['upgrade-notice'],
+      ['restore-point'],
       ['activity'],
       ['review-case'],
     ])

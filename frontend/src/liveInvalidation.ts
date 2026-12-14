@@ -80,6 +80,9 @@ export const invalidationKeys = (update: LiveUpdate): readonly (readonly unknown
         ['covers'],
         ['duplicates'],
         ['upgrade-notice'],
+        // Whether a restore point is kept: another browser may have deleted
+        // it, and its delete announces nothing (#2155).
+        ['restore-point'],
         ['activity'],
         ['review-case'],
       ]
