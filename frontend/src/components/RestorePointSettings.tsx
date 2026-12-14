@@ -123,6 +123,7 @@ export const RestorePointSettings = ({
   const question = useRef<HTMLParagraphElement>(null)
   const status = useRef<HTMLParagraphElement>(null)
   const reload = useRef<HTMLButtonElement>(null)
+  const row = useRef<HTMLDivElement>(null)
   // The kind this row last showed. A delete that ends while the row is on the
   // page moves focus to its outcome, even when the row was left and come back
   // to while it was sending; an outcome already there when the row mounts
@@ -143,6 +144,10 @@ export const RestorePointSettings = ({
     const target = focusNext.current
     if (target === undefined) return
     focusNext.current = undefined
+    // Focus the owner moved elsewhere meanwhile, such as into the password
+    // fields, stays there: only focus in this row, or dropped to the page, moves.
+    const active = document.activeElement
+    if (active !== null && active !== document.body && !row.current?.contains(active)) return
     const refs = { trigger, question, status, reload }
     refs[target].current?.focus()
   })
@@ -197,7 +202,7 @@ export const RestorePointSettings = ({
       title={restorePointCopy.title}
       description={restorePointCopy.description}
     >
-      <div className="settings-password">
+      <div className="settings-password" ref={row}>
         {state.kind === 'done' ? (
           <p className="settings-password-status" role="status" tabIndex={-1} ref={status}>
             {restorePointCopy.done}

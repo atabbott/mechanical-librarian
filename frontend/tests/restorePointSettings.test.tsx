@@ -418,4 +418,23 @@ describe('Restore point', () => {
     await waitFor(() => expect(status).toHaveFocus())
     expect(document.activeElement).not.toBe(document.body)
   })
+
+  it('leaves focus the owner moved elsewhere when a delete ends after the row came back', async () => {
+    const { http, answer } = heldDelete([revision, null])
+    const { leave, back } = await page(http)
+    leave()
+    back()
+    await screen.findByRole('button', { name: restorePointCopy.sending })
+    // Focus elsewhere on the page, as in the password fields above the row.
+    const elsewhere = document.createElement('input')
+    document.body.append(elsewhere)
+    act(() => elsewhere.focus())
+    await act(async () => {
+      answer()
+      await Promise.resolve()
+    })
+    expect(await screen.findByRole('status')).toHaveTextContent(restorePointCopy.done)
+    expect(elsewhere).toHaveFocus()
+    elsewhere.remove()
+  })
 })
