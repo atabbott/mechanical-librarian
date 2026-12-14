@@ -1156,12 +1156,16 @@ class ReviewPreparationPipeline:
         A duplicate click while checking is intentionally a no-op.  A stale
         checker cannot clear a later failure because finish compares its epoch.
         ``expected_epoch`` binds an automatic check to the condition it chose;
-        ``finished`` hears the saved outcome (None when it recovered).
+        ``finished`` hears the outcome once it changed the condition (None when
+        it recovered).
         """
         # The durable begin/finish transitions are deliberately separate from
         # the external probe.  Holding a SQLite connection (or the web
         # application's serialization gate) across network I/O would make an
         # owner check globally disruptive.
+        automatic = expected_epoch is not None
+        if automatic and self._draining.is_set():
+            return False
         repository = self._open_repository()
         try:
             condition = repository.begin_target_connection_check(
@@ -1177,39 +1181,44 @@ class ReviewPreparationPipeline:
             return False
         code: str | None = None
         try:
-            self._check_connection(connection)
+            if automatic and self._draining.is_set():
+                # A drain that began with the check: send nothing, and leave
+                # the condition as it was, paused and checked again later.
+                code = condition.code
+            else:
+                self._check_connection(connection)
         except TargetConnectionError as error:
             code = error.code
         except Exception:
             # A probe that did not produce a closed successful observation
             # must never strand this connection in checking.
             code = "unavailable"
-        if not self._finish_connection_check(connection, condition.epoch, code):
+        saved = self._finish_connection_check(connection, condition.epoch, code)
+        if saved is None:
             # Kept for the next automatic pass, so a lost save never leaves
             # the connection checking until a restart.
             with self._unfinished_lock:
                 self._unfinished_checks[connection] = (condition.epoch, code)
             raise ReviewPipelineError("persistence")
-        if finished is not None:
+        if saved and finished is not None:
             finished(code)
         self._announce("preparation", None)
         return True
 
     def _finish_connection_check(
         self, connection: str, epoch: int, code: str | None
-    ) -> bool:
-        """Save a check's outcome; False when it could not be saved."""
+    ) -> bool | None:
+        """Save a check's outcome: whether it changed the condition, None if unsaved."""
         try:
             repository = self._open_repository()
             try:
-                repository.finish_target_connection_check(
+                return repository.finish_target_connection_check(
                     connection, epoch, code, self._clock()
                 )
             finally:
                 repository.close()
         except Exception:
-            return False
-        return True
+            return None
 
     def settle_unfinished_checks(
         self, finished: Callable[[str, str | None], None]
@@ -1222,13 +1231,16 @@ class ReviewPreparationPipeline:
         with self._unfinished_lock:
             pending = tuple(self._unfinished_checks.items())
         for connection, (epoch, code) in pending:
-            if not self._finish_connection_check(connection, epoch, code):
+            saved = self._finish_connection_check(connection, epoch, code)
+            if saved is None:
                 continue
             with self._unfinished_lock:
                 if self._unfinished_checks.get(connection) == (epoch, code):
                     del self._unfinished_checks[connection]
-            finished(connection, code)
-            self._announce("preparation", None)
+            if saved:
+                # A restart or a later check that moved on keeps its own count.
+                finished(connection, code)
+                self._announce("preparation", None)
 
     def hold_connection(self, connection: str, code: str) -> None:
         """Record a retry-successor target observation as a connection hold."""

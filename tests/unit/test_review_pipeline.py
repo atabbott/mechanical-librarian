@@ -14468,3 +14468,85 @@ def test_a_check_whose_finish_failed_is_saved_at_the_next_pass(
     assert condition.state == "recovered"
     assert probes == ["primary"]
     assert "primary" not in supervisor._connection_checks
+
+
+def test_automatic_check_sends_nothing_once_paused_or_draining(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    probes: list[str] = []
+    pipeline = _connection_pipeline(application_path, clock, probes.append)
+    epoch = pipeline.connection_conditions()[0].epoch
+    # The owner's pause lands between the pass's read and its begin.
+    repository = open_repository(application_path)
+    repository.set_review_pipeline_paused(True, 99)
+    repository.close()
+    assert not pipeline.check_connection("primary", expected_epoch=epoch)
+    assert probes == []
+    repository = open_repository(application_path)
+    repository.set_review_pipeline_paused(False, 100)
+    repository.close()
+    # A drain that begins with the check sends nothing either.
+    pipeline.begin_drain()
+    assert not pipeline.check_connection("primary", expected_epoch=epoch)
+    pipeline.resume_claiming()
+    begin = pipeline._open_repository
+
+    def draining_after_begin() -> ReviewPipelineRepository:
+        opened = begin()
+        pipeline._draining.set()
+        return opened
+
+    pipeline._open_repository = draining_after_begin  # type: ignore[method-assign]
+    assert pipeline.check_connection("primary", expected_epoch=epoch)
+    assert probes == []
+    condition = pipeline.connection_conditions()[0]
+    assert (condition.state, condition.code) == ("paused", "unavailable")
+
+
+def test_automatic_check_needs_both_the_chosen_epoch_and_code(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    probes: list[str] = []
+    pipeline = _connection_pipeline(application_path, clock, probes.append)
+    chosen = pipeline.connection_conditions()[0]
+    # A hold changes only the code; the epoch stays.
+    repository = open_repository(application_path)
+    repository.hold_target_connection("primary", "authorization", 90)
+    repository.close()
+    changed = pipeline.connection_conditions()[0]
+    assert (changed.epoch, changed.code) == (chosen.epoch, "authorization")
+    assert not pipeline.check_connection("primary", expected_epoch=chosen.epoch)
+    repository = open_repository(application_path)
+    repository.hold_target_connection("primary", "unavailable", 91)
+    # A failed owner check moves only the epoch; the code stays.
+    begun = repository.begin_target_connection_check("primary", 92)
+    assert begun is not None
+    repository.finish_target_connection_check("primary", begun.epoch, "unavailable", 93)
+    repository.close()
+    assert pipeline.connection_conditions()[0].code == "unavailable"
+    assert not pipeline.check_connection("primary", expected_epoch=chosen.epoch)
+    assert probes == []
+
+
+def test_a_finish_that_changes_nothing_keeps_the_count(
+    application_path: Path,
+) -> None:
+    _held_repository(application_path, 0)
+    clock = [100]
+    finished: list[str | None] = []
+    pipeline = _connection_pipeline(application_path, clock, lambda _: None)
+
+    def restart_during_probe(connection: str) -> None:
+        # A successor's recovery returns the check to paused under it.
+        repository = open_repository(application_path)
+        repository.hold_target_connection("primary", "unavailable", 101)
+        repository.close()
+
+    pipeline._check_connection = restart_during_probe
+    assert pipeline.check_connection("primary", finished=finished.append)
+    assert finished == []
+    assert pipeline.connection_conditions()[0].state == "paused"
