@@ -3708,9 +3708,12 @@ def test_a_write_verified_while_its_hold_runs_keeps_that_hold_and_resets_the_nex
         "SELECT updated_at FROM field_effect_suspensions WHERE destination='title'"
     ).fetchone()
     four_hours = recorded_at + 4 * 3_600
-    assert effects.repository.lift_field_effect_holds(
-        recorded_at + FIELD_HOLD_FIRST_SECONDS + 1
-    ) == 0
+    assert (
+        effects.repository.lift_field_effect_holds(
+            recorded_at + FIELD_HOLD_FIRST_SECONDS + 1
+        )
+        == 0
+    )
     assert effects.repository.lift_field_effect_holds(four_hours) == 0
     assert held()
     assert effects.repository.lift_field_effect_holds(four_hours + 1) == 1
