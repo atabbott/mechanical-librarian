@@ -8280,12 +8280,13 @@ describe('the upgrade notice wire (#2039)', () => {
     kept: 12,
     asked_again: 3,
     not_yet_checked: 0,
+    added_destinations: ['isbn', 'narrators'],
   }
 
   it('reads the notice, and nothing once there is none', async () => {
     for (const body of [
       upgradeNoticeCapture.body,
-      { schema_version: 'upgrade-notice-v1', notice },
+      { schema_version: 'upgrade-notice-v2', notice },
     ]) {
       const { client, fetchMock } = answering(body)
       await expect(client.getUpgradeNotice()).resolves.toEqual(body)
@@ -8296,11 +8297,23 @@ describe('the upgrade notice wire (#2039)', () => {
   it('refuses a notice with a negative count', async () => {
     await expect(
       answering({
-        schema_version: 'upgrade-notice-v1',
+        schema_version: 'upgrade-notice-v2',
         notice: { ...notice, kept: -1 },
       }).client.getUpgradeNotice(),
     ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
   })
+
+  it.each([[['shelf']], [['narrators', 'narrators']], [undefined]])(
+    'refuses added fields %o that are not distinct known fields (#2184)',
+    async (added) => {
+      await expect(
+        answering({
+          schema_version: 'upgrade-notice-v2',
+          notice: { ...notice, added_destinations: added },
+        }).client.getUpgradeNotice(),
+      ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
+    },
+  )
 
   it('dismisses the named regeneration and accepts the 204', async () => {
     const { client, fetchMock } = answering(undefined, 204)

@@ -4,13 +4,15 @@ import type { RefObject } from 'react'
 
 import { ApiError, refusalCopy, uncertainWriteOutcome } from '../api/http'
 import type { ReviewHttp, UpgradeNotice as UpgradeNoticeData, UpgradeNoticeView } from '../api/http'
+import { destinationPhrase, listPhrase } from '../labels'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { Button } from './Button'
 
 /**
  * After an upgrade regenerated the derived rows, Activity and the Attention
  * rail say how many of the owner's answers were kept and how many are asked
- * again, until the owner dismisses it (ADR-0108, #2039). Both places read one
+ * again, and name the fields the new version writes for the first time,
+ * until the owner dismisses it (ADR-0108, #2039, #2184). Both places read one
  * query, so a dismissal in either hides it in both.
  */
 const upgradeNoticeKey = ['upgrade-notice'] as const
@@ -41,6 +43,9 @@ const upgradeNoticeCopy = {
   keptSoFar: (kept: number) =>
     `${count(kept)} of your answers ${kept === 1 ? 'was' : 'were'} kept after the upgrade.`,
   preparing: () => 'Preparing your library after the upgrade.',
+  // Fields an upgrade allowed where the owner had given write permission (#2184).
+  alsoWrites: (fields: string) =>
+    `Mechanical Librarian now also writes the ${fields} in each library with write permission.`,
   soFar: (kept: number, asked: number) =>
     asked === 0
       ? `So far ${count(kept)} of your answers ${kept === 1 ? 'was' : 'were'} kept.`
@@ -52,8 +57,21 @@ const upgradeNoticeCopy = {
   noAnswer: 'No answer came back. Check whether the change took effect before pressing again.',
 }
 
-// The notice's sentences, or null when it says nothing.
+// The notice's sentences, or null when it says nothing. The fields the new
+// version also writes come last, so the rail's first sentence names them
+// only when nothing else is said.
 const noticeSentences = (notice: UpgradeNoticeData, showAllKept: boolean): string[] | null => {
+  const answers = answerSentences(notice, showAllKept)
+  const added = notice.added_destinations
+  if (!added.length) return answers
+  return [
+    ...(answers ?? []),
+    upgradeNoticeCopy.alsoWrites(listPhrase(added.map(destinationPhrase))),
+  ]
+}
+
+// What the notice says about the owner's answers, or null when nothing.
+const answerSentences = (notice: UpgradeNoticeData, showAllKept: boolean): string[] | null => {
   const { asked_again: asked, kept, not_yet_checked: unchecked } = notice
   const copy = upgradeNoticeCopy
   if (notice.preparing)

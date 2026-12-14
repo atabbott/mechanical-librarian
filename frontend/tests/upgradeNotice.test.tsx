@@ -11,15 +11,22 @@ import { createHttp, loadRouteModules, renderRoute } from './fixtures'
 beforeAll(loadRouteModules)
 
 const view = (notice: Notice | null): UpgradeNoticeView => ({
-  schema_version: 'upgrade-notice-v1',
+  schema_version: 'upgrade-notice-v2',
   notice,
 })
-const notice = (kept: number, asked: number, preparing = false, unchecked = 0): Notice => ({
+const notice = (
+  kept: number,
+  asked: number,
+  preparing = false,
+  unchecked = 0,
+  added: Notice['added_destinations'] = [],
+): Notice => ({
   regeneration_id: 'regeneration_1',
   preparing,
   kept,
   asked_again: asked,
   not_yet_checked: unchecked,
+  added_destinations: added,
 })
 const httpWith = (current: Notice | null) => {
   const http = createHttp()
@@ -111,6 +118,31 @@ describe('upgrade notice copy', () => {
       notice(12, 3, true, 4),
       'Preparing your library after the upgrade. So far 12 of your answers were kept and 3 were asked again.',
     ],
+    // The fields the new version also writes come last (#2184).
+    [
+      notice(0, 0, false, 0, ['narrators']),
+      'Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
+    [
+      notice(0, 0, false, 0, ['isbn', 'language', 'tags']),
+      'Mechanical Librarian now also writes the ISBN, language, and tags in each library with write permission.',
+    ],
+    [
+      notice(0, 0, false, 6, ['explicit']),
+      'Mechanical Librarian now also writes the explicit content in each library with write permission.',
+    ],
+    [
+      notice(12, 3, false, 0, ['narrators']),
+      '3 of your answers are asked again after the upgrade. Each one says why. The other 12 were kept. Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
+    [
+      notice(1, 1, true, 4, ['narrators']),
+      'Preparing your library after the upgrade. So far 1 of your answers was kept and 1 was asked again. Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
+    [
+      notice(1, 0, false, 4, ['narrators']),
+      '1 of your answers was kept after the upgrade. Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
     [null, null],
   ])('says %o as %s', async (current, expected) => {
     expect(await noticeText(current)).toBe(expected)
@@ -144,6 +176,16 @@ describe('upgrade notice in brief, for the Attention rail', () => {
     [notice(1, 0, false, 4), '1 of your answers was kept after the upgrade.'],
     [notice(0, 0, false, 4), null],
     [notice(0, 0), null],
+    // The added fields are said in the rail only when nothing else is (#2184).
+    [
+      notice(0, 0, false, 0, ['narrators']),
+      'Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
+    [
+      notice(12, 3, false, 0, ['narrators']),
+      '3 of your answers are asked again after the upgrade.',
+    ],
+    [notice(0, 0, true, 0, ['narrators']), 'Preparing your library after the upgrade.'],
   ])('says only the first sentence of %o: %s', async (current, expected) => {
     expect(await noticeText(current, undefined, true)).toBe(expected)
   })
@@ -151,6 +193,9 @@ describe('upgrade notice in brief, for the Attention rail', () => {
   it('is said only while the all-kept switch allows it', async () => {
     expect(await noticeText(notice(12, 0), false, true)).toBeNull()
     expect(await noticeText(notice(12, 0, false, 4), false, true)).toBeNull()
+    expect(await noticeText(notice(12, 0, false, 0, ['narrators']), false, true)).toBe(
+      'Mechanical Librarian now also writes the narrators in each library with write permission.',
+    )
   })
 })
 

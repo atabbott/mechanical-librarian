@@ -15,6 +15,9 @@ that ended without a case (nothing to decide, only evidence, or a failure it
 does not retry), has no new case to check, so the answer stops counting; a
 later scan that makes a case runs the check then, and its outcome is final.
 The one dismissal per regeneration is `regeneration_notice_dismissals`.
+The destinations the regeneration's build writes for the first time are
+those its consent carry added (#2184), whatever has happened to the consents
+since.
 """
 
 from __future__ import annotations
@@ -111,6 +114,15 @@ _NOT_YET_CHECKED_SQL = (
 )
 
 
+# The destinations a regeneration granted because its build adds them.
+_ADDED_DESTINATIONS_SQL = (
+    "SELECT DISTINCT json_extract(document,'$.consent.destination') "
+    "FROM field_effect_consents "
+    "WHERE json_extract(document,'$.basis.kind')='upgrade_added' "
+    "AND json_extract(document,'$.basis.derived_epoch')=:epoch ORDER BY 1"
+)
+
+
 class SQLiteRegenerationNoticeStore(ConnectionScoped):
     """`RegenerationNoticeStore` over the application database."""
 
@@ -132,6 +144,12 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                     _NOT_YET_CHECKED_SQL,
                     {**bounds, "configured": json.dumps(sorted(configured))},
                 ).fetchone()
+                added = tuple(
+                    destination
+                    for (destination,) in self._connection.execute(
+                        _ADDED_DESTINATIONS_SQL, bounds
+                    )
+                )
                 notice = RegenerationNotice(
                     regeneration_id=regeneration_id,
                     derived_epoch=epoch,
@@ -139,6 +157,7 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                     kept=kept,
                     asked_again=asked_again,
                     not_yet_checked=not_yet_checked,
+                    added_destinations=added,
                     dismissed=bool(dismissed),
                 )
             transaction.commit()

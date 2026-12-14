@@ -75,6 +75,7 @@ from tests.support.ledger_partition import regenerate
 from tests.support.owner_field_record import request_resume
 from tests.support.ports import ReservedPort
 from tests.support.review_web_doubles import idle_preparation
+from tests.unit import test_ledger_migrations as migrations
 from tests.unit.review_app_fixture import create_transport_test_app
 from tests.unit.test_metadata_policy_activation import _draft
 from tests.unit.test_review_pipeline import _report as _policy_report
@@ -401,6 +402,43 @@ def test_an_idle_notice_with_answers_not_yet_checked_says_no_total(
             on_activity.get_by_role("button", name="Dismiss", exact=True).click()
             expect(on_activity).to_have_count(0)
             expect(page.locator("header[data-route-focus]")).to_be_focused()
+
+
+@pytest.mark.parametrize("width", (1440, 390))
+def test_the_notice_names_a_field_the_upgrade_allowed_on_activity_and_in_the_rail(
+    width: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An upgrade from a format that did not write `explicit` carries the
+    library's write permission and allows it (#2184). With no answers to
+    count, Activity and the rail both say the one sentence that names it,
+    beside Dismiss, with no sideways scroll."""
+    sentence = (
+        "Mechanical Librarian now also writes the explicit content in each "
+        "library with write permission."
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        path = root / "owner.sqlite"
+        open_repository(path).close()
+        migrations._earlier_consents(path, monkeypatch)
+        migrations._from_the_earlier_format(monkeypatch)
+        assert migrations._run(path)[2].kind == "regenerated"
+        with _served(root) as origin, _page(width) as page:
+            _login(page, origin)
+            page.goto(f"{origin}/activity")
+            expect(
+                page.get_by_role("heading", name="Activity", level=1)
+            ).to_be_visible()
+            on_activity = page.locator(".cm-upgrade-notice")
+            expect(on_activity.locator("p")).to_have_text(sentence)
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
+
+            page.goto(f"{origin}/library?lens=all&attention=open")
+            rail = page.get_by_label("Attention queue", exact=True)
+            in_rail = rail.locator(".cm-upgrade-notice")
+            expect(in_rail.locator("p")).to_have_text(sentence)
+            assert in_rail.evaluate(_BESIDE_DISMISS), width
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
 
 
 def test_a_carried_answer_says_in_history_which_choice_it_kept() -> None:

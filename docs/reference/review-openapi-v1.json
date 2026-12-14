@@ -16395,8 +16395,35 @@
       },
       "_UpgradeNotice": {
         "additionalProperties": false,
-        "description": "The answers a regeneration kept and asked again, until dismissed.",
+        "description": "The answers a regeneration kept and asked again, and the fields its\nbuild writes for the first time, until dismissed.",
         "properties": {
+          "added_destinations": {
+            "items": {
+              "enum": [
+                "title",
+                "subtitle",
+                "authors",
+                "narrators",
+                "series",
+                "genres",
+                "publishedYear",
+                "publishedDate",
+                "publisher",
+                "description",
+                "isbn",
+                "asin",
+                "language",
+                "explicit",
+                "tags",
+                "cover"
+              ],
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Added Destinations",
+            "type": "array",
+            "uniqueItems": true
+          },
           "asked_again": {
             "minimum": 0.0,
             "title": "Asked Again",
@@ -16428,7 +16455,8 @@
           "preparing",
           "kept",
           "asked_again",
-          "not_yet_checked"
+          "not_yet_checked",
+          "added_destinations"
         ],
         "title": "_UpgradeNotice",
         "type": "object"
@@ -16447,8 +16475,8 @@
             ]
           },
           "schema_version": {
-            "const": "upgrade-notice-v1",
-            "default": "upgrade-notice-v1",
+            "const": "upgrade-notice-v2",
+            "default": "upgrade-notice-v2",
             "title": "Schema Version",
             "type": "string"
           }

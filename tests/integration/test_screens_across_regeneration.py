@@ -367,6 +367,7 @@ def test_the_screens_read_the_same_answers_across_a_regeneration(
                 "kept": 0,
                 "asked_again": 0,
                 "not_yet_checked": 6,
+                "added_destinations": [],
             }
 
             new_cases = {
@@ -388,6 +389,7 @@ def test_the_screens_read_the_same_answers_across_a_regeneration(
                 "kept": 3,
                 "asked_again": 3,
                 "not_yet_checked": 0,
+                "added_destinations": [],
             }
 
             # Resume asked after the run, over A's carried title (one open

@@ -2369,6 +2369,7 @@ class ReviewApplication:
             notice.kept,
             notice.asked_again,
             notice.not_yet_checked,
+            notice.added_destinations,
         )
 
     def _preparation_running(self) -> bool:

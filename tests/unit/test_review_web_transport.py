@@ -2014,7 +2014,11 @@ def test_preparation_dismissal_is_authenticated_guarded_and_stale_safe(
 
 
 def _regeneration(
-    *, kept: int, asked_again: int, not_yet_checked: int = 0
+    *,
+    kept: int,
+    asked_again: int,
+    not_yet_checked: int = 0,
+    added_destinations: tuple[str, ...] = (),
 ) -> RegenerationNotice:
     return RegenerationNotice(
         regeneration_id=7,
@@ -2024,6 +2028,7 @@ def _regeneration(
         asked_again=asked_again,
         not_yet_checked=not_yet_checked,
         dismissed=False,
+        added_destinations=added_destinations,
     )
 
 
@@ -2054,6 +2059,7 @@ def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
                 "kept": 12,
                 "asked_again": 3,
                 "not_yet_checked": 0,
+                "added_destinations": [],
             },
         ),
         (
@@ -2064,6 +2070,7 @@ def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
                 "kept": 0,
                 "asked_again": 0,
                 "not_yet_checked": 0,
+                "added_destinations": [],
             },
         ),
         # Answers not yet checked can stay so for good, so they never make it
@@ -2077,6 +2084,21 @@ def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
                 "kept": 1,
                 "asked_again": 1,
                 "not_yet_checked": 4,
+                "added_destinations": [],
+            },
+        ),
+        # The fields the upgrade's build writes for the first time (#2184).
+        (
+            _regeneration(
+                kept=0, asked_again=0, added_destinations=("explicit", "narrators")
+            ),
+            {
+                "regeneration_id": "7",
+                "preparing": False,
+                "kept": 0,
+                "asked_again": 0,
+                "not_yet_checked": 0,
+                "added_destinations": ["explicit", "narrators"],
             },
         ),
         (replace(_regeneration(kept=2, asked_again=1), dismissed=True), None),

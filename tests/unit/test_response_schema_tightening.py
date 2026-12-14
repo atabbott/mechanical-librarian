@@ -521,6 +521,14 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         "enum",
         DISCOVERY_FAILURE_CODES,
     ),
+    # The fields an upgrade's build writes for the first time (#2184).
+    (
+        "S102",
+        "_UpgradeNotice",
+        "/properties/added_destinations/items",
+        "enum",
+        TARGETS,
+    ),
 )
 
 

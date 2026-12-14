@@ -19,8 +19,13 @@ from typing import Any
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import question_check_runner, schema
+from mechanical_librarian.adapters.persistence import (
+    field_effect_activity,
+    question_check_runner,
+    schema,
+)
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
@@ -56,6 +61,7 @@ from tests.support.prepared_library import (
     prepared,
     regenerate,
 )
+from tests.unit import test_ledger_migrations as migrations
 from tests.unit.test_owner_answer_holds import _store
 
 _FIRST_FINISHED = 1_700_000_000
@@ -679,3 +685,48 @@ def test_a_cover_choice_counts_as_kept_or_asked_again(
             notice.asked_again,
             notice.not_yet_checked,
         ) == expected
+
+
+def test_the_notice_names_the_fields_the_latest_regeneration_added(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The destinations the latest regeneration granted because its build
+    adds them, distinct and sorted, whether or not their consent is still
+    current; a later regeneration that adds none names none (#2184)."""
+    # An earlier format that wrote neither `explicit` nor `tags`, with two
+    # libraries holding consent under it.
+    earlier = migrations._EARLIER - {"tags"}
+    monkeypatch.setattr(migrations, "_EARLIER", earlier)
+    path = migrations._fresh(tmp_path / "data")
+    migrations._earlier_consents(path, monkeypatch)
+    repository = open_repository(path, create=False)
+    try:
+        with monkeypatch.context() as granting:
+            granting.setattr(field_effect_activity, "SUPPORTED_DESTINATIONS", earlier)
+            repository.grant_field_effect_consents("primary", ("quiet",), ("title",), 6)
+    finally:
+        repository.close()
+    migrations._from_the_earlier_format(monkeypatch)
+    assert migrations._run(path)[2].kind == "regenerated"
+    assert migrations._counts(path)[-1] == (3, 4)
+
+    def added() -> tuple[str, ...]:
+        repository = open_repository(path, create=False)
+        try:
+            notice = repository.regeneration_notice_store().read_regeneration_notice(
+                frozenset()
+            )
+        finally:
+            repository.close()
+        assert notice is not None
+        return notice.added_destinations
+
+    assert added() == ("explicit", "tags")
+    repository = open_repository(path, create=False)
+    try:
+        repository.revoke_library_field_effect_consents("primary", "audiobooks", 1)
+    finally:
+        repository.close()
+    assert added() == ("explicit", "tags")
+    _regenerate(path, _SECOND_FINISHED)
+    assert added() == ()
