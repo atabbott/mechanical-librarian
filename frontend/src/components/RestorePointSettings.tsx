@@ -12,6 +12,7 @@ import {
 import type { ReviewHttp, RestorePointView } from '../api/http'
 import { formatDate } from '../dates'
 import { descriptionId } from '../fieldControls'
+import { timerDelay } from '../providerThrottling'
 import { invalidateForegroundQueries, queryWorkClass, useRequiredQuery } from '../queryWork'
 import { Button } from './Button'
 import { FieldRow } from './FieldRow'
@@ -164,6 +165,16 @@ export const RestorePointSettings = ({
 
   const revision = query.data?.revision ?? null
   const deletesAt = query.data?.deletes_at ?? null
+  // Re-read on the day, so a row left open drops a day that has passed.
+  const [deadline, setDeadline] = useState(0)
+  useEffect(() => {
+    if (deletesAt === null || deletesAt * 1000 <= Date.now()) return
+    const timer = window.setTimeout(
+      () => setDeadline((value) => value + 1),
+      timerDelay(deletesAt * 1000, Date.now()),
+    )
+    return () => window.clearTimeout(timer)
+  }, [deletesAt, deadline])
 
   const remove = async (expected: string) => {
     // The page's state survives a remount, when this row's ref starts over.

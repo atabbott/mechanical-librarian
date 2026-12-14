@@ -638,6 +638,8 @@ _MALFORMED: dict[str, bytes] = {
     "duplicate": _document(artifacts=[_A, _A]),
     "non_hex": _document(retained=["g" * 64]),
     "upper_case": _document(retained=["A" * 64]),
+    # Nested past the interpreter's recursion limit.
+    "nested_too_deep": b"[" * 100_000 + b"]" * 100_000,
 }
 
 
@@ -646,6 +648,8 @@ def test_a_malformed_list_keeps_every_file(root: Path, name: str) -> None:
     folder = _seed(root, "one_copy")
     _list_bytes(folder, 0, _MALFORMED[name])
     assert _kept(root) == (frozenset({"all"}),) * 2
+    # The day counts from the copy's file.
+    assert _deletes_at(root) == _TAKEN + _DAYS
 
 
 def test_a_list_over_the_cap_keeps_every_file(

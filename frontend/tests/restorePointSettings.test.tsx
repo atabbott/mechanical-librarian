@@ -178,6 +178,20 @@ describe('Restore point', () => {
     expect(button).toHaveAccessibleDescription(restorePointCopy.undated)
   })
 
+  it('drops the day once it passes while the row stays open', async () => {
+    // A second ahead: the row's own timer, not a remount or a read, drops it.
+    const soon = now / 1000 + 1
+    const http = httpWith([revision], undefined, soon)
+    setup(http)
+    await screen.findByRole('button', { name: restorePointCopy.trigger })
+    expect(screen.getByText(restorePointCopy.description(soon))).toBeVisible()
+    vi.setSystemTime(now + 2000)
+    await waitFor(() => expect(screen.getByText(restorePointCopy.undated)).toBeVisible(), {
+      timeout: 5000,
+    })
+    expect(http.getRestorePoint).toHaveBeenCalledTimes(1)
+  })
+
   it('says no day when the restore point has none', async () => {
     setup(httpWith([revision], undefined, null))
     const button = await screen.findByRole('button', { name: restorePointCopy.trigger })

@@ -18,6 +18,9 @@ from threading import Event, Lock, Thread
 from mechanical_librarian.application.failure_diagnostics import (
     emit_restore_point_lapse,
 )
+from mechanical_librarian.application.operation_admission import (
+    AdmissionClosedError,
+)
 from mechanical_librarian.application.regenerate_derived import (
     Refusal,
     RegenerationRefusal,
@@ -79,6 +82,10 @@ class RestorePointLapse:
         the seconds until the next check."""
         try:
             deleted = self._lapse()
+        except AdmissionClosedError:
+            # A drain closed admission before the delete began: nothing was
+            # attempted, so nothing is logged.
+            return _HOUR
         except RestorePointChanged:
             outcome = "changed"
         except RegenerationRefusal as error:
@@ -97,9 +104,8 @@ class RestorePointLapse:
                 return max(1, min(deletes_at - self._clock(), _HOUR))
             except Exception:
                 return _HOUR
-        # A drain closes admission under a check: that is no failed delete.
-        if not self._stopped.is_set():
-            emit_restore_point_lapse(outcome)
+        # A delete that began is logged even when a drain stops the lapse.
+        emit_restore_point_lapse(outcome)
         return _HOUR
 
 

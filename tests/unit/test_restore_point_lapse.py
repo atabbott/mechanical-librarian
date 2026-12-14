@@ -15,6 +15,7 @@ from collections.abc import Callable
 import pytest
 
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.operation_admission import AdmissionClosedError
 from mechanical_librarian.application.regenerate_derived import (
     Refusal,
     RegenerationRefusal,
@@ -149,16 +150,31 @@ def test_the_first_check_runs_when_it_starts_and_it_stops_on_drain() -> None:
     assert calls == ["check"]
 
 
-def test_a_check_that_fails_as_it_stops_is_not_logged(
+def test_a_check_refused_admission_as_it_stops_is_not_logged(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     holder: list[RestorePointLapse] = []
 
     def lapse() -> bool:
-        # A drain closes admission under the check.
+        # A drain closes admission before the delete begins.
         holder[0].stop()
-        raise RuntimeError("admission closed")
+        raise AdmissionClosedError
 
     holder.append(_lapse(lapse))
     assert holder[0].check() == 3600
     assert _events(capsys) == []
+
+
+def test_a_delete_that_fails_as_it_stops_is_logged(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    holder: list[RestorePointLapse] = []
+
+    def lapse() -> bool:
+        # The delete began, then a drain stopped the lapse as it failed.
+        holder[0].stop()
+        raise OSError("lost")
+
+    holder.append(_lapse(lapse))
+    assert holder[0].check() == 3600
+    assert _events(capsys) == [{"event": "restore_point_lapse", "outcome": "failed"}]

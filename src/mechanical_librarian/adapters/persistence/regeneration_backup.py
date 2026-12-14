@@ -221,7 +221,8 @@ def _read_list(directory: int, name: str) -> _FileList | None:
         return None
     try:
         document = json.loads(b"".join(chunks))
-    except ValueError:
+    # A list nested past the recursion limit is malformed too.
+    except (ValueError, RecursionError):
         return None
     if type(document) is not dict or set(document) != _LIST_KEYS:
         return None

@@ -213,7 +213,14 @@ To go back to the build before the regeneration:
    sudo install -m 0600 -o 65532 -g 65532 regeneration-backup/epoch-<n>.sqlite3 application.sqlite3
    ```
 
-4. Start the previous build, as in
+4. Remove the copies' lists of cover files. An earlier build refuses them,
+   and without them a copy keeps every cover file:
+
+   ```text
+   sudo rm -f regeneration-backup/epoch-*.files
+   ```
+
+5. Start the previous build, as in
    [Writes still under way](#writes-still-under-way).
 
 Anything you did in Mechanical Librarian since the regeneration is lost.

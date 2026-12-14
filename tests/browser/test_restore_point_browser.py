@@ -48,11 +48,14 @@ from tests.support.ports import ReservedPort
 
 # The copy is deleted at noon UTC 20 days from now, a day still ahead, which
 # the browser, in en-GB and UTC, reads with the year only in another year
-# ("Sun 20 Dec", "Sun, 3 Jan 2027").
+# ("Sun 20 Dec", "Sun, 3 Jan 2027"). en-GB writes September "Sept" where
+# Python writes "Sep", so a day in September moves 30 days on, into October.
 _TODAY = datetime.now(UTC)
 _DELETES_AT = calendar.timegm((_TODAY.year, _TODAY.month, _TODAY.day, 12, 0, 0)) + (
     20 * 86_400
 )
+if datetime.fromtimestamp(_DELETES_AT, UTC).month == 9:
+    _DELETES_AT += 30 * 86_400
 _TAKEN = _DELETES_AT - 30 * 86_400
 _DAY = datetime.fromtimestamp(_DELETES_AT, UTC)
 _KEPT_UNTIL = (
