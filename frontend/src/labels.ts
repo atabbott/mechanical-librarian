@@ -405,7 +405,8 @@ export const writeHoldReasons = {
   field_unavailable: 'the library does not expose it',
   // The hold lifts after an hour, then longer after each repeat, up to a
   // day (#2188).
-  unexpected_effect_behavior: 'an earlier write behaved unexpectedly, so the field waits before trying again',
+  unexpected_effect_behavior:
+    'an earlier write behaved unexpectedly, so the field waits before trying again',
 } satisfies Record<SuspensionReason, string>
 
 export const scanStateLabels = {
