@@ -247,6 +247,11 @@ export function DuplicatesCompare(props: {
   groups: readonly DuplicateGroup[]
   /** The group named in the address, when it is still listed. */
   open: string | undefined
+  /** The group the address names, listed or not. Focus follows it alone, so
+   * a search that hides the open group and lets it back moves nothing. */
+  named: string | undefined
+  /** What the list says when the chosen level finds no work held twice. */
+  empty: string
   keeps: Keeps
   onKeeps: Update<Keeps>
   picked: Picked
@@ -302,14 +307,14 @@ export function DuplicatesCompare(props: {
 
   // Opening a group moves focus to its heading; leaving it, by "All
   // duplicates" or Back, returns focus to its button in the list.
-  const shown = useRef(props.open)
+  const shown = useRef(props.named)
   useEffect(() => {
     const before = shown.current
-    shown.current = props.open
-    if (before === props.open) return
-    if (props.open !== undefined) document.getElementById(`${id}-detail`)?.focus()
+    shown.current = props.named
+    if (before === props.named) return
+    if (props.named !== undefined) document.getElementById(`${id}-detail`)?.focus()
     else if (before !== undefined) buttons.current.get(before)?.focus()
-  }, [id, props.open])
+  }, [id, props.named])
 
   return (
     <div
@@ -415,7 +420,9 @@ export function DuplicatesCompare(props: {
               {copy.clearSearch}
             </button>
           </div>
-        ) : null}
+        ) : (
+          <p className="covers-empty">{props.empty}</p>
+        )}
         {pages > 1 ? (
           <ListPager
             page={at}

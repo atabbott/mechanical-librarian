@@ -164,8 +164,13 @@ export default function DuplicatesView() {
     void navigate({
       search: (current) => {
         const next = { ...current }
-        if (group === undefined) delete next.group
-        else next.group = group
+        if (group !== undefined) next.group = group
+        else {
+          delete next.group
+          // Leaving a group keeps the page that listed it, even when the
+          // address named only the group.
+          if (page > 1) next.page = page
+        }
         return next
       },
       replace,
@@ -220,7 +225,9 @@ export default function DuplicatesView() {
                 lens: search.lens,
                 view: 'duplicates',
                 ...(next === defaultMatch ? {} : { match: next as DuplicatesMatch }),
-                ...(search.q ? { q: search.q } : {}),
+                // The box's text, not the address's: a keystroke the address
+                // has not caught up with yet stays in the search.
+                ...(q ? { q } : {}),
               },
             })
           }
@@ -243,9 +250,11 @@ export default function DuplicatesView() {
   )
   const below = read.data ? (
     <div className="dup-below">
-      <div className="dup-summary-text">
-        <Summary groups={all} />
-      </div>
+      {all.length ? (
+        <div className="dup-summary-text">
+          <Summary groups={all} />
+        </div>
+      ) : null}
       <Others read={read.data} />
     </div>
   ) : null
@@ -261,16 +270,13 @@ export default function DuplicatesView() {
             Reload
           </button>
         </div>
-      ) : all.length === 0 ? (
-        <>
-          <p className="covers-empty">{copy.empty}</p>
-          <Others read={read.data} />
-        </>
       ) : (
         <>
           <DuplicatesCompare
             groups={groups}
             open={open}
+            named={search.group}
+            empty={copy.empty}
             keeps={keeps}
             onKeeps={setKeeps}
             picked={picked}

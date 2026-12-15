@@ -467,6 +467,11 @@ describe('Library → Duplicates (#1342)', () => {
     open(duplicatesHttp(duplicatesRead({ groups: [], pairs: [], resolved: [] })))
     expect(await screen.findByText('No work is held more than once.')).toBeVisible()
     expect(screen.queryByRole('group', { name: 'Several works at once' })).toBeNull()
+    // The list column stays, so Match can move to a level that finds some.
+    const column = await side()
+    expect(within(column).getByText('No work is held more than once.')).toBeVisible()
+    expect(within(column).getByRole('combobox', { name: 'Match' })).toBeVisible()
+    expect(within(column).getByRole('searchbox', { name: 'Search title or author' })).toBeVisible()
     expect(
       screen.getByText(
         'Extra files inside one Audiobookshelf item, and files Audiobookshelf has not added, are not listed yet.',
@@ -758,5 +763,39 @@ describe('Library → Duplicates search, pages and selection (#2194)', () => {
       expect(router.state.location.search).toEqual({ lens: 'all', view: 'duplicates' }),
     )
     expect(within(await list()).getAllByRole('checkbox')).toHaveLength(25)
+  })
+
+  it('keeps focus in the search box when a search hides the open group and lets it back', async () => {
+    const user = userEvent.setup()
+    open(
+      duplicatesHttp(duplicatesRead({ groups: many })),
+      '/library?lens=all&view=duplicates&group=m04',
+    )
+    expect(await detail('Volume 04')).toBeVisible()
+    const box = within(await side()).getByRole('searchbox', { name: 'Search title or author' })
+    await user.click(box)
+    await user.type(box, 'Volume 0x')
+    expect(await within(await side()).findByText('No works match this search.')).toBeVisible()
+    await user.type(box, '{Backspace}4')
+    expect(await detail('Volume 04')).toBeVisible()
+    expect(box).toHaveFocus()
+  })
+
+  it('goes back from a group to the page that listed it', async () => {
+    phone(true)
+    const user = userEvent.setup()
+    const { router } = open(
+      duplicatesHttp(duplicatesRead({ groups: many })),
+      '/library?lens=all&view=duplicates&group=m28',
+    )
+    expect(await detail('Volume 28')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'All duplicates' }))
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ lens: 'all', view: 'duplicates', page: 2 }),
+    )
+    const works = await list()
+    await waitFor(() =>
+      expect(within(works).getByRole('button', { name: /^Volume 28/u })).toHaveFocus(),
+    )
   })
 })
