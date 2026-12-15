@@ -124,8 +124,7 @@ field offers the adviser's text and Keep current while its advice is shown.
    reader and requests nothing. `sample` lists the descriptions to decide;
    `score` counts the labels per identity, in text or as shareable JSON
    (`description-advice-label-score-v1`). The
-   [owner guide](../../operations/description-advice-qualification.md) runs
-   them.
+   owner guide runs them. (ADR-0115 removed the script and its guide.)
 10. **Enforcement.** Automatic description advice only suggests until a
     release records a passing result for the adviser's identity: automatic
     admission refuses unless a shipped qualification record names the

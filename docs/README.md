@@ -82,7 +82,6 @@ How the pipeline prepares each work, stage by stage:
   maintainer runbooks:
   - [Cold-start report](operations/cold-start-report.md)
   - [Cover observation smoke](operations/cover-observation-smoke.md)
-  - [Description advice qualification](operations/description-advice-qualification.md)
   - [Ebook evidence batches](operations/ebook-evidence-batches.md)
   - [Hardcover series sample](operations/hardcover-series-sample.md)
   - [Match-dropout measurement](operations/match-dropout-measurement.md)
