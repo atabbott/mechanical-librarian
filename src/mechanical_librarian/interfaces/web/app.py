@@ -1347,6 +1347,35 @@ class _RecordingAdmissionBasis(_ClosedModel):
         return self
 
 
+_OwnerLinkProvider = Literal[
+    "audible_catalog", "google_books", "hardcover", "inventaire", "open_library"
+]
+_OwnerLinkScope = Literal["work", "edition", "recording"]
+
+
+class _PendingLink(_ClosedModel):
+    """The current book link no preparation has read (#2219). A file link
+    (#1478) names its ISBN or ASIN and no source or title."""
+
+    identifier: str | None = Field(max_length=13)
+    provider: _OwnerLinkProvider | None
+    scope: _OwnerLinkScope
+    title: str | None = Field(min_length=1, max_length=512)
+
+    @model_validator(mode="after")
+    def _names_its_book(self) -> Self:
+        if (self.provider is None) != (self.title is None) or (
+            self.scope == "work"
+        ) != (self.identifier is None):
+            raise ValueError("pending book link is inconsistent")
+        return self
+
+
+class _LinkPending(_ClosedModel):
+    link: _PendingLink | None
+    preparation_failed: bool
+
+
 class _CaseDetailResponse(_ClosedModel):
     recording_identity_basis: _RecordingIdentityBasis | None
     # How the matched recording was found when its title differs (#1723).
@@ -1360,6 +1389,9 @@ class _CaseDetailResponse(_ClosedModel):
     # That check gave up, as Policy counts it: saving Book matching again, or
     # a restart in file mode, retries it (#1355, review round 1).
     check_given_up: bool
+    # No preparation has read the work's current book link state, so choices
+    # are refused `link_changed` until one has (#2219).
+    link_pending: _LinkPending | None
     fields: list[_ReviewField]
     # The same section the recorded-evidence view carries, under the same
     # bound: a work with a review case is the one an owner opens first, and a
@@ -1615,12 +1647,6 @@ class _HistoryDescriptionItem(_ClosedModel):
     visible_text: _HistoryFormatted | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-
-
-_OwnerLinkProvider = Literal[
-    "audible_catalog", "google_books", "hardcover", "inventaire", "open_library"
-]
-_OwnerLinkScope = Literal["work", "edition", "recording"]
 
 
 class _HistoryOwnerLinkItem(_ClosedModel):

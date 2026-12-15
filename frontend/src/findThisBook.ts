@@ -151,12 +151,13 @@ export const unusedLinkLine = (
     | null
     | undefined,
   givenUpRetry: string | null,
+  unused = 'the book link is not used yet',
 ) => {
   const cause = preparation?.checkGivenUp
     ? givenUpCopy.replace(/\.$/u, '')
     : 'Preparation could not finish'
   const step = preparation ? (preparation.checkGivenUp ? givenUpRetry : preparation.recovery) : null
-  return [`${cause}, so the book link is not used yet.`, step].filter(Boolean).join(' ')
+  return [`${cause}, so ${unused}.`, step].filter(Boolean).join(' ')
 }
 
 /**

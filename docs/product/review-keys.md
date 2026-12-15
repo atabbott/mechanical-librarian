@@ -21,7 +21,8 @@ uses it.
 Keys act while focus is in Library, not in the masthead. They do nothing while
 you type, while a form or Attention is open, while a choice is recording, or
 with Ctrl, Alt or Command held. A key whose control is not offered does
-nothing.
+nothing: while a work waits for options from its [book
+link](find-this-book.md#after-a-link-changes), only J, K and ? act.
 
 Keys in the Library toolbar lists them and turns them off or on in this
 browser. While they are off, no key acts, ? included. A phone or tablet shows

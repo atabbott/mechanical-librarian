@@ -1169,11 +1169,12 @@
       "written_by_case": false
     }
   ],
+  "link_pending": null,
   "media_health": [],
   "recording_admission_basis": null,
   "recording_identity_basis": null,
   "review_case_id": "review_case_2618395ed87a2d737793d68dc34b646521930e1c6db05120b402f452a5a2a00f",
-  "schema_version": "review-case-detail-v18",
+  "schema_version": "review-case-detail-v19",
   "target": {
     "authors": ["Mick Herron"],
     "connection": "primary",

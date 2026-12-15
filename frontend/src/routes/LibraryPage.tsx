@@ -41,12 +41,15 @@ import {
 import { WriteReadyNotice } from '../components/WriteReadyNotice'
 import {
   actionable,
+  linkChangedNotice,
   requestKey,
   unusedLinkNotice,
   useReviewDecisionController,
 } from '../reviewDecisionController'
 import { useBookMatchingRetry } from '../bookMatchingRetry'
 import { unusedLinkLine } from '../findThisBook'
+import { linkPendingLine, linkPendingState, linkPendingStatus } from '../linkPending'
+import { useLinkPendingArrival } from '../linkPendingArrival'
 import { emptyUnproposed, primaryField, railOffers } from '../reviewChoiceCounts'
 import { advancePresentationSettled } from '../reviewAdvancePresentation'
 
@@ -55,6 +58,7 @@ import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { CaseCheckingLine } from '../components/CaseCheckingLine'
 import { ReviewCompletion } from './ReviewCompletion'
 import { useNextCasePrefetch } from '../nextCasePrefetch'
+import { LinkPendingCanvas } from './LinkPendingCanvas'
 import { ReviewKeys } from './ReviewKeys'
 import { useStaleCoverReview } from './StaleCoverReview'
 import { useCoverPrepareFailure } from '../coverChoices'
@@ -328,15 +332,32 @@ export default function LibraryPage({
     })
   }, [cleaningUp, navigate, preparationSelected, preparationState.confirmed, search.preparation])
   const hasSelection = preparationSelected || Boolean(search.preview) || selectedWork !== undefined
-  const selectedLibraryWork = search.preview
-    ? currentWorks.find((work) => work.reviewCaseId === search.preview)
-    : undefined
-  const detail = useQuery({
+  const openField = useRef<string | undefined>(undefined)
+  const detailRead = useQuery({
     ...detailQuery(http, selectedReviewCaseId),
     enabled: Boolean(search.preview) && !preparationSelected,
     // The route began this read before the page opened (#2117); a failure it
     // met is shown with its retry, not read again because the page mounted.
     retryOnMount: false,
+  })
+  // While no preparation has read the work's book link, its new options are
+  // brought in place. Its Library row gives the header its cover, and Find this
+  // book or its link, from the header's first frame (#1477, #2219).
+  const {
+    detail,
+    pending: linkPending,
+    openedAs,
+    row: selectedRow,
+  } = useLinkPendingArrival({
+    preview: search.preview,
+    read: detailRead,
+    works: currentWorks,
+    openField,
+    preparation: preparationState.data,
+    http,
+    updates,
+    queryClient,
+    navigate,
   })
   const { attention, attentionItems, attentionGroups } = useAttentionQueue(
     http,
@@ -406,6 +427,7 @@ export default function LibraryPage({
     detailData: detail.data,
     ownerField,
     noticeMovedOwner,
+    followed: linkPending !== null,
   })
   const completionIdentity = complete?.id === selectedReviewCaseId ? complete.identity : undefined
   const [pendingIdentity, setPendingIdentity] = useState<{
@@ -423,9 +445,6 @@ export default function LibraryPage({
     (reading && !failed && pendingIdentity !== null && pendingIdentity.id === search.preview
       ? pendingIdentity.identity
       : undefined)
-  // The selected work's Library row: its cover, and whether its header offers
-  // Find this book or shows its link, from the header's first frame (#1477).
-  const selectedRow = currentWorks.find((work) => work.reviewCaseId === selectedReviewCaseId)
   const visibleFields = detail.data?.fields.filter(primaryField) ?? []
   const currentActionableDestinations = visibleFields.map((field) => field.destination)
   const frozenDestinations =
@@ -435,7 +454,7 @@ export default function LibraryPage({
     .filter((field): field is ReviewField => field !== undefined)
   const urlSelected = visibleFields.find((field) => field.destination === search.field)
   const revealEmptyFields =
-    shownEmptyFields[selectedReviewCaseId] === true ||
+    shownEmptyFields[openedAs] === true ||
     (urlSelected !== undefined && emptyUnproposed(urlSelected))
   const omittedFields = revealEmptyFields ? [] : railFields.filter(emptyUnproposed)
   const renderedRailFields = revealEmptyFields
@@ -446,7 +465,8 @@ export default function LibraryPage({
   const selectedOwnerDestination = selected?.ownerControl ? selected.destination : null
   useEffect(() => {
     ownerField.current = selectedOwnerDestination
-  }, [selectedOwnerDestination])
+    openField.current = selected?.destination
+  }, [selected?.destination, selectedOwnerDestination])
   const shownCaseId = detail.data?.id
   useEffect(() => {
     if (!shownCaseId || headingFocus.current !== shownCaseId) return
@@ -497,19 +517,17 @@ export default function LibraryPage({
     detail.data && search.preview ? upcomingWork?.id : undefined,
   )
   const coverPrepareFailure = useCoverPrepareFailure(selectedReviewCaseId)
+  const checkRetry = givenUpRetry.answered ? givenUpRetry.retry : null
+  // A link no preparation used after one could not finish (#1941).
+  const linkNotice =
+    selectedRow?.link?.state === 'preparation_failed'
+      ? unusedLinkNotice(unusedLinkLine(selectedRow.preparation, checkRetry))
+      : linkChangedNotice
+  const pendingState = linkPending && linkPendingState(linkPending, preparationState.data)
   const controller = useReviewDecisionController({
     reviewCaseId: selectedReviewCaseId,
-    // A link no preparation used after one could not finish (#1941).
-    ...(selectedRow?.link?.state === 'preparation_failed'
-      ? {
-          linkNotice: unusedLinkNotice(
-            unusedLinkLine(
-              selectedRow.preparation,
-              givenUpRetry.answered ? givenUpRetry.retry : null,
-            ),
-          ),
-        }
-      : {}),
+    linkNotice,
+    linkPending: linkPending !== null,
     fields: detail.data?.fields ?? [],
     checking: detail.data?.checking ?? false,
     active: (destination) =>
@@ -636,7 +654,7 @@ export default function LibraryPage({
     detailFailed: detail.isError,
   })
   const staleCoverNotice = staleCover.notice
-  const routeIdentity = `${search.lens}:${search.q ?? ''}:${search.cursor ?? ''}:${search.attentionCursor ?? ''}:${search.preview ?? ''}:${search.work ?? ''}:${search.attention ?? ''}:${search.preparation ?? ''}`
+  const routeIdentity = `${search.lens}:${search.q ?? ''}:${search.cursor ?? ''}:${search.attentionCursor ?? ''}:${openedAs}:${search.work ?? ''}:${search.attention ?? ''}:${search.preparation ?? ''}`
   useRouteReadyFocus(routeIdentity, true)
   // Where focus was when the address chose a run: the page itself on arrival,
   // or the control that chose it.
@@ -1186,6 +1204,7 @@ export default function LibraryPage({
           }
           noLibraryConnected={noLibraryConnected}
           selectedWork={selectedWork}
+          openRow={selectedRow}
           queryText={queryText}
           runSearch={runSearch}
           submitSearch={submitSearch}
@@ -1336,6 +1355,7 @@ export default function LibraryPage({
                 title={displayedIdentity.title}
                 fields={renderedRailFields}
                 omittedCount={omittedFields.length}
+                pendingStatus={pendingState && linkPendingStatus[pendingState]}
                 selectedDestination={selected?.destination}
                 fieldRail={fieldRail}
                 activeFieldButton={activeFieldButton}
@@ -1350,12 +1370,25 @@ export default function LibraryPage({
                   setRevealFocusDestination(omittedFields[0]?.destination ?? null)
                   setShownEmptyFields((current) => ({
                     ...current,
-                    [selectedReviewCaseId]: true,
+                    [openedAs]: true,
                   }))
                 }}
               />
               {staleCoverNotice}
-              {complete?.id === selectedReviewCaseId && completionInspection === null ? (
+              {linkPending && pendingState ? (
+                <LinkPendingCanvas
+                  field={selected}
+                  state={pendingState}
+                  line={linkPendingLine(
+                    linkPending,
+                    pendingState,
+                    selectedRow?.preparation,
+                    checkRetry,
+                  )}
+                  controller={controller}
+                  linkNotice={linkNotice}
+                />
+              ) : complete?.id === selectedReviewCaseId && completionInspection === null ? (
                 <ReviewCompletion
                   restartSentence={restartSentence}
                   fields={complete.fields}
@@ -1407,6 +1440,7 @@ export default function LibraryPage({
               {/* With no canvas on screen its Reload is offered here (#1346). */}
               {controller.reloadRequired &&
               (!selected ||
+                linkPending !== null ||
                 (complete?.id === selectedReviewCaseId && completionInspection === null)) ? (
                 <ReloadCase reloading={detail.isFetching} settle={controller.settle} />
               ) : null}
@@ -1419,7 +1453,7 @@ export default function LibraryPage({
                     value={detail.data.recordingIdentityBasis}
                     admission={detail.data.recordingAdmissionBasis}
                     scope={detail.data.audiobookReviewScope}
-                    offered={detail.data.fields
+                    offered={(linkPending ? [] : detail.data.fields)
                       .filter(railOffers)
                       .map((field) => field.destination)}
                   />
@@ -1427,16 +1461,17 @@ export default function LibraryPage({
               ) : null}
               {contextualFields.length ? (
                 <ContextualFields
-                  key={selectedReviewCaseId}
+                  key={openedAs}
                   fields={contextualFields}
+                  pinsHidden={linkPending !== null}
                   controller={controller}
                   choose={choose}
                   notice={ownerNotice?.caseId === selectedReviewCaseId ? ownerNotice : null}
                 />
               ) : null}
               <WorkSources
-                comparison={selectedMode.choiceMode}
-                outcomes={selectedLibraryWork?.preparationOutcomes ?? []}
+                comparison={!linkPending && selectedMode.choiceMode}
+                outcomes={selectedRow?.preparationOutcomes ?? []}
               />
             </>
           )}

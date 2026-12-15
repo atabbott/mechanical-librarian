@@ -570,6 +570,7 @@ export const LibraryWorks = ({
   onSelectPreparation,
   noLibraryConnected,
   selectedWork,
+  openRow,
   queryText,
   runSearch,
   submitSearch,
@@ -599,6 +600,8 @@ export const LibraryWorks = ({
   onSelectPreparation: (runId: string) => void
   noLibraryConnected: boolean
   selectedWork: LibraryWorkView | undefined
+  /** The open case's row, which can still list the case it replaced (#2219). */
+  openRow: LibraryWorkView | undefined
   queryText: string
   runSearch: (value: string) => void
   submitSearch: (event: SyntheticEvent<HTMLFormElement, SubmitEvent>) => void
@@ -713,7 +716,8 @@ export const LibraryWorks = ({
                 !preparationSelected &&
                 (selectedWork
                   ? selectedWork.workId === work.workId
-                  : work.reviewCaseId !== undefined && search.preview === work.reviewCaseId)
+                  : work.reviewCaseId !== undefined &&
+                    (search.preview === work.reviewCaseId || openRow?.workId === work.workId))
               }
               retained={retained}
               select={select}

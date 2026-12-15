@@ -33,6 +33,7 @@ export const useCaseSuccessor = ({
   detailData,
   ownerField,
   noticeMovedOwner,
+  followed,
 }: {
   /** The URL's selected case. */
   preview: string | undefined
@@ -52,6 +53,8 @@ export const useCaseSuccessor = ({
    * open owner control for `destination`, and gives its field heading focus.
    */
   noticeMovedOwner: (caseId: string, destination: string, text: string) => void
+  /** The case waits for its book link and is followed in place instead (#2219). */
+  followed: boolean
 }) => {
   const selectedTargetRef = useRef<{
     caseId: string
@@ -182,7 +185,7 @@ export const useCaseSuccessor = ({
     preview,
   ])
   useEffect(() => {
-    if (!updates || !preview) return
+    if (!updates || !preview || followed) return
     return updates.subscribe((update) => {
       if (update.topic !== 'library') return
       if (
@@ -212,13 +215,14 @@ export const useCaseSuccessor = ({
         setSuccessorGeneration((generation) => generation + 1)
       }
     })
-  }, [http, preview, updates])
+  }, [followed, http, preview, updates])
   useEffect(() => {
     const selectedTarget = selectedTargetRef.current
     const successorIds = [...pendingSuccessorRef.current]
     if (
       !data ||
       retained ||
+      followed ||
       !selectedTarget ||
       !successorIds.length ||
       selectedTarget.caseId !== preview ||
@@ -299,6 +303,7 @@ export const useCaseSuccessor = ({
   }, [
     data,
     retained,
+    followed,
     works,
     http,
     navigate,

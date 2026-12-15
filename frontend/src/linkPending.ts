@@ -1,0 +1,47 @@
+// What an open work says while no preparation has read its current book link,
+// or its withdrawal (#2219). Its old options are refused until one has, so the
+// page shows none: each undecided field says it is finding options instead.
+import type { CaseDetailView, PreparationView } from './api/http'
+import { linkName, sourceName, unusedLinkLine } from './findThisBook'
+
+export type LinkPending = NonNullable<CaseDetailView['linkPending']>
+export type LinkPendingState = 'finding' | 'paused' | 'failed'
+
+/** A preparation that ended without reading the link says so, even while paused. */
+export const linkPendingState = (
+  pending: LinkPending,
+  preparation: PreparationView | undefined,
+): LinkPendingState =>
+  pending.preparationFailed
+    ? 'failed'
+    : // The masthead's own words for these are paused and stopped.
+      preparation?.paused ||
+        preparation?.recovery_required ||
+        preparation?.presentation?.state === 'blocked'
+      ? 'paused'
+      : 'finding'
+
+/** An undecided field's tab. */
+export const linkPendingStatus = {
+  finding: 'Finding options',
+  paused: 'Paused',
+  failed: 'No options yet',
+} as const satisfies Record<LinkPendingState, string>
+
+/** The one waiting line. The work's row says whether and when a failure is retried. */
+export const linkPendingLine = (
+  { link }: LinkPending,
+  state: LinkPendingState,
+  preparation: Parameters<typeof unusedLinkLine>[0],
+  givenUpRetry: string | null,
+) => {
+  if (state === 'failed')
+    return link
+      ? unusedLinkLine(preparation, givenUpRetry)
+      : unusedLinkLine(preparation, givenUpRetry, 'there are no new options yet')
+  if (state === 'paused') return 'Options will appear when preparation resumes.'
+  if (!link) return 'Link withdrawn. Finding options again…'
+  return link.provider === null
+    ? `Finding options for ${linkName(link)}…`
+    : `Finding options for ${linkName(link)} from ${sourceName(link.provider)}…`
+}

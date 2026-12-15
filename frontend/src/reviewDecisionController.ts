@@ -216,6 +216,7 @@ export const useReviewDecisionController = ({
   reviewCaseId,
   fields,
   checking = false,
+  linkPending = false,
   active,
   onAdvance,
   onComplete,
@@ -227,6 +228,9 @@ export const useReviewDecisionController = ({
   fields: CaseDetailView['fields']
   // The case waits for its Book matching check; no choice is sent meanwhile.
   checking?: boolean
+  // No preparation has read the work's current book link (#2219); no choice is
+  // sent meanwhile, and unlike a check it leaves moving between works alone.
+  linkPending?: boolean
   active: (destination: string) => boolean
   onAdvance: (field: string) => Promise<void> | void
   onComplete?: (fields: CaseDetailView['fields']) => Promise<void> | void
@@ -618,7 +622,7 @@ export const useReviewDecisionController = ({
   const chosen = (destination: string) =>
     [...entries].reverse().find((entry) => entry.command.destination === destination) ?? null
   const retry = () => {
-    if (!failed || held !== null) return
+    if (!failed || held !== null || linkPending) return
     announce(
       reviewCaseId,
       failed.command.destination,
@@ -632,7 +636,7 @@ export const useReviewDecisionController = ({
     void decision.mutateAsync(failed.command).catch(() => undefined)
   }
   const submit = (command: DecisionCommand) => {
-    if (held !== null || checking) return false
+    if (held !== null || checking || linkPending) return false
     const settled = settledFor(reviewCaseId)
     // Two presses of the same choice, or a second choice for a field whose
     // first is still in flight, are the same decision. Neither becomes a
@@ -697,7 +701,7 @@ export const useReviewDecisionController = ({
     // Choices remain readable while the exact field records in place. Submit
     // itself rejects any repeated or alternate command for that field.
     recording: outstanding.length > 0,
-    canRetry: failed !== null && held === null,
+    canRetry: failed !== null && held === null && !linkPending,
     retry,
     reloadRequired: held !== null,
     // Every decision control of the case is disabled while it is checked.

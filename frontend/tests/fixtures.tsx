@@ -129,6 +129,7 @@ export const detail: CaseDetailView = {
   current: true,
   checking: false,
   checkGivenUp: false,
+  linkPending: null,
   target: {
     connection: 'local',
     library: 'Books',

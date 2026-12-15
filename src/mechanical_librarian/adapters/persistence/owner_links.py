@@ -23,6 +23,9 @@ from typing import cast
 from mechanical_librarian.adapters.persistence.review_preparation import (
     mark_preparation_work_fresh,
 )
+from mechanical_librarian.adapters.persistence.review_sql import (
+    _LATEST_PREPARATION_FAILED_SQL,
+)
 from mechanical_librarian.adapters.persistence.transactions import TransactionScope
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.metadata_report import canonical_json
@@ -584,8 +587,8 @@ def owner_link_bound(connection: sqlite3.Connection, review_case_id: str) -> boo
 
     True when the report's link digest is the current link's, both absent
     included; a report and a link that disagree in any way, one present and
-    the other absent included, read False. The caller holds the write
-    transaction, so no link write lands between this read and its commit.
+    the other absent included, read False. A caller that writes on the answer
+    holds the write transaction, so no link write lands before its commit.
     """
     try:
         row = connection.execute(
@@ -610,3 +613,31 @@ def owner_link_bound(connection: sqlite3.Connection, review_case_id: str) -> boo
     if kind != "object" or type(bound) is not str:
         raise OwnerLinkStoreError("persisted owner link is invalid")
     return bool(bound == current)
+
+
+def pending_owner_link(
+    connection: sqlite3.Connection, review_case_id: str
+) -> tuple[OwnerLinkTarget | None, bool] | None:
+    """The link state a case's report was not prepared under, or None (#2219).
+
+    The current link's target, or None where the link was withdrawn, and
+    whether the work's latest preparation could not finish, by Library's
+    own rule. It answers exactly when the owner's decisions are refused
+    `link_changed`. The caller holds the read transaction.
+    """
+    if owner_link_bound(connection, review_case_id):
+        return None
+    try:
+        row = connection.execute(
+            "SELECT ml.connection_name,ml.library_name,ml.item_id,"
+            + _LATEST_PREPARATION_FAILED_SQL
+            + " FROM review_cases review JOIN metadata_reports ml "
+            "ON ml.report_id=review.report_id WHERE review.review_case_id=?",
+            (review_case_id,),
+        ).fetchone()
+    except sqlite3.Error as error:
+        raise OwnerLinkStoreError("persisted owner link is unavailable") from error
+    if row is None or row[3] not in {0, 1}:
+        raise OwnerLinkStoreError("persisted owner link is unavailable")
+    link = current_owner_link_row(connection, OwnerLinkItem(*row[:3]))
+    return None if link is None else link.target, bool(row[3])

@@ -46,7 +46,11 @@ import {
   withheldLines,
 } from '../findThisBook'
 import type { Refusal } from '../findThisBook'
-import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
+import {
+  invalidateForegroundQueries,
+  queryWorkClass,
+  useRequiredQuery as useQuery,
+} from '../queryWork'
 import { requestKey } from '../reviewDecisionController'
 import { useReviewContext } from '../router'
 import { LinkPill, LinkView } from './BookLink'
@@ -93,7 +97,7 @@ export function FindThisBookEntry({
   /** A work with no case has no Evidence or More, so the entry brings its own nav. */
   wrap?: (entry: ReactNode) => ReactNode
 }) {
-  const { http } = useReviewContext()
+  const { http, queryClient } = useReviewContext()
   // Only the three parts that address the link travel, whatever else the target names.
   const address = target && {
     connection: target.connection,
@@ -234,7 +238,11 @@ export function FindThisBookEntry({
           preparation={row?.preparation ?? null}
           start={open}
           refresh={async () => {
-            const read = await view.refetch()
+            // The open work's case says whether its options still stand (#2219).
+            const [read] = await Promise.all([
+              view.refetch(),
+              invalidateForegroundQueries(queryClient, { queryKey: ['review-case'] }),
+            ])
             if (read.data) setWritten({ row: rowKey, view: read.data })
           }}
           close={close}

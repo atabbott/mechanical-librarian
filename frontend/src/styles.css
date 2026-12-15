@@ -1397,6 +1397,16 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 }
 @media (prefers-reduced-motion:reduce) { .live-state i { animation:none!important; } }
 
+/* A field whose book link no preparation has read: its value as plain text on
+   one side, the waiting line where its new values will be on the other (#2219). */
+.link-pending-columns { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:20px 28px; margin-top:14px; }
+.link-pending-columns > section { min-width:0; overflow-wrap:anywhere; }
+.link-pending-columns > section > header { padding-bottom:8px; font-size:.75rem; }
+.link-pending-line { display:flex; align-items:baseline; gap:.5rem; margin:0; color:var(--soft); }
+.link-pending-line:not(.is-finding) i { animation:none; opacity:1; }
+.link-pending-line.is-paused { color:var(--notice); }
+@media (max-width:1024px) { .link-pending-columns { grid-template-columns:minmax(0, 1fr); } }
+
 /* Read-only per-work diagnostics: History keeps a quiet reading column while
    Evidence may widen for field comparison; neither carries Library controls. */
 .selected-work-diagnostics { display:flex; align-items:center; gap:.75rem; }
