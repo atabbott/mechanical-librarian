@@ -599,7 +599,7 @@ proposal, until its own rules qualify (#1479).
 
 Writes need the owner's library-scoped consent for the destinations Activity
 shows. Activation and upgrades carry only current consent; an upgrade adds
-new destinations, checked for capability at plan and claim. Owner grants must
+new destinations, capability-checked at plan and claim. Owner grants must
 match a fresh probe. A policy or consent change between the browser's
 re-read and the grant goes undetected; a capability or library change is
 refused.
