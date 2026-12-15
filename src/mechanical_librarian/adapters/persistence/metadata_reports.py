@@ -1482,6 +1482,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def operational_snapshot(self) -> dict[str, object]:
         return self._field_effect_activity.operational_snapshot()
 
+    def owner_stop_snapshot(self) -> dict[str, object]:
+        return self._field_effect_activity.owner_stop_snapshot()
+
     def _update_field_effect(
         self, operation: FieldEffectOperation, expected_state: str
     ) -> None:

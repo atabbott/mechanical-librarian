@@ -77,6 +77,8 @@ from mechanical_librarian.application.metadata_report import (
 )
 from mechanical_librarian.application.operations import (
     StageTimer,
+    aggregate_incidents,
+    needs_owner,
     operational_incidents,
 )
 from mechanical_librarian.application.proposal_sets import (
@@ -6692,6 +6694,98 @@ def test_actual_provider_credential_failure_projects_once_at_provider_scope(
         "work_id": None,
         "field": None,
     } in signals
+
+
+def test_owner_stop_signals_tell_a_refused_key_from_a_failure_that_retries(
+    application_path: Path,
+) -> None:
+    """#2208: a refused setting waits for Scan now; a transient failure and an
+    unavailable connection are tried again by themselves."""
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    repository.complete_review_discovery(
+        discovery,
+        1,
+        "a" * 64,
+        (_entry("refused", "1" * 64), _entry("retries", "2" * 64)),
+        12,
+    )
+    failures = {"refused": "configuration", "retries": "transient"}
+    for at in (13, 15):
+        action = repository.claim_review_pipeline_action(at)
+        assert action is not None and action.item_id is not None
+        repository.fail_review_pipeline_action(
+            action, failures[action.item_id], False, at + 1
+        )
+    for name, code, state in (
+        ("primary", "authentication", "paused"),
+        ("secondary", "unavailable", "paused"),
+        ("tertiary", "tls", "recovered"),
+        ("quaternary", "authorization", "checking"),
+    ):
+        repository._connection.execute(
+            "INSERT INTO review_preparation_connection_conditions VALUES(?,?,?,1,1,17)",
+            (name, code, state),
+        )
+
+    def stops() -> list[tuple[object, ...]]:
+        return sorted(
+            (
+                signal["kind"],
+                signal["cause"],
+                signal.get("connection"),
+                signal.get("code"),
+            )
+            for signal in cast(
+                "list[dict[str, object]]", repository.owner_stop_snapshot()["signals"]
+            )
+        )
+
+    waiting = stops()
+    status_signals = cast(
+        "list[dict[str, object]]", repository.operational_snapshot()["signals"]
+    )
+    owner_signals = cast(
+        "list[dict[str, object]]", repository.owner_stop_snapshot()["signals"]
+    )
+    repository.request_review_scan(
+        "primary",
+        "fiction",
+        "lib-1",
+        _PRODUCER,
+        18,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    scanned = stops()
+    repository._connection.execute(
+        "UPDATE review_preparation_connection_conditions SET state='recovered' "
+        "WHERE code<>'unavailable'"
+    )
+    checked = repository.owner_stop_snapshot()
+    repository.close()
+
+    assert waiting == [
+        ("authentication_failure", "target_connection", "primary", None),
+        ("authentication_failure", "target_connection", "quaternary", None),
+        ("automatic_recovery", "preparation_failure", None, "transient"),
+        ("automatic_recovery", "target_connection", "secondary", None),
+        ("owner_action_required", "preparation_failure", None, "configuration"),
+    ]
+    # Status reads the same signals: one definition.
+    assert all(signal in status_signals for signal in owner_signals)
+    assert needs_owner(aggregate_incidents(owner_signals))
+    # Scan now makes the refused book due, so nothing in it waits on the
+    # owner; only the refused connections still do.
+    assert scanned == [
+        ("authentication_failure", "target_connection", "primary", None),
+        ("authentication_failure", "target_connection", "quaternary", None),
+        ("automatic_recovery", "preparation_failure", None, "configuration"),
+        ("automatic_recovery", "preparation_failure", None, "transient"),
+        ("automatic_recovery", "target_connection", "secondary", None),
+    ]
+    assert not needs_owner(aggregate_incidents(checked["signals"]))
 
 
 def test_observed_provider_authentication_remains_in_complete_report(

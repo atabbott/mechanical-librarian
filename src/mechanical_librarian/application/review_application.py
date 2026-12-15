@@ -63,6 +63,7 @@ from mechanical_librarian.application.operations import (
     StageTimer,
     SupportExporter,
     TimingRepository,
+    provider_recovery_incidents,
 )
 from mechanical_librarian.application.owner_search import (
     OwnerSearchRefused,
@@ -196,6 +197,8 @@ class BrowserStateOwner(IdentifierImportStore, Protocol):
     def close(self) -> None: ...
 
     def operational_snapshot(self) -> dict[str, object]: ...
+
+    def owner_stop_snapshot(self) -> dict[str, object]: ...
 
     def field_effect_capability_suspension(
         self, connection: str, destination: str
@@ -1349,6 +1352,8 @@ class ReviewApplication:
             self._field_application.start()
         if self._preparation is not None:
             self._preparation.start()
+        if self._operations is not None:
+            self._operations.start_owner_refresh()
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.start()
 
@@ -1380,6 +1385,8 @@ class ReviewApplication:
             self._preparation.admit()
         if self._admit_activity_projection is not None:
             self._admit_activity_projection()
+        if self._operations is not None:
+            self._operations.start_owner_refresh()
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.start()
 
@@ -1495,6 +1502,14 @@ class ReviewApplication:
 
     def ready(self) -> bool:
         return self._operations is None or self._operations.ready()
+
+    def owner_word(self) -> str:
+        """The anonymous owner word (#2208): `ok`, `needs_owner`, or
+        `draining` while not ready. With no operational status nothing can
+        say that no work waits, so it answers needs_owner."""
+        if self._operations is None:
+            return "needs_owner"
+        return self._operations.owner_word()
 
     # The six session operations below deliberately bypass ``serialized``:
     # the session store owns its dedicated database and lock (#912), so owner
@@ -2786,6 +2801,12 @@ def compose_review_application(
                 field_application.case_changed(review_case_id)
 
         preparation.attach_updates(announce_preparation)
+
+    def owner_stops() -> dict[str, object]:
+        # The owner word's refresh waits behind every foreground request.
+        with admission.classify("background"):
+            return serialized(state_owner.owner_stop_snapshot)
+
     operations = (
         None
         if operational_timings is None
@@ -2796,6 +2817,12 @@ def compose_review_application(
             runtime_incidents=lambda: (
                 () if preparation is None else preparation.recovery_incidents
             ),
+            provider_incidents=lambda: (
+                ()
+                if provider_throttling is None
+                else provider_recovery_incidents(provider_throttling())
+            ),
+            owner_stops=owner_stops,
         )
     )
     overrides = {name: value for name, value in policy_libraries if value is not None}

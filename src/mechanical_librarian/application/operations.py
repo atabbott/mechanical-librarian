@@ -11,8 +11,10 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from threading import Event, Lock, Thread
 from typing import Callable, Final, Iterator, Protocol, Sequence, cast
 
 STAGES = (
@@ -42,8 +44,35 @@ KINDS = (
     "service_incompatibility",
 )
 SCOPES = ("runtime", "connection", "library", "category", "work", "field")
-# v2: an incident's code admits the item codes of #2013.
-OPERATIONAL_STATUS_SCHEMA: Final = "operational-status-v2"
+# v2: an incident's code admits the item codes of #2013. v3 (#2208): the
+# summary says whether work waits on the owner, counted before the cut; a
+# failed book that is tried again by itself is automatic recovery; refused
+# connections, write suspensions and provider recovery reach status.
+OPERATIONAL_STATUS_SCHEMA: Final = "operational-status-v3"
+# #2208, ADR-0114: the (kind, cause) pairs of work that nothing tries again
+# until the owner acts. The kind alone cannot say it: owner_action_required
+# also carries currentness conflicts, which are ordinary review. The owner's
+# own pause or suspension never counts.
+NEEDS_OWNER: Final = frozenset(
+    {
+        # A preparation stage could not record its failure: restart.
+        ("owner_action_required", "preparation_restart_required"),
+        # Audiobookshelf refused the connection's certificate, key or access.
+        ("authentication_failure", "target_connection"),
+        # A failed book with a refused key or setting waits for Scan now.
+        ("owner_action_required", "preparation_failure"),
+        # A source's lookups wait for Retry now.
+        ("authentication_failure", "provider_recovery"),
+        ("owner_action_required", "provider_recovery"),
+        # A consented field Audiobookshelf will not let the key write.
+        ("field_suspended", "write_permission"),
+        ("field_suspended", "write_field_unavailable"),
+    }
+)
+# The anonymous owner word is refreshed this often, and a word older than
+# the limit answers needs_owner: a refresh that keeps failing hides nothing.
+OWNER_WORD_REFRESH_SECONDS: Final = 60
+OWNER_WORD_STALE_SECONDS: Final = 300
 MAX_TIMINGS = 256
 MAX_INCIDENTS = 64
 MAX_SUPPORT_BYTES = 65_536
@@ -267,7 +296,12 @@ class SupportExporter(Protocol):
 
 
 class OperationalStatus:
-    """Compose one typed, value-free runtime snapshot."""
+    """Compose one typed, value-free runtime snapshot.
+
+    It also keeps the anonymous owner word (#2208, ADR-0114): `ok` or
+    `needs_owner`, computed by one background refresh a minute from the
+    owner-stop signals alone, so a request never reads the database.
+    """
 
     def __init__(
         self,
@@ -276,43 +310,103 @@ class OperationalStatus:
         timings: TimingRepository,
         support: SupportExporter | None = None,
         runtime_incidents: Callable[[], tuple[Incident, ...]] = lambda: (),
+        provider_incidents: Callable[[], tuple[Incident, ...]] = lambda: (),
+        owner_stops: Callable[[], dict[str, object]] | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._snapshot = snapshot
         self._timings = timings
         self._support = support
         self._runtime_incidents = runtime_incidents
+        self._provider_incidents = provider_incidents
+        self._owner_stops = owner_stops
+        self._monotonic = monotonic
         self._started = False
         self._draining = False
+        self._word_lock = Lock()
+        self._word: tuple[str, float] | None = None
+        self._stopped = Event()
+        self._thread: Thread | None = None
 
     def start(self) -> None:
         # Snapshot access proves exact-current repository reopen before ready.
         self._snapshot()
+        self.refresh_owner_word()
         self._started = True
+
+    def start_owner_refresh(self) -> None:
+        """Refresh the owner word once a minute until the drain; a second
+        start, or one after the drain began, does nothing."""
+        with self._word_lock:
+            if self._thread is not None or self._stopped.is_set():
+                return
+            self._thread = Thread(
+                target=self._refresh_until_drain, name="owner-word", daemon=True
+            )
+            self._thread.start()
+
+    def _refresh_until_drain(self) -> None:
+        while not self._stopped.wait(OWNER_WORD_REFRESH_SECONDS):
+            self.refresh_owner_word()
+
+    def refresh_owner_word(self) -> None:
+        """Compute the word once. A failed refresh keeps the last word; the
+        word's age then turns it into needs_owner."""
+        if self._owner_stops is None:
+            return
+        try:
+            incidents = (
+                self._runtime_incidents()
+                + self._provider_incidents()
+                + _aggregate(self._owner_stops().get("signals", ()))
+            )
+            word = "needs_owner" if needs_owner(incidents) else "ok"
+        except Exception:
+            # Advisory evidence: a failed read must not end the refresh.
+            return
+        with self._word_lock:
+            self._word = (word, self._monotonic())
+
+    def owner_word(self) -> str:
+        """`ok` or `needs_owner`, or the readiness word while not ready."""
+        if not self.ready():
+            return "draining"
+        with self._word_lock:
+            word = self._word
+        if word is None or self._monotonic() - word[1] > OWNER_WORD_STALE_SECONDS:
+            return "needs_owner"
+        return word[0]
 
     def begin_drain(self) -> None:
         self._draining = True
+        self._stopped.set()
 
     def ready(self) -> bool:
         return self._started and not self._draining
 
     def status(self) -> dict[str, object]:
-        incidents = (
-            self._runtime_incidents() + operational_incidents(self._snapshot())
-        )[:MAX_INCIDENTS]
+        everything = (
+            self._runtime_incidents()
+            + self._provider_incidents()
+            + _aggregate(self._snapshot().get("signals", ()))
+        )
+        incidents = everything[:MAX_INCIDENTS]
         return {
             "incidents": [value.to_data() for value in incidents],
             "readiness": "ready" if self.ready() else "draining",
             "schema_version": OPERATIONAL_STATUS_SCHEMA,
+            # Counted before the cut, so no incident past it goes unsaid.
             "summary": {
                 "automatic_recovery": sum(
-                    value.kind == "automatic_recovery" for value in incidents
+                    value.kind == "automatic_recovery" for value in everything
                 ),
                 "healthy": not any(
                     value.kind not in {"healthy_activity", "automatic_recovery"}
-                    for value in incidents
+                    for value in everything
                 ),
+                "needs_owner": needs_owner(everything),
                 "owner_action_required": sum(
-                    value.kind == "owner_action_required" for value in incidents
+                    value.kind == "owner_action_required" for value in everything
                 ),
             },
             "timings": [value.to_data() for value in self._timings.list()],
@@ -329,7 +423,17 @@ class OperationalStatus:
         return self._support.export()
 
 
+def needs_owner(incidents: Iterable[Incident]) -> bool:
+    """Whether any incident is work that waits on the owner (#2208)."""
+    return any((value.kind, value.cause) in NEEDS_OWNER for value in incidents)
+
+
 def aggregate_incidents(signals: object) -> tuple[Incident, ...]:
+    return _aggregate(signals)[:MAX_INCIDENTS]
+
+
+def _aggregate(signals: object) -> tuple[Incident, ...]:
+    """Every aggregated incident, sorted, before any cut."""
     # ``len`` and the iteration below are only reached once the exact-type test
     # has proven ``signals`` is a list or a tuple.
     if (
@@ -416,9 +520,43 @@ def aggregate_incidents(signals: object) -> tuple[Incident, ...]:
             1 if previous is None else previous.count + 1,
         )
         aggregated[key] = candidate
-    return tuple(sorted(aggregated.values(), key=lambda item: item.incident_id))[
-        :MAX_INCIDENTS
-    ]
+    return tuple(sorted(aggregated.values(), key=lambda item: item.incident_id))
+
+
+def provider_recovery_incidents(view: Mapping[str, object]) -> tuple[Incident, ...]:
+    """A source whose lookups wait for the owner's Retry now (#2208).
+
+    `view` is `provider_throttling_view`'s answer. A dormant source had its
+    key, permission or setting refused; an exhausted one with lookups still
+    deferred has used up its retries. A missing key's remedy, a long wait and
+    a source still retrying by itself do not count.
+    """
+    entries = view.get("entries")
+    if type(entries) is not list:
+        raise OperationsError("invalid_status")
+    signals: list[dict[str, object]] = []
+    for entry in entries:
+        if type(entry) is not dict:
+            raise OperationsError("invalid_status")
+        state, deferred = entry.get("state"), entry.get("deferred")
+        if type(deferred) is not int:
+            raise OperationsError("invalid_status")
+        if state == "dormant":
+            kind = "authentication_failure"
+        elif state == "exhausted" and deferred > 0:
+            kind = "owner_action_required"
+        else:
+            continue
+        signals.append(
+            {
+                "kind": kind,
+                "cause": "provider_recovery",
+                "scope": "library",
+                "connection": entry.get("adapter"),
+                "library": entry.get("library"),
+            }
+        )
+    return _aggregate(signals)
 
 
 def preparation_restart_incident(

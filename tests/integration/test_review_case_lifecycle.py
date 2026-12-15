@@ -991,6 +991,16 @@ def test_a_corrective_restore_writes_back_only_a_form_the_service_keeps_exactly(
                 )
                 if signal.get("work_id") == "item-1"
             ] == [("owner_action_required", "description")]
+            # It is ordinary review in Attention, so it never tells an
+            # outside monitor that work waits on the owner (#2208).
+            from mechanical_librarian.application.operations import (
+                aggregate_incidents,
+                needs_owner,
+            )
+
+            assert not needs_owner(
+                aggregate_incidents(repository.operational_snapshot()["signals"])
+            )
             # Activity counts it as waiting on the owner (#1430) until a later
             # report, read after the owner restores it, admits a new case.
             summary = repository.field_effect_activity_summary

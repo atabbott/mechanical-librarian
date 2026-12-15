@@ -5,6 +5,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -19,6 +20,7 @@ from mechanical_librarian.adapters.operational_evidence import (
 from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.private_recovery import PrivateCoverRecoveryStore
+from mechanical_librarian.application import operations
 from mechanical_librarian.application.metadata_report import (
     LedgerFromNewerBuild,
     LedgerRebuildRequired,
@@ -27,13 +29,19 @@ from mechanical_librarian.application.metadata_report import (
     provider_observation,
 )
 from mechanical_librarian.application.operations import (
+    MAX_INCIDENTS,
     MAX_SUPPORT_BYTES,
     MAX_TIMINGS,
+    NEEDS_OWNER,
+    OPERATIONAL_STATUS_SCHEMA,
+    Incident,
     OperationalStatus,
     OperationsError,
     StageTimer,
     StageTiming,
     aggregate_incidents,
+    needs_owner,
+    provider_recovery_incidents,
     support_preparation_incidents,
 )
 from mechanical_librarian.bootstrap import container
@@ -458,12 +466,309 @@ def test_status_is_not_ready_until_exact_current_snapshot_opens_and_drains() -> 
     assert service.status()["summary"] == {
         "automatic_recovery": 0,
         "healthy": True,
+        "needs_owner": False,
         "owner_action_required": 0,
     }
     service.begin_drain()
     assert not service.ready()
     assert service.status()["readiness"] == "draining"
     assert len(calls) >= 3
+
+
+# Every (kind, cause) pair status can carry that is not work waiting on the
+# owner (#2208): automatic recovery, the owner's own pause or suspension,
+# ordinary review and the stops this unit leaves uncounted.
+_NOT_OWNER_STOPS = (
+    ("automatic_recovery", "preparation_failure"),
+    ("automatic_recovery", "target_connection"),
+    ("automatic_recovery", "write_connection"),
+    ("automatic_recovery", "write_hold"),
+    ("automatic_recovery", "in_progress"),
+    ("automatic_recovery", "reconciliation"),
+    ("field_suspended", "owner_pause"),
+    ("field_suspended", "automatic_pause"),
+    ("field_suspended", "owner_suspension"),
+    ("category_suspended", "owner_suspension"),
+    ("field_suspended", "automatic_suspension"),
+    ("category_suspended", "automatic_suspension"),
+    ("field_suspended", "authority_unavailable"),
+    ("owner_action_required", "currentness_conflict"),
+    ("authentication_failure", "provider_authentication"),
+    ("healthy_activity", "planned"),
+    ("backup_failure", "backup"),
+    ("service_incompatibility", "service_incompatibility"),
+)
+
+
+def _incident(kind: str, cause: str, index: int = 0) -> Incident:
+    return Incident(f"incident:{kind}:{cause}:{index}", kind, cause, "runtime")
+
+
+def test_needs_owner_names_each_owner_stop_and_nothing_else() -> None:
+    assert NEEDS_OWNER == {
+        ("owner_action_required", "preparation_restart_required"),
+        ("authentication_failure", "target_connection"),
+        ("owner_action_required", "preparation_failure"),
+        ("authentication_failure", "provider_recovery"),
+        ("owner_action_required", "provider_recovery"),
+        ("field_suspended", "write_permission"),
+        ("field_suspended", "write_field_unavailable"),
+    }
+    for kind, cause in NEEDS_OWNER:
+        assert needs_owner([_incident(kind, cause)]), (kind, cause)
+    for kind, cause in _NOT_OWNER_STOPS:
+        assert not needs_owner([_incident(kind, cause)]), (kind, cause)
+    assert not needs_owner([_incident(kind, cause) for kind, cause in _NOT_OWNER_STOPS])
+    assert not needs_owner([])
+
+
+def test_status_counts_an_owner_stop_past_the_incident_cut() -> None:
+    """Healthy incidents sort before an owner stop; the summary still says it."""
+    signals: list[dict[str, object]] = [
+        {
+            "kind": "healthy_activity",
+            "cause": "planned",
+            "scope": "field",
+            "connection": "primary",
+            "library": "books",
+            "field": f"field-{index:03}",
+        }
+        for index in range(MAX_INCIDENTS + 6)
+    ]
+    signals.append(
+        {
+            "kind": "owner_action_required",
+            "cause": "preparation_failure",
+            "scope": "work",
+            "diagnostic_reference": "prep-0123456789abcdef",
+            "stage": "extraction",
+            "code": "configuration",
+            "attempt": 1,
+        }
+    )
+    service = OperationalStatus(
+        snapshot=lambda: {"signals": signals},
+        timings=LocalTimingStore(Path("unused"), enabled=False),
+    )
+    service.start()
+    status = service.status()
+    assert status["schema_version"] == OPERATIONAL_STATUS_SCHEMA
+    assert len(cast("list[object]", status["incidents"])) == MAX_INCIDENTS
+    assert all(
+        item["kind"] == "healthy_activity"
+        for item in cast("list[dict[str, object]]", status["incidents"])
+    )
+    assert status["summary"] == {
+        "automatic_recovery": 0,
+        "healthy": False,
+        "needs_owner": True,
+        "owner_action_required": 1,
+    }
+
+
+def _throttling(*entries: dict[str, object]) -> dict[str, object]:
+    return {
+        "generation": 1,
+        "retry": "available",
+        "answered": [],
+        "entries": [
+            {
+                "library": "fiction",
+                "adapter": "hardcover",
+                "state": "waiting",
+                "reasons": [],
+                "deferred": 1,
+                "next_retry_at": 100,
+                "remedy": None,
+                "notice_at": None,
+                "untried": False,
+                **entry,
+            }
+            for entry in entries
+        ],
+    }
+
+
+def test_provider_recovery_waits_on_the_owner_only_when_nothing_retries() -> None:
+    dormant = provider_recovery_incidents(
+        _throttling({"state": "dormant", "reasons": ["authentication"]})
+    )
+    assert [(item.kind, item.cause, item.scope, item.library) for item in dormant] == [
+        ("authentication_failure", "provider_recovery", "library", "fiction")
+    ]
+    assert needs_owner(dormant)
+    exhausted = provider_recovery_incidents(
+        _throttling({"state": "exhausted", "reasons": ["unavailable"], "deferred": 3})
+    )
+    assert [(item.kind, item.cause) for item in exhausted] == [
+        ("owner_action_required", "provider_recovery")
+    ]
+    assert needs_owner(exhausted)
+    # Nothing deferred, a missing key's remedy, a day-long wait and a source
+    # still retrying by itself say nothing to the monitor.
+    quiet: tuple[dict[str, object], ...] = (
+        {"state": "exhausted", "deferred": 0, "reasons": ["rate_limited"]},
+        {"state": "waiting", "remedy": "add_api_key", "reasons": ["rate_limited"]},
+        {"state": "waiting", "remedy": "check_api_key", "reasons": ["rate_limited"]},
+        {"state": "waiting", "notice_at": 0, "reasons": ["unavailable"]},
+        {"state": "checking"},
+    )
+    for entry in quiet:
+        assert provider_recovery_incidents(_throttling(entry)) == (), entry
+    assert provider_recovery_incidents(_throttling()) == ()
+    for malformed in ({}, {"entries": [1]}, {"entries": [{"deferred": "1"}]}):
+        with pytest.raises(OperationsError):
+            provider_recovery_incidents(malformed)
+
+
+def test_status_carries_provider_recovery_incidents() -> None:
+    service = OperationalStatus(
+        snapshot=lambda: {"signals": []},
+        timings=LocalTimingStore(Path("unused"), enabled=False),
+        provider_incidents=lambda: provider_recovery_incidents(
+            _throttling({"state": "dormant", "reasons": ["authorization"]})
+        ),
+    )
+    service.start()
+    status = service.status()
+    assert cast("dict[str, object]", status["summary"])["needs_owner"] is True
+    assert [
+        (item["kind"], item["cause"])
+        for item in cast("list[dict[str, object]]", status["incidents"])
+    ] == [("authentication_failure", "provider_recovery")]
+
+
+class _OwnerStops:
+    """Owner-stop reads the refresh makes, and what each answers."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.signals: list[dict[str, object]] = []
+        self.failure: Exception | None = None
+
+    def __call__(self) -> dict[str, object]:
+        self.calls += 1
+        if self.failure is not None:
+            raise self.failure
+        return {"signals": list(self.signals)}
+
+
+_A3 = {
+    "kind": "owner_action_required",
+    "cause": "preparation_failure",
+    "scope": "work",
+    "diagnostic_reference": "prep-0123456789abcdef",
+    "stage": "extraction",
+    "code": "authentication",
+    "attempt": 1,
+}
+
+
+def test_owner_word_is_read_from_the_cache_and_ages_into_needs_owner() -> None:
+    now = [1_000.0]
+    stops = _OwnerStops()
+    snapshots = []
+    service = OperationalStatus(
+        snapshot=lambda: snapshots.append(True) or {"signals": []},  # type: ignore[func-returns-value]  # reason: record-then-yield, as above
+        timings=LocalTimingStore(Path("unused"), enabled=False),
+        owner_stops=stops,
+        monotonic=lambda: now[0],
+    )
+    # Before the start nothing is ready: the readiness word.
+    assert service.owner_word() == "draining"
+    service.start()
+    assert (stops.calls, len(snapshots)) == (1, 1)
+    # Any number of requests read the cached word and nothing else.
+    for _ in range(500):
+        assert service.owner_word() == "ok"
+    assert (stops.calls, len(snapshots)) == (1, 1)
+    stops.signals = [_A3]
+    assert service.owner_word() == "ok"
+    service.refresh_owner_word()
+    assert service.owner_word() == "needs_owner"
+    stops.signals = []
+    service.refresh_owner_word()
+    assert service.owner_word() == "ok"
+    # A failed refresh keeps the last word for five minutes, then the word
+    # says the owner is needed.
+    stops.failure = OperationsError("invalid_status")
+    now[0] += 240
+    service.refresh_owner_word()
+    assert service.owner_word() == "ok"
+    now[0] += operations.OWNER_WORD_STALE_SECONDS - 240
+    assert service.owner_word() == "ok"
+    now[0] += 1
+    assert service.owner_word() == "needs_owner"
+    stops.failure = None
+    service.refresh_owner_word()
+    assert service.owner_word() == "ok"
+    service.begin_drain()
+    assert service.owner_word() == "draining"
+
+
+def test_owner_word_counts_runtime_and_provider_stops_and_needs_a_first_value() -> None:
+    timings = LocalTimingStore(Path("unused"), enabled=False)
+    restart = operations.preparation_restart_incident(
+        "prep-0123456789abcdef", "extraction", "unknown", 1, settlement_failed=False
+    )
+    runtime = OperationalStatus(
+        snapshot=lambda: {"signals": []},
+        timings=timings,
+        runtime_incidents=lambda: (restart,),
+        owner_stops=lambda: {"signals": []},
+    )
+    runtime.start()
+    assert runtime.owner_word() == "needs_owner"
+    provider = OperationalStatus(
+        snapshot=lambda: {"signals": []},
+        timings=timings,
+        provider_incidents=lambda: provider_recovery_incidents(
+            _throttling({"state": "exhausted", "deferred": 2})
+        ),
+        owner_stops=lambda: {"signals": []},
+    )
+    provider.start()
+    assert provider.owner_word() == "needs_owner"
+    # A start whose first refresh fails has no word to keep.
+    stops = _OwnerStops()
+    stops.failure = RuntimeError("store")
+    failed = OperationalStatus(
+        snapshot=lambda: {"signals": []}, timings=timings, owner_stops=stops
+    )
+    failed.start()
+    assert failed.ready()
+    assert failed.owner_word() == "needs_owner"
+
+
+def test_owner_refresh_runs_in_the_background_and_stops_on_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(operations, "OWNER_WORD_REFRESH_SECONDS", 0.01)
+    stops = _OwnerStops()
+    service = OperationalStatus(
+        snapshot=lambda: {"signals": []},
+        timings=LocalTimingStore(Path("unused"), enabled=False),
+        owner_stops=stops,
+    )
+    service.start()
+    service.start_owner_refresh()
+    service.start_owner_refresh()
+    stops.signals = [_A3]
+    deadline = time.monotonic() + 10
+    while service.owner_word() != "needs_owner" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert service.owner_word() == "needs_owner"
+    service.begin_drain()
+    thread = service._thread
+    assert thread is not None
+    thread.join(10)
+    assert not thread.is_alive()
+    calls = stops.calls
+    time.sleep(0.05)
+    assert stops.calls == calls
+    # A start after the drain began does nothing.
+    service.start_owner_refresh()
+    assert service._thread is thread
 
 
 def test_common_root_causes_aggregate_but_currentness_remains_work_local() -> None:
@@ -866,6 +1171,7 @@ def test_runtime_preparation_stop_is_closed_and_shared_with_support() -> None:
     assert status["summary"] == {
         "automatic_recovery": 0,
         "healthy": False,
+        "needs_owner": True,
         "owner_action_required": 1,
     }
     bundle = support_preparation_incidents({"signals": []}, (incident,))

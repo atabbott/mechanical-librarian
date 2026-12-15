@@ -58,12 +58,17 @@ from mechanical_librarian.application.field_effects import (
     GuardedFieldApplication,
     TargetServiceUnavailable,
 )
-from mechanical_librarian.application.operations import StageTimer, aggregate_incidents
+from mechanical_librarian.application.operations import (
+    StageTimer,
+    aggregate_incidents,
+    needs_owner,
+)
 from mechanical_librarian.application.write_plan import inline_row, plan_reason
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
+    AutomaticSafetyState,
 )
 from mechanical_librarian.domain.cover_evidence import (
     CoverSource,
@@ -4844,6 +4849,123 @@ def test_startup_contains_verification_read_failure_after_successful_apply(
     )
     effects.target.fail_reads_for.remove(first.plan.plan_id)
     assert effects.target.read(first.plan).value == first.plan.desired_value
+
+
+def _owner_stop_signals(
+    effects: _EffectEnvironment,
+) -> list[tuple[object, ...]]:
+    return sorted(
+        (
+            value["kind"],
+            value["cause"],
+            value["scope"],
+            value["connection"],
+            value["field"],
+        )
+        for value in effects.repository.owner_stop_snapshot()["signals"]
+    )
+
+
+def test_write_suspensions_wait_on_the_owner_only_for_a_consented_field(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2208: a refused permission or field waits on the owner where they
+    consented to write it; a lost connection and a hold clear by themselves."""
+    for scope, connection, destination, reason in (
+        ("destination", "primary", "title", "insufficient_permission"),
+        ("destination", "primary", "publisher", "field_unavailable"),
+        ("destination", "secondary", "title", "field_unavailable"),
+        ("destination", "primary", "subtitle", "unexpected_effect_behavior"),
+        ("connection", "primary", "title", "connection_unavailable"),
+    ):
+        effects.repository.suspend_field_effect_capability(
+            scope=scope,
+            connection=connection,
+            destination=destination,
+            reason=reason,
+            changed_at=effects.clock(),
+        )
+    unconsented = _owner_stop_signals(effects)
+    before = effects.repository.owner_stop_snapshot()["signals"]
+    effects.repository.grant_field_effect_consents(
+        "primary", ("books",), ("title", "publisher"), effects.clock()
+    )
+    consented = _owner_stop_signals(effects)
+    status = cast(
+        "list[dict[str, object]]",
+        effects.repository.operational_snapshot()["signals"],
+    )
+
+    automatic = [
+        ("automatic_recovery", "write_connection", "connection", "primary", None),
+        ("automatic_recovery", "write_hold", "field", "primary", "subtitle"),
+    ]
+    assert unconsented == automatic
+    assert not needs_owner(aggregate_incidents(before))
+    assert consented == sorted(
+        automatic
+        + [
+            (
+                "field_suspended",
+                "write_field_unavailable",
+                "field",
+                "primary",
+                "publisher",
+            ),
+            ("field_suspended", "write_permission", "field", "primary", "title"),
+        ]
+    )
+    assert needs_owner(aggregate_incidents(status))
+    assert all(
+        signal in status
+        for signal in effects.repository.owner_stop_snapshot()["signals"]
+    )
+
+
+def test_pauses_and_suspensions_name_whose_choice_they_were(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2208: Automatic's pause and the Writes pause are two causes; a
+    suspension is the owner's unless recording a decision set it."""
+    effects.repository.set_automatic_safety_state(
+        AutomaticSafetyState(
+            True,
+            "automatic_authority_failed",
+            (("cover", "automatic_admission_failed"), ("title_layout", "owner")),
+        ),
+        effects.clock(),
+    )
+    effects.repository.set_field_effect_paused(True, effects.clock())
+    recorded = sorted(
+        (value["kind"], value["cause"], value["category"])
+        for value in effects.repository.operational_snapshot()["signals"]
+        if value["kind"] in {"field_suspended", "category_suspended"}
+    )
+    effects.repository.set_automatic_safety_state(
+        AutomaticSafetyState(False, "owner", ()), effects.clock()
+    )
+    owner = [
+        (value["kind"], value["cause"])
+        for value in effects.repository.operational_snapshot()["signals"]
+        if value["kind"] == "field_suspended"
+    ]
+    incidents = aggregate_incidents(
+        effects.repository.operational_snapshot()["signals"]
+    )
+
+    assert recorded == [
+        ("category_suspended", "automatic_suspension", "cover"),
+        ("category_suspended", "owner_suspension", "title_layout"),
+        ("field_suspended", "automatic_pause", None),
+        ("field_suspended", "automatic_suspension", None),
+        ("field_suspended", "owner_pause", None),
+    ]
+    assert sorted(owner) == [
+        ("field_suspended", "owner_pause"),
+        ("field_suspended", "owner_suspension"),
+    ]
+    # The owner's own choices never ask a monitor for them.
+    assert not needs_owner(incidents)
 
 
 def test_shared_backup_and_service_failures_project_above_field_scope(

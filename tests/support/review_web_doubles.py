@@ -271,6 +271,9 @@ class FakeReviewRepository:
         self.operational_snapshot: Callable[[], dict[str, object]] = lambda: {
             "signals": []
         }
+        self.owner_stop_snapshot: Callable[[], dict[str, object]] = lambda: {
+            "signals": []
+        }
 
     def close(self) -> None:
         # The double holds no connection, so the owner's shutdown has nothing
