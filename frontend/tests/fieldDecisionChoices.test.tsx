@@ -269,6 +269,14 @@ describe('a click on a metadata choice card', () => {
     expect(onChoose).toHaveBeenCalledTimes(1)
   })
 
+  it('chooses nothing from the second click of a double-click', async () => {
+    const { onChoose, part, radio } = open()
+    await userEvent.dblClick(part('.description-value p'))
+    expect(onChoose).toHaveBeenCalledTimes(1)
+    await userEvent.dblClick(radio)
+    expect(onChoose).toHaveBeenCalledTimes(2)
+  })
+
   it('leaves every other control and the open evidence to their own job', async () => {
     const { onChoose, onPress, part, toggle } = open()
     await userEvent.click(screen.getByRole('button', { name: 'Read full description' }))

@@ -6,7 +6,7 @@ import type { SyntheticEvent } from 'react'
 
 import { refusalCopy, uncertainWriteOutcome } from '../api/http'
 import type { CoverObservationView, CoverTasteSuggestion, DecisionCommand } from '../api/http'
-import { choiceRadios, moveChoiceFocus } from '../choiceGroup'
+import { choiceRadios, firstClick, moveChoiceFocus } from '../choiceGroup'
 import { useCoverChoiceData } from '../coverChoices'
 import type { CoverPrepareFailure, RecordCoverPrepareFailure } from '../coverChoices'
 import {
@@ -680,9 +680,9 @@ function CoverCard({
         disabled={cardDisabled}
         // One tap records, as on every other field; a card that says Match
         // not confirmed is itself the explicit choice (#1290).
-        onClick={() => {
+        onClick={firstClick(() => {
           if (actionableCandidate && !selected) choose(outcome, value)
-        }}
+        })}
       >
         <KeyBadge position={radio?.['aria-posinset']} />
         <span className="library-cover-image">
@@ -773,9 +773,9 @@ function UnavailableCurrentCard({
         {...radio}
         className={`library-cover-card is-current${keepSelected ? ' is-selected' : ''}`}
         disabled={disabled || !keeps}
-        onClick={() => {
+        onClick={firstClick(() => {
           if (keeps) choose('keep_current')
-        }}
+        })}
       >
         <KeyBadge position={radio?.['aria-posinset']} />
         <span className="library-cover-image" role="img" aria-label="Current cover unavailable">

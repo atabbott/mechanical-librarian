@@ -5342,6 +5342,19 @@ def test_a_long_description_is_chosen_from_anywhere_on_its_card(touch) -> None:
             press(text, 40, 12)
         assert recorded.value.ok, recorded.value.text()
         assert outcomes == ["accept"]
+        if touch is None:
+            # The page moves on, and the second click of a double-click lands
+            # on the next field's choice: it chooses nothing.
+            following = page.get_by_role("radio").first
+            expect(following).to_have_accessible_name(re.compile("series|value"))
+            expect(following).to_be_enabled()
+            place = following.bounding_box()
+            assert place
+            page.mouse.move(place["x"] + 60, place["y"] + 20)
+            page.mouse.down(click_count=2)
+            page.mouse.up(click_count=2)
+            expect(following).to_have_attribute("aria-checked", "false")
+            assert outcomes == ["accept"]
         radio, card = card_of("Choose proposed description")
         expect(radio).to_have_attribute("aria-checked", "true")
 

@@ -13,6 +13,7 @@ import { useId, useMemo, useRef, useState } from 'react'
 import { BuildMismatchError } from '../api/http'
 import type { ChoiceContextView, EvidenceView } from '../api/http'
 import { StaleBuildRead } from '../components/StaleBuildRead'
+import { firstClick } from '../choiceGroup'
 import type { choiceRadios } from '../choiceGroup'
 import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
 import {
@@ -406,7 +407,7 @@ export function MetadataChoice({
       }}
       onClick={(event) => {
         const from = pressed.current
-        if (!from || !onCard(event.target)) return
+        if (!from || !onCard(event.target) || event.detail > 1) return
         const moved = Math.hypot(event.clientX - from.x, event.clientY - from.y) > 5
         if (moved && getSelection()?.type === 'Range') return
         choice.current?.focus({ preventScroll: true })
@@ -432,7 +433,7 @@ export function MetadataChoice({
         {...radio}
         disabled={disabled}
         // Choosing the pinned value again would record a new decision and end the pin.
-        onClick={pinned ? undefined : onChoose}
+        onClick={pinned ? undefined : firstClick(onChoose)}
       >
         <KeyBadge position={radio['aria-posinset']} />
         <small>
