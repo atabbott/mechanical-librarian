@@ -1,6 +1,6 @@
 # ADR-0115: Let Automatic write the chosen adviser's descriptions
 
-- Status: proposed
+- Status: accepted (2026-12-15, the owner's own answer)
 - Date: 2026-12-15
 - Owners: project maintainers
 - Issues: #2229
