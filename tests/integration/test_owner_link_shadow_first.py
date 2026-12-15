@@ -15,11 +15,12 @@ have decided, been proposed or verified.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, closing
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from types import MappingProxyType
+from typing import Any, cast
 from unittest import mock
 
 import httpx
@@ -44,6 +45,7 @@ from mechanical_librarian.application.configuration import (
 )
 from mechanical_librarian.application.cover_consideration import _IDENTITY_ELIGIBLE
 from mechanical_librarian.application.metadata_report import (
+    AudioInspectionResult,
     GenerateMetadataReport,
     InspectionResult,
     MetadataReportError,
@@ -373,6 +375,9 @@ def _audio_client(
     )
 
 
+_AUDIO = audio_result(((ClaimKind.DURATION, "58200.000", "embedded_tag", None),))
+
+
 def _audio_report(
     tmp_path: Path,
     *,
@@ -381,6 +386,9 @@ def _audio_report(
     link: OwnerLinkTarget = AUDIO_LINK,
     cover_observer: Any = None,
     titled: bool = True,
+    audio: AudioInspectionResult = _AUDIO,
+    current: Mapping[TargetDestination, object] = MappingProxyType({}),
+    audible: Callable[[httpx.Request], httpx.Response] | None = None,
 ) -> MetadataReport:
     path = prep._store(tmp_path)
     prep._link(path, "audio", "audiobook", link)
@@ -393,9 +401,23 @@ def _audio_report(
             else field
             for field in fields
         )
+    fields = tuple(
+        field
+        if field.destination not in current
+        else TargetField(field.destination, TargetFieldState.EMPTY, None)
+        if current[field.destination] is None
+        else TargetField(
+            field.destination,
+            TargetFieldState.VALUE,
+            current[field.destination],  # type: ignore[arg-type]
+        )
+        for field in fields
+    )
     snapshot = TargetSnapshot(
         "audiobook",
-        prep.LOCAL_TITLE if titled else None,
+        cast(str, current.get(TargetDestination.TITLE, prep.LOCAL_TITLE))
+        if titled
+        else None,
         (selected,),
         fields=fields,
     )
@@ -406,7 +428,7 @@ def _audio_report(
             lambda: _audio_client(
                 AudibleCatalogMetadataProvider,
                 "audible_catalog",
-                lambda request: _audible(request, search=search),
+                audible or (lambda request: _audible(request, search=search)),
             ),
             authority="audible_catalog",
         ),
@@ -439,9 +461,7 @@ def _audio_report(
             ),
             mount=MediaMountConfiguration("audiobooks", "/media", "/library", True),
             limits=ReportLimits(),
-            audio_inspector=FakeAudioInspector(
-                audio_result(((ClaimKind.DURATION, "58200.000", "embedded_tag", None),))
-            ),
+            audio_inspector=FakeAudioInspector(audio),
             cover_observer=cover_observer,
         ).run(prep.ITEM, 0)
     )
@@ -601,7 +621,7 @@ def test_a_file_recording_link_decides_nothing_it_alone_reached(
     )
     assert filed.owner_link is not None and searched.owner_link is not None
     assert filed.owner_link.outcome == "admitted"
-    assert filed.owner_link.to_data() == searched.owner_link.to_data()
+    assert filed.owner_link == replace(searched.owner_link, runtime_confirmed=False)
     # What only the link reached is cited by no decision, exactly as for the
     # search link to the same ASIN.
     assert not _asin_citations(filed) & _reached(filed)

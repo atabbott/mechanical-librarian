@@ -58,7 +58,7 @@ from mechanical_librarian.application.cover_policy import (
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.audiobook_corroboration import (
-    admitted_audiobook_identity,
+    recording_identity_decides,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     AudiobookQualificationError,
@@ -678,8 +678,9 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         except (KeyError, TypeError, ValueError):
             return None
         # A work-route cover on an audiobook with no admitted recording is an
-        # owner choice only; it never mints automatic authority (#1642).
-        if report.audio is not None and not admitted_audiobook_identity(report):
+        # owner choice only; it never mints automatic authority (#1642). So is
+        # every cover beside a recording only the owner's band keeps (#2220).
+        if report.audio is not None and not recording_identity_decides(report):
             return None
         if (
             report.report_id != case.report_id

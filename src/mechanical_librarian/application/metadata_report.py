@@ -56,6 +56,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     candidate_narrator_disjoint,
     candidate_recording_runtime_veto,
     carried_asin_claim,
+    close_recording_runtime,
     companion_linked_asins,
     corroborated_recording_candidate,
     hardcover_edition_leads,
@@ -3695,13 +3696,27 @@ def _independent_lane_candidates(
     """Pass an ASIN lane the item's own identifier named through unchanged.
 
     Each product keeps its runtime comparison and is admitted unless its
-    runtime or variant names another recording.
+    runtime or variant names another recording. The owner's own recording
+    link, made where both running times were shown, keeps one inside the
+    loose band (#2220).
     """
+    link = lookup.owner_link
+    confirmed = (
+        link is not None
+        and link.runtime_confirmed
+        and lookup.requested_asin == link.identity
+    )
     passed = tuple(
         _shaped_with_runtime_comparison(
             candidate,
-            not candidate_recording_runtime_veto(
-                candidate, lookup.local_claims, lookup.audio
+            (
+                not candidate_recording_runtime_veto(
+                    candidate, lookup.local_claims, lookup.audio
+                )
+                or (
+                    confirmed
+                    and close_recording_runtime(candidate, lookup.local_claims)
+                )
             )
             and recording_variant_conflict(
                 candidate,

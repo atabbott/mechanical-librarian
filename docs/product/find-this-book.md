@@ -88,13 +88,17 @@ None of these closes the dialog and records nothing.
 Choose opens a confirmation, "Link this work to {title} by {authors} from
 {source}?", with a line for each thing about the record that disagrees with
 the work: another ISBN or ASIN, a collection of several books, a language
-outside the library's, none of the work's authors, or, for an audiobook,
-another running time. These lines inform the choice and do not block it.
+outside the library's or none of the work's authors. An audiobook whose
+running time differs shows both times: "Your files run 16 h 6 min; this
+listing says 16 h 10 min." These lines inform the choice and do not block it.
 
 The confirmation offers This book, and also This edition (an ebook record
 with an ISBN that is not a print or audio edition) or This recording (an
-Audible record whose running time, narrators and version agree with the
-file). A scope that is not offered says why.
+Audible record whose narrators and version agree with the file and whose
+running time is within ten minutes of it). A scope that is not offered says
+why. Above the buttons, a line for each scope names the fields it uses, such
+as "This recording also uses its subtitle, authors, narrators, publisher, and
+language." A scope that adds none has no line.
 
 Choosing records the link with your account and the time. The work is marked
 to be prepared again, and its library's scan is asked to start. While
@@ -146,6 +150,12 @@ value, so it is left to you." A cover that only the link supports is offered
 for your choice and is never switched automatically. A link never fills an
 ISBN or ASIN and never withdraws a decision you made.
 
+Automatic matching accepts a recording whose running time is within 90 seconds
+of your files, or up to 59 seconds more where the source states whole minutes.
+A recording you linked outside that is kept because you saw both
+times. Its values are offered for review, and while it is linked nothing on
+that work is decided automatically.
+
 ## Linking from a file
 
 Settings › Libraries ends each saved library's record with Import
@@ -159,6 +169,11 @@ work's title and authors, and the ones that will not, with the reason. Nothing
 is recorded until you choose Link. Every row that will be linked then becomes
 a link as this edition or this recording, in one import, and each work is
 prepared again. A row whose work is already linked is left alone.
+
+A recording linked from a file must have a running time that automatic
+matching would accept, because nobody has compared the two times. Otherwise
+the link reads contradicted. Choosing the same recording in Find this book
+keeps it.
 
 The import's Activity row offers Withdraw this import in its Details. After a
 confirmation that names the count, it withdraws each link from the import

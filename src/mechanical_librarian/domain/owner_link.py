@@ -23,10 +23,13 @@ from typing import Final, Literal, cast
 
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
+    RUNTIME_BAND_TIGHT_SECONDS,
     candidate_narrator_disjoint,
     candidate_recording_runtime_veto,
     candidate_runtime_seconds,
+    close_recording_runtime,
     local_claim_runtime_seconds,
+    tight_runtime_distance,
 )
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
@@ -36,7 +39,6 @@ from mechanical_librarian.domain.field_outcomes import language_identity
 from mechanical_librarian.domain.metadata_report import (
     ASSERTED_ASIN_BASES,
     AUDIO_FILE_FORMATS,
-    DURATION_AGREEMENT_BAND_SECONDS,
     OWNER_LINK_CLAIM_BASIS,
     AudioFacts,
     ClaimKind,
@@ -295,16 +297,22 @@ class OwnerLinkLookup:
 
     The source is kept only for a work link; an edition or recording is the
     same lookup whichever source the owner found it through.
+    `runtime_confirmed` says the owner chose a recording from a search, where
+    both running times were shown, so the loose band keeps it (#2220). It is
+    no part of the digest, which names the record alone.
     """
 
     medium: str
     scope: OwnerLinkScope
     provider: str | None
     identity: str
+    runtime_confirmed: bool = False
 
     def __post_init__(self) -> None:
         if (
-            self.medium not in OWNER_LINK_MEDIA
+            type(self.runtime_confirmed) is not bool
+            or (self.runtime_confirmed and self.scope is not OwnerLinkScope.RECORDING)
+            or self.medium not in OWNER_LINK_MEDIA
             or type(self.scope) is not OwnerLinkScope
             or (self.provider is None) != (self.scope is not OwnerLinkScope.WORK)
             or not record_identity_valid(
@@ -376,6 +384,8 @@ class OwnerLink:
             self.scope,
             self.provider if self.scope is OwnerLinkScope.WORK else None,
             self.identity,
+            # An identifiers file showed nobody a running time (#1478).
+            self.scope is OwnerLinkScope.RECORDING and self.provider is not None,
         )
 
 
@@ -476,9 +486,9 @@ def owner_link_contradiction(
 
     The owner chose the record; the file still has a say. An edition link's
     record must not state a print format for the linked ISBN, and a recording
-    link's product must state a runtime inside the band of the file's own
-    (its lane already demoted one outside it), of no other variant, crediting a
-    narrator the recording's own credits name. A work link is never
+    link's product must state a runtime inside the link's band of the file's
+    own (its lane already demoted one outside it), of no other variant,
+    crediting a narrator the recording's own credits name. A work link is never
     re-checked here: its record is the work, whatever the file's edition.
     """
     if scope is OwnerLinkScope.EDITION:
@@ -1006,7 +1016,10 @@ def _recording_withheld(
     """ADR-0088's re-check, as preparation will run it on the linked product."""
     if card.runtime_seconds is None:
         return WithheldScopeReason.NO_RUNTIME
-    if candidate_recording_runtime_veto(candidate, work.local_claims, work.audio):
+    # The owner sees both running times here, so the loose band is enough.
+    if candidate_recording_runtime_veto(
+        candidate, work.local_claims, work.audio
+    ) and not close_recording_runtime(candidate, work.local_claims):
         return WithheldScopeReason.RUNTIME
     reason = owner_link_contradiction(
         OwnerLinkScope.RECORDING,
@@ -1054,8 +1067,10 @@ def _card_contradictions(
         work.medium == "audiobook"
         and card.runtime_seconds is not None
         and work.runtime_seconds is not None
-        and abs(card.runtime_seconds - work.runtime_seconds)
-        > DURATION_AGREEMENT_BAND_SECONDS
+        and tight_runtime_distance(
+            work.runtime_seconds, card.runtime_seconds, provider_minutes=True
+        )
+        > RUNTIME_BAND_TIGHT_SECONDS
     ):
         found.append(
             (
@@ -1123,17 +1138,17 @@ def link_state(
 ) -> OwnerLinkState:
     """The state of a work's current link (S29).
 
-    While no current report binds the link's digest (Q5), the link has not
-    been read: `preparation_failed` when the work's latest preparation could
-    not finish (#1941), since no preparation is then on its way to read it,
-    and `preparing` otherwise, whatever the paused flag says; the flag
-    travels so the line can say preparation waits. A report that binds it
+    While no current report read the link as it stands, its band included
+    (Q5, #2220), it has not been read: `preparation_failed` when the work's
+    latest preparation could not finish (#1941), since no preparation is then
+    on its way to read it, and `preparing` otherwise, whatever the paused flag
+    says; the flag travels so the line can say preparation waits. A report that read it
     reads its outcome, whatever became of a later preparation: `linked`
     when the record was admitted, `waiting` with recovery's next retry when
     the source did not answer, `contradicted` with the re-check's reason, and
     `needs_replacing` with the outcome that makes the link unusable.
     """
-    if facts is None or facts.digest != link.digest:
+    if facts is None or not facts.reads(link.lookup):
         return OwnerLinkState(
             "preparation_failed" if preparation_failed else "preparing", paused=paused
         )

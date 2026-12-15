@@ -288,13 +288,12 @@ asserted lane ends `no_match`. It gives recording authority only.
 
 ### Owner links
 
-A work its owner linked to a record is read through the link first, on its
-own `link` lane ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)):
+An owner-linked work is read through the link first, on its own `link` lane ([ADR-0104](../architecture/decisions/0104-owner-identity-links.md)):
 a work link by its key, an edition link as its ISBN and a recording link as
 its ASIN. Edition links are re-checked against the stated format and
-recording links against the variant, a stated runtime inside the band and
-the narrators; a record that fails is dropped. The report's `owner_link` records the outcome:
-`admitted`, `contradicted` with its reason, `unavailable`, `merged`,
+recording links against the variant, the narrators and a stated runtime, in
+the loose band if chosen in Find this book, else the tight; a record that
+fails is dropped. The report's `owner_link` outcome is `admitted`, `contradicted` with its reason, `unavailable`, `merged`,
 `missing`, `source_disabled` or `medium_changed`.
 
 An admitted link's record supplies the anchor, its work title and creators.
@@ -302,9 +301,9 @@ The other sources get one anchored work lane instead of the local title and
 author lanes, and every title and creator comparison reads the anchor, so a
 record matching only the local values is not admitted. While the link
 stands with no anchor read, no work lane runs and nothing is admitted on the
-local values, and any standing audiobook link replaces the carried ASIN. A failed link lane is retried by provider recovery
-alone and first. Evidence only the link or its anchor admitted reaches review
-but decides nothing automatically.
+local values, and any standing audiobook link replaces the carried ASIN.
+Provider recovery retries a failed link lane alone and first. Evidence only
+the link or its anchor admitted decides nothing automatically.
 
 ### Work search ladder
 

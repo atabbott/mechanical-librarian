@@ -11,7 +11,8 @@ from typing import Final, Literal, cast
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
-    admitted_audiobook_identity,
+    owner_band_recordings,
+    recording_identity_decides,
 )
 from mechanical_librarian.domain.contributor_display_qualification import (
     F38_CONTRIBUTOR_DISPLAY_POLICY_CATEGORY,
@@ -443,6 +444,9 @@ def _audiobook_policy_identity(
 def _audiobook_destination(identity: str | None, policy_destination: str) -> str:
     """Route a recording to the owner unless a record qualifies its identity.
 
+    Beside a recording only the owner's band keeps, callers pass no identity,
+    so nothing is automatic (#2220).
+
     Ignore, Ask and unsupported are the owner's own routing and stay exactly as
     resolved; only Automatic is withdrawn, so an unqualified recording reaches
     the owner as `ask`/`manual` and never as a minting error (#967).
@@ -751,6 +755,17 @@ def _rich_routing(
             else ()
         ),
     )
+    link_only = frozenset(
+        category
+        for category, value in rich.items()
+        if value.outcome == "projected"
+        and owner_link_only(report, value.source_evidence_references)
+    )
+    # Beside a recording only the owner's band keeps, a rich value is asked,
+    # except one only the link reached: that keeps its route, and
+    # `_rich_field_outcome` withholds it naming the link (#2220).
+    owner_band = bool(owner_band_recordings(report))
+    decides = recording_identity_decides(report)
     rich_routes: dict[str, tuple[str, str | None]] = {}
     for rich_category, rich_field in rich_fields:
         rich_destination = destinations[rich_category]
@@ -764,7 +779,9 @@ def _rich_routing(
                 rich[rich_category].desired_value,
             )
             rich_destination = _audiobook_destination(
-                identity if admitted_audiobook_identity(report) else None,
+                identity
+                if decides or (owner_band and rich_category in link_only)
+                else None,
                 rich_destination,
             )
             rich_option = None if identity is None else identity.split(":", 1)[1]
@@ -790,7 +807,7 @@ def _rich_routing(
             current_values["subtitle"],
             split_subtitle,
         )
-        if media_kind == "audiobook"
+        if media_kind == "audiobook" and (not owner_band or "subtitle" in link_only)
         else None
     )
     carried_subtitle = (
@@ -809,12 +826,7 @@ def _rich_routing(
         series_preserved=series_preserved,
         subtitle_identity=subtitle_identity,
         carried_subtitle=carried_subtitle,
-        link_only=frozenset(
-            category
-            for category, value in rich.items()
-            if value.outcome == "projected"
-            and owner_link_only(report, value.source_evidence_references)
-        ),
+        link_only=link_only,
     )
 
 
@@ -902,7 +914,7 @@ def _decision_policy_route(
         else:
             identity = None
         policy_destination = _audiobook_destination(
-            identity if admitted_audiobook_identity(report) else None,
+            identity if recording_identity_decides(report) else None,
             policy_destination,
         )
     return category, policy_option, policy_destination

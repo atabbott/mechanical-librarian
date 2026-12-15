@@ -43,7 +43,7 @@ from mechanical_librarian.domain.audio_inspection import (
     AudioInspectionField,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
-    candidate_recording_runtime_veto,
+    recording_runtime_refused,
 )
 from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
 from mechanical_librarian.domain.cover_automatic_decision import (
@@ -4469,9 +4469,7 @@ def _review_unselectable_evidence(
                             ),
                         )
                         is not None
-                        or candidate_recording_runtime_veto(
-                            candidate, report.local_claims, report.audio
-                        )
+                        or recording_runtime_refused(report, provider, candidate)
                     )
                 )
                 if (

@@ -385,6 +385,11 @@ brackets are GitHub issues.
 - A book link whose next preparation could not finish now says "Link not used
   yet", and its link view gives the work's next step, instead of saying it is
   being prepared (#1941).
+- In Find this book you can now link an Audible listing as This recording when
+  its running time is up to ten minutes from your files. The confirmation shows
+  both times and which fields each link uses. The recording's values are then
+  offered for review, and nothing on that work is decided automatically
+  (#2220).
 
 ## 0.37.0 — Provider economy (in progress)
 

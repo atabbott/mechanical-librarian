@@ -191,6 +191,7 @@ def test_admitted_link_and_anchor_round_trip() -> None:
         "outcome": "admitted",
         "provider": "hardcover",
         "reason": None,
+        "runtime_confirmed": False,
         "scope": "work",
     }
 

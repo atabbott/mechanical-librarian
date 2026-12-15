@@ -183,7 +183,10 @@ clause 3 plans no carried lane. Under a work or edition link a carried
 product would be re-admitted on the local values, which never admit while
 the link stands. Under a recording link the item is asked with the product
 the owner chose, on the ASIN lane of each recording source. An ASIN the item's own
-surfaces assert is still asked. Clause 4's variant conflict, tight runtime
+surfaces assert is still asked. Clause 4's variant conflict, runtime
 band and narrator gate are reused for the linked product without exact work
-admission, because the owner has named the work. A product that fails them is
+admission, because the owner has named the work. The band is the loose one for
+a recording the owner chose from a search and the tight one for a recording an
+identifiers file named (ADR-0104 clause 4, #2220). A product that fails them is
 dropped, and the link reads contradicted with the failing gate as its reason.
+A recording only the loose band keeps is never carried.

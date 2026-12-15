@@ -5803,6 +5803,8 @@ class OwnerLinkFacts:
     a changed link makes a new report. `outcome` is what the read found,
     `reason` names a failed edition or recording re-check, and `anchor` is
     the linked record's title and creators the other sources were asked with.
+    `runtime_confirmed` is the lookup's own: the owner saw the recording's
+    running time, so the loose band kept it (#2220).
     """
 
     medium: str
@@ -5812,6 +5814,7 @@ class OwnerLinkFacts:
     outcome: str
     reason: str | None = None
     anchor: tuple[str, tuple[str, ...]] | None = None
+    runtime_confirmed: bool = False
 
     def __post_init__(self) -> None:
         # Imported here: the link module reads this one's identifier grammar.
@@ -5822,7 +5825,7 @@ class OwnerLinkFacts:
         )
 
         try:
-            self.lookup  # noqa: B018 - the lookup validates the four values
+            self.lookup  # noqa: B018 - the lookup validates its own values
         except (OwnerLinkError, ValueError) as error:
             raise ReportValueError("owner link facts are invalid") from error
         reasons = {value.value for value in OwnerLinkContradiction}
@@ -5866,8 +5869,16 @@ class OwnerLinkFacts:
         )
 
         return OwnerLinkLookup(
-            self.medium, OwnerLinkScope(self.scope), self.provider, self.identity
+            self.medium,
+            OwnerLinkScope(self.scope),
+            self.provider,
+            self.identity,
+            self.runtime_confirmed,
         )
+
+    def reads(self, lookup: OwnerLinkLookup) -> bool:
+        """Whether this read was of that link: its record, in its band."""
+        return self.lookup == lookup
 
     @property
     def digest(self) -> str:
@@ -5900,6 +5911,7 @@ class OwnerLinkFacts:
             "outcome": self.outcome,
             "provider": self.provider,
             "reason": self.reason,
+            "runtime_confirmed": self.runtime_confirmed,
             "scope": self.scope,
         }
 
@@ -5918,6 +5930,7 @@ def owner_link_facts_from_data(value: object) -> OwnerLinkFacts | None:
             "outcome",
             "provider",
             "reason",
+            "runtime_confirmed",
             "scope",
         },
     )
@@ -5933,6 +5946,7 @@ def owner_link_facts_from_data(value: object) -> OwnerLinkFacts | None:
         item["outcome"],
         item["reason"],
         anchor,
+        item["runtime_confirmed"],
     )
     if facts.digest != item["digest"]:
         raise ReportValueError("owner link digest is inconsistent")

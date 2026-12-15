@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -44,6 +45,7 @@ from mechanical_librarian.application.configuration import (
     TargetConnectionConfiguration,
 )
 from mechanical_librarian.application.metadata_report import (
+    AudioInspectionResult,
     GenerateMetadataReport,
     InspectionResult,
     ProviderBinding,
@@ -543,6 +545,11 @@ def _assert_edition_link(
     return report
 
 
+RECORDING_AUDIO = audio_result(
+    ((ClaimKind.DURATION, "58200.000", "embedded_tag", None),)
+)
+
+
 def _audnexus(runtime_minutes: int | None) -> AudnexusMetadataProvider:
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/chapters"):
@@ -575,8 +582,16 @@ def _audnexus(runtime_minutes: int | None) -> AudnexusMetadataProvider:
 
 
 def _recording_report(
-    tmp_path: Path, minutes: int | None, *, provider: str | None = "audible_catalog"
+    tmp_path: Path,
+    minutes: int | None,
+    *,
+    provider: str | None = "audible_catalog",
+    binding: ProviderBinding | None = None,
+    audio: AudioInspectionResult = RECORDING_AUDIO,
 ) -> MetadataReport:
+    source = binding or ProviderBinding(
+        "audnexus", True, lambda: _audnexus(minutes), authority="audnexus"
+    )
     path = _store(tmp_path)
     _link(
         path,
@@ -595,14 +610,7 @@ def _recording_report(
             target=FakeTarget([snapshot, snapshot]),
             inspector=FakeInspector(InspectionResult("c" * 64, ())),
             repository_factory=lambda: open_repository(path),
-            providers=(
-                ProviderBinding(
-                    "audnexus",
-                    True,
-                    lambda: _audnexus(minutes),
-                    authority="audnexus",
-                ),
-            ),
+            providers=(source,),
             connection=TargetConnectionConfiguration(
                 CONNECTION, "https://example.invalid", "/private/target"
             ),
@@ -612,13 +620,11 @@ def _recording_report(
                 "library-id",
                 "audiobook",
                 "audiobooks",
-                ("audnexus",),
+                (source.name,),
             ),
             mount=MediaMountConfiguration("audiobooks", "/media", "/library", True),
             limits=ReportLimits(),
-            audio_inspector=FakeAudioInspector(
-                audio_result(((ClaimKind.DURATION, "58200.000", "embedded_tag", None),))
-            ),
+            audio_inspector=FakeAudioInspector(audio),
         ).run(ITEM, 0)
     )
 
@@ -665,7 +671,8 @@ def test_a_file_recording_link_prepares_as_a_search_link_to_the_same_asin(
     filed = _recording_report(tmp_path / "file", 970, provider=None)
     assert filed.owner_link is not None and searched.owner_link is not None
     assert filed.owner_link.outcome == "admitted"
-    assert filed.owner_link.to_data() == searched.owner_link.to_data()
+    # Only whether the owner saw its running time differs (#2220).
+    assert filed.owner_link == replace(searched.owner_link, runtime_confirmed=False)
 
 
 def test_an_identifier_is_never_proposed_from_a_record_only_the_link_kept(

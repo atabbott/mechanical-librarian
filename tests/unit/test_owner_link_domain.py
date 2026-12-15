@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from mechanical_librarian.domain.metadata_report import (
@@ -313,7 +315,11 @@ def test_a_file_link_prepares_as_a_search_link_to_the_same_record() -> None:
         filed = OwnerLink("owner_link_" + "c" * 64, medium, scope, None, identity)
         assert (searched.source, filed.source) == ("search", "file")
         assert filed.digest == searched.digest
-        assert filed.lookup == searched.lookup
+        # Only a search showed the owner a recording's running time (#2220).
+        confirmed = scope is OwnerLinkScope.RECORDING
+        assert searched.lookup.runtime_confirmed is confirmed
+        assert filed.lookup == replace(searched.lookup, runtime_confirmed=False)
+        assert filed.lookup.digest == searched.lookup.digest
 
 
 # -- Owner search cards, eligibility and contradictions (S9, S15) ------------

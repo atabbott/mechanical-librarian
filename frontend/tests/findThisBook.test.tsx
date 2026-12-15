@@ -19,6 +19,8 @@ import {
   isbnValid,
   ownerTextValid,
   refusalFor,
+  contradictionLines,
+  scopeLines,
   withheldLines,
 } from '../src/findThisBook'
 import { createHttp, detail, library, renderRoute, loadRouteModules } from './fixtures'
@@ -598,6 +600,12 @@ describe('the dialog', () => {
         'This edition is not offered because Hardcover lists it as a print edition.',
       ),
     ).toBeVisible()
+    expect(
+      within(dialog).getByText(
+        'This book uses the record’s title, series, genres, description, and tags.',
+      ),
+    ).toBeVisible()
+    expect(within(dialog).queryByText(/^This edition also uses/u)).toBeNull()
     expect(within(dialog).queryByRole('button', { name: 'This edition' })).toBeNull()
     await user.click(within(dialog).getByRole('button', { name: 'This book' }))
     expect(await within(dialog).findByRole('alert')).toBeVisible()
@@ -919,6 +927,57 @@ describe('withheld scope words', () => {
     ).toEqual([
       'This recording is not offered because it is a different version of this audiobook.',
     ])
+  })
+})
+
+describe('running times', () => {
+  const runtime = (record: number) => ({
+    code: 'runtime' as const,
+    identifier: null,
+    language: null,
+    record,
+    work: 57_970,
+  })
+
+  it('shows both running times, and says why a recording too far away is not offered', () => {
+    const near = card({ scopes: ['work', 'recording'], contradictions: [runtime(58_200)] })
+    expect(contradictionLines(near)).toEqual([
+      'Your files run 16 h 6 min; this listing says 16 h 10 min.',
+    ])
+    expect(withheldLines(near, 'audible_catalog')).toEqual([])
+    const far = card({
+      scopes: ['work'],
+      withheld: [{ scope: 'recording', reason: 'runtime' }],
+      contradictions: [runtime(43_200)],
+    })
+    expect(contradictionLines(far)).toEqual(['Your files run 16 h 6 min; this listing says 12 h.'])
+    expect(withheldLines(far, 'audible_catalog')).toEqual([
+      'This recording is not offered because its running time does not match this audiobook.',
+    ])
+  })
+})
+
+describe('what each scope uses', () => {
+  it('says one line for each scope the card offers', () => {
+    const offered = card({ scopes: ['work', 'recording'] })
+    expect(scopeLines(offered, 'audible_catalog', 'audiobook')).toEqual([
+      'This book uses the record’s title, series, and description.',
+      'This recording also uses its subtitle, authors, narrators, publisher, and language.',
+    ])
+    expect(scopeLines(card({ scopes: ['work'] }), 'audible_catalog', 'audiobook')).toEqual([
+      'This book uses the record’s title, series, and description.',
+    ])
+    expect(scopeLines(card(), 'hardcover', 'ebook')).toEqual([
+      'This book uses the record’s title, series, genres, description, and tags.',
+      'This edition also uses its language.',
+    ])
+  })
+
+  it('says nothing where a link of that scope does not always add a field', () => {
+    expect(scopeLines(card(), 'open_library', 'ebook')).toEqual([
+      'This book uses the record’s title, description, and language.',
+    ])
+    expect(scopeLines(card({ scopes: ['work'] }), 'hardcover', 'audiobook')).toEqual([])
   })
 })
 

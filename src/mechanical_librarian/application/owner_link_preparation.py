@@ -119,6 +119,7 @@ def medium_changed_phase(link: OwnerLink) -> OwnerLinkPhase:
             lookup.provider,
             lookup.identity,
             OwnerLinkOutcome.MEDIUM_CHANGED.value,
+            runtime_confirmed=lookup.runtime_confirmed,
         )
     )
 
@@ -230,6 +231,7 @@ def _settled_facts(
         outcome.value,
         reasons[0].value if outcome is OwnerLinkOutcome.CONTRADICTED else None,
         anchor,
+        lookup.runtime_confirmed,
     )
 
 

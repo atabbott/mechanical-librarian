@@ -14,10 +14,10 @@ import type {
   WorkAddress,
 } from './api/http'
 import type { LibraryWorkView } from './api/http'
-import { ApiError, uncertainWriteOutcome } from './api/http'
+import { ApiError, TARGET_DESTINATIONS, uncertainWriteOutcome } from './api/http'
 import { givenUpCopy } from './bookMatchingRetry'
 import { formatRunningTime, formatWhen } from './dates'
-import { languageName } from './labels'
+import { destinationPhrase, languageName, listPhrase } from './labels'
 
 /**
  * The selected work's header actions, in order (L1). Swapping Evidence and
@@ -232,7 +232,7 @@ export const cardFacts = (card: OwnerSearchCard) =>
 // Confirmation (§6).
 export const confirmQuestion = (card: OwnerSearchCard, provider: OwnerLinkProvider) =>
   `Link this work to ${card.title}${byCreators(card.creators)} from ${sourceName(provider)}?`
-export const contradictionLines = (card: OwnerSearchCard, mediaKind: 'ebook' | 'audiobook') =>
+export const contradictionLines = (card: OwnerSearchCard) =>
   card.contradictions.map((each) => {
     switch (each.code) {
       case 'identifier':
@@ -246,7 +246,7 @@ export const contradictionLines = (card: OwnerSearchCard, mediaKind: 'ebook' | '
       case 'creators_disjoint':
         return 'The record names none of this work’s authors.'
       case 'runtime':
-        return `The recording runs ${runtimeText(Number(each.record))}. This ${mediaKind === 'audiobook' ? 'audiobook' : 'work'} runs ${runtimeText(Number(each.work))}.`
+        return `Your files run ${runtimeText(Number(each.work))}; this listing says ${runtimeText(Number(each.record))}.`
     }
   })
 /** Why This edition or This recording is not offered, unless a line above says it already. */
@@ -267,11 +267,9 @@ export const withheldLines = (card: OwnerSearchCard, provider: OwnerLinkProvider
       case 'no_runtime':
         return ['This recording is not offered because the record states no running time.']
       case 'runtime':
-        return listed.has('runtime')
-          ? []
-          : [
-              'This recording is not offered because its running time does not match this audiobook.',
-            ]
+        return [
+          'This recording is not offered because its running time does not match this audiobook.',
+        ]
       case 'narrators':
         return [
           'This recording is not offered because it credits none of this audiobook’s narrators.',
@@ -288,6 +286,30 @@ export const scopeButtons = {
   edition: 'This edition',
   recording: 'This recording',
 } as const satisfies Record<OwnerLinkScope, string>
+/**
+ * What each offered scope uses, one line each (#2220). The fields come from the
+ * shared vocabulary, which a backend test holds to what preparation offers. A
+ * scope that promises no field of its own has no line.
+ */
+export const scopeLines = (
+  card: OwnerSearchCard,
+  provider: OwnerLinkProvider,
+  medium: 'ebook' | 'audiobook',
+) => {
+  const sources: Readonly<
+    Record<string, Readonly<Partial<Record<OwnerLinkScope, readonly string[]>>>>
+  > = settingsVocabulary.owner_link_fields[medium]
+  return card.scopes.flatMap((scope) => {
+    const fields = TARGET_DESTINATIONS.filter((each) => sources[provider]?.[scope]?.includes(each))
+    if (!fields.length) return []
+    const list = listPhrase(fields.map(destinationPhrase))
+    return [
+      scope === 'work'
+        ? `This book uses the record’s ${list}.`
+        : `${scopeButtons[scope]} also uses its ${list}.`,
+    ]
+  })
+}
 
 // What the owner typed, in the one spelling the server accepts: NFC, with
 // runs of spaces collapsed and the ends trimmed, as an owner-entered value is

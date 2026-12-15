@@ -703,7 +703,7 @@ def test_description_import_writes_frozen_answers(pack: Path, tmp_path: Path) ->
     [
         (["harbour"], [], "is not in that description"),
         (["art"], [], "is not in that description"),
-        (["lighthouse"], ["Lighthouse"], "is marked twice in description 1"),
+        (["lighthouse"], ["Lighthouse"], "is marked twice in description {number}"),
         (["keeper\u2019s light"], ["Keeper's  light"], "is marked twice"),
         ([f"lighthouse{index}" for index in range(21)], [], "changed since"),
         (["l"], [], "changed since the sheet saved it"),
@@ -723,7 +723,11 @@ def test_description_import_refuses_unusable_terms(
     sheet = _description_sheet_answers(pack)
     case = _lighthouse_case(pack)
     sheet["answers"][case] = {"disposition": "either", "keep": keep, "remove": remove}
-    with pytest.raises(qp.PackRefused, match=message):
+    # The sheet numbers cases in id order, which moves with the report version.
+    section = qp.read_description_section(pack)
+    assert section is not None
+    number = list(section.cases).index(case) + 1
+    with pytest.raises(qp.PackRefused, match=message.format(number=number)):
         qp.import_description_answers(pack, _write(tmp_path / "d.json", sheet))
 
 

@@ -72,6 +72,7 @@ from mechanical_librarian.domain.metadata_report import (
     echoed_target_values,
     field_evidence_providers,
     local_identifier_asins,
+    owner_link_lanes,
     plan_alternative_discovery_title,
     provider_candidate_exact_work_identity_admission,
     provider_candidate_identity_title_claims,
@@ -570,6 +571,22 @@ def stated_runtime_agreement(
     )
 
 
+def close_recording_runtime(
+    candidate: ProviderCandidate, local_claims: tuple[LocalClaim, ...]
+) -> bool:
+    """Whether a product runs past the tight band, inside the loose one (#2220).
+
+    Both running times must be stated: a missing one never widens anything.
+    Only the owner, who saw both, can make such a product this recording.
+    """
+    return (
+        stated_runtime_agreement(
+            local_claim_runtime_seconds(local_claims), candidate
+        ).outcome
+        is CorroborationOutcome.WEAKLY_CORROBORATED
+    )
+
+
 def chapter_vector_agreement(
     local_durations: tuple[int, ...],
     provider: ProviderChapterStructure | None,
@@ -1009,6 +1026,10 @@ __all__ = [
     "local_chapter_durations_seconds",
     "local_claim_runtime_seconds",
     "local_runtime_seconds",
+    "close_recording_runtime",
+    "owner_band_recordings",
+    "recording_identity_decides",
+    "recording_runtime_refused",
     "loose_band_near_miss",
     "loose_band_survivors",
     "recording_lookup_hints",
@@ -1368,13 +1389,101 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
     }
 
 
-def admitted_audiobook_identity(report: MetadataReport) -> bool:
-    """Preserve stated-runtime admission, then try complete retained chapter timing."""
-    if type(report) is not MetadataReport:
-        raise CorroborationValueError("provider observation is invalid")
+def _source_admitted_identity(report: MetadataReport) -> bool:
+    """Stated-runtime admission, then complete retained chapter timing."""
     return (
         _stated_runtime_admitted(report) or recording_identity_basis(report) is not None
     )
+
+
+def owner_band_recordings(report: MetadataReport) -> frozenset[tuple[str, str]]:
+    """The products that count as this recording only on the owner's word (#2220).
+
+    Each is named by provider and candidate identity. The owner linked the
+    recording from a search, having seen both running times; the link's own
+    lane kept the product after every other re-check; and its running time is
+    past the tight band but inside the loose one. Another audiobook source's
+    copy of the linked ASIN with a running time in the same band joins it: it
+    repeats what the owner accepted. A product the sources' own rules accept
+    anyway, its chapters explaining the gap under an admitted identity, is not
+    one.
+    """
+    facts = report.owner_link
+    if (
+        facts is None
+        or not facts.runtime_confirmed
+        or facts.outcome != "admitted"
+        or report.audio is None
+    ):
+        return frozenset()
+    admitted: bool | None = None
+    found: set[tuple[str, str]] = set()
+    for observation, lane in owner_link_lanes(report):
+        kept = {member.edition_identity for member in lane.candidates}
+        for candidate in observation.candidates:
+            if candidate.identity not in kept or not close_recording_runtime(
+                candidate, report.local_claims
+            ):
+                continue
+            if not candidate_recording_runtime_veto(
+                candidate, report.local_claims, report.audio
+            ):
+                if admitted is None:
+                    admitted = _source_admitted_identity(report)
+                if admitted:
+                    continue
+            found.add((observation.provider, candidate.identity))
+    if found:
+        found.update(
+            (observation.provider, candidate.identity)
+            for observation in report.providers
+            if observation.authority in AUDIOBOOK_PROVIDER_AUTHORITIES
+            for candidate in (
+                *observation.candidates,
+                *observation.recording_lookup_candidates,
+            )
+            if facts.identity in _edition_asins(candidate)
+            and close_recording_runtime(candidate, report.local_claims)
+            and candidate_recording_runtime_veto(
+                candidate, report.local_claims, report.audio
+            )
+        )
+    return frozenset(found)
+
+
+def recording_runtime_refused(
+    report: MetadataReport,
+    observation: ProviderObservation,
+    candidate: ProviderCandidate,
+) -> bool:
+    """`candidate_recording_runtime_veto` over a report, less the owner's band."""
+    return candidate_recording_runtime_veto(
+        candidate, report.local_claims, report.audio
+    ) and (observation.provider, candidate.identity) not in owner_band_recordings(
+        report
+    )
+
+
+def admitted_audiobook_identity(report: MetadataReport) -> bool:
+    """Whether a recording's values may be offered for this item.
+
+    The sources' own rules admit it, or the owner's recording link does.
+    """
+    if type(report) is not MetadataReport:
+        raise CorroborationValueError("provider observation is invalid")
+    return _source_admitted_identity(report) or bool(owner_band_recordings(report))
+
+
+def recording_identity_decides(report: MetadataReport) -> bool:
+    """Whether the admitted recording may decide anything automatically.
+
+    A recording only the owner's band keeps offers its values and decides
+    none: beside one, no value of the report is automatic, whichever source
+    or file it came from (#2220, ADR-0104).
+    """
+    if type(report) is not MetadataReport:
+        raise CorroborationValueError("provider observation is invalid")
+    return _source_admitted_identity(report) and not owner_band_recordings(report)
 
 
 def candidate_narrator_disjoint(
@@ -1934,13 +2043,16 @@ def recording_admitted(report: MetadataReport) -> bool:
 
     It is the admission `admitted_recording_asin` carries, read without its
     carrying rules: an item whose own surfaces name an ASIN, or one whose
-    admitted products disagree on the edition, still admitted a recording.
+    admitted products disagree on the edition, still admitted a recording, and
+    so did the owner's link inside its own band (#2220).
     An audiobook that admitted none is searched again on a later preparation
     (#1451).
     """
     if type(report) is not MetadataReport:
         raise CorroborationValueError("provider observation is invalid")
-    return report.audio is not None and bool(_admitted_candidates(report))
+    return report.audio is not None and (
+        bool(_admitted_candidates(report)) or bool(owner_band_recordings(report))
+    )
 
 
 def recording_unmatched(report: MetadataReport) -> bool:

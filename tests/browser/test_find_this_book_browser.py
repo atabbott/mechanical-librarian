@@ -265,6 +265,8 @@ class _Served:
     link_reads: int = 0
     # The case work's title on its Library row, in place of the cohort's.
     case_title: str | None = None
+    # Its file's format, where a test needs an audiobook.
+    case_media_kind: str | None = None
 
 
 def _fulfill(route: Route, body: Any, status: int = 200) -> None:
@@ -297,6 +299,8 @@ def _serve(page: Page, served: _Served) -> None:
                 )
                 if served.case_title and work.get("review_case_id") == "case-1":
                     work["title"] = served.case_title
+                if served.case_media_kind and work.get("review_case_id") == "case-1":
+                    work["media_kind"] = served.case_media_kind
                 for chosen in (_NOT_MATCHED, _COULD_NOT_FINISH):
                     if work["work_id"] == chosen["work_id"]:
                         work["detail_kind"] = "report"
@@ -876,6 +880,95 @@ _DIALOG_FITS = """() => {
   }
 }"""
 _FITS = {"dialog": True, "body": True, "inside": True}
+
+
+@pytest.mark.parametrize("width", [1440, 390], ids=["1440", "390"])
+def test_the_confirmation_shows_both_running_times_and_what_each_scope_uses(
+    browser: Browser, width: int
+) -> None:
+    def record(position: int, seconds: int, **overrides: Any) -> dict[str, Any]:
+        difference = {
+            "code": "runtime",
+            "identifier": None,
+            "language": None,
+            "record": seconds,
+            "work": 57_970,
+        }
+        return _card(
+            position,
+            isbn=None,
+            asin="B0SYNE7P1K",
+            narrators=["Ilsa Brandt"],
+            runtime_seconds=seconds,
+            contradictions=[difference],
+            **overrides,
+        )
+
+    served = _Served(
+        view=_view() | {"sources": _SOURCES[2:]},
+        search=(
+            200,
+            _search(
+                [
+                    record(0, 58_200, scopes=["work", "recording"]),
+                    record(
+                        1,
+                        43_200,
+                        title="Dune Abridged",
+                        scopes=["work"],
+                        withheld=[{"scope": "recording", "reason": "runtime"}],
+                    ),
+                ]
+            ),
+        ),
+        case_media_kind="m4b",
+    )
+    page = _page(browser, served, width)
+    try:
+        _open_case(page)
+        dialog = _open_find(page)
+        _search_now(dialog)
+        confirm = dialog.get_by_role("region", name="Confirm the link")
+        dialog.get_by_role("button", name="Choose Dune", exact=True).click()
+        expect(confirm.locator(".find-book-differs li")).to_have_text(
+            ["Your files run 16 h 6 min; this listing says 16 h 10 min."]
+        )
+        book = "This book uses the record’s title, series, and description."
+        expect(confirm.locator(".find-book-withheld")).to_have_text(
+            [
+                book,
+                "This recording also uses its subtitle, authors, narrators,"
+                " publisher, and language.",
+            ]
+        )
+        scopes = confirm.get_by_role("group", name="Link as")
+        expect(scopes.get_by_role("button")).to_have_text(
+            ["This book", "This recording", "Back to results"]
+        )
+        assert page.evaluate(_DIALOG_FITS) == _FITS
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+
+        # Past ten minutes the recording is withheld, with both times shown.
+        scopes.get_by_role("button", name="Back to results").click()
+        dialog.get_by_role("button", name="Choose Dune Abridged").click()
+        expect(confirm.locator(".find-book-differs li")).to_have_text(
+            ["Your files run 16 h 6 min; this listing says 12 h."]
+        )
+        expect(confirm.locator(".find-book-withheld")).to_have_text(
+            [
+                "This recording is not offered because its running time does not"
+                " match this audiobook.",
+                book,
+            ]
+        )
+        expect(scopes.get_by_role("button")).to_have_text(
+            ["This book", "Back to results"]
+        )
+        assert page.evaluate(_DIALOG_FITS) == _FITS
+    finally:
+        page.close()
+
+
 _SCHEMES = pytest.mark.parametrize("scheme", ["light", "dark"], ids=["light", "dark"])
 
 
