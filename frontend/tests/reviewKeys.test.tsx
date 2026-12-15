@@ -894,6 +894,7 @@ describe('review keys', () => {
     http.getCaseDetail = vi.fn(() => new Promise<CaseDetailView>(() => undefined))
     const { router } = renderRoute('/library?lens=all&preview=case-1', http)
     await screen.findByText('Loading selected work…')
+    await focusSettled()
     await press('j')
     expect(router.state.location.search.preview).toBe('case-1')
   })
