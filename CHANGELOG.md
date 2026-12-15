@@ -19,8 +19,14 @@ for those.
 Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
 
-## 0.40.0 — Upgrades without a command (in progress)
+## 0.40.0 — Upgrades without a command
 
+- A schema change to the catalogue, provider-recovery or session database no
+  longer stops the container: the start moves that file into `/data/set-aside/`
+  (deleted at a later start once 30 days old), logs `store_set_aside` and starts
+  it fresh. A fresh recovery database loses pending provider retries, and a
+  fresh session database every browser's sign-in. A catalogue left mid-write by
+  a crash opens with the write undone, instead of refusing every start (#2202).
 - An upgrade no longer waits on a page when Audiobookshelf may have received a
   write the previous build sent. The new build reads that field back first:
   the change is recorded as written or not, as not confirmed if Audiobookshelf
@@ -413,7 +419,7 @@ brackets are GitHub issues.
   (#1064).
 - A clean rebuild can keep those answers, so a rebuilt library does not ask
   every source again for every book.
-  [Upgrades](docs/operations/upgrades.md#keeping-provider-answers) says how
+  [Upgrades](docs/operations/upgrades.md#keeping-earlier-answers) says how
   (#1064).
 - Every finished book is searched again every 90 days, spread evenly across
   the library. Its review case changes only when the new answers would propose
@@ -562,6 +568,11 @@ brackets are GitHub issues.
   read-only. The catalogue now keeps each item's size and added date, so move
   `/data/catalogue.sqlite3` aside and restart; the next scan refills it
   (#1342).
+- Library's Duplicates view uses the Works layout: as wide as Works, with a
+  list column that scrolls on its own and holds Match, a search and 25 works a
+  page. Select this page selects the works shown; Select all selects every work
+  with a copy to keep on every page, and the selection line says how many are
+  on other pages. The summary moves under the comparison (#2194).
 
 ## 0.31.0 — Coverage: admission rules and reviewer-informed covers (in progress)
 

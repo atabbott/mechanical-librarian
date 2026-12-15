@@ -14,6 +14,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import open_repo
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
+from mechanical_librarian.adapters.persistence.store_set_aside import set_aside_stores
 from mechanical_librarian.application.metadata_report import PersistedStateRefusal
 from mechanical_librarian.application.regenerate_derived import (
     regenerate_derived,
@@ -83,7 +84,7 @@ def _serve() -> None:
         SQLiteRegenerationStore(DATABASE, lambda: int(time.time())),
         configuration=lambda: load_configuration_file(CONFIG),
         grace_seconds=STOP_GRACE_SECONDS,
-    )
+    ) or set_aside_stores(DATA, grace_seconds=STOP_GRACE_SECONDS)
     if waiting is not None:
         serve_upgrade_waiting(CONFIG, HOST, PORT, waiting)
         return

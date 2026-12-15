@@ -222,7 +222,17 @@ To go back to the build before the regeneration:
 1. Stop the container.
 2. Move `/data/private/provider-recovery.sqlite` out of the volume. Keep
    `private/provider-responses.sqlite`, `private/reviewer-answers.sqlite`
-   and `private/cover-downloads.sqlite`.
+   and `private/cover-downloads.sqlite`. The previous build refuses a
+   catalogue or session database whose schema it does not know, when it
+   starts or when it first uses the file. If it does, stop it, move only the
+   refused file (`/data/catalogue.sqlite3` or
+   `/data/private/review-sessions.sqlite`) out with any `-journal`, `-wal`
+   or `-shm` file beside it, and start it again. It creates the file again;
+   the next scan fills the catalogue and every browser signs in again. A
+   `catalogue-<time>` or `review_sessions-<time>` folder in
+   `/data/set-aside/` from a start of the new build shows which file is
+   likely to be refused; you can move that file now to save the second
+   stop.
 3. From the volume's directory on the host, put the copy in place of the
    database, owned by the container user:
 
@@ -385,12 +395,19 @@ cover file never stops startup either: covers are downloaded and a
 
 Some refusals affect one store only. Fix only that store.
 
+When a build changes the schema of the catalogue, the provider-recovery
+database or the session database, the container moves the old file into
+`/data/set-aside/` when it starts and creates a fresh one. A `store_set_aside`
+log line names the store. The next scan fills the catalogue, pending provider
+retries are lost, and every browser signs in again. Each folder is deleted at a
+later start once 30 days old.
+
 | Refused | What to do |
 | --- | --- |
 | Session database (`/data/private/review-sessions.sqlite`) | Follow [Session database refused](backups-and-recovery.md#session-database-refused). |
 | Incomplete first-run setup state | Start setup again on an empty `/data` volume. |
 | Configuration document | Replace it with the current version (`config-v14` or `review-bootstrap-v2`). No conversion is provided. |
-| Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Stop the container, move the file aside, restart. A fresh store is created; the next refresh rebuilds the catalogue. Pending provider recovery jobs, retry backoff and their history are lost. |
+| Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Damaged, unreadable, or not the runtime user's own file: stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. |
 | Provider-response database (`/data/private/provider-responses.sqlite`) | It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and providers are asked again. |
 | Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and the reviewer is asked again. |
 | Cover-download database (`/data/private/cover-downloads.sqlite`) | It never stops startup: while refused, every cover is downloaded and a `cover_download_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and covers are downloaded again. |
@@ -420,8 +437,8 @@ needs no sign-in and shows nothing from your library. `/health/ready` answers
 `/health/owner` answers `503 needs_owner`, and the log has one
 `upgrade_waiting` line naming the reason
 ([Observability](observability.md)). Each start makes one attempt; if another
-container holds `/data`, it waits up to 10 minutes first, and nothing answers
-at the address until that wait ends. After you act, restart the container:
+container holds `/data`, it waits up to 10 minutes first, and up to 10 more
+before it moves a store aside; nothing answers at the address until then. After you act, restart the container:
 that is the next attempt.
 
 | The page says | What to do |
@@ -432,6 +449,7 @@ that is the next attempt.
 | "Another container is using /data. When it stops, restart this one." | Let the other container or `regenerate-derived` run finish, or stop it, then restart. |
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
 | "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
+| "A database was partly moved to /data/set-aside/. Do not restore a backup. Free space on /data or fix its ownership, then restart the container to finish the move." | Free space, or give the runtime user ownership of `/data`, then restart. |
 
 ## What is refused
 

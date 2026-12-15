@@ -12,6 +12,7 @@ import type {
   WorkSummaryState,
 } from '../api/http'
 import { BookMark } from '../components/BookMark'
+import { ListPager, ListSearch } from '../components/ListControls'
 import { MediaHealth } from '../components/MediaHealth'
 import { SettingsPathText } from '../components/SettingsPathText'
 import { StaleBuildRead } from '../components/StaleBuildRead'
@@ -469,35 +470,18 @@ const LibraryPager = ({
   retained: boolean
   movePage: (cursor: string | undefined) => void
   pageIntent: (cursor: string | undefined) => void
-}) => (
-  <div className="library-pager" aria-busy={retained || undefined}>
-    {data.previousCursor ? (
-      <button
-        type="button"
-        className="library-pager-previous"
-        aria-disabled={retained || undefined}
-        onClick={() => movePage(data.previousCursor)}
-        onPointerEnter={() => pageIntent(data.previousCursor)}
-        onFocus={() => pageIntent(data.previousCursor)}
-      >
-        ← <span className="library-pager-word">Previous</span>
-      </button>
-    ) : null}
-    <span>Page {String(data.page)}</span>
-    {data.nextCursor ? (
-      <button
-        type="button"
-        className="library-pager-next"
-        aria-disabled={retained || undefined}
-        onClick={() => movePage(data.nextCursor)}
-        onPointerEnter={() => pageIntent(data.nextCursor)}
-        onFocus={() => pageIntent(data.nextCursor)}
-      >
-        <span className="library-pager-word">Next</span> →
-      </button>
-    ) : null}
-  </div>
-)
+}) => {
+  const move = (cursor: string | null | undefined) =>
+    cursor ? { go: () => movePage(cursor), intent: () => pageIntent(cursor) } : undefined
+  return (
+    <ListPager
+      page={data.page}
+      previous={move(data.previousCursor)}
+      next={move(data.nextCursor)}
+      busy={retained}
+    />
+  )
+}
 
 // The works read's loading line, its failure with Try again, or Reload once the
 // tab is on an earlier build.
@@ -635,35 +619,15 @@ export const LibraryWorks = ({
         />
       </div>
       <LibraryLenses search={search} newCount={summaryCounts?.new ?? 0} lensIntent={lensIntent} />
-      <form className="search library-search" role="search" onSubmit={submitSearch}>
-        <label className="sr-only" htmlFor="library-query">
-          Search title, author, identifier, library, or format
-        </label>
-        <div>
-          <input
-            ref={searchInput}
-            id="library-query"
-            name="q"
-            type="search"
-            maxLength={128}
-            value={queryText}
-            placeholder="Search works…"
-            onChange={(event) => runSearch(event.target.value)}
-          />
-          {queryText ? (
-            <button
-              type="button"
-              aria-label="Clear search text"
-              onClick={() => {
-                runSearch('')
-                searchInput.current?.focus()
-              }}
-            >
-              <span aria-hidden="true">×</span>
-            </button>
-          ) : null}
-        </div>
-      </form>
+      <ListSearch
+        id="library-query"
+        label="Search title, author, identifier, library, or format"
+        placeholder="Search works…"
+        value={queryText}
+        onChange={runSearch}
+        onSubmit={submitSearch}
+        inputRef={searchInput}
+      />
       <div className="library-work-list" aria-busy={retained || undefined}>
         {!data ? (
           <WorksNotLoaded failed={failed} error={error} retry={retry} worksHeading={worksHeading} />

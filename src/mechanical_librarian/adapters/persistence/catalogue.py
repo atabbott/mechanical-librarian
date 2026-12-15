@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sqlite3
 import stat
 import sys
@@ -14,6 +15,7 @@ from typing import Any, Final, Iterator, cast
 from urllib.parse import quote
 
 from mechanical_librarian.adapters.persistence.binding import (
+    _journal_applied_copy,
     _LinuxDirectoryChain,
 )
 from mechanical_librarian.adapters.persistence.schema import (
@@ -95,6 +97,54 @@ def _require_bound_name(
         raise CatalogueError("catalogue database pathname changed while opening")
 
 
+# The objects this build's catalogue holds, as `sqlite_master` lists them.
+_EXPECTED_OBJECTS: Final = sorted(
+    (
+        ("index", "catalogue_one_current", _SQL[2]),
+        ("index", "sqlite_autoindex_catalogue_entries_1", None),
+        ("index", "sqlite_autoindex_catalogue_schema_1", None),
+        ("table", "catalogue_entries", _SQL[3]),
+        ("table", "catalogue_generations", _SQL[1]),
+        ("table", "catalogue_schema", _SQL[0]),
+    )
+)
+
+
+def _canonical(value: str) -> str:
+    return " ".join(value.replace(";", "").split()).lower()
+
+
+def _other_schema(
+    connection: sqlite3.Connection, rows: list[tuple[str, str, str | None]]
+) -> bool:
+    return (
+        len(rows) != len(_EXPECTED_OBJECTS)
+        or any(
+            actual[:2] != expected_item[:2]
+            or (actual[2] is None) != (expected_item[2] is None)
+            or actual[2] is not None
+            and _canonical(actual[2]) != _canonical(cast(str, expected_item[2]))
+            for actual, expected_item in zip(rows, _EXPECTED_OBJECTS, strict=True)
+        )
+        or connection.execute("SELECT version FROM catalogue_schema").fetchall()
+        != [(CATALOGUE_SCHEMA,)]
+    )
+
+
+def other_schema(connection: sqlite3.Connection) -> bool:
+    """Whether the catalogue's objects or version row are not this build's.
+
+    Shared by the opener and the container's check before the server starts
+    (#2202). A failed read raises `sqlite3.Error`.
+    """
+    return _other_schema(
+        connection,
+        connection.execute(
+            "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
+        ).fetchall(),
+    )
+
+
 def _validate_schema(
     connection: sqlite3.Connection,
     rows: list[tuple[str, str, str | None]] | None = None,
@@ -109,32 +159,8 @@ def _validate_schema(
             "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
         ).fetchall()
     )
-    expected = sorted(
-        (
-            ("index", "catalogue_one_current", _SQL[2]),
-            ("index", "sqlite_autoindex_catalogue_entries_1", None),
-            ("index", "sqlite_autoindex_catalogue_schema_1", None),
-            ("table", "catalogue_entries", _SQL[3]),
-            ("table", "catalogue_generations", _SQL[1]),
-            ("table", "catalogue_schema", _SQL[0]),
-        )
-    )
-
-    def canonical(value: str) -> str:
-        return " ".join(value.replace(";", "").split()).lower()
-
-    if (
-        len(rows) != len(expected)
-        or any(
-            actual[:2] != expected_item[:2]
-            or (actual[2] is None) != (expected_item[2] is None)
-            or actual[2] is not None
-            and canonical(actual[2]) != canonical(cast(str, expected_item[2]))
-            for actual, expected_item in zip(rows, expected, strict=True)
-        )
-        or connection.execute("SELECT version FROM catalogue_schema").fetchall()
-        != [(CATALOGUE_SCHEMA,)]
-        or full
+    if _other_schema(connection, rows) or (
+        full
         and (
             connection.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
             or connection.execute("PRAGMA foreign_key_check").fetchall()
@@ -142,7 +168,9 @@ def _validate_schema(
     ):
         raise CatalogueError("catalogue schema is unsupported")
     # A `mode=ro` integrity check skips CHECK constraints (#1401).
-    if read_only and (table := _check_constraint_violation(connection, expected)):
+    if read_only and (
+        table := _check_constraint_violation(connection, _EXPECTED_OBJECTS)
+    ):
         raise CatalogueError(
             f"catalogue schema is unsupported: CHECK constraint failed in {table}"
         )
@@ -326,16 +354,42 @@ class SQLiteCatalogueRepository:
         return CatalogueSchemaAdmission.key_of(information, wal)
 
     def _validate_existing_readonly(self) -> None:
-        connection = sqlite3.connect(
-            f"file:{quote(str(self._path))}?mode=ro",
-            uri=True,
-            timeout=_BUSY_TIMEOUT_SECONDS,
-            isolation_level=None,
+        """Validate the file before anything writes it.
+
+        A read-only open cannot roll back a hot journal, so with one beside
+        the file the checks run on a disposable copy with the journal
+        applied; only an exact current copy lets the read-write open roll
+        back the original. Any other file stays as it was, journal included.
+        """
+        if not os.path.lexists(f"{self._path}-journal"):
+            connection = sqlite3.connect(
+                f"file:{quote(str(self._path))}?mode=ro",
+                uri=True,
+                timeout=_BUSY_TIMEOUT_SECONDS,
+                isolation_level=None,
+            )
+            try:
+                _validate_schema(connection, read_only=True)
+            finally:
+                connection.close()
+            return
+        scratch = self._path.with_name(
+            f".{self._path.name}-check-{secrets.token_hex(8)}"
         )
         try:
-            _validate_schema(connection, read_only=True)
-        finally:
-            connection.close()
+            with _journal_applied_copy(self._path, scratch) as copy:
+                connection = sqlite3.connect(
+                    f"file:{quote(str(copy))}?mode=rw",
+                    uri=True,
+                    timeout=0,
+                    isolation_level=None,
+                )
+                try:
+                    _validate_schema(connection)
+                finally:
+                    connection.close()
+        except OSError as error:
+            raise CatalogueError("catalogue database is unavailable") from error
 
     def _verify_or_create(self, *, full: bool = True) -> None:
         rows = self._connection.execute(

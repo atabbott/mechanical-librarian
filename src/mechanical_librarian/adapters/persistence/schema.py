@@ -3734,7 +3734,10 @@ def _check_constraint_violation(
     `mode=ro` connection, so every read-only open re-evaluates them here
     (#1401). `objects` is the schema the application defines, which the caller
     has just proved the store holds; an expression is never taken from the
-    store unproved. Only a false result refuses: like SQLite's own enforcement,
+    store unproved. The one exception is the start's set-aside probe, which
+    passes another build's schema from a file the runtime user owns in an
+    owner-only folder; there any error leaves the store for its opener. Only a
+    false result refuses: like SQLite's own enforcement,
     a CHECK whose expression is NULL passes. A table whose CHECKs cannot all be
     extracted is named as well, so an unreadable constraint refuses.
     """
