@@ -972,10 +972,11 @@ def test_a_lab_preflight_looks_up_the_pinned_model_and_sends_nothing(
     prices = {
         "Anthropic": "$2 per million prompt tokens, $10 per million completion tokens",
         "OpenAI": "$0.1 per million prompt tokens, $0.5 per million completion "
-        "tokens, more for a long prompt",
+        "tokens; $0.2 and $0.75 above 272,000 prompt tokens",
     }[lab.name]
     assert f"Prices: {prices}\n" in text
     assert "Requests: 2, with 3 covers" in text
+    assert f"this checkout's prices, not read from {lab.name}. If its price" in text
     assert LAB_KEY not in text
 
 
@@ -986,6 +987,7 @@ def test_a_lab_run_uses_its_own_key_and_prices_the_reported_tokens(
     code, text, output = _lab_run(_lab_base(lab, tmp_path), tmp_path, fake)
     assert code == 0
     assert text.startswith("Smoke passed: 2 of 2 reports valid.")
+    assert "of $5.00, at this checkout's prices." in text
     # The confirmed run rebuilds the plan, then sends each request once.
     paid = ("POST", lab.case.host, lab.case.completion_path)
     assert fake.exchanges[1:] == [paid, paid]
@@ -993,6 +995,7 @@ def test_a_lab_run_uses_its_own_key_and_prices_the_reported_tokens(
     assert result["status"] == "passed"
     assert result["model"] == lab.case.model
     assert result["saved_model"] is True
+    assert result["spend_estimated"] is True
     assert Decimal(result["spent_usd"]) == 2 * lab.charge
     for request in fake.requests:
         credential = (
@@ -1128,6 +1131,7 @@ def test_an_unpriced_lab_reply_stops_the_run(lab: Lab, tmp_path: Path) -> None:
     assert result["stopped"] == "unknown_charge"
     assert result["unknown_charges"] == 1
     assert f"could not be worked out from {lab.name}'s reply" in text
+    assert "Estimated spend: $0.00 of $5.00." in text
     assert "OpenRouter" not in text
 
 

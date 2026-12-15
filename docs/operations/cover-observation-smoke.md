@@ -76,8 +76,10 @@ code.
   because the cap cannot be relied on for that model.
 - OpenRouter reports what each request cost. Anthropic and OpenAI report only
   tokens, so the run works the cost out from them at the checkout's prices,
-  including cached tokens and US-only inference. It does not include discounts
-  or taxes on your account.
+  including cached tokens and US-only inference. Those prices are not read from
+  the service, so this spend and the cap are estimates: if the prices the
+  preflight prints differ from the service's price list, do not run. Discounts
+  and taxes on your account are not included.
 - A request the service refuses before the model starts (statuses 400, 401,
   402, 403, 404 and 429) is counted as free. Any other failed request, or one
   whose charge is not reported or cannot be worked out, such as one your

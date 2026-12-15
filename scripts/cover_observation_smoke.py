@@ -786,7 +786,15 @@ def print_plan(plan: Plan, run_command: str, out: TextIO) -> None:
             f"{_price(plan.prices.request)} per request"
         )
     elif plan.lab.long_prompt is not None:
-        prices += ", more for a long prompt"
+        tier = plan.lab.long_prompt
+        prices += (
+            f"; {_price(Decimal(tier.input))} and {_price(Decimal(tier.output))} "
+            + (
+                "for a long prompt"
+                if tier.above_prompt_tokens is None
+                else f"above {tier.above_prompt_tokens:,} prompt tokens"
+            )
+        )
     lines = [
         f"Model: {plan.model}{source} ({whose})",
         f"Prices: {prices}",
@@ -798,6 +806,14 @@ def print_plan(plan: Plan, run_command: str, out: TextIO) -> None:
         f"{_money(sum(ceilings, Decimal(0)))}",
         f"Spending cap: {_money(plan.cap)}. The run stops before any request "
         "that could pass it.",
+        *(
+            []
+            if plan.lab is None
+            else [
+                f"These are this checkout's prices, not read from {plan.service.name}. "
+                "If its price list differs, the cap does not hold: do not run."
+            ]
+        ),
         f"Instruction digest: {REVISED_CONTRACT.instruction_sha256}",
         f"Confirmation code: {plan.code}",
         "",
@@ -1009,6 +1025,8 @@ def summarise(
         "saved_model": plan.saved_model,
         "schema_version": RESULT_SCHEMA,
         "source_head": _source_head(),
+        # Worked out at the checkout's prices, not reported by the service.
+        **({} if plan.lab is None else {"spend_estimated": True}),
         "spend_cap_usd": str(plan.cap),
         "spent_usd": str(spent),
         "status": status,
@@ -1460,9 +1478,11 @@ def main(
         "failed": "Smoke failed",
         "incomplete": "Smoke incomplete",
     }[result["status"]]
-    spend = f"Spent {_money(spent)} of {_money(cap)}."
+    estimated = "" if plan.lab is None else ", at this checkout's prices"
+    spend = f"Spent {_money(spent)} of {_money(cap)}{estimated}."
     if result["unknown_charges"]:
-        spend = f"Reported spend: {_money(spent)} of {_money(cap)}. " + (
+        known = "Reported" if plan.lab is None else "Estimated"
+        spend = f"{known} spend: {_money(spent)} of {_money(cap)}. " + (
             "One request's charge is unknown."
             if result["unknown_charges"] == 1
             else f"{result['unknown_charges']} requests' charges are unknown."
