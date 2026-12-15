@@ -428,8 +428,8 @@ needs no sign-in and shows nothing from your library. `/health/ready` answers
 `503 upgrade_waiting`, so Docker reports the container unhealthy, and the log
 has one `upgrade_waiting` line naming the reason
 ([Observability](observability.md)). Each start makes one attempt; if another
-container holds `/data`, it waits up to 10 minutes first, and nothing answers
-at the address until that wait ends. After you act, restart the container:
+container holds `/data`, it waits up to 10 minutes first, and up to 10 more
+before it moves a store aside; nothing answers at the address until then. After you act, restart the container:
 that is the next attempt.
 
 | The page says | What to do |

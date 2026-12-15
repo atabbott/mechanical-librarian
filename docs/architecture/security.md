@@ -279,8 +279,8 @@ request whose headers take over 10 seconds or whose body takes 30 more.
 ## Credentials and egress
 
 Secrets are read only in infrastructure while building their named client.
-Every HTTP client ignores ambient proxy settings, follows no redirect,
-verifies certificate and host name on HTTPS, and uses an explicit timeout and
+Every HTTP client ignores ambient proxy settings, follows no redirect
+itself, verifies certificate and host name on HTTPS, and uses an explicit timeout and
 one connection. No endpoint is arbitrary.
 
 ### Target (Audiobookshelf)
@@ -666,7 +666,7 @@ does not admit. Each accepted gap below needs volume write access:
   does; a newer build's ledger waits, and no record or other format needs a
   clean rebuild.
 - A start moves a healthy catalogue, recovery or session database
-  of another schema to `/data/set-aside/`; the server's open refuses one.
+  of another schema to `/data/set-aside/`; the server refuses one.
 - `regenerate-derived` checks an earlier ledger's rows only on a migrated
   scratch copy, so a value only the newer format admits is accepted.
 - A read-only open re-evaluates every CHECK constraint, because
