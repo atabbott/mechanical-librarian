@@ -1373,7 +1373,8 @@ class _PendingLink(_ClosedModel):
 
 class _LinkPending(_ClosedModel):
     link: _PendingLink | None
-    preparation_failed: bool
+    # The next step when the latest preparation could not finish.
+    recovery: str | None = Field(min_length=1)
 
 
 class _CaseDetailResponse(_ClosedModel):

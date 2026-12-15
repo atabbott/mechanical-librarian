@@ -20,7 +20,10 @@ from mechanical_librarian.adapters.persistence.owner_links import (
 from mechanical_librarian.adapters.persistence.review_preparation import (
     preparation_work_id,
 )
-from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+from mechanical_librarian.application.review_web import (
+    _TERMINAL_PREPARATION_GUIDANCE,
+    InspectCurrentReviewCase,
+)
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     OwnerLinkFacts,
@@ -197,7 +200,7 @@ def test_a_link_no_preparation_has_read_is_named(
 ) -> None:
     store = OwnerStore(tmp_path, UNLINKED)
     _write(store, target)
-    assert _pending(store) == {"link": link, "preparation_failed": False}
+    assert _pending(store) == {"link": link, "recovery": None}
 
 
 # An unavailable source left the record unread, and the report still read the
@@ -222,7 +225,7 @@ def test_a_changed_then_withdrawn_link_is_pending_again(tmp_path: Path) -> None:
     assert isinstance(changed, dict)
     assert changed["link"]["title"] == "Another Title"
     _write(store, None, second)
-    assert _pending(store) == {"link": None, "preparation_failed": False}
+    assert _pending(store) == {"link": None, "recovery": None}
 
 
 @pytest.mark.parametrize("withdrawn", [False, True], ids=["linked", "withdrawn"])
@@ -237,12 +240,12 @@ def test_a_preparation_that_could_not_finish_is_said_until_the_next(
     _preparation(store, "failed", "provider")
     pending = _pending(store)
     assert isinstance(pending, dict)
-    assert pending["preparation_failed"] is True
+    assert pending["recovery"] == _TERMINAL_PREPARATION_GUIDANCE["provider"][1]
     assert (pending["link"] is None) is withdrawn
     _preparation(store, "queued", None)
     again = _pending(store)
     assert isinstance(again, dict)
-    assert again["preparation_failed"] is False
+    assert again["recovery"] is None
 
 
 def test_a_failed_preparation_alone_leaves_nothing_pending(tmp_path: Path) -> None:

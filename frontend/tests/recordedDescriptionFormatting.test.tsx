@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import type { CaseDetailView } from '../src/api/http'
@@ -77,6 +77,15 @@ describe('a recorded description', () => {
       },
     }
     expect(shown(field)).toBe('<p>An <strong>authored</strong> line.</p><ul><li>One</li></ul>')
+    // Chosen over an earlier decision, it is still what the owner chose (#2219).
+    field.humanDecision = decision(
+      field,
+      'keep_current',
+      'Existing description.',
+    ) as Field['humanDecision']
+    cleanup()
+    shown(field)
+    expect(screen.getByRole('term')).toHaveTextContent('Chosen value')
   })
 
   it('shows a chosen proposed value’s formatted copy', () => {

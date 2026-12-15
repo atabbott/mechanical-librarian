@@ -25,6 +25,10 @@ const replaced = (error: unknown) =>
 const unread = (row: LibraryWorkView | undefined) =>
   row?.link?.state === 'preparing' || row?.link?.state === 'preparation_failed'
 
+// A read that fails as the options arrive is tried again this often, each the
+// Library's own spacing apart; then the next frame, focus or return asks.
+const maxRetries = 3
+
 export const useLinkPendingArrival = ({
   preview,
   read,
@@ -54,9 +58,10 @@ export const useLinkPendingArrival = ({
   // one work: focus, scroll and what the owner opened all stay.
   const [origins, setOrigins] = useState<Readonly<Record<string, string>>>({})
   const [known, setKnown] = useState<{ openedAs: string; workId: string } | null>(null)
-  // The case whose follow ended, which the page then reports as it always has.
-  const [released, setReleased] = useState<string | null>(null)
-  if (released !== null && released === preview && !read.isError) setReleased(null)
+  // The refused case the page reports as it always has: its work `ended` with no
+  // case, or what replaced it could not be read, which is still asked about.
+  const [released, setReleased] = useState<{ caseId: string; ended: boolean } | null>(null)
+  if (released !== null && released.caseId === preview && !read.isError) setReleased(null)
 
   const openedAs = preview === undefined ? '' : (origins[preview] ?? preview)
   const listed = works.find((work) => preview !== undefined && work.reviewCaseId === preview)
@@ -64,10 +69,12 @@ export const useLinkPendingArrival = ({
     setKnown({ openedAs, workId: listed.workId })
 
   const pending = read.data?.linkPending ?? null
-  const following = pending !== null && preview !== undefined && released !== preview
+  const letGo = released !== null && released.caseId === preview
+  const following = pending !== null && preview !== undefined && !(letGo && released.ended)
+  const refused = following && read.isError && replaced(read.error)
   // The old case can be refused before its successor is found. What is on
   // screen holds meanwhile, so an arrival never passes through an error.
-  const held = following && read.isError && replaced(read.error)
+  const held = refused && !letGo
   const detail =
     held && read.isRefetchError
       ? ({
@@ -111,7 +118,8 @@ export const useLinkPendingArrival = ({
     })
   })
 
-  const ask = useRef<(() => void) | null>(null)
+  // Asks again now; `news` asks only when the last ask ran out of retries.
+  const ask = useRef<((news?: 'news') => void) | null>(null)
   useEffect(() => {
     if (!following) return
     let stopped = false
@@ -123,31 +131,43 @@ export const useLinkPendingArrival = ({
     // What is owed: only whether the case was replaced, or its own read too.
     let owed: 'nothing' | 'successor' | 'case' = 'nothing'
     let preparationOwed = false
+    let retries = 0
+    let unanswered = false
     const { queryKey } = detailQuery(http, preview)
+    const caseRefused = () => {
+      const state = queryClient.getQueryState(queryKey)
+      return state?.status === 'error' && replaced(state.error)
+    }
     const settle = async (readCase: boolean) => {
+      // Refused before this asks, the case has no other read to wait for.
+      const gone = caseRefused()
       let successor = await http.getCaseSuccessor(preview)
-      if (successor === null && readCase && !ended()) {
-        const before = queryClient.getQueryData<CaseDetailView>(queryKey)
-        try {
-          const now = await queryClient.query({ ...detailQuery(http, preview), staleTime: 0 })
-          // The work's row carries the failure's next step, so it is read with it.
-          if (now.linkPending?.preparationFailed !== before?.linkPending?.preparationFailed)
-            void refreshLists().catch(() => undefined)
-          return
-        } catch (error) {
-          if (!replaced(error)) throw error
+      if (successor === null && (readCase || gone) && !ended()) {
+        if (!gone) {
+          const before = queryClient.getQueryData<CaseDetailView>(queryKey)
+          try {
+            const now = await queryClient.query({ ...detailQuery(http, preview), staleTime: 0 })
+            // The work's row says the failure too, so it is read with it.
+            if (now.linkPending?.recovery !== before?.linkPending?.recovery)
+              void refreshLists().catch(() => undefined)
+            return
+          } catch (error) {
+            if (!replaced(error)) throw error
+          }
+          // Replaced between the two reads, or ended with no case.
+          successor = await http.getCaseSuccessor(preview)
         }
-        // Replaced between the two reads, or ended with no case.
-        successor = await http.getCaseSuccessor(preview)
         if (successor === null && !ended()) {
           await refreshLists().catch(() => undefined)
-          if (!ended()) setReleased(preview)
+          if (!ended()) setReleased({ caseId: preview, ended: true })
           return
         }
       }
       if (successor === null || ended()) return
       const next = await queryClient.query({ ...detailQuery(http, successor), staleTime: 0 })
-      if (next.current && !ended()) await arrive(preview, successor)
+      // Replaced again meanwhile: asked again, the server names the newest.
+      if (!next.current) throw new Error('replaced')
+      if (!ended()) await arrive(preview, successor)
     }
     const run = async () => {
       timer = null
@@ -166,11 +186,18 @@ export const useLinkPendingArrival = ({
       preparationOwed = false
       try {
         if (asked) await settle(readCase)
+        retries = 0
       } catch {
-        // The next frame asks again. A case already refused has nothing left
-        // to show, so the page says so and offers its own retry.
-        if (!ended() && queryClient.getQueryState(queryKey)?.status === 'error')
-          setReleased(preview)
+        if (retries < maxRetries) {
+          retries += 1
+          request(readCase)
+        } else {
+          // A case already refused has nothing left to show, so the page
+          // reports it meanwhile.
+          retries = 0
+          unanswered = true
+          if (!ended() && caseRefused()) setReleased({ caseId: preview, ended: false })
+        }
       } finally {
         running = false
         // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- a frame can arrive while this waits.
@@ -185,18 +212,22 @@ export const useLinkPendingArrival = ({
       )
     }
     const request = (readCase: boolean) => {
+      unanswered = false
       owed = readCase || owed === 'case' ? 'case' : 'successor'
       plan()
     }
-    ask.current = () => request(true)
+    const news = () => {
+      if (unanswered) request(true)
+    }
+    ask.current = (only) => (only ? news() : request(true))
     request(true)
     const unsubscribe = updates?.subscribe((update) => {
+      news()
       if (update.topic === 'activity') return
       if (update.topic === 'preparation') {
         preparationOwed = true
         // A new attempt after a failed one is announced by this frame alone.
-        if (queryClient.getQueryData<CaseDetailView>(queryKey)?.linkPending?.preparationFailed)
-          request(true)
+        if (queryClient.getQueryData<CaseDetailView>(queryKey)?.linkPending?.recovery) request(true)
         else plan()
       } else request(update.subject === null || update.subject === preview)
     })
@@ -204,23 +235,27 @@ export const useLinkPendingArrival = ({
       if (document.visibilityState !== 'hidden') request(true)
     }
     document.addEventListener('visibilitychange', shown)
+    window.addEventListener('focus', news)
     return () => {
       stopped = true
       ask.current = null
       if (timer !== null) window.clearTimeout(timer)
       unsubscribe?.()
       document.removeEventListener('visibilitychange', shown)
+      window.removeEventListener('focus', news)
     }
   }, [following, http, preview, queryClient, updates])
-  // A refused read is asked about at once, and so is each poll without a stream.
+  // A refused read is asked about at once, the page's own Try again included,
+  // and so is each poll without a stream.
   useEffect(() => {
-    if (held) ask.current?.()
-  }, [held])
+    if (refused) ask.current?.()
+  }, [refused, read.errorUpdateCount])
   useEffect(() => {
-    if (updates?.state !== 'live') ask.current?.()
+    ask.current?.(updates?.state === 'live' ? 'news' : undefined)
   }, [preparation, updates, works])
-  // An identifiers file names no work in its frame, so the row is what says the
-  // open case's link changed.
+  // A frame names the open case, or every case, when its link changes. Where
+  // no stream gets through, Library is polled and the case is not, so its row is
+  // what says so.
   const missed = read.isSuccess && pending === null && unread(listed)
   useEffect(() => {
     if (!missed || preview === undefined) return
@@ -230,5 +265,5 @@ export const useLinkPendingArrival = ({
     })
   }, [missed, preview, queryClient, works])
 
-  return { detail, pending: following ? pending : null, openedAs, row }
+  return { detail, pending: following && !letGo ? pending : null, openedAs, row }
 }

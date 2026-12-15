@@ -40,7 +40,7 @@ if (!base || !row) throw new Error('the fixture requires one field and one work'
 
 const dune: Pending = {
   link: { provider: 'hardcover', title: 'Dune', scope: 'work', identifier: null },
-  preparationFailed: false,
+  recovery: null,
 }
 const finding = 'Finding options for Dune from Hardcover…'
 const title: CaseDetailView['fields'][number] = {
@@ -215,7 +215,7 @@ describe('while the link is unread', () => {
   it.each([
     ['Finding options', dune, idlePreparation],
     ['Paused', dune, { ...idlePreparation, paused: true }],
-    ['No options yet', { ...dune, preparationFailed: true }, idlePreparation],
+    ['No options yet', { ...dune, recovery: 'Replace the file.' }, idlePreparation],
   ])(
     'says %s on an undecided tab and leaves an answered one alone',
     async (status, pending, preparation) => {
@@ -235,8 +235,9 @@ describe('while the link is unread', () => {
       await user.click(tab(/^Publisher/u))
       expect(within(canvas()).getByRole('heading', { level: 3 })).toHaveTextContent(/^Publisher$/u)
       const answer = within(canvas()).getByRole('region', { name: 'Publisher recorded outcome' })
-      expect(answer).toHaveTextContent('Proposed value chosen')
-      expect(answer).toHaveTextContent('Chosen valueNew House')
+      // Headed as a current value is, in the same place.
+      expect(answer).toHaveTextContent(/^Chosen valueNew House$/u)
+      expect(answer.querySelector('header')).toHaveTextContent('Chosen value')
       expect(within(canvas()).queryByRole('button')).toBeNull()
       expect(line()).toBe(said)
     },
@@ -255,8 +256,25 @@ describe('while the link is unread', () => {
     ],
     ['a withdrawn link', null, 'Link withdrawn. Finding options again…'],
   ])('names %s', async (_, link, text) => {
-    await open(waiting({ link, preparationFailed: false }))
+    await open(waiting({ link, recovery: null }))
     expect(line()).toHaveTextContent(text)
+  })
+
+  it('holds the place of the header’s counts and does not announce them', async () => {
+    const { server, announce } = await open(waiting(null))
+    const counts = () => {
+      const element = document.querySelector('.selected-work-status')
+      if (!element) throw new Error('the counts keep their place')
+      return element
+    }
+    expect(counts()).not.toHaveAttribute('aria-hidden')
+    server.cases['case-1'] = waiting()
+    await announce({ topic: 'case', subject: 'case-1' })
+    await screen.findByText(finding)
+    expect(counts()).toHaveAttribute('aria-hidden', 'true')
+    server.cases['case-1'] = waiting(null)
+    await announce({ topic: 'case', subject: 'case-1' })
+    await waitFor(() => expect(counts()).not.toHaveAttribute('aria-hidden'))
   })
 
   it('answers no number, E or U key', async () => {
@@ -613,14 +631,15 @@ describe('when a preparation has read the link', () => {
     expect(tab(/^Description/u)).toHaveTextContent('Description Needs you')
   })
 
-  it('brings them on the fallback polling while live updates are down', async () => {
-    const updates = createLiveStream()
+  it('brings them on the fallback polling where no live update gets through', async () => {
     const { http, server, prepared } = serve(waiting())
     server.preparation = { ...idlePreparation, active: true }
-    renderRoute('/library?lens=all&preview=case-1&field=description', http, updates)
+    renderRoute('/library?lens=all&preview=case-1&field=description', http)
     await screen.findByText(finding)
-    act(() => updates.setState('degraded'))
+    // Past the ask the page makes as it opens.
+    await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalled())
     prepared()
+    server.preparation = idlePreparation
     expect(
       await screen.findByRole('radio', { name: /The right blurb/u }, { timeout: 5_000 }),
     ).toBeVisible()
@@ -689,6 +708,74 @@ describe('when a preparation has read the link', () => {
   })
 })
 
+describe('when a read fails as the new options arrive', () => {
+  const settled = { timeout: 8_000 }
+  const refuse = () => Promise.reject(new ApiError(503, 'unavailable'))
+
+  it('asks again by itself after the successor read fails once', async () => {
+    const { http, prepared, announce } = await open(waiting())
+    prepared()
+    vi.mocked(http.getCaseSuccessor).mockImplementationOnce(refuse)
+    await announce(...published('case-2'))
+    expect(await screen.findByRole('radio', { name: /right blurb/u }, settled)).toBeVisible()
+  }, 10_000)
+
+  it('asks again by itself after the new case’s read fails once', async () => {
+    const { http, prepared, announce } = await open(waiting())
+    prepared()
+    const read = vi.mocked(http.getCaseDetail).getMockImplementation()
+    if (!read) throw new Error('the case read is required')
+    let failed = 0
+    vi.mocked(http.getCaseDetail).mockImplementation((id, ...rest) =>
+      id === 'case-2' && failed++ === 0 ? refuse() : read(id, ...rest),
+    )
+    await announce(...published('case-2'))
+    expect(await screen.findByRole('radio', { name: /right blurb/u }, settled)).toBeVisible()
+    expect(failed).toBeGreaterThan(1)
+  }, 10_000)
+
+  it('holds the waiting line over a refused old case until a retry finds its successor', async () => {
+    const { http, prepared, announce } = await open(waiting())
+    prepared()
+    vi.mocked(http.getCaseSuccessor).mockImplementationOnce(refuse).mockImplementationOnce(refuse)
+    const seen = await shownDuring(async () => {
+      // A reconnect reads the old case again, which is refused at once.
+      await announce({ topic: 'resync', subject: null })
+      expect(await screen.findByRole('radio', { name: /right blurb/u }, settled)).toBeVisible()
+    })
+    expect(seen).not.toContain('could not be loaded')
+  }, 10_000)
+
+  it.each<[string, (updates: ReturnType<typeof createLiveStream>) => void]>([
+    ['frame', (updates) => updates.announce({ topic: 'activity', subject: null, sequence: 99 })],
+    ['focus', () => window.dispatchEvent(new Event('focus'))],
+    ['return to the tab', () => document.dispatchEvent(new Event('visibilitychange'))],
+  ])(
+    'stops after its retries, and the next %s finds the options',
+    async (_, again) => {
+      const { http, prepared, announce, updates } = await open(waiting())
+      prepared()
+      vi.mocked(http.getCaseSuccessor).mockImplementation(refuse)
+      await announce({ topic: 'resync', subject: null })
+      // The old case is refused and left the list, so the page then says that.
+      expect(
+        await screen.findByText(
+          'This work is not in the current list of works.',
+          undefined,
+          settled,
+        ),
+      ).toBeVisible()
+      const asked = vi.mocked(http.getCaseSuccessor).mock.calls.length
+      await act(() => new Promise((resolve) => setTimeout(resolve, 2_000)))
+      expect(vi.mocked(http.getCaseSuccessor)).toHaveBeenCalledTimes(asked)
+      vi.mocked(http.getCaseSuccessor).mockImplementation(async () => 'case-2')
+      act(() => again(updates))
+      expect(await screen.findByRole('radio', { name: /right blurb/u }, settled)).toBeVisible()
+    },
+    20_000,
+  )
+})
+
 describe('when no new options come', () => {
   it('says preparation is paused though the owner is idle, and finding again as it resumes', async () => {
     const { server, announce } = await open(waiting())
@@ -708,46 +795,53 @@ describe('when no new options come', () => {
   it.each<[string, Pending['link'], string]>([
     ['link', dune.link, 'the book link is not used yet'],
     ['withdrawal', null, 'there are no new options yet'],
-  ])(
-    'says why a %s was not read, with the next step the work’s row gives',
-    async (_, link, unused) => {
-      const pending = { link, preparationFailed: false }
-      const { server, announce } = await open(waiting(pending))
-      server.cases['case-1'] = waiting({ ...pending, preparationFailed: true })
-      server.works = [
-        {
-          ...row,
-          link: link && { state: 'preparation_failed', source: 'search', provider: 'hardcover' },
-          preparation: {
-            attempt: 1,
-            checkGivenUp: false,
-            diagnosticReference: 'diagnostic-1',
-            mediaHealth: [],
-            reason: 'The file could not be read.',
-            recovery: 'Replace the file.',
-          } as unknown as LibraryWorkView['preparation'],
-        },
-      ]
-      await announce(...published(null))
-      await waitFor(() =>
-        expect(line()).toHaveTextContent(
-          `Preparation could not finish, so ${unused}. Replace the file.`,
-        ),
-      )
-      expect(line()).toHaveClass('is-failed')
-      // Tried again, which only a preparation frame announces.
-      server.cases['case-1'] = waiting(pending)
-      await announce({ topic: 'preparation', subject: null })
-      await waitFor(() => expect(line()).toHaveClass('is-finding'), { timeout: 3_000 })
-    },
-  )
-
-  it('promises no retry the work’s row does not give', async () => {
-    const { http } = await open(waiting({ ...dune, preparationFailed: true }))
-    expect(line()).toHaveTextContent(
-      /^Preparation could not finish, so the book link is not used yet\.$/u,
+  ])('says why a %s was not read, with the next step', async (_, link, unused) => {
+    const pending = { link, recovery: null }
+    const { server, announce } = await open(waiting(pending))
+    server.cases['case-1'] = waiting({ ...pending, recovery: 'Replace the file.' })
+    server.works = [
+      {
+        ...row,
+        link: link && { state: 'preparation_failed', source: 'search', provider: 'hardcover' },
+        preparation: {
+          attempt: 1,
+          checkGivenUp: false,
+          diagnosticReference: 'diagnostic-1',
+          mediaHealth: [],
+          reason: 'The file could not be read.',
+          recovery: 'Replace the file.',
+        } as unknown as LibraryWorkView['preparation'],
+      },
+    ]
+    await announce(...published(null))
+    await waitFor(() =>
+      expect(line()).toHaveTextContent(
+        `Preparation could not finish, so ${unused}. Replace the file.`,
+      ),
     )
-    expect(http.recordDecision).not.toHaveBeenCalled()
+    expect(line()).toHaveClass('is-failed')
+    // Tried again, which only a preparation frame announces.
+    server.cases['case-1'] = waiting(pending)
+    await announce({ topic: 'preparation', subject: null })
+    await waitFor(() => expect(line()).toHaveClass('is-finding'), { timeout: 3_000 })
+  })
+
+  it('gives a work the list does not hold its next step, beside a choice refused meanwhile', async () => {
+    const user = userEvent.setup()
+    const updates = createLiveStream()
+    const { http, server } = serve(waiting(null))
+    server.works = []
+    http.recordDecision = vi.fn<ReviewHttp['recordDecision']>(async () => {
+      server.cases['case-1'] = waiting({ ...dune, recovery: 'Replace the file.' })
+      throw new ApiError(409, 'link_changed')
+    })
+    renderRoute('/library?lens=all&preview=case-1&field=title', http, updates)
+    await user.click(await screen.findByRole('radio', { name: /New title/u }))
+    const why = 'Preparation could not finish, so the book link is not used yet. Replace the file.'
+    await waitFor(() => expect(line()).toHaveTextContent(why))
+    expect(within(canvas()).getByRole('alert')).toHaveTextContent(
+      'Not recorded. The book link changed.',
+    )
   })
 
   it('falls to the list’s own words when the work ends with no case', async () => {
@@ -781,7 +875,7 @@ describe('when the link is written while the work is open', () => {
     await waitFor(() =>
       expect(line()).toHaveTextContent('Finding options for Emma from Open Library…'),
     )
-    server.cases['case-1'] = waiting({ link: null, preparationFailed: false })
+    server.cases['case-1'] = waiting({ link: null, recovery: null })
     await announce({ topic: 'library', subject: 'case-1' }, { topic: 'case', subject: 'case-1' })
     await waitFor(() => expect(line()).toHaveTextContent('Link withdrawn. Finding options again…'))
   })
@@ -800,7 +894,7 @@ describe('when the link is written while the work is open', () => {
     } as unknown as Awaited<ReturnType<ReviewHttp['getOwnerLinkView']>>
     http.getOwnerLinkView = vi.fn(async () => view)
     http.withdrawOwnerLink = vi.fn(async () => {
-      server.cases['case-1'] = waiting({ link: null, preparationFailed: false })
+      server.cases['case-1'] = waiting({ link: null, recovery: null })
       return {} as never
     })
     renderRoute('/library?lens=all&preview=case-1&field=title', http, updates)
@@ -811,20 +905,21 @@ describe('when the link is written while the work is open', () => {
     expect(await screen.findByText('Link withdrawn. Finding options again…')).toBeVisible()
   })
 
-  it('names the new link when it is changed from the pill while the work waits', async () => {
-    const user = userEvent.setup()
-    const updates = createLiveStream()
-    const { http, server } = serve(waiting())
-    const sources = [
-      { provider: 'open_library' as const, lanes: ['title_authors' as const], marketplaces: null },
-    ]
-    http.getOwnerLinkView = vi.fn<ReviewHttp['getOwnerLinkView']>(async () => ({
-      schema_version: 'owner-link-view-v3',
+  /** The link as the dialog changes it: the search finds one book, and choosing it writes. */
+  const changeable = (http: ReviewHttp, state: 'linked' | 'preparing', chosen: () => void) => {
+    const source = {
+      provider: 'open_library' as const,
+      lanes: ['title_authors' as const],
+      marketplaces: null,
+    }
+    const view = {
+      schema_version: 'owner-link-view-v3' as const,
       offered: true,
-      link: linked({ state: 'preparing' }),
+      link: linked({ state }),
       prefill: { title: 'A Book', authors: [], isbn: null, asin: null },
-      sources,
-    }))
+      sources: [source],
+    }
+    http.getOwnerLinkView = vi.fn<ReviewHttp['getOwnerLinkView']>(async () => view)
     http.searchOwnerLink = vi.fn<ReviewHttp['searchOwnerLink']>(async () => ({
       schema_version: 'owner-search-v1',
       search_id: 'search-1',
@@ -836,10 +931,8 @@ describe('when the link is written while the work is open', () => {
       dropped: 0,
     }))
     http.chooseOwnerLink = vi.fn<ReviewHttp['chooseOwnerLink']>(async () => {
-      server.cases['case-1'] = waiting({
-        ...dune,
-        link: { provider: 'open_library', title: 'Emma', scope: 'work', identifier: null },
-      })
+      view.link = linked({ state: 'preparing' })
+      chosen()
       return {
         action: 'replace',
         link_row_id: `owner_link_${'b'.repeat(64)}`,
@@ -847,9 +940,11 @@ describe('when the link is written while the work is open', () => {
         schema_version: 'owner-link-change-v1',
       }
     })
-    renderRoute('/library?lens=all&preview=case-1&field=description', http, updates)
-    await screen.findByText(finding)
-    await user.click(await screen.findByRole('button', { name: 'Linked, preparing' }))
+    return view
+  }
+  const change = async (pill: string) => {
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: pill }))
     const dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: 'Change the link' }))
     await user.type(within(dialog).getByRole('textbox', { name: /^Author/u }), 'Jane Example')
@@ -857,6 +952,17 @@ describe('when the link is written while the work is open', () => {
     await user.click(await within(dialog).findByRole('button', { name: 'Choose Emma' }))
     await user.click(within(dialog).getByRole('button', { name: 'This book' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  }
+
+  it('names the new link when it is changed from the pill while the work waits', async () => {
+    const { http, server } = await open(waiting())
+    changeable(http, 'preparing', () => {
+      server.cases['case-1'] = waiting({
+        ...dune,
+        link: { provider: 'open_library', title: 'Emma', scope: 'work', identifier: null },
+      })
+    })
+    await change('Linked, preparing')
     expect(http.chooseOwnerLink).toHaveBeenCalledOnce()
     await waitFor(() =>
       expect(line()).toHaveTextContent('Finding options for Emma from Open Library…'),
@@ -864,17 +970,105 @@ describe('when the link is written while the work is open', () => {
     expect(screen.queryByText(finding)).toBeNull()
   })
 
-  it('reads the case again when only its row says the link is unread', async () => {
-    // An identifiers file's frame names no work.
-    const { server, announce } = await open(waiting(null))
-    const file: Pending = {
-      link: { provider: null, title: null, scope: 'edition', identifier: '9780441172719' },
-      preparationFailed: false,
-    }
+  const used = { state: 'linked', source: 'search', provider: 'hardcover' } as const
+  const usedPill = () =>
+    screen.findByRole('button', { name: 'Linked on Hardcover' }, { timeout: 3_000 })
+
+  it('says a changed link is used once its row does, though it reads as it did before', async () => {
+    const { http, server, announce } = await open(waiting(null))
+    server.works = [{ ...row, link: used }]
+    await announce({ topic: 'library', subject: 'case-1' })
+    changeable(http, 'linked', () => {
+      server.cases['case-1'] = waiting()
+    })
+    await change('Linked on Hardcover')
+    expect(await screen.findByRole('button', { name: 'Linked, preparing' })).toBeVisible()
+    server.works = [{ ...row, link: { ...used, state: 'preparing' } }]
+    await announce({ topic: 'library', subject: 'case-1' })
+    await waitFor(() => expect(http.getLibrary).toHaveBeenCalled())
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1_600)))
+    server.cases['case-1'] = waiting(null)
+    server.works = [{ ...row, link: used }]
+    await announce(...published('case-1'))
+    expect(await usedPill()).toBeVisible()
+  }, 10_000)
+
+  it.each([
+    ['its row never said it was preparing', true],
+    ['the list does not hold the work', false],
+  ])(
+    'says a changed link is used when %s',
+    async (_, isListed) => {
+      const { http, server, announce, prepared } = await open(waiting(null))
+      server.works = isListed ? [{ ...row, link: used }] : []
+      const view = changeable(http, 'linked', () => {
+        server.cases['case-1'] = waiting()
+      })
+      await announce({ topic: 'library', subject: 'case-1' })
+      await usedPill()
+      await change('Linked on Hardcover')
+      expect(await screen.findByRole('button', { name: 'Linked, preparing' })).toBeVisible()
+      prepared()
+      if (!isListed) server.works = []
+      view.link = linked({ state: 'linked' })
+      await announce(...published('case-2'))
+      expect(await usedPill()).toBeVisible()
+    },
+    10_000,
+  )
+
+  const file: Pending = {
+    link: { provider: null, title: null, scope: 'edition', identifier: '9780441172719' },
+    recovery: null,
+  }
+
+  it('reads the case again when only its row says so, where no live update gets through', async () => {
+    const { http, server } = serve(waiting(null))
+    server.works = [{ ...row, link: null }]
+    server.preparation = { ...idlePreparation, active: true }
+    renderRoute('/library?lens=all&preview=case-1&field=description', http)
+    await screen.findByRole('radio', { name: /wrong book/u })
     server.cases['case-1'] = waiting(file)
     server.works = [{ ...row, link: { state: 'preparing', source: 'file', provider: null } }]
-    await announce({ topic: 'library', subject: null })
-    expect(await screen.findByText('Finding options for ISBN 9780441172719…')).toBeVisible()
+    server.preparation = { ...idlePreparation, active: true, paused: true }
+    expect(
+      await screen.findByText('Options will appear when preparation resumes.', undefined, {
+        timeout: 5_000,
+      }),
+    ).toBeVisible()
+    expect(screen.queryByRole('radio')).toBeNull()
+  }, 10_000)
+
+  it.each<[string, Pending, readonly LibraryWorkView[], string]>([
+    [
+      'its import is withdrawn',
+      { link: null, recovery: null },
+      [{ ...row, link: null }],
+      'Link withdrawn. Finding options again…',
+    ],
+    [
+      'a file links it and the list does not hold it',
+      file,
+      [],
+      'Finding options for ISBN 9780441172719…',
+    ],
+  ])('hides the options of an open work when %s', async (_, pending, works, text) => {
+    const updates = createLiveStream()
+    const { http, server } = serve(waiting(null))
+    server.works = works.length
+      ? [{ ...row, link: { state: 'linked', source: 'file', provider: null } }]
+      : []
+    renderRoute('/library?lens=all&preview=case-1&field=description', http, updates)
+    await screen.findByRole('radio', { name: /wrong book/u })
+    server.cases['case-1'] = waiting(pending)
+    server.works = works
+    // A file names too many works to list, so its frames name none.
+    act(() => {
+      for (const [index, topic] of (['library', 'case', 'activity'] as const).entries())
+        updates.announce({ sequence: index + 1, topic, subject: null })
+    })
+    expect(await screen.findByText(text)).toBeVisible()
+    expect(screen.queryByRole('radio')).toBeNull()
   })
 
   it('says a choice sent as the link changed was not recorded', async () => {

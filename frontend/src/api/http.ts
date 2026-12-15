@@ -1008,7 +1008,8 @@ export interface CaseDetailView {
   // withdrawn: its choices are refused until one has (#2219).
   linkPending: {
     link: Pick<OwnerLinkCurrent, 'identifier' | 'provider' | 'scope' | 'title'> | null
-    preparationFailed: boolean
+    /** The next step when the work's latest preparation could not finish. */
+    recovery: string | null
   } | null
   fields: readonly ReviewFieldView[]
 }
@@ -3548,10 +3549,7 @@ export const mapCaseDetail = (value: CaseDetailDto): CaseDetailView => {
     writesConsented: value.writes_consented,
     checking: value.checking,
     checkGivenUp: value.check_given_up,
-    linkPending: value.link_pending && {
-      link: value.link_pending.link,
-      preparationFailed: value.link_pending.preparation_failed,
-    },
+    linkPending: value.link_pending,
     fields: value.fields.map(mapReviewField),
   }
 }

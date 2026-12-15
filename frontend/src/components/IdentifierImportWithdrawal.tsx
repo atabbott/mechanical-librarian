@@ -121,7 +121,12 @@ export function IdentifierImportWithdrawal({
     }
     focus.current = 'status'
     setPhase({ kind: 'done', text: done })
-    await invalidateForegroundQueries(client, { queryKey: ['activity'] })
+    // A work opened before, its options found with the links, is read again (#2219).
+    await Promise.all(
+      [['activity'], ['review-case']].map((queryKey) =>
+        invalidateForegroundQueries(client, { queryKey }),
+      ),
+    )
   }
   const when =
     event.occurred_at === null

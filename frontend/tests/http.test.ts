@@ -3992,13 +3992,13 @@ it('reads the book link a case has not used, a withdrawn one and a used one apar
   const read = async (pending: unknown) =>
     (await readCase({ ...payload, link_pending: pending })).linkPending
   expect(await read(null)).toBeNull()
-  expect(await read({ link, preparation_failed: false })).toEqual({
+  expect(await read({ link, recovery: null })).toEqual({
     link,
-    preparationFailed: false,
+    recovery: null,
   })
-  expect(await read({ link: null, preparation_failed: true })).toEqual({
+  expect(await read({ link: null, recovery: 'Replace the file.' })).toEqual({
     link: null,
-    preparationFailed: true,
+    recovery: 'Replace the file.',
   })
 })
 

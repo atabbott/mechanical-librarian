@@ -81,13 +81,17 @@ const file = (size = 40) =>
     type: 'text/plain',
   })
 
-const openImport = async (http: ReviewHttp, authority: 'file' | 'store' = 'store') => {
+const renderImport = async (http: ReviewHttp, authority: 'file' | 'store' = 'store') => {
   const user = userEvent.setup()
   http.getSettings = vi.fn(async () => view(authority))
-  renderRoute('/settings?group=libraries', http)
+  const { queryClient } = renderRoute('/settings?group=libraries', http)
   await user.click(await screen.findByRole('button', { name: 'Import identifiers' }))
-  return user
+  return { user, queryClient }
 }
+const openImport = async (...open: Parameters<typeof renderImport>) =>
+  (await renderImport(...open)).user
+/** A work opened in Library before its links changed, still fresh in this tab. */
+const openedWork = ['review-case', 'case-1']
 const choose = async (user: ReturnType<typeof userEvent.setup>, chosen = file()) => {
   await user.upload(screen.getByLabelText('Choose file'), chosen)
   await user.click(screen.getByRole('button', { name: 'Preview' }))
@@ -295,10 +299,13 @@ describe('Import identifiers in Settings › Libraries', () => {
     const http = createHttp()
     http.previewIdentifiers = vi.fn(async () => demo())
     http.importIdentifiers = vi.fn(async () => imported())
-    const user = await openImport(http)
+    const { user, queryClient } = await renderImport(http)
+    queryClient.setQueryData(openedWork, {})
     await choose(user)
     await user.click(await screen.findByRole('button', { name: 'Link 15 works' }))
     const success = await screen.findByText(/^Linked 15 works\. They are prepared again/u)
+    // Back in Library, that work is read again rather than shown as it was (#2219).
+    expect(queryClient.getQueryState(openedWork)?.isInvalidated).toBe(true)
     expect(success).toHaveFocus()
     expect(within(success).getByRole('link', { name: 'Activity' })).toBeVisible()
     expect(http.importIdentifiers).toHaveBeenCalledWith('preview-1', expect.any(String))
@@ -424,12 +431,12 @@ describe('Withdraw this import in Activity', () => {
   const openDetails = async (http: ReviewHttp) => {
     const user = userEvent.setup()
     vi.mocked(http.getActivity).mockResolvedValue(importRow())
-    renderRoute('/activity', http)
+    const { queryClient } = renderRoute('/activity', http)
     const row = (await screen.findByText('Identifiers file')).closest('article')
     if (row === null) throw new Error('Expected the import row')
     expect(within(row).getByText('Imported')).toBeVisible()
     await user.click(within(row).getByRole('button', { name: /^Details for Links/u }))
-    return { user, row }
+    return { user, row, queryClient }
   }
 
   it('asks before withdrawing the links still current, then says how many it withdrew', async () => {
@@ -441,7 +448,8 @@ describe('Withdraw this import in Activity', () => {
       scan_requested: true,
       schema_version: 'identifier-import-withdrawal-v1' as const,
     }))
-    const { user, row } = await openDetails(http)
+    const { user, row, queryClient } = await openDetails(http)
+    queryClient.setQueryData(openedWork, {})
     const withdraw = await within(row).findByRole('button', {
       name: /^Withdraw this import, Identifiers file, /u,
     })
@@ -458,6 +466,8 @@ describe('Withdraw this import in Activity', () => {
     await user.click(within(row).getByRole('button', { name: 'Withdraw links' }))
     expect(await within(row).findByText('Withdrew 15 links.')).toHaveFocus()
     expect(http.withdrawIdentifierImport).toHaveBeenCalledWith(importId, expect.any(String))
+    // Back in Library, a work opened before is read again (#2219).
+    expect(queryClient.getQueryState(openedWork)?.isInvalidated).toBe(true)
   })
 
   it('names how many are still linked when some changed since', async () => {

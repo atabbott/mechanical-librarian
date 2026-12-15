@@ -1410,6 +1410,8 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .link-pending-line:not(.is-finding) i { animation:none; opacity:1; }
 .link-pending-line.is-paused { color:var(--notice); }
 @media (max-width:1024px) { .link-pending-columns { grid-template-columns:minmax(0, 1fr); } }
+/* Its header's counts are of options not shown: only their place stays. */
+.selected-work-status[aria-hidden='true'] { visibility:hidden; }
 
 /* Read-only per-work diagnostics: History keeps a quiet reading column while
    Evidence may widen for field comparison; neither carries Library controls. */

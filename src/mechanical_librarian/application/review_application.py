@@ -1125,7 +1125,10 @@ class ReviewApplication:
 
     def _identifier_scan(self, recorded: IdentifierImportRecord) -> bool:
         """Ask for the library's scan after an import write, a replay
-        included, and announce it; a refused request is only reported."""
+        included, and announce it; a refused request is only reported.
+
+        An open case says whether its options still stand, and a file names
+        too many works to list, so every open one is read again (#2219)."""
         try:
             self._preparation_request(
                 "request",
@@ -1137,6 +1140,7 @@ class ReviewApplication:
         except Exception:
             scan_requested = False
         self._updates.publish("library")
+        self._updates.publish("case")
         self._updates.publish("activity")
         return scan_requested
 

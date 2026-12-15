@@ -986,12 +986,12 @@ _WIDTHS = pytest.mark.parametrize("width", [1440, 390], ids=["1440", "390"])
 
 
 def _pending(
-    link: dict[str, Any] | None, *, preparation_failed: bool = False
+    link: dict[str, Any] | None, *, recovery: str | None = None
 ) -> dict[str, Any]:
     return {
         "link": link
         and {key: link[key] for key in ("identifier", "provider", "scope", "title")},
-        "preparation_failed": preparation_failed,
+        "recovery": recovery,
     }
 
 
@@ -1007,6 +1007,21 @@ def _announce(page: Page, topic: str, subject: str | None = None) -> None:
     page.evaluate(
         "([topic, subject]) => window.__announce(topic, subject)", [topic, subject]
     )
+
+
+# The header's counts, and where everything beneath them starts.
+_HEADER = """() => {
+  const counts = document.querySelector('.selected-work-status')
+  const box = (selector) => {
+    const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect()
+    return [x, y + scrollY, width, height]
+  }
+  return {
+    shown: getComputedStyle(counts).visibility === 'visible',
+    place: ['.selected-work-header', '.selected-work-diagnostics > a', '.field-filmstrip']
+      .map(box),
+  }
+}"""
 
 
 def _waiting_line(page: Page) -> Locator:
@@ -1038,6 +1053,8 @@ def test_a_chosen_link_hides_the_old_options_until_the_new_ones_come_in_place(
     page = _open_waiting(browser, served, width)
     try:
         expect(page.get_by_role("radio", name=_PROPOSED).first).to_be_visible()
+        before = page.evaluate(_HEADER)
+        assert before["shown"]
         dialog = _open_find(page)
         _search_now(dialog)
         dialog.get_by_role("button", name="Choose Dune", exact=True).click()
@@ -1046,6 +1063,10 @@ def test_a_chosen_link_hides_the_old_options_until_the_new_ones_come_in_place(
         line = _waiting_line(page)
         expect(line).to_have_text("Finding options for Dune from Hardcover…")
         _expect_nothing_to_choose(page)
+        # The counts are of options not shown; only their place is kept.
+        waiting = page.evaluate(_HEADER)
+        assert waiting == {"shown": False, "place": before["place"]}
+        expect(page.get_by_role("term").filter(has_text="Needs you")).to_have_count(0)
         canvas = page.locator(".decision-canvas")
         assert canvas.evaluate(_COLUMNS) == ("beside" if width == 1440 else "stacked")
         assert page.evaluate(_NO_SIDEWAYS_SCROLL)
@@ -1083,6 +1104,8 @@ def test_a_chosen_link_hides_the_old_options_until_the_new_ones_come_in_place(
         expect(pill).to_be_focused()
         assert page.evaluate("() => window.scrollY") == at
         assert page.evaluate(_PANEL_FLASHED) is False
+        page.evaluate("() => window.scrollTo(0, 0)")
+        assert page.evaluate(_HEADER) == before
         query = parse_qs(urlsplit(page.url).query)
         assert (query["preview"], query["field"]) == ([_PREPARED_CASE], ["title"])
     finally:
@@ -1157,7 +1180,7 @@ def test_a_waiting_work_says_paused_and_why_it_could_not_finish(
 
         served.paused = False
         served.view = _view(_current(state="preparation_failed"))
-        served.pending = _pending(_current(), preparation_failed=True)
+        served.pending = _pending(_current(), recovery=cast("str", _FAILED["recovery"]))
         served.preparation = _FAILED
         _announce(page, "preparation")
         _announce(page, "library")
@@ -1204,6 +1227,23 @@ def test_a_changed_and_a_withdrawn_link_each_say_what_is_being_found(
         page.close()
 
 
+# Where a waiting field's heading and value start, and the rules about them.
+_ANSWER = """(canvas) => {
+  const section = canvas.querySelector('.link-pending-columns > section')
+  const title = canvas.querySelector('h3').getBoundingClientRect()
+  const style = getComputedStyle(section)
+  return [
+    ...['header strong', ':scope > div'].flatMap((part) => {
+      const box = section.querySelector(part).getBoundingClientRect()
+      return [box.left - title.left, box.top - title.top]
+    }),
+    style.borderTopWidth,
+    style.borderBottomWidth,
+    style.paddingLeft,
+  ]
+}"""
+
+
 @_WIDTHS
 def test_the_owners_answer_stays_and_what_automatic_chose_does_not(
     browser: Browser, width: int
@@ -1217,6 +1257,7 @@ def test_the_owners_answer_stays_and_what_automatic_chose_does_not(
     try:
         expect(_waiting_line(page)).to_be_visible()
         canvas = page.locator(".decision-canvas")
+        answers: list[Any] = []
         for name, status, region in (
             ("Series", "Finding options", "Series current value"),
             ("Publication date", "Decided", "Publication date recorded outcome"),
@@ -1226,11 +1267,14 @@ def test_the_owners_answer_stays_and_what_automatic_chose_does_not(
             tab.click()
             expect(canvas.get_by_role("heading", level=3)).to_have_text(name)
             expect(canvas.get_by_role("region", name=region)).to_be_visible()
+            answers.append(canvas.evaluate(_ANSWER))
             expect(canvas.locator("button, a")).to_have_count(0)
             expect(_waiting_line(page)).to_have_text(
                 "Finding options for Dune from Hardcover…"
             )
             assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+        # The owner's answer stands where a current value does.
+        assert answers[0] == answers[1]
     finally:
         page.close()
 

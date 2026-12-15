@@ -66,7 +66,10 @@ export interface FindWork {
  * What the header needs to show its entry, as the Library row carries it, and
  * the row's next step for a preparation that could not finish (#1941).
  */
-export type FindEntryRow = Pick<LibraryWorkView, 'findOffered' | 'link' | 'preparation'>
+export type FindEntryRow = Pick<
+  LibraryWorkView,
+  'findOffered' | 'link' | 'preparation' | 'reviewCaseId'
+>
 
 /**
  * The header's entry: Find this book while the work has no link and is
@@ -74,9 +77,9 @@ export type FindEntryRow = Pick<LibraryWorkView, 'findOffered' | 'link' | 'prepa
  * says which, so the entry is there with the header's first frame and nothing
  * moves when a read lands (#1477). The link view is read only to open the
  * dialog; with no row to go by, it is read to decide, and the entry's space is
- * held until it answers. After a choose or a
- * withdraw, the view read back stands until the row or the selected work
- * changes, and focus goes to whichever replaced the other.
+ * held until it answers. After a choose or a withdraw, the view read back
+ * stands until the row or the selected work first changes, and never again
+ * (#2219); focus goes to whichever replaced the other.
  */
 export function FindThisBookEntry({
   address: target,
@@ -133,10 +136,12 @@ export function FindThisBookEntry({
     address?.item ?? '',
     row === undefined
       ? ''
-      : `${String(row.findOffered)}|${row.link?.state ?? ''}|${row.link?.provider ?? ''}`,
+      : // A changed link can be read before the row says so; its new case is the news then.
+        `${String(row.findOffered)}|${row.link?.state ?? ''}|${row.link?.provider ?? ''}|${row.reviewCaseId ?? ''}`,
   ].join('\u0000')
+  if (written !== null && written.row !== rowKey) setWritten(null)
   const shown =
-    written !== null && written.row === rowKey
+    written !== null && row !== undefined && written.row === rowKey
       ? { offered: written.view.offered, link: written.view.link }
       : row
         ? { offered: row.findOffered, link: row.link }

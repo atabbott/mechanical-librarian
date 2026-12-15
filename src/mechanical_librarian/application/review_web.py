@@ -421,9 +421,9 @@ class CurrentReviewCaseSnapshot:
     # running, as Policy's count of works that could not be checked reads it.
     check_given_up: bool = False
     # Set when no preparation has read the work's current book link state:
-    # the current link, or None once withdrawn, and whether the work's latest
-    # preparation could not finish (#2219).
-    link_pending: tuple[OwnerLinkTarget | None, bool] | None = None
+    # the current link, or None once withdrawn, and the failure code of the
+    # work's latest preparation if it could not finish (#2219).
+    link_pending: tuple[OwnerLinkTarget | None, str | None] | None = None
     # Whether the library is in Preview, so a held field says turning on
     # Automatic leaves it as it is.
     preview: bool = False
@@ -5468,13 +5468,17 @@ def _link_identifier(target: OwnerLinkTarget) -> str | None:
 
 
 def _link_pending(
-    pending: tuple[OwnerLinkTarget | None, bool] | None,
+    pending: tuple[OwnerLinkTarget | None, str | None] | None,
 ) -> dict[str, object] | None:
     """A case's `link_pending`: the link no preparation has read, null where
-    it was withdrawn, and whether the latest preparation could not finish."""
+    it was withdrawn, and the next step its Library row gives when the latest
+    preparation could not finish, null otherwise."""
     if pending is None:
         return None
-    target, failed = pending
+    target, failure = pending
+    guidance = None if failure is None else _TERMINAL_PREPARATION_GUIDANCE.get(failure)
+    if failure is not None and guidance is None:
+        raise ReviewWebError("unavailable")
     return {
         "link": None
         if target is None
@@ -5484,7 +5488,7 @@ def _link_pending(
             "scope": target.scope.value,
             "title": target.display_title,
         },
-        "preparation_failed": failed,
+        "recovery": None if guidance is None else guidance[1],
     }
 
 

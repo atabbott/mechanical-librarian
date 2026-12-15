@@ -9992,14 +9992,22 @@
               }
             ]
           },
-          "preparation_failed": {
-            "title": "Preparation Failed",
-            "type": "boolean"
+          "recovery": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery"
           }
         },
         "required": [
           "link",
-          "preparation_failed"
+          "recovery"
         ],
         "title": "_LinkPending",
         "type": "object"

@@ -3,9 +3,9 @@
 // the route-size rule (#1571).
 import { displayValue, isClear } from '../api/http'
 import {
-  authoredOwnerRecorded,
   completionOutcome,
   decisionValue,
+  recordedAnswer,
   sameSelectedValue,
   valueText,
 } from '../fieldDecision'
@@ -261,94 +261,6 @@ export function AsinAutomaticStatement({ field }: { field: ReviewField }) {
   )
 }
 
-/** A value as plain text, a description in its formatting and in full. */
-export const WholeValue = ({
-  destination,
-  value,
-}: {
-  destination: ReviewField['destination']
-  value: string
-}) =>
-  destination === 'description' ? (
-    <FormattedDescription value={value}>{value}</FormattedDescription>
-  ) : (
-    value
-  )
-
-// What was recorded and its value, with nothing to press: the recorded
-// outcome's own reading, and all a field shows while its options are gone.
-export function RecordedAnswer({
-  field,
-  valueId,
-  pinned: pinShown,
-  whole = false,
-}: {
-  field: ReviewField
-  valueId: string
-  /** Whether a pin in force is said beside the value. */
-  pinned: boolean
-  /** A long description is shown in full, with no control to open it. */
-  whole?: boolean
-}) {
-  const authored = authoredOwnerRecorded(field)
-  const decision = field.humanDecision ?? field.automaticDecision
-  if (!decision && !authored) return null
-  const pinned = pinShown && field.pin?.state === 'in_force' ? ' · Pinned' : ''
-  // The owner's choice of the adviser's description stands over any decision
-  // recorded before it, and may have none beside it.
-  const accepted = authored || decision?.outcome === 'accept' || decision?.outcome === 'candidate'
-  const proposed =
-    decision && accepted
-      ? field.proposedValues.findIndex((value) => sameSelectedValue(value, decision.selected_value))
-      : -1
-  // A recorded description shows the formatted copy it is written with, in
-  // place of its visible text, which names and sentences keep (#1995).
-  const formatted =
-    field.destination !== 'description'
-      ? null
-      : authored && field.descriptionAdvice?.selected_advice
-        ? field.descriptionAdvice.selected_advice.formatted
-        : proposed >= 0
-          ? field.proposedFormatted?.[proposed]
-          : decision?.outcome === 'keep_current'
-            ? field.currentFormatted
-            : null
-  const description = formatted ?? decisionValue(field)
-  return (
-    <>
-      <p>
-        <strong>
-          {field.humanDecision === null && field.automaticDecision !== null && !field.manualHold
-            ? 'Automatic'
-            : completionOutcome(field)}
-        </strong>
-      </p>
-      <dl>
-        <div>
-          <dt>
-            {accepted
-              ? `Chosen value${pinned}`
-              : decision?.outcome === 'keep_current'
-                ? `Kept value${pinned}`
-                : decision?.outcome === 'owner_entered'
-                  ? field.pin && field.pin.state !== 'changed'
-                    ? 'Your value · Pinned'
-                    : 'Your value'
-                  : `Current value${pinned}`}
-          </dt>
-          <dd id={valueId}>
-            {field.destination === 'description' && !whole ? (
-              <DescriptionText key={description} value={description} />
-            ) : (
-              <WholeValue destination={field.destination} value={description} />
-            )}
-          </dd>
-        </div>
-      </dl>
-    </>
-  )
-}
-
 export function RecordedOutcome({
   field,
   mediaKind,
@@ -382,6 +294,7 @@ export function RecordedOutcome({
   const combinedTags = combinedAutomaticTags(field, mediaKind)
   const evidenceId = `recorded-evidence-${field.destination}`
   const valueId = `recorded-value-${field.destination}`
+  const answer = recordedAnswer(field, pin !== undefined)
   const evidenceToggle = (
     <button
       type="button"
@@ -398,7 +311,25 @@ export function RecordedOutcome({
       className="recorded-outcome"
       aria-label={`${destinationLabel(field.destination)} recorded outcome`}
     >
-      <RecordedAnswer field={field} valueId={valueId} pinned={pin !== undefined} />
+      <p>
+        <strong>
+          {field.humanDecision === null && field.automaticDecision !== null && !field.manualHold
+            ? 'Automatic'
+            : completionOutcome(field)}
+        </strong>
+      </p>
+      <dl>
+        <div>
+          <dt>{answer.label}</dt>
+          <dd id={valueId}>
+            {field.destination === 'description' ? (
+              <DescriptionText key={answer.value} value={answer.value} />
+            ) : (
+              answer.value
+            )}
+          </dd>
+        </div>
+      </dl>
       {selectedAutomaticLanguageForm(field) ? (
         <p>Automatic chose this way of writing the same language.</p>
       ) : null}

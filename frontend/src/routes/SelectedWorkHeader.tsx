@@ -83,6 +83,7 @@ export function SelectedWorkHeader({
   reviewCaseId,
   fields,
   needsYou,
+  countsHeld = false,
   selectedDestination,
   address,
   row,
@@ -101,6 +102,8 @@ export function SelectedWorkHeader({
   fields: readonly ReviewField[]
   /** How many of its fields need the owner. */
   needsYou: number
+  /** The counts are of options the page is not showing, so only their place stays (#2219). */
+  countsHeld?: boolean
   selectedDestination: string | undefined
   /** The catalogue address the work's book link belongs to. */
   address: WorkAddress
@@ -143,7 +146,7 @@ export function SelectedWorkHeader({
           {identity.libraryDisplayName ?? identity.library} · {mediaKindLabels[identity.mediaKind]}
         </p>
       </div>
-      <dl className="selected-work-status">
+      <dl className="selected-work-status" aria-hidden={countsHeld || undefined}>
         <div>
           <dt>Needs you</dt>
           <dd>{String(needsYou)}</dd>

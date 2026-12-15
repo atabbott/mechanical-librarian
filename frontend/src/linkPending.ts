@@ -15,7 +15,7 @@ export const linkPendingState = (
   pending: LinkPending,
   preparation: PreparationView | undefined,
 ): LinkPendingState =>
-  pending.preparationFailed
+  pending.recovery !== null
     ? 'failed'
     : // The masthead's own words for these are paused and stopped.
       preparation?.paused ||
@@ -37,17 +37,20 @@ export const linkPendingStatus = {
   failed: 'No options yet',
 } as const satisfies Record<LinkPendingState, string>
 
-/** The one waiting line. The work's row says whether and when a failure is retried. */
+/** The one waiting line. A failure's next step is the case's own, so a work the
+    list does not hold has it too. */
 export const linkPendingLine = (
-  { link }: LinkPending,
+  { link, recovery }: LinkPending,
   state: LinkPendingState,
-  preparation: Parameters<typeof unusedLinkLine>[0],
+  checkGivenUp: boolean,
   givenUpRetry: string | null,
 ) => {
-  if (state === 'failed')
+  if (recovery !== null) {
+    const failure = { checkGivenUp, recovery }
     return link
-      ? unusedLinkLine(preparation, givenUpRetry)
-      : unusedLinkLine(preparation, givenUpRetry, 'there are no new options yet')
+      ? unusedLinkLine(failure, givenUpRetry)
+      : unusedLinkLine(failure, givenUpRetry, 'there are no new options yet')
+  }
   if (state === 'paused') return 'Options will appear when preparation resumes.'
   if (!link) return 'Link withdrawn. Finding options again…'
   return link.provider === null

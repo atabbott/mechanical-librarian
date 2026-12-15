@@ -1335,6 +1335,7 @@ export default function LibraryPage({
                 reviewCaseId={detail.data.id}
                 fields={detail.data.fields}
                 needsYou={attentionFields.length}
+                countsHeld={linkPending !== null}
                 selectedDestination={selected?.destination}
                 address={detail.data.target}
               />
@@ -1383,11 +1384,10 @@ export default function LibraryPage({
                   line={linkPendingLine(
                     linkPending,
                     pendingState,
-                    selectedRow?.preparation,
+                    detail.data.checkGivenUp,
                     checkRetry,
                   )}
                   controller={controller}
-                  linkNotice={linkNotice}
                 />
               ) : complete?.id === selectedReviewCaseId && completionInspection === null ? (
                 <ReviewCompletion
