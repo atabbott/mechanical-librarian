@@ -1854,6 +1854,7 @@
         "written_by_case": false
       }
     ],
+    "link_pending": null,
     "media_health": [
       {
         "bound": "A complete recording runs within 1 min 30 s of the edition’s stated running time.",
@@ -1881,7 +1882,7 @@
     "recording_admission_basis": null,
     "recording_identity_basis": null,
     "review_case_id": "review_case_ac8f46c8e2f2b2200bb2b94e3aacfa00c0e132cf8662c25ab50ce07430cf5aa5",
-    "schema_version": "review-case-detail-v18",
+    "schema_version": "review-case-detail-v19",
     "target": {
       "authors": ["Corin Halloway"],
       "connection": "primary",

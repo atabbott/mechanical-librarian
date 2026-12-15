@@ -6,7 +6,9 @@ searches one source, shows its cards (with the results it could not show and
 whether there are more), confirms a record with what contradicts it, and
 links the work with one request that carries an Idempotency-Key. The link's
 pill opens the link view, where Change searches again and Withdraw asks
-first. More holds History. The header's entry comes with the Library row, so
+first. While no preparation has read the link, the open case shows its current
+value and one waiting line, and its new options come in place (#2219). More
+holds History. The header's entry comes with the Library row, so
 it is there in the header's first frame and the link view is read only to
 open the dialog. Find this book and its pill keep the field tabs where they
 were, and every state reads whole at 320 pixels with 200% text in both themes.
@@ -43,6 +45,9 @@ _ROW = "owner_link_" + "a" * 64
 _NO_SIDEWAYS_SCROLL = "() => document.documentElement.scrollWidth <= window.innerWidth"
 _KEY = re.compile(r"^[\x21-\x7e]{16,128}$")
 _PROPOSED = "The Clockmaker's Cartography"
+# The case, and the title it proposes, once a preparation has read the link.
+_PREPARED_CASE = "review_case_" + "c" * 64
+_PREPARED = "Dune"
 
 # The cohort's Not matched work (Plato) and its Could not finish work
 # (Catalogue-only work), each opened through its report.
@@ -247,6 +252,25 @@ def _report(query: dict[str, list[str]], title: str) -> dict[str, Any]:
     }
 
 
+_OWNER_KEPT: dict[str, Any] = {
+    "classification": "human_recorded",
+    "classification_cause": "human_decided",
+    "automatic_decision": None,
+    "human_decision": {
+        "actor": "owner",
+        "application": "apply",
+        "application_reason": None,
+        "decision_id": "decision-synthetic-kept",
+        "occurred_at": 1_700_000_000,
+        "outcome": "keep_current",
+        "proposal_id": "proposal-synthetic-kept",
+        "review_case_id": "case-1",
+        "selected_value": None,
+        "target_fingerprint": "fingerprint-synthetic",
+    },
+}
+
+
 @dataclass
 class _Served:
     """What the owner-link routes answer, and every write they were sent."""
@@ -267,6 +291,17 @@ class _Served:
     case_title: str | None = None
     # Its file's format, where a test needs an audiobook.
     case_media_kind: str | None = None
+    # `link_pending` on the case, while no preparation has read its link.
+    pending: dict[str, Any] | None = None
+    # A field the owner decided, keeping its current value.
+    decided: str | None = None
+    # `link_pending` after a write, with `after_write`.
+    pending_after_write: dict[str, Any] | None = None
+    # The case a preparation left in case-1's place, once it has read the link.
+    successor: str | None = None
+    paused: bool = False
+    # The case work's `preparation` on its Library row.
+    preparation: dict[str, Any] | None = None
 
 
 def _fulfill(route: Route, body: Any, status: int = 200) -> None:
@@ -297,15 +332,40 @@ def _serve(page: Page, served: _Served) -> None:
                         "provider": view["link"]["provider"],
                     }
                 )
-                if served.case_title and work.get("review_case_id") == "case-1":
-                    work["title"] = served.case_title
-                if served.case_media_kind and work.get("review_case_id") == "case-1":
-                    work["media_kind"] = served.case_media_kind
+                if work.get("review_case_id") == "case-1":
+                    work["title"] = served.case_title or work["title"]
+                    if served.case_media_kind:
+                        work["media_kind"] = served.case_media_kind
+                    work["preparation"] = served.preparation
+                    if served.successor:
+                        work["review_case_id"] = served.successor
+                        work["detail_url"] = f"/review/{served.successor}"
                 for chosen in (_NOT_MATCHED, _COULD_NOT_FINISH):
                     if work["work_id"] == chosen["work_id"]:
                         work["detail_kind"] = "report"
                         work["detail_url"] = _report_url(chosen)
             _fulfill(route, payload)
+        elif path == _CASE + "/successor":
+            _fulfill(route, {"review_case_id": served.successor})
+        elif path == _CASE and served.successor:
+            _fulfill(route, _refusal("stale"), 409)
+        elif path == _CASE:
+            detail = cast("dict[str, Any]", rich_payload(request.url))
+            for value in detail["fields"]:
+                if value["destination"] == served.decided:
+                    value |= _OWNER_KEPT
+                    value["human_decision"] |= {"destination": served.decided}
+            _fulfill(route, detail | {"link_pending": served.pending})
+        elif path == f"/api/v1/review-cases/{served.successor}":
+            # What the new preparation found: the same fields, another title.
+            detail = cast("dict[str, Any]", rich_payload(f"{_ORIGIN}{_CASE}")) | {
+                "review_case_id": served.successor
+            }
+            detail["fields"][0]["proposed_values"][0]["value"] = _PREPARED
+            _fulfill(route, detail)
+        elif path == "/api/v1/review-preparation" and request.method == "GET":
+            preparation = cast("dict[str, Any]", rich_payload(request.url))
+            _fulfill(route, preparation | {"paused": served.paused})
         elif path == "/api/v1/library/report":
             item = query["item"][0]
             title = next(
@@ -343,6 +403,7 @@ def _serve(page: Page, served: _Served) -> None:
             )
             if served.after_write is not None:
                 served.view = served.after_write
+                served.pending = served.pending_after_write
             _fulfill(
                 route,
                 {
@@ -464,8 +525,9 @@ def test_a_case_work_and_a_not_matched_work_offer_find_this_book_and_could_not_f
         expect(page.get_by_role("heading", name="Plato", exact=True)).to_be_visible()
         find = _actions(page).get_by_role("button", name="Find this book", exact=True)
         expect(find).to_be_visible()
+        # There at once here too. An open work with no case reads its own link
+        # in the background, to know when a case comes of it (#2219).
         assert page.evaluate("() => window.__workActions") == [["Find this book"]]
-        assert served.link_reads == 0
         with page.expect_response(
             lambda r: urlsplit(r.url).path == "/api/v1/library/link"
         ) as read:
@@ -473,7 +535,6 @@ def test_a_case_work_and_a_not_matched_work_offer_find_this_book_and_could_not_f
         assert parse_qs(urlsplit(read.value.url).query)["item"] == [
             _NOT_MATCHED["item"]
         ]
-        assert served.link_reads == 1
         expect(
             _dialog(page).get_by_role("heading", name="Find this book")
         ).to_be_focused()
@@ -481,6 +542,9 @@ def test_a_case_work_and_a_not_matched_work_offer_find_this_book_and_could_not_f
         expect(_dialog(page)).to_have_count(0)
         expect(find).to_be_focused()
 
+        # A work that could not finish has no report, so no link to read.
+        asked: list[str] = []
+        page.on("request", lambda request: asked.append(request.url))
         page.goto(_work_url(_COULD_NOT_FINISH))
         expect(
             page.get_by_role("heading", name="Catalogue-only work", exact=True)
@@ -490,7 +554,12 @@ def test_a_case_work_and_a_not_matched_work_offer_find_this_book_and_could_not_f
         )
         expect(page.get_by_role("button", name="Find this book")).to_have_count(0)
         expect(_actions(page)).to_have_count(0)
-        assert served.link_reads == 1
+        assert not [
+            url
+            for url in asked
+            if urlsplit(url).path == "/api/v1/library/link"
+            and parse_qs(urlsplit(url).query)["item"] == [_COULD_NOT_FINISH["item"]]
+        ]
     finally:
         page.close()
 
@@ -865,6 +934,403 @@ def test_a_decision_refused_because_the_link_changed_says_so(
         assert len(served.writes) == 1
         expect(page.get_by_text("Your choice")).to_have_count(0)
         assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+    finally:
+        page.close()
+
+
+# The page's live stream, sent by the test: no connection is opened.
+_STREAM = """() => {
+  window.EventSource = class extends EventTarget {
+    static CLOSED = 2
+    constructor() {
+      super()
+      this.readyState = 1
+      window.__stream = this
+      setTimeout(() => {
+        this.onopen?.(new Event('open'))
+        this.dispatchEvent(new Event('open'))
+      }, 0)
+    }
+    close() { this.readyState = 2 }
+  }
+  let sequence = 0
+  window.__announce = (topic, subject = null) => {
+    sequence += 1
+    const data = JSON.stringify({ sequence, subject, topic })
+    window.__stream.dispatchEvent(
+      new MessageEvent(topic, { data, lastEventId: String(sequence) }),
+    )
+  }
+}"""
+# Every loading line the work's panel showed, and where the window was.
+_WATCH_PANEL = """() => {
+  window.__panel = []
+  const panel = document.querySelector('.workspace-detail')
+  new MutationObserver(() => window.__panel.push(panel.textContent))
+    .observe(panel, { childList: true, characterData: true, subtree: true })
+}"""
+_PANEL_FLASHED = """() => window.__panel.some(
+  (text) => /Loading selected work|could not be loaded/.test(text),
+)"""
+_COLUMNS = """canvas => {
+  const [value, options] = [...canvas.querySelectorAll('.link-pending-columns > section')]
+    .map((section) => section.getBoundingClientRect())
+  return value.bottom <= options.top ? 'stacked' : value.right <= options.left ? 'beside' : 'mixed'
+}"""
+_DOT = """line => {
+  const style = getComputedStyle(line.querySelector('i'))
+  return { name: style.animationName, opacity: style.opacity }
+}"""
+_STILL = {"name": "none", "opacity": "1"}
+_FAILED = {
+    "attempt": 1,
+    "check_given_up": False,
+    "diagnostic_reference": "prep-0123456789abcdef",
+    "media_health": [],
+    "provider": "hardcover-main",
+    "reason": "A source refused access.",
+    "recovery": "Check the source, then scan this library again.",
+    "recovery_attempt": 0,
+    "stage": "provider",
+    "status": "authentication",
+}
+_WIDTHS = pytest.mark.parametrize("width", [1440, 390], ids=["1440", "390"])
+
+
+def _pending(
+    link: dict[str, Any] | None, *, recovery: str | None = None
+) -> dict[str, Any]:
+    return {
+        "link": link
+        and {key: link[key] for key in ("identifier", "provider", "scope", "title")},
+        "recovery": recovery,
+    }
+
+
+def _open_waiting(browser: Browser, served: _Served, width: int) -> Page:
+    page = _page(browser, served, width)
+    page.add_init_script(f"({_STREAM})()")
+    _open_case(page, f"{_CASE_URL}&field=title")
+    page.wait_for_function("() => window.__stream !== undefined")
+    return page
+
+
+def _announce(page: Page, topic: str, subject: str | None = None) -> None:
+    page.evaluate(
+        "([topic, subject]) => window.__announce(topic, subject)", [topic, subject]
+    )
+
+
+# The header's counts, and where everything beneath them starts.
+_HEADER = """() => {
+  const counts = document.querySelector('.selected-work-status')
+  const box = (selector) => {
+    const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect()
+    return [x, y + scrollY, width, height]
+  }
+  return {
+    shown: getComputedStyle(counts).visibility === 'visible',
+    place: ['.selected-work-header', '.selected-work-diagnostics > a', '.field-filmstrip']
+      .map(box),
+  }
+}"""
+
+
+def _waiting_line(page: Page) -> Locator:
+    return page.locator(".decision-canvas").get_by_role("status")
+
+
+def _expect_nothing_to_choose(page: Page) -> None:
+    canvas = page.locator(".decision-canvas")
+    expect(canvas.get_by_role("heading", level=3)).to_have_text("Title")
+    expect(canvas.get_by_role("region", name="Title current value")).to_contain_text(
+        "Current <script> title"
+    )
+    expect(canvas.get_by_role("region", name="New values")).to_be_visible()
+    expect(canvas.get_by_role("status")).to_have_count(1)
+    expect(canvas.locator("button, input, textarea, [role=radio], a")).to_have_count(0)
+    expect(page.get_by_text(_PROPOSED, exact=True)).to_have_count(0)
+
+
+@_WIDTHS
+def test_a_chosen_link_hides_the_old_options_until_the_new_ones_come_in_place(
+    browser: Browser, width: int
+) -> None:
+    link = _current()
+    served = _Served(
+        after_write=_view(_current(state="preparing")),
+        pending_after_write=_pending(link),
+        decision=(409, _refusal("link_changed")),
+    )
+    page = _open_waiting(browser, served, width)
+    try:
+        expect(page.get_by_role("radio", name=_PROPOSED).first).to_be_visible()
+        before = page.evaluate(_HEADER)
+        assert before["shown"]
+        dialog = _open_find(page)
+        _search_now(dialog)
+        dialog.get_by_role("button", name="Choose Dune", exact=True).click()
+        dialog.get_by_role("button", name="This book", exact=True).click()
+        expect(dialog).to_have_count(0)
+        line = _waiting_line(page)
+        expect(line).to_have_text("Finding options for Dune from Hardcover…")
+        _expect_nothing_to_choose(page)
+        # The counts are of options not shown; only their place is kept.
+        waiting = page.evaluate(_HEADER)
+        assert waiting == {"shown": False, "place": before["place"]}
+        expect(page.get_by_role("term").filter(has_text="Needs you")).to_have_count(0)
+        canvas = page.locator(".decision-canvas")
+        assert canvas.evaluate(_COLUMNS) == ("beside" if width == 1440 else "stacked")
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+        tabs = page.locator(".field-filmstrip > button")
+        expect(tabs.filter(has_text="Title")).to_contain_text("Finding options")
+        expect(tabs.filter(has_text="Authors")).to_contain_text("Finding options")
+        # The dot moves while options are being found, and not when the owner
+        # asks for less motion.
+        assert line.evaluate(_DOT)["name"] == "live-state-pulse"
+        page.emulate_media(reduced_motion="reduce")
+        assert line.evaluate(_DOT) == _STILL
+        page.emulate_media(reduced_motion="no-preference")
+
+        # No key chooses, enters a value or undoes.
+        writes = len(served.writes)
+        page.locator(".decision-canvas h3").focus()
+        for key in ("1", "2", "e", "u"):
+            page.keyboard.press(key)
+        _expect_nothing_to_choose(page)
+        assert len(served.writes) == writes
+
+        # A preparation reads the link: the options come where the line was.
+        pill = _actions(page).get_by_role("button", name=re.compile("^Linked"))
+        pill.focus()
+        page.evaluate("() => window.scrollTo(0, 120)")
+        at = page.evaluate("() => window.scrollY")
+        page.evaluate(_WATCH_PANEL)
+        served.view = _view(link)
+        served.successor = _PREPARED_CASE
+        _announce(page, "preparation")
+        _announce(page, "library", _PREPARED_CASE)
+        expect(page.get_by_role("radio", name=_PREPARED).first).to_be_visible()
+        expect(page.locator(".link-pending")).to_have_count(0)
+        expect(pill).to_have_text("Linked on Hardcover")
+        expect(pill).to_be_focused()
+        assert page.evaluate("() => window.scrollY") == at
+        assert page.evaluate(_PANEL_FLASHED) is False
+        page.evaluate("() => window.scrollTo(0, 0)")
+        assert page.evaluate(_HEADER) == before
+        query = parse_qs(urlsplit(page.url).query)
+        assert (query["preview"], query["field"]) == ([_PREPARED_CASE], ["title"])
+    finally:
+        page.close()
+
+
+@_WIDTHS
+@pytest.mark.parametrize("held", ["radio", "button"])
+def test_focus_in_the_options_goes_to_the_fields_name_as_a_live_change_hides_them(
+    browser: Browser, width: int, held: str
+) -> None:
+    link = _current()
+    served = _Served(view=_view(link))
+    page = _open_waiting(browser, served, width)
+    try:
+        options = page.locator(".decision-canvas")
+        control = (
+            page.get_by_role("radio", name=_PROPOSED)
+            if held == "radio"
+            else options.get_by_role("button")
+        ).first
+        control.focus()
+        expect(control).to_be_focused()
+        at = page.evaluate("() => window.scrollY")
+        # The link is changed elsewhere, such as in another tab.
+        served.view = _view(_current(state="preparing"))
+        served.pending = _pending(link)
+        _announce(page, "case")
+        expect(_waiting_line(page)).to_be_visible()
+        name = options.locator("h3.decision-question")
+        expect(name).to_have_text("Title")
+        expect(name).to_be_focused()
+        # Only a page grown too short for where the window was moves it.
+        lowest = page.evaluate(
+            "() => document.documentElement.scrollHeight - window.innerHeight"
+        )
+        at = min(at, lowest)
+        assert page.evaluate("() => window.scrollY") == at
+
+        # The new options come to the same field, whose name keeps the focus.
+        served.view = _view(link)
+        served.successor = _PREPARED_CASE
+        _announce(page, "library", _PREPARED_CASE)
+        expect(page.get_by_role("radio", name=_PREPARED).first).to_be_visible()
+        expect(name).to_be_focused()
+        assert page.evaluate("() => window.scrollY") == at
+    finally:
+        page.close()
+
+
+@_WIDTHS
+def test_new_options_for_a_work_the_owner_left_move_nothing(
+    browser: Browser, width: int
+) -> None:
+    served = _Served(
+        view=_view(_current(state="preparing")), pending=_pending(_current())
+    )
+    page = _open_waiting(browser, served, width)
+    try:
+        expect(_waiting_line(page)).to_be_visible()
+        page.evaluate(
+            """() => {
+              history.pushState(null, '', '/library?lens=all&preview=case-3')
+              dispatchEvent(new PopStateEvent('popstate'))
+            }"""
+        )
+        heading = page.locator(".workspace-detail h2").first
+        expect(heading).to_contain_text("Paper Moons over Larkspur Station")
+        expect(page.locator(".field-filmstrip")).to_be_visible()
+        focused = page.evaluate("() => (window.__held = document.activeElement) && 0")
+        assert focused == 0
+        at = page.evaluate("() => window.scrollY")
+        served.view = _view(_current())
+        served.successor = _PREPARED_CASE
+        with page.expect_response("**/api/v1/library?*"):
+            _announce(page, "library", _PREPARED_CASE)
+        page.wait_for_timeout(500)
+        expect(heading).to_contain_text("Paper Moons over Larkspur Station")
+        assert parse_qs(urlsplit(page.url).query)["preview"] == ["case-3"]
+        assert page.evaluate("() => document.activeElement === window.__held")
+        assert page.evaluate("() => window.scrollY") == at
+    finally:
+        page.close()
+
+
+@_WIDTHS
+def test_a_waiting_work_says_paused_and_why_it_could_not_finish(
+    browser: Browser, width: int
+) -> None:
+    served = _Served(
+        view=_view(_current(state="preparing")), pending=_pending(_current())
+    )
+    page = _open_waiting(browser, served, width)
+    try:
+        line = _waiting_line(page)
+        expect(line).to_have_text("Finding options for Dune from Hardcover…")
+        served.paused = True
+        _announce(page, "preparation")
+        expect(line).to_have_text("Options will appear when preparation resumes.")
+        assert line.evaluate(_DOT) == _STILL
+        notice = page.evaluate(
+            """() => {
+              const probe = document.createElement('i')
+              probe.style.color = 'var(--notice)'
+              document.body.append(probe)
+              const { color } = getComputedStyle(probe)
+              probe.remove()
+              return color
+            }"""
+        )
+        assert line.evaluate("line => getComputedStyle(line).color") == notice
+        title = page.locator(".field-filmstrip > button").filter(has_text="Title")
+        expect(title).to_contain_text("Paused")
+        _expect_nothing_to_choose(page)
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+
+        served.paused = False
+        served.view = _view(_current(state="preparation_failed"))
+        served.pending = _pending(_current(), recovery=cast("str", _FAILED["recovery"]))
+        served.preparation = _FAILED
+        _announce(page, "preparation")
+        _announce(page, "library")
+        expect(line).to_have_text(
+            "Preparation could not finish, so the book link is not used yet."
+            " Check the source, then scan this library again."
+        )
+        assert line.evaluate(_DOT) == _STILL
+        expect(title).to_contain_text("No options yet")
+        _expect_nothing_to_choose(page)
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+    finally:
+        page.close()
+
+
+@_WIDTHS
+def test_a_changed_and_a_withdrawn_link_each_say_what_is_being_found(
+    browser: Browser, width: int
+) -> None:
+    emma = _current(provider="open_library", title="Emma", state="preparing")
+    served = _Served(view=_view(emma), pending=_pending(emma))
+    served.after_write = _view()
+    served.pending_after_write = _pending(None)
+    page = _open_waiting(browser, served, width)
+    try:
+        line = _waiting_line(page)
+        expect(line).to_have_text("Finding options for Emma from Open Library…")
+        # Changed elsewhere: the line names the new link.
+        served.view = _view(_current(state="preparing"))
+        served.pending = _pending(_current())
+        _announce(page, "library")
+        expect(line).to_have_text("Finding options for Dune from Hardcover…")
+        # The pill still opens the link, and it can still be withdrawn.
+        _actions(page).get_by_role("button", name=re.compile("^Linked")).click()
+        dialog = _dialog(page)
+        dialog.get_by_role("button", name="Withdraw the link", exact=True).click()
+        dialog.get_by_role("button", name="Withdraw", exact=True).click()
+        expect(line).to_have_text("Link withdrawn. Finding options again…")
+        _expect_nothing_to_choose(page)
+        served.successor = _PREPARED_CASE
+        _announce(page, "library", _PREPARED_CASE)
+        expect(page.get_by_role("radio", name=_PREPARED).first).to_be_visible()
+    finally:
+        page.close()
+
+
+# Where a waiting field's heading and value start, and the rules about them.
+_ANSWER = """(canvas) => {
+  const section = canvas.querySelector('.link-pending-columns > section')
+  const title = canvas.querySelector('h3').getBoundingClientRect()
+  const style = getComputedStyle(section)
+  return [
+    ...['header strong', ':scope > div'].flatMap((part) => {
+      const box = section.querySelector(part).getBoundingClientRect()
+      return [box.left - title.left, box.top - title.top]
+    }),
+    style.borderTopWidth,
+    style.borderBottomWidth,
+    style.paddingLeft,
+  ]
+}"""
+
+
+@_WIDTHS
+def test_the_owners_answer_stays_and_what_automatic_chose_does_not(
+    browser: Browser, width: int
+) -> None:
+    served = _Served(
+        view=_view(_current(state="preparing")),
+        pending=_pending(_current()),
+        decided="publishedDate",
+    )
+    page = _open_waiting(browser, served, width)
+    try:
+        expect(_waiting_line(page)).to_be_visible()
+        canvas = page.locator(".decision-canvas")
+        answers: list[Any] = []
+        for name, status, region in (
+            ("Series", "Finding options", "Series current value"),
+            ("Publication date", "Decided", "Publication date recorded outcome"),
+        ):
+            tab = page.locator(".field-filmstrip > button").filter(has_text=name)
+            expect(tab).to_contain_text(status)
+            tab.click()
+            expect(canvas.get_by_role("heading", level=3)).to_have_text(name)
+            expect(canvas.get_by_role("region", name=region)).to_be_visible()
+            answers.append(canvas.evaluate(_ANSWER))
+            expect(canvas.locator("button, a")).to_have_count(0)
+            expect(_waiting_line(page)).to_have_text(
+                "Finding options for Dune from Hardcover…"
+            )
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+        # The owner's answer stands where a current value does.
+        assert answers[0] == answers[1]
     finally:
         page.close()
 

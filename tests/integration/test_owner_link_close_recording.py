@@ -102,6 +102,7 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceState,
     cover_source_id,
 )
+from mechanical_librarian.domain.human_decision import HumanDecisionError
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
     MetadataPolicyProfile,
@@ -706,16 +707,41 @@ def test_choosing_the_filed_asin_from_a_search_waits_for_a_new_reading(
                 preparation_failed=False,
             ).state
 
+        def pending() -> object:
+            return InspectCurrentReviewCase(repository).run(case)["link_pending"]
+
         first = current()
         assert owner_link_bound(connection, case)
+        assert pending() is None
+        repository.require_reconciled_case(case, NOW)
         assert state(filed) == "linked"
         _replace_link(path, LINK, first.row_id, "request-0000000002")
         second = current()
         assert second.lookup.digest == first.lookup.digest
         assert second.row_id != first.row_id
         assert not owner_link_bound(connection, case)
+        # The page waits exactly while a decision is refused (#2219).
+        assert pending() == {
+            "link": {
+                "identifier": ASIN,
+                "provider": "audible_catalog",
+                "scope": "recording",
+                "title": LINK.display_title,
+            },
+            "recovery": None,
+        }
+        with pytest.raises(HumanDecisionError) as error:
+            repository.require_reconciled_case(case, NOW)
+        assert error.value.code == "link_changed"
         assert state(filed) == "preparing"
         assert state(searched) == "linked"
+        # A preparation that read it ends the wait.
+        repository.publish(searched, lambda: True, filed.report_id)
+        again = evaluate_report(searched)
+        repository.publish_proposal(again)
+        case = json.loads(repository.admit_review_case(again))["review_case_id"]
+        assert pending() is None
+        repository.require_reconciled_case(case, NOW)
 
 
 # --- the sources disagree on the linked ASIN --------------------------------

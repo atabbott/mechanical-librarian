@@ -25,15 +25,10 @@ from mechanical_librarian.domain.cover_evidence import (
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
-    FieldState,
     FileFacts,
     LocalClaim,
     MetadataReport,
     OwnerLinkFacts,
-    ProviderCandidate,
-    ProviderClaim,
-    ProviderLaneCandidate,
-    ProviderLaneObservation,
     ProviderObservation,
     ProviderQueryKind,
     ProviderStatus,
@@ -42,10 +37,8 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     TargetField,
     TargetFieldState,
-    discovery_lane_identity,
     owner_link_admission,
     owner_link_anchor_values,
-    provider_lane_candidate_reference,
     report_work_identity_context,
     work_discovery_lane_payloads,
 )
@@ -53,11 +46,15 @@ from mechanical_librarian.domain.proposal_set import owner_link_records
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.cover_producers import _preview
 from tests.support.metadata_report_schemas import default_target_fields
+from tests.support.owner_links import (
+    LINKED_AUTHOR,
+    LINKED_TITLE,
+    link_lane,
+    linked_candidate,
+)
 
 TITLE = "Local Title"
 AUTHOR = "Local Author"
-LINKED_TITLE = "Linked Title"
-LINKED_AUTHOR = "Linked Author"
 LINK_IDENTITY = "4321"
 LINK_RECORD = "hardcover-work-0000004321"
 
@@ -85,63 +82,12 @@ def _title_claim() -> LocalClaim:
     )
 
 
-def _candidate(provider: str, identity: str, work: str) -> ProviderCandidate:
-    return ProviderCandidate(
-        identity,
-        work,
-        (
-            ProviderClaim.create(
-                provider=provider,
-                candidate=identity,
-                kind=ClaimKind.TITLE,
-                value=LINKED_TITLE,
-                state=FieldState.VALID,
-                scope=ClaimScope.WORK,
-                applicability="not_applicable",
-            ),
-            ProviderClaim.create(
-                provider=provider,
-                candidate=identity,
-                kind=ClaimKind.CREATOR,
-                value=LINKED_AUTHOR,
-                state=FieldState.VALID,
-                scope=ClaimScope.WORK,
-                applicability="not_applicable",
-                role="author",
-                raw_order=1,
-            ),
-        ),
-    )
-
-
-def _link_lane(
-    provider: str, candidate: ProviderCandidate | None, *, status: ProviderStatus
-) -> ProviderLaneObservation:
-    identity = discovery_lane_identity({"kind": "link", "link": LINK_IDENTITY})
-    return ProviderLaneObservation(
-        identity,
-        ProviderQueryKind.LINK,
-        status,
-        candidates=()
-        if candidate is None
-        else (
-            ProviderLaneCandidate(
-                provider_lane_candidate_reference(
-                    provider, identity, candidate.identity, candidate.work_identity
-                ),
-                candidate.identity,
-                candidate.work_identity,
-            ),
-        ),
-    )
-
-
 def _report(
     facts: OwnerLinkFacts | None,
     *,
     lane_status: ProviderStatus | None = ProviderStatus.CANDIDATES,
 ) -> MetadataReport:
-    candidate = _candidate("hardcover", "hardcover-edition-1", LINK_RECORD)
+    candidate = linked_candidate("hardcover", "hardcover-edition-1", LINK_RECORD)
     providers: tuple[ProviderObservation, ...] = ()
     if lane_status is not None:
         kept = candidate if lane_status is ProviderStatus.CANDIDATES else None
@@ -153,7 +99,9 @@ def _report(
                 () if kept is None else (kept,),
                 ProviderQueryKind.LINK,
                 authority="hardcover",
-                lanes=(_link_lane("hardcover", kept, status=lane_status),),
+                lanes=(
+                    link_lane("hardcover", LINK_IDENTITY, kept, status=lane_status),
+                ),
             ),
         )
     return MetadataReport.create(
@@ -212,7 +160,7 @@ def test_link_lane_admission_is_derived_not_stored() -> None:
 
 
 def test_anchor_values_are_the_records_complete_work() -> None:
-    candidate = _candidate("hardcover", "hardcover-edition-1", LINK_RECORD)
+    candidate = linked_candidate("hardcover", "hardcover-edition-1", LINK_RECORD)
     assert owner_link_anchor_values(candidate) == (LINKED_TITLE, (LINKED_AUTHOR,))
 
 

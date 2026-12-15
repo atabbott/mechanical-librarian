@@ -408,6 +408,10 @@ brackets are GitHub issues.
   from your files. The confirmation shows both times and which fields each link
   uses. The recording's values are then offered for review, and nothing on that
   work is decided automatically (#2220).
+- After you link a book, change the link or withdraw it, the open work in
+  Library no longer offers the old options. It says it is finding new ones,
+  or that preparation is paused or could not finish, and shows them in place
+  when they are ready (#2219).
 
 ## 0.37.0 — Provider economy (in progress)
 

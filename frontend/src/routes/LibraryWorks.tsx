@@ -416,7 +416,7 @@ const LibraryWorkRow = ({
       ) : null}
       {terminalFailure ? (
         <article
-          key={work.id}
+          key={work.workId}
           className="library-work-row is-terminal"
           aria-label="Could not finish"
         >
@@ -428,7 +428,7 @@ const LibraryWorkRow = ({
       ) : (
         <>
           <button
-            key={work.id}
+            key={work.workId}
             type="button"
             className={`library-work-row${selectedWorkRow ? ' active' : ''}`}
             aria-current={selectedWorkRow ? 'true' : undefined}
@@ -554,6 +554,7 @@ export const LibraryWorks = ({
   onSelectPreparation,
   noLibraryConnected,
   selectedWork,
+  openRow,
   queryText,
   runSearch,
   submitSearch,
@@ -583,6 +584,8 @@ export const LibraryWorks = ({
   onSelectPreparation: (runId: string) => void
   noLibraryConnected: boolean
   selectedWork: LibraryWorkView | undefined
+  /** The open case's row, which can still list the case it replaced (#2219). */
+  openRow: LibraryWorkView | undefined
   queryText: string
   runSearch: (value: string) => void
   submitSearch: (event: SyntheticEvent<HTMLFormElement, SubmitEvent>) => void
@@ -669,7 +672,7 @@ export const LibraryWorks = ({
         ) : (
           works.map((work, index) => (
             <LibraryWorkRow
-              key={work.id}
+              key={work.workId}
               work={work}
               previousWork={works[index - 1]}
               lens={data.lens}
@@ -677,7 +680,8 @@ export const LibraryWorks = ({
                 !preparationSelected &&
                 (selectedWork
                   ? selectedWork.workId === work.workId
-                  : work.reviewCaseId !== undefined && search.preview === work.reviewCaseId)
+                  : work.reviewCaseId !== undefined &&
+                    (search.preview === work.reviewCaseId || openRow?.workId === work.workId))
               }
               retained={retained}
               select={select}

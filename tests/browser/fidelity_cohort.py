@@ -688,6 +688,7 @@ def _case(case_id: str) -> dict[str, object]:
             "current": False,
             "checking": False,
             "check_given_up": False,
+            "link_pending": None,
             "comparison_notices": [],
             "target": {
                 "connection": "primary",
@@ -1333,6 +1334,7 @@ def _case(case_id: str) -> dict[str, object]:
         "writes_consented": False,
         "checking": False,
         "check_given_up": False,
+        "link_pending": None,
         "review_case_id": case_id,
         "current": True,
         "comparison_notices": [],
