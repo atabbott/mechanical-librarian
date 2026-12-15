@@ -6788,6 +6788,63 @@ def test_owner_stop_signals_tell_a_refused_key_from_a_failure_that_retries(
     assert not needs_owner(aggregate_incidents(checked["signals"]))
 
 
+def test_a_refused_setting_in_a_removed_library_never_waits_on_the_owner(
+    application_path: Path,
+) -> None:
+    """#2208: a library no longer configured has no Scan now or Retry, so its
+    refused book reads as due once recovery runs, and a library added back
+    tries it at once. A configured library's refused book still waits."""
+    repository = open_repository(application_path)
+    for library, library_id, at in (("fiction", "lib-1", 10), ("history", "lib-2", 20)):
+        repository.request_review_scan("primary", library, library_id, _PRODUCER, at)
+        discovery = repository.claim_review_pipeline_action(at + 1)
+        assert discovery is not None
+        repository.complete_review_discovery(
+            discovery,
+            1,
+            "a" * 64,
+            (
+                replace(
+                    _entry(f"{library}-book", "1" * 64),
+                    library=library,
+                    library_id=library_id,
+                ),
+            ),
+            at + 2,
+        )
+        action = repository.claim_review_pipeline_action(at + 3)
+        assert action is not None
+        repository.fail_review_pipeline_action(action, "configuration", False, at + 4)
+
+    def waiting() -> list[str]:
+        return sorted(
+            str(incident.code)
+            for incident in aggregate_incidents(
+                repository.owner_stop_snapshot()["signals"]
+            )
+            if incident.kind == "owner_action_required"
+        )
+
+    both = waiting()
+    # The owner removes fiction; history stays.
+    repository.recover_review_pipeline((("primary", "history", "lib-2", _PRODUCER),))
+    removed = waiting()
+    rows = repository._connection.execute(
+        "SELECT library_name,state,failed_retry_at FROM review_preparation_work "
+        "ORDER BY library_name"
+    ).fetchall()
+    repository._connection.execute(
+        "DELETE FROM review_preparation_work WHERE library_name='history'"
+    )
+    cleared = repository.owner_stop_snapshot()["signals"]
+    repository.close()
+
+    assert both == ["configuration", "configuration"]
+    assert removed == ["configuration"]
+    assert rows == [("fiction", "failed", 0), ("history", "failed", None)]
+    assert not needs_owner(aggregate_incidents(cleared))
+
+
 def test_observed_provider_authentication_remains_in_complete_report(
     application_path: Path,
 ) -> None:
