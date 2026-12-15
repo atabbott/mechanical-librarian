@@ -1,7 +1,7 @@
 // A work open in Library while no preparation has read its current book link
 // (#2219): its old options are gone, one line says why, and the new ones come
 // in place.
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -314,6 +314,18 @@ describe('while the link is unread', () => {
       expect(document.body).not.toHaveTextContent(/left to you/u)
       expect(within(canvas()).queryByRole('radio')).toBeNull()
     }
+  })
+
+  it('says none of it on the Evidence page either (#2220)', async () => {
+    const opened = { ...closeLink, id: 'case-1' }
+    const evidence = '/review/case-1?subview=evidence'
+    renderRoute(evidence, serve(opened).http, createLiveStream())
+    expect((await screen.findAllByText(runningTimeLine)).length).toBeGreaterThan(0)
+    cleanup()
+    renderRoute(evidence, serve({ ...opened, linkPending: dune }).http, createLiveStream())
+    await screen.findByRole('region', { name: 'Evidence' })
+    await waitFor(() => expect(screen.queryByText('Loading evidence…')).toBeNull())
+    expect(document.body).not.toHaveTextContent(/left to you/u)
   })
 
   it('answers no number, E or U key', async () => {
@@ -886,19 +898,119 @@ describe('when no new options come', () => {
     )
   })
 
-  it('falls to the list’s own words when the work ends with no case', async () => {
-    const { server, announce } = await open(waiting())
-    delete server.cases['case-1']
-    server.works = [
-      { ...row, id: 'report-1', reviewCaseId: undefined } as unknown as LibraryWorkView,
-    ]
-    await announce(...published(null))
-    expect(
-      await screen.findByText('This work is not in the current list of works.', undefined, {
-        timeout: 3_000,
-      }),
-    ).toBeVisible()
-    expect(screen.queryByText(finding)).toBeNull()
+  describe('when the work ends with no case (#2220)', () => {
+    const withdrawn = 'Link withdrawn. Finding options again…'
+    const nothing = 'Nothing to decide for this work.'
+    const { target } = waiting()
+    const caseless = {
+      ...row,
+      reviewCaseId: undefined,
+      id: 'library_work_1',
+      workId: 'library_work_1',
+      detailKind: 'report',
+      findOffered: true,
+      detailUrl: `/api/v1/library/report?${new URLSearchParams({
+        connection: target.connection,
+        library: target.library,
+        item: target.item,
+      }).toString()}`,
+      link: null,
+      summary: { state: 'no_decision_recorded', reason: nothing, fields: [] },
+    } as unknown as LibraryWorkView
+    const report = {
+      ...target,
+      reportId: 'report-1',
+      chapters: [],
+      evidence: [],
+      mediaHealth: [],
+      coverPresent: false,
+    } as unknown as Awaited<ReturnType<ReviewHttp['getReportDetail']>>
+
+    const openWithdrawn = async (lens: LibraryView['works'] = [caseless]) => {
+      const served = await open(waiting({ link: null, recovery: null }))
+      const { http, server } = served
+      expect(line()).toHaveTextContent(withdrawn)
+      server.works = [{ ...row, link: null, findOffered: true }]
+      await served.announce({ topic: 'library', subject: 'case-1' })
+      await screen.findByRole('button', { name: 'Find this book' })
+      http.getReportDetail = vi.fn(async () => report)
+      await waitFor(() => expect(document.querySelector('[data-restored-path]')).not.toBeNull())
+      const ended = () => {
+        delete server.cases['case-1']
+        vi.mocked(http.getLibrary).mockImplementation(async (search) => ({
+          ...library,
+          works: search.q === target.item ? [caseless] : lens,
+        }))
+      }
+      return { ...served, ended }
+    }
+
+    it.each<[string, LibraryView['works']]>([
+      ['', [caseless]],
+      [', though its lens no longer lists it', []],
+    ])('shows the work as it opens without one, though the owner is idle%s', async (_, lens) => {
+      const { http, queryClient, router, announce, ended } = await openWithdrawn(lens)
+      // Its evidence as last read, before this preparation.
+      queryClient.setQueryData(['library-report', caseless.detailUrl], report)
+      const scrolled = vi.mocked(window.scrollTo).mockClear()
+      screen.getByRole('button', { name: 'Find this book' }).focus()
+      leaveIdle()
+      ended()
+      const seen = await shownDuring(async () => {
+        await announce(...published(null))
+        await screen.findByText(nothing, undefined, { timeout: 3_000 })
+      })
+      expect(router.state.location.search).toMatchObject({ lens: 'all', work: 'library_work_1' })
+      expect(router.state.location.search.preview).toBeUndefined()
+      expect(router.state.location.search.field).toBeUndefined()
+      expect(seen).not.toMatch(/could not be loaded|Loading selected work|not in the current list/u)
+      expect(document.body).not.toHaveTextContent(/Finding options/u)
+      expect(document.querySelector('.decision-canvas, .field-filmstrip')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Find this book' })).toHaveFocus()
+      expect(scrolled).not.toHaveBeenCalled()
+      await waitFor(() => expect(http.getReportDetail).toHaveBeenCalled())
+    })
+
+    it('gives focus lost with a field to the work’s header', async () => {
+      const { announce, ended } = await openWithdrawn()
+      tab(/^Title/u).focus()
+      ended()
+      await announce(...published(null))
+      await screen.findByText(nothing, undefined, { timeout: 3_000 })
+      expect(document.querySelector('.selected-work-header')).toHaveFocus()
+    })
+
+    it('moves nothing once the owner is on another work', async () => {
+      const { server, router, announce, ended } = await openWithdrawn()
+      server.cases['case-3'] = { ...detail, id: 'case-3', title: 'Other' }
+      await act(() =>
+        router.navigate({ to: '/library', search: { lens: 'all', preview: 'case-3' } }),
+      )
+      await screen.findByRole('heading', { level: 2, name: 'Other' })
+      await waitFor(() =>
+        expect(document.querySelector('#main-content [data-route-focus]')).toHaveFocus(),
+      )
+      const focused = document.activeElement
+      ended()
+      await announce(...published(null))
+      await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+      expect(router.state.location.search).toMatchObject({ preview: 'case-3' })
+      expect(router.state.location.search.work).toBeUndefined()
+      expect(document.activeElement).toBe(focused)
+    })
+
+    it('falls to the list’s own words when the work left Library too', async () => {
+      const { http, announce, ended } = await openWithdrawn([])
+      ended()
+      vi.mocked(http.getLibrary).mockImplementation(async () => ({ ...library, works: [] }))
+      await announce(...published(null))
+      expect(
+        await screen.findByText('This work is not in the current list of works.', undefined, {
+          timeout: 3_000,
+        }),
+      ).toBeVisible()
+      expect(screen.queryByText(withdrawn)).toBeNull()
+    })
   })
 })
 

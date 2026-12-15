@@ -1,8 +1,8 @@
 // Bringing an open work's new options in place (#2219). While no preparation
 // has read its current book link, this asks what became of the open case:
 // replaced, so the page shows the case that replaced it without reopening the
-// work; still waiting, so it says why; or ended with no case, so the Library
-// says so as it always has. A work opened with no case is brought its first one
+// work; still waiting, so it says why; or ended with no case, so the page shows
+// the work as it opens without one (#2220). A work opened with no case is brought its first one
 // the same way. It asks on the stream's own frames, which an idle owner's
 // Library refresh does not wait on, and reads nothing once the options are there.
 import type { QueryClient, UseQueryResult } from '@tanstack/react-query'
@@ -48,6 +48,7 @@ const maxSearchPages = 8
 export const useLinkPendingArrival = ({
   preview,
   caseless,
+  keepWork,
   read,
   works,
   openField,
@@ -61,6 +62,8 @@ export const useLinkPendingArrival = ({
   preview: string | undefined
   /** The work the URL selects instead, as last listed with no case. */
   caseless: LibraryWorkView | undefined
+  /** Holds a work with no case open, whatever the list on screen holds. */
+  keepWork: (work: LibraryWorkView) => void
   read: UseQueryResult<CaseDetailView>
   /** The URL's own works. */
   works: readonly LibraryWorkView[]
@@ -77,13 +80,15 @@ export const useLinkPendingArrival = ({
   // one work: focus, scroll and what the owner opened all stay.
   const [origins, setOrigins] = useState<Readonly<Record<string, string>>>({})
   const [known, setKnown] = useState<{ openedAs: string; workId: string } | null>(null)
-  // The refused case the page reports as it always has: its work `ended` with no
-  // case, or what replaced it could not be read, which is still asked about.
+  // The refused case the page reports as it always has: its work `ended` and is
+  // not in Library, or what replaced it could not be read, which is still asked
+  // about.
   const [released, setReleased] = useState<{ caseId: string; ended: boolean } | null>(null)
   if (released !== null && released.caseId === preview && !read.isError) setReleased(null)
 
   const work = preview === undefined ? caseless?.workId : undefined
-  const openedAs = preview === undefined ? (work ?? '') : (origins[preview] ?? preview)
+  const opened = preview ?? work ?? ''
+  const openedAs = origins[opened] ?? opened
   const listed = works.find((work) => preview !== undefined && work.reviewCaseId === preview)
   if (listed && (known?.openedAs !== openedAs || known.workId !== listed.workId))
     setKnown({ openedAs, workId: listed.workId })
@@ -122,6 +127,23 @@ export const useLinkPendingArrival = ({
   // A case is recorded with the report it was made from, so one search settles
   // each report: only this work's next preparation asks for another.
   const searched = useRef<string | null>(null)
+  const find = useEffectEvent(
+    async (itemId: string, wanted: (item: LibraryWorkView) => boolean) => {
+      // Library's search takes this much of an item, in any lens.
+      const q = itemId.slice(0, 128)
+      // An item id is any text its library gives, so others can contain this one.
+      let cursor: string | undefined
+      for (let page = 0; page < maxSearchPages; page += 1) {
+        const search = { lens: 'all' as const, q, ...(cursor ? { cursor } : {}) }
+        const found = await http.getLibrary(search, undefined, 'background')
+        const first = found.works.find(wanted)
+        if (first) return first
+        cursor = found.nextCursor
+        if (!cursor) break
+      }
+      return undefined
+    },
+  )
   const firstCase = useEffectEvent(async () => {
     if (listedCase) return listedCase
     const address = caseless && addressOf(caseless)
@@ -136,20 +158,12 @@ export const useLinkPendingArrival = ({
     const { reportId } = await http.getReportDetail(caseless.detailUrl, undefined, 'background')
     const read = `${work ?? ''} ${view.link.link_row_id} ${view.link.state} ${reportId}`
     if (searched.current === read) return undefined
-    // Library's search takes this much of an item, in any lens.
-    const q = address.item.slice(0, 128)
-    // An item id is any text its library gives, so others can contain this one.
-    let cursor: string | undefined
-    for (let page = 0; page < maxSearchPages; page += 1) {
-      const search = { lens: 'all' as const, q, ...(cursor ? { cursor } : {}) }
-      const found = await http.getLibrary(search, undefined, 'background')
-      const first = found.works.find((item) => item.workId === work)?.reviewCaseId
-      if (first) return first
-      cursor = found.nextCursor
-      if (!cursor) break
-    }
-    searched.current = read
-    return undefined
+    const first = await find(
+      address.item,
+      (item) => item.workId === work && item.reviewCaseId !== undefined,
+    )
+    if (!first) searched.current = read
+    return first?.reviewCaseId
   })
 
   const refreshLists = useEffectEvent(() =>
@@ -228,6 +242,26 @@ export const useLinkPendingArrival = ({
       },
     })
   })
+  // The work ended with no case, so its page is the one it opens to without one.
+  const end = useEffectEvent(async (from: string, found: LibraryWorkView) => {
+    const origin = origins[from] ?? from
+    setOrigins((current) => ({ ...current, [found.workId]: origin }))
+    setKnown({ openedAs: origin, workId: found.workId })
+    keepWork(found)
+    // Its recorded evidence was read before this preparation, if at all.
+    queryClient.removeQueries({ queryKey: ['library-report'] })
+    await navigate({
+      replace: true,
+      resetScroll: false,
+      search: (current) => {
+        if (current.preview !== from) return current
+        const next = { ...current, work: found.workId }
+        delete next.preview
+        delete next.field
+        return next
+      },
+    })
+  })
 
   // Asks again now; `news` asks only when the last ask ran out of retries.
   const ask = useRef<((news?: 'news') => void) | null>(null)
@@ -285,8 +319,23 @@ export const useLinkPendingArrival = ({
           successor = await http.getCaseSuccessor(from)
         }
         if (successor === null && !ended()) {
+          // The link's dialog is the case's own, so the owner finishes there first.
+          if (linkDialog()) return request(true)
           await refreshLists().catch(() => undefined)
-          if (!ended()) setReleased({ caseId: from, ended: true })
+          const target = queryClient.getQueryData<CaseDetailView>(queryKey)?.target
+          const found =
+            target &&
+            (await find(target.item, (item) => {
+              const address = item.reviewCaseId === undefined ? addressOf(item) : undefined
+              return (
+                address?.item === target.item &&
+                address.library === target.library &&
+                address.connection === target.connection
+              )
+            }))
+          if (ended()) return
+          if (found) await end(from, found)
+          else setReleased({ caseId: from, ended: true })
           return
         }
       }

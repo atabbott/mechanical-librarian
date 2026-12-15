@@ -716,6 +716,8 @@ class ReviewPipelineRepository(Protocol):
 
     def take_review_pipeline_claim(self) -> PipelineAction | None: ...
 
+    def take_extraction_ended(self) -> bool: ...
+
     def begin_review_pipeline_output(self) -> None: ...
 
     def rollback_review_pipeline_output(self) -> None: ...
@@ -1501,6 +1503,12 @@ class ReviewPreparationPipeline:
                     repository, action, claim_next
                 )
                 if checkpoint_committed:
+                    # A work can end with its report: nothing identified it, or
+                    # a scheduled search changed nothing. No later stage says
+                    # so, so this does, as an admission with no case would.
+                    if repository.take_extraction_ended():
+                        self._announce("preparation", None)
+                        self._announce("library", None)
                     successor = self._owned()
                     if successor is not None:
                         self._cooperative_wait()

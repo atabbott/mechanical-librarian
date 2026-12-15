@@ -285,6 +285,59 @@ def test_an_unchanged_research_keeps_the_open_case(application_path: Path) -> No
     assert 1 == _drain(_pipeline(application_path, new, later + 1, unmatched=True))
 
 
+def test_an_extraction_that_ends_its_work_says_so_once(application_path: Path) -> None:
+    """The open page, the list and the preparation icon wait on this news (#2220).
+
+    A report nothing identifies and a scheduled search that changes nothing both
+    end at extraction, so no later stage speaks for them. One that goes on leaves
+    the news to the stages after it.
+    """
+    old = _report("Prepared once", "a", "b")
+    new = _report("Searched again", "a", "c")
+    later = 20 + _WEEK
+
+    def extracted(
+        report: MetadataReport, now: int, disposition: str | None = None
+    ) -> tuple[list[tuple[str, str | None]], list[tuple[str, str | None]]]:
+        """What the extraction said, and what the stages after it said."""
+        pipeline = _pipeline(
+            application_path, report, now, unmatched=True, disposition=disposition
+        )
+        pipeline.request("primary", "ebooks")
+        assert pipeline.run_next(1)
+        said: list[tuple[str, str | None]] = []
+        pipeline.attach_updates(lambda topic, subject: said.append((topic, subject)))
+        assert pipeline.run_next(1)
+        at_extraction = tuple(said)
+        while pipeline.run_next(1):
+            pass
+        return list(at_extraction), said[len(at_extraction) :]
+
+    ended = [("preparation", None), ("library", None)]
+    said, after = extracted(old, 20)
+    case = _state(application_path)[0][4]
+    assert said == []
+    assert [value for value in after if value[0] != "preparation"] == [
+        ("library", case),
+        ("case", case),
+    ]
+
+    # The scheduled search keeps the case, and the work ends there.
+    assert extracted(new, later) == (ended, [])
+    assert _state(application_path)[0][:3] == ("complete", "complete", "case")
+
+    # Asked again for a withdrawn link, nothing identifies the work.
+    repository = open_repository(application_path)
+    with repository._connection:
+        mark_preparation_work_fresh(
+            repository._connection, "primary", "ebooks", "item-1"
+        )
+    repository.close()
+    withdrawn = _restamped(new, later + 1)
+    assert extracted(withdrawn, later + 1, "evidence_only") == (ended, [])
+    assert _state(application_path)[0][:3] == ("complete", "complete", "evidence_only")
+
+
 def test_a_research_claimed_by_its_work_id_is_a_research_too(
     application_path: Path,
 ) -> None:

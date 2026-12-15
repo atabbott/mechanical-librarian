@@ -5641,6 +5641,9 @@ def test_committed_extraction_checkpoint_pauses_only_for_claimed_successor() -> 
         def take_review_pipeline_claim(self):
             return self.successor
 
+        def take_extraction_ended(self):
+            return False
+
     action = PipelineAction(
         "action-1",
         "scan-1",

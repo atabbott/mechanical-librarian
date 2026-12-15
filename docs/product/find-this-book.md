@@ -156,7 +156,9 @@ options yet". The link can still be opened, changed and withdrawn, and the
 work keeps its place in Attention. When preparation has read the link, the new
 options appear on the field you are viewing. A work that had nothing to
 decide keeps its page until then; if the link gives it fields to review, they
-replace that page without reopening the work.
+replace that page without reopening the work. If preparation leaves the work
+nothing to decide, as after withdrawing the only match, the page shows its
+current values, as it does when you open such a work.
 
 Until then, a decision on the work's case is refused with "Not recorded. The
 book link changed. Choose again when preparation has used the link." That

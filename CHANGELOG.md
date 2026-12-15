@@ -411,7 +411,8 @@ brackets are GitHub issues.
 - After you link a book, change the link or withdraw it, the open work in
   Library no longer offers the old options. It says it is finding new ones,
   or that preparation is paused or could not finish, and shows them in place
-  when they are ready (#2219).
+  when they are ready (#2219). A work left with no match then shows its current
+  values, and its row and counts follow (#2220).
 
 ## 0.37.0 — Provider economy (in progress)
 
