@@ -129,6 +129,8 @@ RECOVERY_FAILURES = (
     TRANSIENT_RECOVERY_FAILURES | DORMANT_RECOVERY_FAILURES | DEFERRED_RECOVERY_FAILURES
 )
 _BACKOFF = (7_200, 14_400, 28_800, 57_600, 86_400)
+# A scope at this attempt has failed its last checks in a row (#2206).
+MAX_RECOVERY_ATTEMPT = len(_BACKOFF)
 MAX_RECOVERY_DELAY = 90_000
 MAX_TIMESTAMP = 8_640_000_000_000
 
@@ -301,14 +303,14 @@ class ProviderRecovery:
         )
 
     def rearm(self, *, now: int) -> "ProviderRecovery":
-        """Wait a day instead of ending when only spent attempts remain (#2206).
+        """Wait a day for spent members while the source keeps failing (#2206).
 
-        The recovery attempt is kept, so the backoff stays at its last step. A
-        recovered scope can still hold members spent before it recovered; they
-        wait a day too.
+        Only a scope whose source failed its last checks, its attempt at the
+        last backoff step, is rearmed; it keeps that attempt.
         """
         if (
-            self.state not in {"exhausted", "recovered"}
+            self.state != "exhausted"
+            or self.attempt != MAX_RECOVERY_ATTEMPT
             or type(now) is not int
             or not 0 <= now <= MAX_TIMESTAMP
             or now + _BACKOFF[-1] > MAX_TIMESTAMP
@@ -322,6 +324,27 @@ class ProviderRecovery:
             "waiting",
             self.attempt,
             now + _BACKOFF[-1],
+        )
+
+    def reopen(self, *, now: int) -> "ProviderRecovery":
+        """Check spent members again at once after the source answered (#2206).
+
+        The recovery attempt restarts.
+        """
+        if (
+            self.state not in {"exhausted", "recovered"}
+            or type(now) is not int
+            or not 0 <= now <= MAX_TIMESTAMP
+        ):
+            raise ProviderRecoveryError("provider recovery reopen is invalid")
+        return ProviderRecovery(
+            self.connection,
+            self.adapter,
+            self.scope,
+            self.generation,
+            "waiting",
+            0,
+            now,
         )
 
     def after_failure(
@@ -371,6 +394,7 @@ class ProviderRecovery:
 __all__ = [
     "DEFERRED_RECOVERY_FAILURES",
     "DORMANT_RECOVERY_FAILURES",
+    "MAX_RECOVERY_ATTEMPT",
     "MAX_RECOVERY_DELAY",
     "MAX_TIMESTAMP",
     "ProviderRecovery",

@@ -15,6 +15,7 @@ from mechanical_librarian.adapters.persistence.schema import (
 )
 from mechanical_librarian.domain.provider_recovery import (
     DEFERRED_RECOVERY_FAILURES,
+    MAX_RECOVERY_ATTEMPT,
     MAX_TIMESTAMP,
     RECOVERY_FAILURES,
     TRANSIENT_RECOVERY_FAILURES,
@@ -523,13 +524,15 @@ class SQLiteProviderRecoveryStore:
                         if state == "waiting" and later is not None
                         else None,
                     )
+                    # The source answered: spent members get one try at once.
                     if state == "exhausted" and self._requeue_spent(
                         recovery.connection,
                         recovery.adapter,
                         scope,
                         recovery.generation,
+                        attempt=4,
                     ):
-                        successor = successor.rearm(now=now)
+                        successor = successor.reopen(now=now)
                     self._connection.execute(
                         "UPDATE provider_recovery_health SET state=?,attempt=?,next_eligible_at=?,"
                         "claim_token=NULL,claim_expires_at=NULL,cohort_epoch=NULL,cohort_cutoff=NULL "
@@ -692,11 +695,16 @@ class SQLiteProviderRecoveryStore:
                     recovery.attempt,
                     now if later is not None else None,
                 )
-                if later is None and self._requeue_spent(
-                    recovery.connection,
-                    recovery.adapter,
-                    recovery.scope,
-                    recovery.generation,
+                if (
+                    later is None
+                    and successor.attempt == MAX_RECOVERY_ATTEMPT
+                    and self._requeue_spent(
+                        recovery.connection,
+                        recovery.adapter,
+                        recovery.scope,
+                        recovery.generation,
+                        attempt=0,
+                    )
                 ):
                     successor = successor.rearm(now=now)
                 _append_checking(self._connection, recovery, now)
@@ -1259,12 +1267,13 @@ class SQLiteProviderRecoveryStore:
         """Fail non-egress members without stealing a live worker lease.
 
         A settled scope left with nothing but spent members then gets them
-        back with no attempts used (#2206). An exhausted scope waits a day, as
-        does a recovered one that still held members spent before it recovered
-        (``interrupt_fanout`` counts only its own cohort's failures); a waiting
-        one keeps its wait, so its checks stay a day apart. A scope
-        whose provider has a checking or fanout owner is left to that owner's
-        settlement.
+        back (#2206). While its source has failed its last checks they come
+        back with no attempts used: an exhausted scope waits a day and a
+        waiting one keeps its wait. A recovered scope still holding members
+        spent before it recovered (``interrupt_fanout`` counts only its own
+        cohort's failures) gives them one try at once. Any other scope is left
+        as it is, so its spent members stay given up. A scope whose provider
+        has a checking or fanout owner is left to that owner's settlement.
         """
         self._connection.execute(
             "UPDATE provider_recovery_jobs SET state='failed',claim_token=NULL,"
@@ -1274,8 +1283,8 @@ class SQLiteProviderRecoveryStore:
         )
         rows = self._connection.execute(
             "SELECT connection,adapter,scope,generation,state,attempt,next_eligible_at "
-            "FROM provider_recovery_health h WHERE generation=? "
-            "AND state IN ('waiting','exhausted','recovered') AND NOT EXISTS (SELECT 1 "
+            "FROM provider_recovery_health h WHERE generation=? AND (state='recovered' "
+            "OR (state IN ('waiting','exhausted') AND attempt=?)) AND NOT EXISTS (SELECT 1 "
             "FROM provider_recovery_jobs j WHERE j.connection=h.connection "
             "AND j.adapter=h.adapter AND j.scope=h.scope AND j.generation=h.generation "
             "AND j.state IN ('queued','running')) AND EXISTS (SELECT 1 "
@@ -1286,17 +1295,28 @@ class SQLiteProviderRecoveryStore:
             "AND owner.adapter=h.adapter AND owner.generation=h.generation "
             "AND owner.state IN ('checking','fanout')) "
             "ORDER BY connection,adapter,scope",
-            (generation,),
+            (generation, MAX_RECOVERY_ATTEMPT),
         ).fetchall()
         for row in rows:
-            self._requeue_spent(*cast(_HealthIdentity, row[:4]))
+            answered = row[4] == "recovered"
+            self._requeue_spent(
+                *cast(_HealthIdentity, row[:4]), attempt=4 if answered else 0
+            )
             if row[4] == "waiting":
                 continue
-            successor = ProviderRecovery(*row).rearm(now=now)
+            recovery = ProviderRecovery(*row)
+            successor = (
+                recovery.reopen(now=now) if answered else recovery.rearm(now=now)
+            )
             self._connection.execute(
-                "UPDATE provider_recovery_health SET state=?,next_eligible_at=? "
+                "UPDATE provider_recovery_health SET state=?,attempt=?,next_eligible_at=? "
                 "WHERE connection=? AND adapter=? AND scope=? AND generation=?",
-                (successor.state, successor.next_eligible_at, *row[:4]),
+                (
+                    successor.state,
+                    successor.attempt,
+                    successor.next_eligible_at,
+                    *row[:4],
+                ),
             )
             self._connection.execute(
                 "INSERT INTO provider_recovery_events(connection,adapter,scope,generation,state,attempt,next_eligible_at,occurred_at) VALUES(?,?,?,?,?,?,?,?)",
@@ -1310,19 +1330,27 @@ class SQLiteProviderRecoveryStore:
             )
 
     def _requeue_spent(
-        self, connection: str, adapter: str, scope: str, generation: int
+        self,
+        connection: str,
+        adapter: str,
+        scope: str,
+        generation: int,
+        *,
+        attempt: int,
     ) -> int:
-        """Queue a scope's spent members again with no attempts used (#2206).
+        """Queue a scope's spent members again at ``attempt`` (#2206).
 
-        Only members that stopped on their fifth attempt come back; one ended
-        earlier by an answer that cannot be retried stays failed. Runs inside
-        the caller's transaction.
+        ``0`` gives them five new tries while the source keeps failing; ``4``
+        gives them one more once the source answered. Only members that
+        stopped on their fifth attempt come back; one ended earlier by an
+        answer that cannot be retried stays failed. Runs inside the caller's
+        transaction.
         """
         return self._connection.execute(
-            "UPDATE provider_recovery_jobs SET state='queued',attempt=0,cohort_epoch=NULL,"
+            "UPDATE provider_recovery_jobs SET state='queued',attempt=?,cohort_epoch=NULL,"
             "claim_token=NULL,claim_expires_at=NULL WHERE connection=? AND adapter=? "
             "AND scope=? AND generation=? AND state='failed' AND attempt>=5",
-            (connection, adapter, scope, generation),
+            (attempt, connection, adapter, scope, generation),
         ).rowcount
 
     def snapshot(self, *, limit: int = 32) -> tuple[ProviderRecovery, ...]:
@@ -2405,11 +2433,16 @@ class SQLiteProviderRecoveryStore:
                     if evidence is not None
                     else RecoveryAttemptEvidence("terminal_failure"),
                 )
-                if later is None and self._requeue_spent(
-                    recovery.connection,
-                    recovery.adapter,
-                    recovery.scope,
-                    recovery.generation,
+                if (
+                    later is None
+                    and successor.attempt == MAX_RECOVERY_ATTEMPT
+                    and self._requeue_spent(
+                        recovery.connection,
+                        recovery.adapter,
+                        recovery.scope,
+                        recovery.generation,
+                        attempt=0,
+                    )
                 ):
                     successor = successor.rearm(now=now)
                 self._connection.execute(
@@ -2852,13 +2885,15 @@ class SQLiteProviderRecoveryStore:
                         if later is not None
                         else None,
                     )
+                    # The source answered: spent members get one try at once.
                     if state == "exhausted" and self._requeue_spent(
                         recovery.connection,
                         recovery.adapter,
                         scope,
                         recovery.generation,
+                        attempt=4,
                     ):
-                        successor = successor.rearm(now=now)
+                        successor = successor.reopen(now=now)
                     changed = self._connection.execute(
                         "UPDATE provider_recovery_health SET state=?,attempt=?,next_eligible_at=?,"
                         "claim_token=NULL,claim_expires_at=NULL,cohort_epoch=NULL,cohort_cutoff=NULL "
@@ -3028,11 +3063,16 @@ class SQLiteProviderRecoveryStore:
                             None,
                         )
                     )
-                    if successor.state == "exhausted" and self._requeue_spent(
-                        recovery.connection,
-                        recovery.adapter,
-                        scope,
-                        recovery.generation,
+                    if (
+                        successor.state == "exhausted"
+                        and successor.attempt == MAX_RECOVERY_ATTEMPT
+                        and self._requeue_spent(
+                            recovery.connection,
+                            recovery.adapter,
+                            scope,
+                            recovery.generation,
+                            attempt=0,
+                        )
                     ):
                         successor = successor.rearm(now=now)
                     self._connection.execute(

@@ -26,11 +26,14 @@ The same rule applies to the first report and to every retry:
 | Authentication, authorisation or configuration | Dormant until **Retry now** |
 
 Each item has five tries. An item that has used them steps aside so the next
-one is tried; once none has a try left, every item that stepped aside gets five
-new tries and the source waits a day. A temporary failure is therefore retried
-once a day for as long as it lasts. A scope shows as exhausted only when a
-lookup gets an answer that cannot be retried, or when it has no lookups left to
-retry. Burst, daily-quota and pacing waits do not use up an attempt. A later
+one is tried. While the source keeps failing, once none has a try left every
+item that stepped aside gets five new tries and the source is retried once a
+day, for as long as the failure lasts. Once the source answers, items that
+stepped aside get one more try at once; an item that keeps failing while the
+source answers others is given up. A source whose only item never succeeds
+looks the same as an outage and is retried once a day. A scope shows as
+exhausted when a lookup gets an answer that cannot be retried, when an item is
+given up, or when it has no lookups left to retry. Burst, daily-quota and pacing waits do not use up an attempt. A later
 throttle can lengthen a scheduled retry but never bring it forward.
 
 Provider specifics:
