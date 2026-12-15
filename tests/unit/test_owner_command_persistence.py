@@ -1462,6 +1462,16 @@ def test_a_withdrawn_decision_on_a_recurring_case_carries_no_hold_forward(
 
 # R11 F-A: Resume releases a hold only where the case shows it, so the API
 # cannot release a hold that holds nothing and let an older copy return.
+def _scan_completes(store: OwnerStore, completed: list[int]) -> None:
+    """The requested scan completes, as progress then reports and the
+    Resume's completion reads again (#2198)."""
+    completed[0] = 10**9
+    with store.repository._connection:
+        store.repository._connection.execute(
+            "UPDATE review_preparation_scans SET state='completed',rescan_requested=0"
+        )
+
+
 def _resume_service(store: OwnerStore, tmp_path: Path, completed: list[int]):
     import os
     from types import SimpleNamespace
@@ -1563,7 +1573,7 @@ def test_resume_shown_on_a_successor_requests_a_return_that_completes(
     # The successor carried the keep (ADR-0108, step 4).
     assert row is not None and _root(store) == token and row[1] is not None
     # The fresh checks complete, and the pending return releases the hold.
-    completed[0] = 10**9
+    _scan_completes(store, completed)
     scheduler.schedule()
     assert _hold(store) is None
     assert _automatic_genres(store) == [store.case.review_case_id]
@@ -1923,7 +1933,7 @@ def test_the_served_activity_follows_a_write_that_verifies_after_a_keep(
         completed = [0]
         application, scheduler, _ = _resume_service(store, tmp_path, completed)
         application.return_to_automatic(store.case.review_case_id, "genres")
-        completed[0] = 10**9
+        _scan_completes(store, completed)
         scheduler.schedule()
         automatic = next(
             AutomaticDecision.from_json(raw)

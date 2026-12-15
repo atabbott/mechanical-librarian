@@ -1290,6 +1290,9 @@ class FakePreparation:
     def connection_conditions(self):
         return ()
 
+    def next_scan_at(self, connection: str, library: str, progress) -> int | None:
+        return None
+
     def check_connection(self, connection: str) -> bool:
         return connection == "primary"
 

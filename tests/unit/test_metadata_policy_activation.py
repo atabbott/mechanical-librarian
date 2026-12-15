@@ -60,6 +60,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetField,
     TargetFieldState,
 )
+from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalSet,
@@ -2051,7 +2052,7 @@ def test_retry_restarts_failed_extraction_found_for_an_item_without_work(
 
 
 def test_retry_reopens_the_scan_an_idle_claim_closed(state_path: Path) -> None:
-    """Retried work is claimable even after its scan closed with the failure."""
+    """Retried work is claimable even after its scan closed with it failed."""
     repository, report, _, _ = _current_case_with_completed_work(state_path)
     draft = _draft()
     repository.create_metadata_policy_draft(draft.canonical_json)
@@ -2067,7 +2068,8 @@ def test_retry_reopens_the_scan_an_idle_claim_closed(state_path: Path) -> None:
     assert proposal_action is not None
     repository.fail_review_pipeline_action(proposal_action, "failed", False, 27)
     assert repository.claim_review_pipeline_action(28) is None
-    assert ("completed_with_failures",) == repository._connection.execute(
+    # A failed work no longer stops its library's schedule (#2198).
+    assert ("completed",) == repository._connection.execute(
         "SELECT state FROM review_preparation_scans"
     ).fetchone()
 
@@ -2134,7 +2136,11 @@ def test_activation_supersedes_an_undismissed_partly_failed_transition(
 def test_next_scan_reprepares_a_failed_item_a_new_activation_superseded(
     state_path: Path,
 ) -> None:
-    """The superseded transition's failed work returns through the next scan."""
+    """The superseded transition's failed work returns through the owner's scan.
+
+    An unchanged failed work waits out its backoff on an automatic scan; Scan
+    now tries it at once (#2198).
+    """
     repository, report, _, _ = _current_case_with_completed_work(state_path)
     draft = _draft()
     repository.create_metadata_policy_draft(draft.canonical_json)
@@ -2163,7 +2169,12 @@ def test_next_scan_reprepares_a_failed_item_a_new_activation_superseded(
     assert repository.claim_review_pipeline_action(30) is None
 
     repository.request_review_scan(
-        report.target.connection, report.target.library, "lib-1", _PRODUCER, 31
+        report.target.connection,
+        report.target.library,
+        "lib-1",
+        _PRODUCER,
+        31,
+        trigger=PreparationTrigger.MANUAL_SCAN,
     )
     discovery = repository.claim_review_pipeline_action(32)
     assert discovery is not None

@@ -417,9 +417,19 @@ assert (
 )
 
 
+# Every producer before #2198 kept no backoff on a failed work.
+WITHOUT_BACKOFF_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+    "failure_count INTEGER NOT NULL DEFAULT 0 CHECK(failure_count BETWEEN 0 AND 5), "
+    "failed_retry_at INTEGER DEFAULT 0 "
+    "CHECK(failed_retry_at IS NULL OR failed_retry_at>=0), ",
+    "",
+)
+assert WITHOUT_BACKOFF_REVIEW_WORK_SQL.count("failure_count") == 0
+
+
 # Every producer before #2013 recorded no unread item as a failed work, and
 # kept no reason a library's discovery stopped.
-WITHOUT_UNREAD_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+WITHOUT_UNREAD_REVIEW_WORK_SQL = WITHOUT_BACKOFF_REVIEW_WORK_SQL.replace(
     "'item_no_media','item_unreadable','item_oversized',", ""
 )
 assert WITHOUT_UNREAD_REVIEW_WORK_SQL.count("item_no_media") == 0

@@ -529,6 +529,14 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         "minimum",
         0,
     ),
+    # When a library whose scan ended with failures is scanned again (#2198).
+    (
+        "S103",
+        "_PreparationProgress",
+        "/properties/next_scan_at/anyOf/0",
+        "minimum",
+        0,
+    ),
 )
 
 

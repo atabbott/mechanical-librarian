@@ -12644,6 +12644,8 @@ def test_preparation_stop_preserves_browse_and_requires_service_restart(
                         "not_matched": 0,
                         "rescan_requested": False,
                         "discovery_failure": None,
+                        # Said only while preparation can run (#2198).
+                        "next_scan_at": 1_900_000_000,
                         "stages": [{"stage": "extracting", "count": 2}],
                     }
                 ]
@@ -12686,6 +12688,7 @@ def test_preparation_stop_preserves_browse_and_requires_service_restart(
                 expect(popover).to_contain_text(
                     "Last saved progress7 of 9 works checked"
                 )
+                expect(popover).not_to_contain_text("automatic scan")
                 for label in ("Scan now", "Retry", "Pause"):
                     expect(
                         popover.get_by_role("button", name=label, exact=True)

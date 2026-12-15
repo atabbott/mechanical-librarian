@@ -82,8 +82,10 @@ def _closed_first_boot_library(path: Path, item_2_code: str = "failed") -> _Libr
     """First-boot scan A prepares item-1 and gives up on item-2.
 
     item-2 fails at extraction with ``item_2_code``, a permanent failure, so
-    A closes ``completed_with_failures`` and its INITIAL_SETUP run finishes.
-    A ``stale`` failure first rediscovers the library up to three times.
+    it stays listed as could not finish while A completes and its
+    INITIAL_SETUP run finishes (#2198). A ``stale`` failure first rediscovers
+    the library up to three times, and A then closes
+    ``completed_with_failures``.
     """
     repository = open_repository(path)
     report = _report()
@@ -120,7 +122,9 @@ def _closed_first_boot_library(path: Path, item_2_code: str = "failed") -> _Libr
         else:
             assert (claimed.item_id, claimed.stage) == ("item-2", "extraction")
             repository.fail_review_pipeline_action(claimed, item_2_code, False, at)
-    assert _scan_states(library) == {SCAN_A: "completed_with_failures"}
+    assert _scan_states(library) == {
+        SCAN_A: "completed_with_failures" if item_2_code == "stale" else "completed"
+    }
     return library
 
 
@@ -156,14 +160,9 @@ def _discover_b(library: _Library, at: int) -> None:
     )
 
 
-def _fail_item_2_again(library: _Library, at: int) -> None:
-    action = _claim(library, at)
-    assert (action.item_id, action.stage, action.scan_id) == (
-        "item-2",
-        "extraction",
-        SCAN_B,
-    )
-    library.repository.fail_review_pipeline_action(action, "failed", False, at + 1)
+def _item_2_waits(library: _Library) -> None:
+    """B's discovery carried item-2's failure forward: not due yet (#2198)."""
+    assert _works(library)["item-2"] == (SCAN_B, "extraction", "failed")
 
 
 # --- T1: the issue's sequence ------------------------------------------------
@@ -257,10 +256,10 @@ def test_requeued_work_is_claimed_under_the_newer_scan(
     assert action.stage == "projection"
     library.repository.advance_review_pipeline_action(action, None, 45)
     assert _library_state(library) == "processing"
-    _fail_item_2_again(library, 46)
+    _item_2_waits(library)
     assert library.repository.claim_review_pipeline_action(48) is None
     assert _works(library)["item-1"] == (SCAN_B, "complete", "complete")
-    assert _scan_states(library)[SCAN_B] == "completed_with_failures"
+    assert _scan_states(library)[SCAN_B] == "completed"
     library.reopen()
     library.repository.close()
 
@@ -420,7 +419,7 @@ def test_retrying_a_failed_stage_runs_under_the_latest_scan(tmp_path: Path) -> N
 
     assert _works(library)["item-1"] == (SCAN_B, "provider", "queued")
     assert _scan_states(library) == {
-        SCAN_A: "completed_with_failures",
+        SCAN_A: "completed",
         SCAN_B: "processing",
     }
     library.reopen()
@@ -488,7 +487,7 @@ def test_a_transition_reading_a_work_again_requeues_the_latest_scan(
     )
     connection.execute("COMMIT")
     assert _scan_states(library) == {
-        SCAN_A: "completed_with_failures",
+        SCAN_A: "completed",
         SCAN_B: "queued",
     }
     library.reopen()
@@ -497,7 +496,7 @@ def test_a_transition_reading_a_work_again_requeues_the_latest_scan(
     action = _claim(library, 43)
     assert (action.item_id, action.scan_id) == ("item-1", SCAN_B)
     library.repository.advance_review_pipeline_action(action, None, 44)
-    _fail_item_2_again(library, 45)
+    _item_2_waits(library)
     assert library.repository.claim_review_pipeline_action(47) is None
     progress = library.repository.request_review_scan(
         "primary", "ebooks", "lib-1", PRODUCER, 50
@@ -518,7 +517,7 @@ def test_book_matching_saved_while_the_latest_scan_waits_joins_that_scan(
 
     assert _works(library)["item-1"] == (SCAN_B, "projection", "queued")
     assert _scan_states(library) == {
-        SCAN_A: "completed_with_failures",
+        SCAN_A: "completed",
         SCAN_B: "queued",
     }
     library.reopen()
@@ -812,30 +811,29 @@ def test_a_scan_manually_restarted_over_taken_over_work_shows_it_in_its_run(
 # --- A library with a book that could not finish ----------------------------
 
 
-def test_a_library_with_a_failed_book_ends_its_scan_needing_attention(
+def test_a_library_with_a_failed_book_completes_still_needing_attention(
     tmp_path: Path,
 ) -> None:
     """B holds every work of its library, so its close-out counts item-2.
 
-    Before #2023, B saw no work of its own and closed ``completed``, which
-    the poll scans again, while item-2 stayed queued on the closed A.
+    Before #2023, B saw no work of its own while item-2 stayed queued on the
+    closed A. B carries item-2's failure forward and completes, so the poll
+    scans it again, while item-2 still needs the owner (#2198).
     """
     library = _closed_first_boot_library(tmp_path / "state.sqlite3")
     library.repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
     _discover_b(library, 31)
-    _fail_item_2_again(library, 33)
+    _item_2_waits(library)
     assert library.repository.claim_review_pipeline_action(35) is None
 
-    assert _scan_states(library) == {
-        SCAN_A: "completed_with_failures",
-        SCAN_B: "completed_with_failures",
-    }
+    assert _scan_states(library) == {SCAN_A: "completed", SCAN_B: "completed"}
     assert _works(library) == {
         "item-1": (SCAN_B, "complete", "complete"),
         "item-2": (SCAN_B, "extraction", "failed"),
     }
-    # Only a library whose latest scan completed is polled again.
-    assert _library_state(library) == "completed_with_failures"
+    (progress,), _paused = library.repository.review_pipeline_status(LIBRARY)
+    assert progress is not None
+    assert (progress.state, progress.blocked) == ("completed", 1)
     library.reopen()
     library.repository.close()
 
@@ -913,16 +911,18 @@ def test_a_description_request_during_the_first_preparation_starts_the_library_s
     tmp_path: Path, first_scan_state: str
 ) -> None:
     # Another library's first scan is still queued, so the first preparation
-    # runs on. The poll would not scan ebooks until it finishes, and never
-    # after failures; description work asked for it starts B now (#1816).
+    # runs on. The poll would not scan ebooks until it finishes; description
+    # work asked for it starts B now (#1816).
     library = _closed_first_boot_library(tmp_path / "state.sqlite3")
     connection = library.repository._connection
-    if first_scan_state == "completed":
-        connection.execute(
-            "UPDATE review_preparation_scans SET state='completed' WHERE scan_id=?",
-            (SCAN_A,),
-        )
-        connection.commit()
+    # The helper's A completes (#2198); a discovery failure or stale work
+    # still ends a first scan with failures, so both endings are set here.
+    connection.execute(
+        "UPDATE review_preparation_scans SET state=? WHERE scan_id=?",
+        (first_scan_state, SCAN_A),
+    )
+    connection.commit()
+    assert _scan_states(library)[SCAN_A] == first_scan_state
     library.repository.request_review_scan(
         "primary", "fiction", "lib-2", PRODUCER, 25, first_boot=True
     )
@@ -977,16 +977,13 @@ def _pending(library: _Library) -> list[str]:
     ("description", "scan", "exhausted"),
     ids=("description", "scan", "exhausted"),
 )
-def test_description_work_asked_for_during_a_scan_that_ends_with_failures_gets_another_scan(
+def test_work_asked_for_during_a_scan_gets_another_discovery_in_its_run(
     tmp_path: Path, request_kind: str
 ) -> None:
-    """A description request made while B runs survives B's failure (#2062).
-
-    Before, B settled ``completed_with_failures`` and dropped the request,
-    and the poll never scans a library whose scan ended with failures, so
-    item-1 kept its request waiting behind a finished work. Another scan
-    request (``scan``) still settles as before, and so does a run that has
-    already rediscovered its library three times (``exhausted``).
+    """A description or scan request made while B runs queues B again
+    (#2062), as any scan asked for during a run does, while its library has
+    a book that could not finish (#2198). A run that has already rediscovered
+    its library three times (``exhausted``) completes instead.
     """
     library = _closed_first_boot_library(tmp_path / "state.sqlite3")
     library.repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
@@ -1008,12 +1005,12 @@ def test_description_work_asked_for_during_a_scan_that_ends_with_failures_gets_a
             (SCAN_B,),
         )
         connection.commit()
-    _fail_item_2_again(library, 34)
+    _item_2_waits(library)
     assert library.repository.claim_review_pipeline_action(40) is None
 
-    if request_kind != "description":
-        assert _scan_states(library)[SCAN_B] == "completed_with_failures"
-        assert _library_state(library) == "completed_with_failures"
+    if request_kind == "exhausted":
+        assert _scan_states(library)[SCAN_B] == "completed"
+        assert _library_state(library) == "completed"
         library.reopen()
         library.repository.close()
         return
@@ -1024,6 +1021,10 @@ def test_description_work_asked_for_during_a_scan_that_ends_with_failures_gets_a
         "SELECT COUNT(*) FROM review_preparation_absences WHERE scan_id=?",
         (SCAN_B,),
     ).fetchone() == (0,)
+    if request_kind == "scan":
+        library.reopen()
+        library.repository.close()
+        return
     assert _pending(library) == [library.case_id]
     library.reopen()
     discovery = _claim(library, 41)
@@ -1077,7 +1078,7 @@ def test_a_description_request_for_a_replaced_case_goes_when_the_scan_settles(
     action = _claim(library, 45)
     assert (action.item_id, action.stage) == ("item-1", "projection")
     library.repository.advance_review_pipeline_action(action, None, 46)
-    _fail_item_2_again(library, 47)
+    _item_2_waits(library)
     assert library.repository.claim_review_pipeline_action(50) is None
     assert _pending(library) == ([successor_case] if successor_request else [])
     library.reopen()
@@ -1109,16 +1110,12 @@ def test_scans_asked_for_during_a_run_rediscover_the_library_at_most_three_times
             discoveries,
             0,
         )
-        # Another scan is asked for while B runs, as Scan now does.
+        # Another scan is asked for while B runs, as the poll does. item-2's
+        # failure is carried forward, so B has nothing to claim (#2198).
         library.repository.request_review_scan(
             "primary", "ebooks", "lib-1", PRODUCER, at + 2
         )
-        action = _claim(library, at + 3)
-        assert (action.item_id, action.stage) == ("item-2", "extraction")
-        # A book with no file does not stop the library (#2013).
-        library.repository.fail_review_pipeline_action(
-            action, "item_no_media", False, at + 4
-        )
+        _item_2_waits(library)
         assert library.repository.claim_review_pipeline_action(at + 5) is None
         at += 6
     assert connection.execute(scan_sql, (SCAN_B,)).fetchone() == ("completed", 3, 0)
@@ -1152,11 +1149,6 @@ def test_a_book_missing_only_at_the_runs_last_rediscovery_is_not_retired(
             discovery, len(entries), "c" * 64, entries, at + 1
         )
 
-    def finish_item_2(at: int) -> None:
-        action = _claim(library, at)
-        assert (action.item_id, action.stage) == ("item-2", "extraction")
-        repository.fail_review_pipeline_action(action, "item_no_media", False, at + 1)
-
     def item_1_case() -> str | None:
         return connection.execute(
             "SELECT review_case_id FROM current_review_case_lineages "
@@ -1168,11 +1160,10 @@ def test_a_book_missing_only_at_the_runs_last_rediscovery_is_not_retired(
         missing = absent_on == "third_discovery" and discoveries == 3
         run_discovery(at, only_item_2 if missing else _entries(library.report))
         if discoveries < 3:
-            # Another scan is asked for while B runs, as Scan now does.
+            # Another scan is asked for while B runs, as the poll does.
             repository.request_review_scan(
                 "primary", "ebooks", "lib-1", PRODUCER, at + 2
             )
-        finish_item_2(at + 3)
         assert repository.claim_review_pipeline_action(at + 5) is None
         at += 6
     assert connection.execute(
@@ -1195,13 +1186,11 @@ def test_a_book_missing_only_at_the_runs_last_rediscovery_is_not_retired(
     repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, at)
     at += 1
     run_discovery(at, only_item_2)
-    finish_item_2(at + 2)
     assert repository.claim_review_pipeline_action(at + 4) is None
     assert _scan_states(library)[SCAN_B] == "queued"
     assert item_1_case() == library.case_id
     at += 5
     run_discovery(at, only_item_2)
-    finish_item_2(at + 2)
     assert repository.claim_review_pipeline_action(at + 4) is None
     assert _scan_states(library)[SCAN_B] == "completed"
     assert item_1_case() is None

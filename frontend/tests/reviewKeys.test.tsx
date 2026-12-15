@@ -567,6 +567,8 @@ describe('review keys', () => {
     const http = store(() => [title], { works: twoWorks })
     const { router } = renderRoute('/library?lens=all', http)
     await screen.findByRole('button', { name: /^Second Book\./u })
+    // The route's deferred focus lands first, or it can take the key (#2201).
+    await focusSettled()
     await press('k')
     expect(router.state.location.search.preview).toBeUndefined()
     await press('j')

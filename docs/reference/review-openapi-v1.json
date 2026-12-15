@@ -12610,6 +12610,18 @@
             "title": "Library Id",
             "type": "string"
           },
+          "next_scan_at": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Scan At"
+          },
           "not_matched": {
             "minimum": 0.0,
             "title": "Not Matched",

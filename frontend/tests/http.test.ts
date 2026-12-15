@@ -2948,6 +2948,21 @@ describe('ReviewApiClient', () => {
       await expect(readPreparation(invalid)).rejects.toMatchObject(refused(failure))
   })
 
+  it('reads when a library is scanned again by itself (#2198)', async () => {
+    const base = preparation()
+    const library = scanProgress({ state: 'completed_with_failures', next_scan_at: 3_661 })
+    const view = await readPreparation({ ...base, libraries: [library] })
+    expect(view.libraries[0]?.next_scan_at).toBe(3_661)
+    for (const [invalid, failure] of [
+      [
+        { ...base, libraries: [{ ...library, next_scan_at: undefined }] },
+        'required@/libraries/0/next_scan_at',
+      ],
+      [{ ...base, libraries: [{ ...library, next_scan_at: -1 }] }, 'min@/libraries/0/next_scan_at'],
+    ] as const)
+      await expect(readPreparation(invalid)).rejects.toMatchObject(refused(failure))
+  })
+
   it('reads only closed, bounded provider throttling (#1282)', async () => {
     const base: Record<string, unknown> = preparation()
     const entry = {
