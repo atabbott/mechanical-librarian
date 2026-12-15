@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { Link, useNavigate, useRouter } from '@tanstack/react-router'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode, RefObject } from 'react'
 
 import { ApiError } from '../api/http'
@@ -97,6 +97,12 @@ const emptyCopy = {
 const compactQuery = '(max-width: 1024px)'
 const wide = () =>
   typeof window.matchMedia === 'function' && !window.matchMedia(compactQuery).matches
+const subscribeWide = (change: () => void) => {
+  if (typeof window.matchMedia !== 'function') return () => undefined
+  const media = window.matchMedia(compactQuery)
+  media.addEventListener('change', change)
+  return () => media.removeEventListener('change', change)
+}
 
 const size = (cover: { width: number; height: number }) =>
   `${String(cover.width)} × ${String(cover.height)} px`
@@ -1269,6 +1275,7 @@ export default function CoversView() {
   const page = pages.data
   // Switched shows one row beside its list: the open one, else the first
   // still to answer on the page.
+  const isWide = useSyncExternalStore(subscribeWide, wide, () => true)
   const switchedShown =
     tab === 'switched'
       ? (selected ??
@@ -1327,7 +1334,9 @@ export default function CoversView() {
           key={work.review_case_id}
           work={work}
           index={works.indexOf(work)}
-          selected={work.review_case_id === switchedShown?.review_case_id}
+          // A narrow screen shows no row until one is picked, so none is
+          // marked open before then (#2194).
+          selected={work.review_case_id === (isWide ? switchedShown : selected)?.review_case_id}
           done={marked[work.review_case_id] !== undefined}
           onSelect={() => select(work.review_case_id)}
         />

@@ -292,6 +292,8 @@ def test_between_phone_and_desktop_the_list_shows_alone_until_a_book_opens(
             row = column.locator("[data-cover-case]").first
             expect(row).to_be_visible()
             expect(page.locator(".covers-frame .workspace-detail")).to_be_hidden()
+            # No row reads as open until one is picked.
+            expect(column.locator("[aria-current]")).to_have_count(0)
             # The list scrolls with the page, not in a box of its own.
             assert column.evaluate(
                 "node => getComputedStyle(node).position === 'static'"
