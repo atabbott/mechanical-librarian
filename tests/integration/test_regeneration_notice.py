@@ -26,6 +26,9 @@ from mechanical_librarian.adapters.persistence.metadata_reports import open_repo
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
+from mechanical_librarian.adapters.persistence.regeneration_notice import (
+    SQLiteRegenerationNoticeStore,
+)
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.configuration import ApplicationConfiguration
 from mechanical_librarian.application.regenerate_derived import (
@@ -834,13 +837,16 @@ def _start_again(path: Path) -> None:
 
 
 def _read_back_counted(path: Path) -> int:
-    repository = open_repository(path, create=False)
+    """The count the store's own read gives, over the frozen store as it is:
+    its derived partition is of an earlier build, so the server's open would
+    regenerate it first and write a newer audit row."""
+    connection = sqlite3.connect(path, isolation_level=None)
     try:
-        notice = repository.regeneration_notice_store().read_regeneration_notice(
+        notice = SQLiteRegenerationNoticeStore(connection).read_regeneration_notice(
             _CONFIGURED
         )
     finally:
-        repository.close()
+        connection.close()
     assert notice is not None
     return notice.writes_kept_for_readback
 
