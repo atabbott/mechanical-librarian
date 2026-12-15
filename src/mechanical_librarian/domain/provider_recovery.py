@@ -300,6 +300,30 @@ class ProviderRecovery:
             deadline,
         )
 
+    def rearm(self, *, now: int) -> "ProviderRecovery":
+        """Wait a day instead of ending when only spent attempts remain (#2206).
+
+        The recovery attempt is kept, so the backoff stays at its last step. A
+        recovered scope can still hold members spent before it recovered; they
+        wait a day too.
+        """
+        if (
+            self.state not in {"exhausted", "recovered"}
+            or type(now) is not int
+            or not 0 <= now <= MAX_TIMESTAMP
+            or now + _BACKOFF[-1] > MAX_TIMESTAMP
+        ):
+            raise ProviderRecoveryError("provider recovery rearm is invalid")
+        return ProviderRecovery(
+            self.connection,
+            self.adapter,
+            self.scope,
+            self.generation,
+            "waiting",
+            self.attempt,
+            now + _BACKOFF[-1],
+        )
+
     def after_failure(
         self, *, failure: str, now: int, retry_after: int | None
     ) -> "ProviderRecovery":

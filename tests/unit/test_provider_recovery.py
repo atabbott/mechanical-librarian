@@ -1537,9 +1537,7 @@ def test_empty_scope_ignores_an_unrelated_held_unstamped_job() -> None:
         store.close()
 
 
-def test_blocked_active_member_releases_mixed_scope_after_open_member_exhausts() -> (
-    None
-):
+def test_blocked_active_member_releases_mixed_scope_and_requeues_spent_member() -> None:
     with tempfile.TemporaryDirectory() as directory:
         store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
         store.record(
@@ -1585,14 +1583,26 @@ def test_blocked_active_member_releases_mixed_scope_after_open_member_exhausts()
             )
         ]
         held = frozenset()
-        assert "exhausted" == runner.run_one(now=2, token="released").state
+        # The spent member is queued again and the scope waits a day (#2206).
+        assert "waiting" == runner.run_one(now=2, token="released").state
         assert ["blocked"] == calls
-        assert ["waiting", "checking", "fanout", "exhausted"] == [
+        assert ["waiting", "checking", "fanout", "waiting"] == [
             row[0]
             for row in store._connection.execute(
                 "SELECT state FROM provider_recovery_events WHERE job_attempt IS NULL ORDER BY sequence"
             )
         ]
+        assert [
+            ("blocked", "complete", 1),
+            ("open", "queued", 0),
+        ] == store._connection.execute(
+            "SELECT member_id,state,attempt FROM provider_recovery_jobs ORDER BY member_id"
+        ).fetchall()
+        assert ("waiting", 1, 86_402) == (
+            store.snapshot()[0].state,
+            store.snapshot()[0].attempt,
+            store.snapshot()[0].next_eligible_at,
+        )
         store.close()
 
 
@@ -1612,23 +1622,22 @@ def test_attempt_five_job_is_never_persisted_as_attempt_six() -> None:
             occurred_at=0,
         )
         store.enqueue_jobs((replace(_job("canary"), attempt=5),), enqueued_at=0)
-
-        def _must_not_dispatch(*_: object) -> None:
-            raise AssertionError("exhausted member must not dispatch")
-
+        dispatched: list[tuple[str, int]] = []
         runner = ScopedProviderRecoveryRunner(
             store=store,
             generation=1,
-            retry=_must_not_dispatch,
+            retry=lambda _, job, __: dispatched.append((job.member_id, job.attempt)),
             classify_failure=lambda _: ("transient", None),
         )
-        assert "exhausted" == runner.run_one(now=1, token="owner").state
-        assert [("failed", 5)] == store._connection.execute(
+        # The spent member is queued again with no attempts used (#2206), so
+        # it is dispatched as its first attempt, never a sixth.
+        assert "recovered" == runner.run_one(now=1, token="owner").state
+        assert [("canary", 1)] == dispatched
+        assert [("complete", 1)] == store._connection.execute(
             "SELECT state,attempt FROM provider_recovery_jobs"
         ).fetchall()
-        assert "exhausted" == store.snapshot()[0].state
         assert "idle" == runner.run_one(now=302, token="later").state
-        assert ["waiting", "checking", "exhausted"] == [
+        assert ["waiting", "checking", "fanout", "recovered"] == [
             row[0]
             for row in store._connection.execute(
                 "SELECT state FROM provider_recovery_events WHERE job_attempt IS NULL ORDER BY sequence"
@@ -1637,7 +1646,7 @@ def test_attempt_five_job_is_never_persisted_as_attempt_six() -> None:
         store.close()
 
 
-def test_mixed_cohort_terminalizes_max_attempt_member_before_freeze() -> None:
+def test_mixed_cohort_requeues_spent_member_before_freeze() -> None:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "recovery.sqlite"
         store = _due_store(path, "library-a", "library-b")
@@ -1662,11 +1671,13 @@ def test_mixed_cohort_terminalizes_max_attempt_member_before_freeze() -> None:
             retry=lambda _, member, __: calls.append(member.member_id),
             classify_failure=lambda _: ("transient", None),
         )
+        # The spent member is queued again before the cohort freezes (#2206),
+        # so it joins the fanout as its first attempt.
         assert "recovered" == runner.run_one(now=1, token="eligible-owner").state
-        assert ["eligible"] == calls
+        assert ["eligible", "exhausted"] == calls
         assert [
             ("eligible", "complete", 1, 1),
-            ("exhausted", "failed", 5, None),
+            ("exhausted", "complete", 1, 1),
         ] == store._connection.execute(
             "SELECT member_id,state,attempt,cohort_epoch FROM provider_recovery_jobs "
             "ORDER BY member_id"
@@ -1680,19 +1691,19 @@ def test_mixed_cohort_terminalizes_max_attempt_member_before_freeze() -> None:
             retry=lambda _, member, __: calls.append(member.member_id),
             classify_failure=lambda _: ("transient", None),
         )
-        assert "exhausted" == runner.run_one(now=2, token="empty-exhausted").state
+        assert "idle" == runner.run_one(now=2, token="nothing-due").state
         assert "idle" == runner.run_one(now=303, token="finite").state
-        assert ["eligible"] == calls
+        assert ["eligible", "exhausted"] == calls
         assert [
             ("library-a", "recovered"),
-            ("library-b", "exhausted"),
+            ("library-b", "recovered"),
         ] == store._connection.execute(
             "SELECT scope,state FROM provider_recovery_health ORDER BY scope"
         ).fetchall()
         store.close()
 
 
-def test_expired_attempt_five_checking_canary_terminates_after_restart() -> None:
+def test_expired_attempt_five_checking_canary_is_requeued_after_restart() -> None:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "recovery.sqlite"
         store = _due_store(path)
@@ -1725,15 +1736,22 @@ def test_expired_attempt_five_checking_canary_terminates_after_restart() -> None
             retry=lambda _, member, __: calls.append(member.member_id),
             classify_failure=lambda _: ("transient", None),
         )
-        assert "exhausted" == runner.run_one(now=2, token="reclaimed").state
+        # The spent canary is queued again and the scope waits a day (#2206).
+        assert "waiting" == runner.run_one(now=2, token="reclaimed").state
         assert [] == calls
-        assert [("failed", 5, None, None)] == store._connection.execute(
+        assert [("queued", 0, None, None)] == store._connection.execute(
             "SELECT state,attempt,claim_token,claim_expires_at FROM provider_recovery_jobs"
         ).fetchall()
+        assert ("waiting", 86_402) == (
+            store.snapshot()[0].state,
+            store.snapshot()[0].next_eligible_at,
+        )
         assert "idle" == runner.run_one(now=303, token="finite").state
+        # A later enrolment joins the next daily check.
         store.enqueue_jobs((_job("later"),), enqueued_at=304)
-        assert "exhausted" == runner.run_one(now=304, token="later-cohort").state
-        assert ["later"] == calls
+        assert "idle" == runner.run_one(now=304, token="later-cohort").state
+        assert "recovered" == runner.run_one(now=86_402, token="daily").state
+        assert ["crashed", "later"] == calls
         store.close()
 
 
@@ -1792,20 +1810,27 @@ def test_expired_attempt_five_fanout_member_does_not_strand_sibling() -> None:
             retry=lambda _, member, __: calls.append(member.member_id),
             classify_failure=lambda _: ("transient", None),
         )
-        assert "exhausted" == runner.run_one(now=2, token="reclaimed").state
+        # The spent member is queued again and the scope waits a day (#2206).
+        assert "waiting" == runner.run_one(now=2, token="reclaimed").state
         assert ["sibling"] == calls
         assert [
             ("canary", "complete", 1),
-            ("crashed", "failed", 5),
+            ("crashed", "queued", 0),
             ("sibling", "complete", 1),
         ] == store._connection.execute(
             "SELECT member_id,state,attempt FROM provider_recovery_jobs ORDER BY member_id"
         ).fetchall()
+        assert ("waiting", 86_402) == (
+            store.snapshot()[0].state,
+            store.snapshot()[0].next_eligible_at,
+        )
         assert "idle" == runner.run_one(now=303, token="finite").state
+        assert "recovered" == runner.run_one(now=86_402, token="daily").state
+        assert ["sibling", "crashed"] == calls
         store.close()
 
 
-def test_held_attempt_five_job_exhausts_before_blocked_selection() -> None:
+def test_held_attempt_five_job_is_requeued_before_blocked_selection() -> None:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "recovery.sqlite"
         store = _due_store(path)
@@ -1822,11 +1847,16 @@ def test_held_attempt_five_job_exhausts_before_blocked_selection() -> None:
             classify_failure=lambda _: ("transient", None),
             blocked_targets=lambda: blocked,
         )
-        assert "exhausted" == runner.run_one(now=1, token="owner").state
+        # The spent member is queued again (#2206) and waits for its target.
+        assert "idle" == runner.run_one(now=1, token="owner").state
         assert [] == calls
-        assert [("failed", 5, None)] == store._connection.execute(
+        assert [("queued", 0, None)] == store._connection.execute(
             "SELECT state,attempt,cohort_epoch FROM provider_recovery_jobs"
         ).fetchall()
+        assert ("waiting", 1) == (
+            store.snapshot()[0].state,
+            store.snapshot()[0].next_eligible_at,
+        )
         store.close()
 
         store = SQLiteProviderRecoveryStore.open(path)
@@ -1840,8 +1870,8 @@ def test_held_attempt_five_job_exhausts_before_blocked_selection() -> None:
         assert "idle" == runner.run_one(now=302, token="stable").state
         blocked = frozenset()
         store.enqueue_jobs((_job("later"),), enqueued_at=303)
-        assert "exhausted" == runner.run_one(now=303, token="later-cohort").state
-        assert ["later"] == calls
+        assert "recovered" == runner.run_one(now=303, token="later-cohort").state
+        assert ["exhausted", "later"] == calls
         store.close()
 
 
@@ -1998,7 +2028,7 @@ def test_later_exact_quota_scope_stays_out_of_current_provider_failure() -> None
         store.close()
 
 
-def test_restart_stale_cleanup_preserves_failed_canary_exhaustion() -> None:
+def test_restart_stale_cleanup_requeues_spent_canary() -> None:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "recovery.sqlite"
         store = _due_store(path)
@@ -2041,21 +2071,22 @@ def test_restart_stale_cleanup_preserves_failed_canary_exhaustion() -> None:
             retry=retry,
             classify_failure=lambda _: ("stale", None),
         )
-        assert "exhausted" == runner.run_one(now=2, token="reclaimed").state
+        # The spent canary is queued again and the scope waits a day (#2206).
+        assert "waiting" == runner.run_one(now=2, token="reclaimed").state
         assert ["stale"] == calls
         assert [
-            ("canary", "failed", 5),
+            ("canary", "queued", 0),
             ("stale", "stale", 1),
         ] == store._connection.execute(
             "SELECT member_id,state,attempt FROM provider_recovery_jobs ORDER BY member_id"
         ).fetchall()
-        assert "exhausted" == store.snapshot()[0].state
-        assert (
-            "exhausted"
-            == store._connection.execute(
-                "SELECT state FROM provider_recovery_events WHERE job_attempt IS NULL ORDER BY sequence DESC LIMIT 1"
-            ).fetchone()[0]
+        assert ("waiting", 86_402) == (
+            store.snapshot()[0].state,
+            store.snapshot()[0].next_eligible_at,
         )
+        assert ("waiting", 86_402) == store._connection.execute(
+            "SELECT state,next_eligible_at FROM provider_recovery_events WHERE job_attempt IS NULL ORDER BY sequence DESC LIMIT 1"
+        ).fetchone()
         store.enqueue_jobs((_job("later"),), enqueued_at=3)
 
         def later_retry(_, member, __):
@@ -2067,9 +2098,202 @@ def test_restart_stale_cleanup_preserves_failed_canary_exhaustion() -> None:
             retry=later_retry,
             classify_failure=lambda _: ("transient", None),
         )
-        assert "exhausted" == runner.run_one(now=3, token="later-package").state
-        assert ["stale", "later"] == calls
+        assert "idle" == runner.run_one(now=3, token="later-package").state
+        assert "recovered" == runner.run_one(now=86_402, token="daily").state
+        assert ["stale", "canary", "later"] == calls
         store.close()
+
+
+@pytest.mark.parametrize("members", (("a",), ("a", "b", "c")), ids=("one", "three"))
+def test_a_long_outage_is_checked_once_a_day_and_never_exhausted(
+    tmp_path: Path, members: tuple[str, ...]
+) -> None:
+    store = SQLiteProviderRecoveryStore.open(tmp_path / "recovery.sqlite")
+    store.record(
+        ProviderRecovery.failed(
+            connection="google",
+            adapter="google_books",
+            scope="books",
+            generation=1,
+            failure="transient",
+            now=0,
+        ),
+        occurred_at=0,
+    )
+    store.enqueue_jobs(tuple(_job(member) for member in members), enqueued_at=0)
+    calls: list[str] = []
+
+    def retry(_, job: ProviderRecoveryJob, __) -> None:
+        calls.append(job.member_id)
+        raise RuntimeError("provider down")
+
+    runner = ScopedProviderRecoveryRunner(
+        store=store,
+        generation=1,
+        retry=retry,
+        classify_failure=lambda _: ("transient", None),
+    )
+    checks: list[int] = []
+    while not checks or checks[-1] < 30 * 86_400:
+        due = store.snapshot()[0].next_eligible_at
+        assert due is not None
+        assert "waiting" == runner.run_one(now=due, token=f"check-{due}").state
+        # The cycle keeps running between checks without a provider call.
+        assert "idle" == runner.run_one(now=due + 1, token=f"idle-{due}").state
+        assert [("waiting", True)] == [
+            (row["state"], cast(int, row["deferred"]) >= 1)
+            for row in store.throttling_snapshot()
+        ]
+        checks.append(due)
+    # 2, 4, 8 and 16 hours, then a check every 24 hours (#2206).
+    assert [7_200, 21_600, 50_400, 108_000, 194_400] == checks[:5]
+    assert {86_400} == {
+        later - earlier for earlier, later in zip(checks[4:-1], checks[5:], strict=True)
+    }
+    # One call per check; each member spends five attempts, then the next.
+    assert [members[index // 5 % len(members)] for index in range(len(checks))] == (
+        calls
+    )
+    assert (
+        []
+        == store._connection.execute(
+            "SELECT 1 FROM provider_recovery_events WHERE state='exhausted'"
+        ).fetchall()
+    )
+    store.close()
+
+
+def test_a_member_that_keeps_failing_steps_aside_and_returns_a_day_later(
+    tmp_path: Path,
+) -> None:
+    store = _due_store(tmp_path / "recovery.sqlite")
+    store.enqueue_jobs(
+        (replace(_job("a"), attempt=4), _job("b"), _job("c")), enqueued_at=0
+    )
+    calls: list[str] = []
+
+    def retry(_, job: ProviderRecoveryJob, __) -> None:
+        calls.append(job.member_id)
+        if job.member_id == "a":
+            raise RuntimeError("this lookup keeps failing")
+
+    runner = ScopedProviderRecoveryRunner(
+        store=store,
+        generation=1,
+        retry=retry,
+        classify_failure=lambda _: ("transient", None),
+    )
+    assert "waiting" == runner.run_one(now=1, token="spent").state
+    assert ["a"] == calls
+    due = store.snapshot()[0].next_eligible_at
+    assert due == 14_401
+    # The spent member steps aside, the next one recovers the provider, and
+    # the spent one is queued again for a check a day later.
+    assert "waiting" == runner.run_one(now=due, token="next").state
+    assert ["a", "b", "c"] == calls
+    assert [
+        ("a", "queued", 0),
+        ("b", "complete", 1),
+        ("c", "complete", 1),
+    ] == store._connection.execute(
+        "SELECT member_id,state,attempt FROM provider_recovery_jobs ORDER BY member_id"
+    ).fetchall()
+    assert ("waiting", 2, due + 86_400) == (
+        store.snapshot()[0].state,
+        store.snapshot()[0].attempt,
+        store.snapshot()[0].next_eligible_at,
+    )
+    assert "idle" == runner.run_one(now=due + 86_399, token="early").state
+    assert "waiting" == runner.run_one(now=due + 86_400, token="daily").state
+    assert ["a", "b", "c", "a"] == calls
+    store.close()
+
+
+def test_a_terminal_answer_stays_failed_and_a_spent_one_is_requeued_once(
+    tmp_path: Path,
+) -> None:
+    store = _due_store(tmp_path / "recovery.sqlite")
+    store.enqueue_jobs((replace(_job("a"), attempt=4),), enqueued_at=0)
+    calls: list[int] = []
+
+    def retry(_, job: ProviderRecoveryJob, __) -> None:
+        calls.append(job.attempt)
+        raise RuntimeError("not found")
+
+    runner = ScopedProviderRecoveryRunner(
+        store=store,
+        generation=1,
+        retry=retry,
+        classify_failure=lambda _: ("terminal", None),
+    )
+    # The answer came on the member's fifth attempt, so it is queued again
+    # once; the attempt it records is still the fifth.
+    assert "waiting" == runner.run_one(now=1, token="fifth").state
+    assert [("queued", 0)] == store._connection.execute(
+        "SELECT state,attempt FROM provider_recovery_jobs"
+    ).fetchall()
+    assert ("waiting", 86_401) == (
+        store.snapshot()[0].state,
+        store.snapshot()[0].next_eligible_at,
+    )
+    assert [("terminal_failure", 5)] == store._connection.execute(
+        "SELECT outcome,job_attempt FROM provider_recovery_events "
+        "WHERE job_attempt IS NOT NULL"
+    ).fetchall()
+    # The same answer on an earlier attempt stays failed and ends the scope.
+    assert "exhausted" == runner.run_one(now=86_401, token="first").state
+    assert [5, 1] == calls
+    assert [("failed", 1)] == store._connection.execute(
+        "SELECT state,attempt FROM provider_recovery_jobs"
+    ).fetchall()
+    assert "idle" == runner.run_one(now=2 * 86_401, token="later").state
+    assert "exhausted" == store.snapshot()[0].state
+    store.close()
+
+
+@pytest.mark.parametrize(
+    ("settled", "attempt", "expected"),
+    (
+        ("exhausted", 5, ("waiting", 3, 86_500)),
+        ("exhausted", 2, ("exhausted", 3, None)),
+        ("recovered", 5, ("waiting", 0, 86_500)),
+        ("recovered", 2, ("recovered", 0, None)),
+    ),
+    ids=("spent", "terminal", "recovered_spent", "recovered_terminal"),
+)
+def test_a_settled_scope_with_spent_members_waits_a_day_only_when_spent(
+    tmp_path: Path,
+    settled: str,
+    attempt: int,
+    expected: tuple[str, int, int | None],
+) -> None:
+    store = _due_store(tmp_path / "recovery.sqlite")
+    store.enqueue_jobs((replace(_job("a"), attempt=attempt),), enqueued_at=0)
+    # The state an earlier build left (or a fanout interruption that counts
+    # only its own cohort): the member failed, the scope settled.
+    store._connection.execute("UPDATE provider_recovery_jobs SET state='failed'")
+    store._connection.execute(
+        "UPDATE provider_recovery_health SET state=?,attempt=?,next_eligible_at=NULL",
+        (settled, 3 if settled == "exhausted" else 0),
+    )
+    assert store.claim_one(generation=1, now=100, token="cycle") is None
+    assert expected == (
+        store.snapshot()[0].state,
+        store.snapshot()[0].attempt,
+        store.snapshot()[0].next_eligible_at,
+    )
+    assert [("queued" if attempt == 5 else "failed", 0 if attempt == 5 else 2)] == (
+        store._connection.execute(
+            "SELECT state,attempt FROM provider_recovery_jobs"
+        ).fetchall()
+    )
+    assert (
+        [("waiting", expected[1], 86_500, 100, None)] if attempt == 5 else []
+    ) == store._connection.execute(
+        "SELECT state,attempt,next_eligible_at,occurred_at,outcome "
+        "FROM provider_recovery_events WHERE occurred_at=100"
+    ).fetchall()
+    store.close()
 
 
 def test_stale_cleanup_preserves_newer_quota_deadline() -> None:
@@ -3652,6 +3876,30 @@ def test_failed_rejects_a_retry_after_outside_the_permitted_range(value) -> None
             now=10,
             retry_after=value,
         )
+
+
+def test_rearm_waits_a_day_and_keeps_the_recovery_attempt() -> None:
+    exhausted = ProviderRecovery(
+        "primary", "hardcover", "books", 1, "exhausted", 5, None
+    )
+    assert ProviderRecovery(
+        "primary", "hardcover", "books", 1, "waiting", 5, 86_410
+    ) == exhausted.rearm(now=10)
+    assert ProviderRecovery(
+        "primary", "hardcover", "books", 1, "waiting", 0, 86_410
+    ) == ProviderRecovery(
+        "primary", "hardcover", "books", 1, "recovered", 0, None
+    ).rearm(now=10)
+    for recovery, now in (
+        (ProviderRecovery("primary", "hardcover", "books", 1, "waiting", 5, 0), 10),
+        (exhausted, MAX_TIMESTAMP - 86_399),
+        (exhausted, -1),
+    ):
+        with pytest.raises(ProviderRecoveryError):
+            recovery.rearm(now=now)
+    assert exhausted.rearm(now=MAX_TIMESTAMP - 86_400).next_eligible_at == (
+        MAX_TIMESTAMP
+    )
 
 
 def test_atomic_claim_restart_and_corruption_fail_closed() -> None:

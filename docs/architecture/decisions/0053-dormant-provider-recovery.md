@@ -171,3 +171,30 @@ unrecovered health: per library and adapter, the state, latest reason, deferred
 job count, next eligible time and a closed remedy. It names no provider
 instance, credential, request or work.
 
+## Amendment: slow retry after spent attempts (#2206)
+
+Status: proposed (#2206)
+
+A temporary failure no longer leaves a scope with no automatic retry. Each job
+keeps its five execution attempts, and a job that has spent them is still no
+longer claimed, so a member whose own lookup keeps failing cannot hold the
+scope's canary and the next member is checked instead. When a scope would
+otherwise end `exhausted` while any of its current-generation jobs stopped only
+because their attempts were spent, those jobs are queued again with no attempts
+used. A scope that is already waiting keeps its wait; one that is not waits 24
+hours. Either way it keeps its recovery attempt, so the backoff stays at its
+24-hour step. Retries therefore continue once a day for as long as the provider
+keeps failing, one canary at a time, with no change to pacing, quotas or the
+egress of a check.
+
+A job ended by a non-retryable answer stays failed. A scope still ends
+`exhausted` only when a lookup gets an answer that cannot be retried, or when
+it has no lookups left to retry. Attempts are not recorded per outcome, so a
+job whose fifth attempt drew a non-retryable answer is queued again once and
+ends failed on its next such answer. Dormant authentication, authorization and
+configuration failures, burst and daily-quota waits, and Retry now are
+unchanged.
+
+The same rule applies to a scope already exhausted this way when the build
+starts: the recovery cycle requeues its jobs and it waits 24 hours. The
+recovery-store schema is unchanged, so no rebuild or migration follows.
