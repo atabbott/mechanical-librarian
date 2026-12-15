@@ -58,6 +58,9 @@ class UpgradeNotice:
     and `set_aside_total` counts it; `policy_check_settled` says it settled a
     policy check; `reviewer_requests` counts the questions preparation has
     sent the reviewer since, with no kept answer (#2155).
+    `writes_kept_for_readback` counts the writes Audiobookshelf may have
+    received just before the upgrade, each read back when the server
+    started (#2200).
     `added_destinations` names the fields a build since the last dismissed
     notice writes for the first time in each library with write permission.
     """
@@ -71,6 +74,7 @@ class UpgradeNotice:
     set_aside_total: int = 0
     policy_check_settled: bool = False
     reviewer_requests: int = 0
+    writes_kept_for_readback: int = 0
     added_destinations: tuple[str, ...] = ()
 
     def to_data(self) -> dict[str, object]:
@@ -84,5 +88,6 @@ class UpgradeNotice:
             "set_aside_total": self.set_aside_total,
             "policy_check_settled": self.policy_check_settled,
             "reviewer_requests": self.reviewer_requests,
+            "writes_kept_for_readback": self.writes_kept_for_readback,
             "added_destinations": list(self.added_destinations),
         }

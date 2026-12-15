@@ -99,6 +99,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
     "set_aside_total": 0,
     "policy_check_settled": False,
     "reviewer_requests": 0,
+    "writes_kept_for_readback": 0,
 }
 
 

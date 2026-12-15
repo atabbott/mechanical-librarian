@@ -8333,6 +8333,7 @@ describe('the upgrade notice wire (#2039)', () => {
     set_aside_total: 1,
     policy_check_settled: true,
     reviewer_requests: 2,
+    writes_kept_for_readback: 1,
     added_destinations: ['isbn', 'narrators'],
   }
 

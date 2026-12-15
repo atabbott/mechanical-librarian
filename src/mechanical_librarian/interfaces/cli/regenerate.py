@@ -72,16 +72,13 @@ NO_SPACE = (
 NO_SPACE_HELD = "Deleting /data/regeneration-backup frees the earlier restore point."
 NOTHING_TO_DO = "Nothing to regenerate: this database already matches this build."
 
-# The gate. H1 names what must finish first, even with the flag; H2 names,
-# without the flag, what `--retire-pending` would close, before the report.
-MUST_FINISH = "Nothing was changed. These need to finish on the previous build first:"
+# Without the flag, what `--retire-pending` would close, before the report.
 STILL_WAITING = (
     "Nothing was changed. These are still waiting. Let them finish on the "
     "previous build, or retire them with regenerate-derived --retire-pending "
     "after reading the report below:"
 )
 REASONS = {
-    Reason.MAY_HAVE_RECEIVED: "Audiobookshelf may have received this write.",
     Reason.RESUME: "Resume automatic handling is waiting for its scan.",
     Reason.POLICY: "A policy change is still checking works.",
 }
@@ -93,9 +90,6 @@ CAUSES = {
     Cause.LIBRARY_NOT_CONFIGURED: "This library is no longer in the settings.",
 }
 # The one thing to do ends every group line.
-FINISH_REACHABLE = (
-    "Start the previous build with the connection reachable and let it finish."
-)
 ADD_LIBRARY_BACK = "Add the library back in Settings on the previous build."
 READ_ACTIVITY = "Start the previous build and read Activity."
 
@@ -125,6 +119,13 @@ COVERS_ASKED = (
 STOPPED = (
     "Writes stopped for your decision: {n}. Activity no longer counts them as "
     "needing you."
+)
+# A count only: each such write is read back when the server starts, and it
+# stops nothing (#2200).
+READBACK = (
+    "Writes Audiobookshelf may have received: {n}. Each is checked in "
+    "Audiobookshelf when the server starts and recorded as written or not. "
+    "None is sent again."
 )
 UPPER_LIMITS = (
     "Counts can include answers from earlier readings, so they are upper limits."
@@ -183,17 +184,15 @@ def _work(entry: WorkField) -> str:
     return f"    work {entry.item_id}, {destination_label(entry.destination)}"
 
 
-def _action(reason: Reason, causes: tuple[Cause, ...]) -> str:
+def _action(causes: tuple[Cause, ...]) -> str:
     """The one thing to do: a library no longer configured can never finish
     until it is added back, whatever the item waits for."""
     if Cause.LIBRARY_NOT_CONFIGURED in causes:
         return ADD_LIBRARY_BACK
-    if reason is Reason.MAY_HAVE_RECEIVED:
-        return FINISH_REACHABLE
     return READ_ACTIVITY
 
 
-def _gate_lines(items: tuple[BlockingItem, ...]) -> list[str]:
+def _waiting_lines(items: tuple[BlockingItem, ...]) -> list[str]:
     """One line per reason and its causes, ending with what to do, then the
     items it names, in the order they were found."""
     groups: dict[tuple[Reason, tuple[Cause, ...]], list[BlockingItem]] = {}
@@ -202,7 +201,7 @@ def _gate_lines(items: tuple[BlockingItem, ...]) -> list[str]:
     lines: list[str] = []
     for (reason, causes), grouped in groups.items():
         sentences = [REASONS[reason], *(CAUSES[cause] for cause in causes)]
-        lines.append(" ".join([*sentences, _action(reason, causes)]))
+        lines.append(" ".join([*sentences, _action(causes)]))
         for item in grouped:
             if item.connection is None:
                 continue
@@ -233,6 +232,8 @@ def _report_lines(report: LibraryReport) -> list[str]:
     if report.stopped:
         lines.append("  " + STOPPED.format(n=len(report.stopped)))
         lines.extend(_work(e) for e in report.stopped)
+    if report.readback:
+        lines.append("  " + READBACK.format(n=report.readback))
     return lines
 
 
@@ -273,10 +274,10 @@ def render(outcome: Outcome, write: Callable[[str], object]) -> int:
             free=_size(outcome.free), needed=_size(outcome.needed)
         )
         lines = [message + (" " + NO_SPACE_HELD if outcome.backup_held else "")]
-    elif outcome.kind == "gate":
-        lines = [MUST_FINISH, *_gate_lines(outcome.items)]
     elif outcome.kind == "report":
-        waiting = [STILL_WAITING, *_gate_lines(outcome.items)] if outcome.items else []
+        waiting = (
+            [STILL_WAITING, *_waiting_lines(outcome.items)] if outcome.items else []
+        )
         lines = [*waiting, *_reports(outcome, done=False), GO_AHEAD]
     elif outcome.kind == "indexes_updated":
         lines = [INDEXES_UPDATED]

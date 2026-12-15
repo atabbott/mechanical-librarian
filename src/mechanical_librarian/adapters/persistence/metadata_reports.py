@@ -9,7 +9,7 @@ import sqlite3
 import stat
 import sys
 from _thread import RLock
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from threading import Event, Lock
@@ -1204,8 +1204,25 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_deferred(self, plan_id: str) -> bool:
         return self._field_effects.field_effect_deferred(plan_id)
 
-    def pending_field_effect_action_plan_ids(self, limit: int) -> tuple[str, ...]:
-        return self._field_effects.pending_field_effect_action_plan_ids(limit)
+    def pending_field_effect_action_plan_ids(
+        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+    ) -> tuple[str, ...]:
+        return self._field_effects.pending_field_effect_action_plan_ids(
+            limit, served=served
+        )
+
+    def field_effect_authority_held(self, decision_id: str) -> bool:
+        return self._field_effects.field_effect_authority_held(decision_id)
+
+    def field_effect_readback_pending(
+        self, connection: str, library: str, work_id: str, destination: str
+    ) -> bool:
+        return self._field_effects.field_effect_readback_pending(
+            connection, library, work_id, destination
+        )
+
+    def field_effect_readbacks_waiting(self) -> frozenset[tuple[str, str]]:
+        return self._field_effects.field_effect_readbacks_waiting()
 
     def field_effect_activity_summary(self) -> dict[str, object]:
         return self._field_effect_activity.field_effect_activity_summary()
@@ -1439,8 +1456,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def pending_field_effect_cleanups(self, limit: int) -> tuple[str, ...]:
         return self._field_effects.pending_field_effect_cleanups(limit)
 
-    def pending_field_effect_plan_ids(self, limit: int) -> tuple[str, ...]:
-        return self._field_effects.pending_field_effect_plan_ids(limit)
+    def pending_field_effect_plan_ids(
+        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+    ) -> tuple[str, ...]:
+        return self._field_effects.pending_field_effect_plan_ids(limit, served=served)
 
     def complete_field_effect_cleanup(self, plan_id: str, changed_at: int) -> None:
         self._field_effects.complete_field_effect_cleanup(plan_id, changed_at)
@@ -1479,8 +1498,15 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_paused(self) -> bool:
         return self._field_effects.field_effect_paused()
 
-    def operational_snapshot(self) -> dict[str, object]:
-        return self._field_effect_activity.operational_snapshot()
+    def operational_snapshot(
+        self, libraries: Iterable[tuple[str, str]] | None = None
+    ) -> dict[str, object]:
+        return self._field_effect_activity.operational_snapshot(libraries)
+
+    def owner_stop_snapshot(
+        self, libraries: Iterable[tuple[str, str]] | None = None
+    ) -> dict[str, object]:
+        return self._field_effect_activity.owner_stop_snapshot(libraries)
 
     def _update_field_effect(
         self, operation: FieldEffectOperation, expected_state: str

@@ -31,8 +31,7 @@ from mechanical_librarian.interfaces.web.app import (
 )
 
 # Every word the page shows, in one table. The newer-build line is the
-# server's own refusal, so the page and `docker logs` history agree; the
-# write line is `regenerate-derived`'s own (#2155).
+# server's own refusal, so the page and `docker logs` history agree.
 COPY: dict[str, str] = {
     "title": "Not started · Mechanical Librarian",
     "brand": "Mechanical Librarian",
@@ -53,11 +52,6 @@ COPY: dict[str, str] = {
         "Another container is using /data. When it stops, restart this one."
     ),
     Waiting.NEWER_BUILD: str(LedgerFromNewerBuild()),
-    Waiting.MAY_HAVE_RECEIVED: (
-        "Audiobookshelf may have received a write the previous build sent, so "
-        "nothing was changed. Start the previous build with the connection "
-        "reachable and let it finish. Upgrades has the steps."
-    ),
     Waiting.STOPPED: (
         "Mechanical Librarian could not check or upgrade the database, so "
         "nothing was changed. Restart the container to try again. If this page "
@@ -72,7 +66,7 @@ _GUIDE = (
     "upgrades.md#the-waiting-page"
 )
 
-_HEALTH = frozenset({"/health/live", "/health/ready"})
+_HEALTH = frozenset({"/health/live", "/health/ready", "/health/owner"})
 # The sign-in stylesheet, plus the reason's body text. A path such as
 # /data/regeneration-backup is wider than the card at 320 px and 200% text,
 # so the reason may break inside a word.
@@ -159,6 +153,9 @@ def create_upgrade_waiting_app(
         routes=[
             Route("/health/live", _answer("ok\n", "text/plain")),
             Route("/health/ready", _answer("upgrade_waiting\n", "text/plain", 503)),
+            # Every reason waits on the owner: the page is never checked
+            # again until they act and restart (#2208).
+            Route("/health/owner", _answer("needs_owner\n", "text/plain", 503)),
             # A route, not inline: the security headers allow `style-src 'self'`.
             Route("/assets/waiting.css", _answer(WAITING_CSS, "text/css")),
             Route(

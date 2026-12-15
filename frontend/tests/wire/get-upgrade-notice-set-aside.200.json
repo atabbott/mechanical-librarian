@@ -38,7 +38,8 @@
           "title": null
         }
       ],
-      "set_aside_total": 3
+      "set_aside_total": 3,
+      "writes_kept_for_readback": 0
     },
     "schema_version": "upgrade-notice-v3"
   },

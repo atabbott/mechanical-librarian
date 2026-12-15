@@ -48,8 +48,7 @@ leaves preparation to make it again. It closes an open Resume automatic
 handling request and a policy change still checking works, as
 `--retire-pending` does, and Activity's notice lists what it set aside
 ([After a regeneration](#after-a-regeneration)). It contacts neither
-Audiobookshelf nor any provider. A write that may have reached Audiobookshelf
-stops it: see [Writes still under way](#writes-still-under-way).
+Audiobookshelf nor any provider.
 
 Startup opens the existing stores, and restart recovery resumes any work that
 was in flight. Reload any browser tab left open: the workspace refuses changes
@@ -97,9 +96,7 @@ A write still under way does not stop it. If the volume fills while it takes
 the restore point, it leaves the database as it was and the
 [waiting page](#the-waiting-page) says the volume is too full. If the volume
 or its temporary space fills while it builds the indexes, it undoes the
-change and goes on as a regeneration with the same restore point, unless a
-write may have reached Audiobookshelf: then the waiting page says so, as in
-[Writes still under way](#writes-still-under-way).
+change and goes on as a regeneration with the same restore point.
 `regenerate-derived` does the same update when you run it, printing
 `Updated in place.`, with no report and no `--retire-pending`. Any
 other index difference is a regeneration or a refusal, as before. The update
@@ -110,15 +107,14 @@ removed by hand is put right the same way.
 
 ### Writes still under way
 
-A start and the command first check for work the previous build has to
-finish. A write that may have reached Audiobookshelf always stops a
-regeneration, including an index update that fell back to one; an index
-update that succeeds goes ahead. The
-start then changes nothing and the [waiting page](#the-waiting-page) says
-"Audiobookshelf may have received a write the previous build sent, so
-nothing was changed. Start the previous build with the connection reachable
-and let it finish. Upgrades has the steps." The command lists such work
-grouped by reason, then each work by library, work item id and field.
+A write the previous build sent but had not confirmed does not stop an
+upgrade. When the server starts, it reads that field back from
+Audiobookshelf before writing anything else to it. If the field holds the
+change, it is recorded as written. If it holds the value from before, it is
+recorded as not written, and your answer is written again if the next
+reading asks the same question. If it holds something else, the write stops
+for your decision. While Audiobookshelf can't be reached, the field waits and
+is checked once it can. Nothing is sent again.
 
 A Resume automatic handling waiting for its scan and a policy change still
 checking works do not stop a start: it closes them and lists them. The
@@ -160,7 +156,10 @@ nothing in it is left out:
 - an original you put back or a larger copy of the current cover, not yet
   written, each asked again;
 - writes stopped for your decision, which Activity no longer counts as
-  needing you.
+  needing you;
+- writes Audiobookshelf may have received, as a count: each is checked in
+  Audiobookshelf when the server starts and recorded as written or not, and
+  none is sent again.
 
 Counts can include answers from earlier reads, so they are upper limits. When
 anything is listed above the report, the command stops after the report and
@@ -180,9 +179,7 @@ Every run, on start or by the command, closes a write that was never sent,
 and keeps your answer: the next
 read writes it once if it asks the same question, and asks again otherwise. A
 field whose write stopped for your decision is asked again on the next read,
-or decided again by Automatic where Automatic chose it. A write that was sent
-once and is waiting to be tried again may have reached Audiobookshelf, so it
-stops the run like any other.
+or decided again by Automatic where Automatic chose it.
 
 ### The restore point
 
@@ -241,8 +238,7 @@ To go back to the build before the regeneration:
    sudo sh -c 'rm -f regeneration-backup/epoch-*.files'
    ```
 
-5. Start the previous build, as in
-   [Writes still under way](#writes-still-under-way).
+5. Start the previous build.
 
 Anything you did in Mechanical Librarian since the regeneration is lost.
 Values already written to Audiobookshelf stay written.
@@ -286,12 +282,15 @@ Activity shows a notice until you dismiss it. It counts the answers kept and
 asked again, and lists what the run set aside: each Resume request it closed,
 with its work and field; a policy change it stopped, which reads as finished
 with failures; and each description chosen before 0.40.0 and each Put back or
-larger cover copy it asks again. It also says how many questions the reviewer
-was asked that it had not answered before, which fields the new build writes
-for the first time, and the day the restore point is deleted, with a link to
-delete it in Settings. A listed work that has been read again links to the
-field it asks again in Library, as Attention does. The Attention rail shows
-one sentence: the new fields', when there are any, or else its first.
+larger cover copy it asks again. It also says how many writes Audiobookshelf
+may have received just before the upgrade, each checked there as
+[Writes still under way](#writes-still-under-way) describes, how many
+questions the reviewer was asked that it had not answered before, which fields
+the new build writes for the first time, and the day the restore point is
+deleted, with a link to delete it in Settings. A listed work that has been
+read again links to the field it asks again in Library, as Attention does.
+The Attention rail shows one sentence, never the writes checked in
+Audiobookshelf: the new fields', when there are any, or else its first.
 
 ## Clean rebuild
 
@@ -417,8 +416,9 @@ what to do. A start that stopped during an index update or a regeneration may al
 taken the [restore point](#the-restore-point), replacing a copy of the same
 database, or removed that copy to make room for it. It
 needs no sign-in and shows nothing from your library. `/health/ready` answers
-`503 upgrade_waiting`, so Docker reports the container unhealthy, and the log
-has one `upgrade_waiting` line naming the reason
+`503 upgrade_waiting`, so Docker reports the container unhealthy,
+`/health/owner` answers `503 needs_owner`, and the log has one
+`upgrade_waiting` line naming the reason
 ([Observability](observability.md)). Each start makes one attempt; if another
 container holds `/data`, it waits up to 10 minutes first, and nothing answers
 at the address until that wait ends. After you act, restart the container:
@@ -431,7 +431,6 @@ that is the next attempt.
 | "/data/regeneration-backup is not a private folder Mechanical Librarian made. Move it out of /data, then restart the container." | Move the folder out of the volume, then restart. |
 | "Another container is using /data. When it stops, restart this one." | Let the other container or `regenerate-derived` run finish, or stop it, then restart. |
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
-| "Audiobookshelf may have received a write the previous build sent, so nothing was changed. Start the previous build with the connection reachable and let it finish. Upgrades has the steps." | [Writes still under way](#writes-still-under-way). |
 | "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
 
 ## What is refused

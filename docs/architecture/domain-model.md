@@ -263,13 +263,17 @@ A `FieldEffectOperation` moves through a closed state machine:
 | `claimed` | `applying`, `reconciling`, `retryable`, `stale` |
 | `applying` | `verified`, `reconciling`, `retryable`, `stale` |
 | `reconciling` | `verified`, `retryable`, `stale` |
-| `retryable` | `claimed`; `verified` when a pre-read shows the value already landed; `superseded` when authority or consent is withdrawn; `stale`; `abandoned` |
-| `stale` | `superseded`, only for a plan staled by an unavailable connection |
+| `retryable` | `claimed`; `verified` when a pre-read shows the value already landed; `superseded` when authority or consent is withdrawn; `stale`; `abandoned`; `reconciling` (`restart_readback`) when a regeneration keeps a sent write for read-back |
+| `stale` | `superseded`, only for a plan staled by an unavailable connection; `reconciling` (`restart_readback`) when a regeneration keeps such a plan, sent, for read-back |
 
 `verified`, `superseded` and `abandoned` are terminal. `stale` is terminal
 too, except that a plan staled by an unavailable connection becomes
-`superseded` if its authority or consent is withdrawn. Such a plan is planned
-again after a healthy probe, at most three times per decision. An operation
+`superseded` if its authority or consent is withdrawn, or `reconciling` when a
+regeneration keeps it, sent, for read-back. Such a plan is planned
+again after a healthy probe, at most three times per decision. A plan kept for
+read-back is reconciled with its authority withdrawn: its read alone decides
+it, and a lost connection keeps it waiting, unread, with no attempt limit
+([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)). An operation
 makes at most three attempts. Each transition is recorded as an append-only
 event that Activity reads. The guards each claim rechecks are in
 [security](security.md#consent-and-guarded-effects); rationale is in

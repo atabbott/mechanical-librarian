@@ -1244,18 +1244,22 @@ def _validate_companion_decisions(
     bundle_id: str,
     *,
     offline: bool = False,
+    current: frozenset[str] = frozenset(),
 ) -> None:
     """A title plan with its subtitle companion holds what its two automatic
     decisions chose from their case, report, proposals and outcome set.
 
     `offline` is regenerate-derived's ledger-only admission, which reads the
     ledger beside an empty derived partition: there a live plan's missing
-    decision is expected, and the gate decides what the plan blocks.
+    decision is expected, and the run decides what becomes of the plan.
+    `current` names the decisions whose authority is current.
     """
     plan = operation.plan
-    # Its decisions are derived. A live plan keeps every check,
-    # since a regeneration revokes it first; an ended one is
-    # checked against each decision that is there (ADR-0108).
+    # Its decisions are derived. A live plan keeps every check while its
+    # authority is current; a regeneration withdraws the authority of every
+    # plan it keeps, which it keeps only for its read-back, before it drops
+    # the decisions (#2200). An ended one is checked against each decision
+    # that is there (ADR-0108).
     live = operation.state not in TERMINAL_STATES or (
         operation.state,
         operation.failure,
@@ -1266,7 +1270,7 @@ def _validate_companion_decisions(
             (member.authority.decision_id,),
         ).fetchone()
         if decision_row is None:
-            if live and not offline:
+            if live and not offline and member.authority.decision_id in current:
                 raise FieldEffectError("invalid_operation")
             continue
         decision = AutomaticDecision.from_json(decision_row[0])
@@ -1485,6 +1489,9 @@ def _validate_field_effect_state(
 
         consents = _validate_consents(connection)
 
+        current = frozenset(
+            decision_id for decision_id, (_, held, _) in authorities.items() if held
+        )
         operations: dict[str, FieldEffectOperation] = {}
         # Rebound below both from a parsed document and from a dict lookup.
         operation: FieldEffectOperation | None
@@ -1529,6 +1536,7 @@ def _validate_field_effect_state(
                     companion,
                     plan.subtitle_companion.bundle_id,
                     offline=offline,
+                    current=current,
                 )
             operations[plan.plan_id] = operation
 

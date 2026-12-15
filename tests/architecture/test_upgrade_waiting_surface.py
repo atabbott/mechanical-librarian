@@ -1,7 +1,7 @@
 """The upgrade waiting page composes nothing but its page (#2163, AC5).
 
 While a container start waits, its listener answers without a session. These
-checks pin that surface to five routes, the page module to the few imports
+checks pin that surface to six routes, the page module to the few imports
 that build it, and the composition root's server for it to the listener and
 the page; the composition root names no regeneration at all, so the server
 process never drops, migrates or regenerates.
@@ -29,9 +29,9 @@ def _tree(path: Path) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
-def test_the_page_app_has_exactly_five_read_only_routes() -> None:
+def test_the_page_app_has_exactly_six_read_only_routes() -> None:
     application = create_upgrade_waiting_app(
-        Waiting.MAY_HAVE_RECEIVED,
+        Waiting.NEWER_BUILD,
         canonical_origin="https://library.example",
         trusted_proxy_ips=(),
         require_forwarding=False,
@@ -43,6 +43,7 @@ def test_the_page_app_has_exactly_five_read_only_routes() -> None:
     ] == [
         ("/health/live", _READ),
         ("/health/ready", _READ),
+        ("/health/owner", _READ),
         ("/assets/waiting.css", _READ),
         ("/assets/theme.js", _READ),
         ("/{path:path}", _READ),

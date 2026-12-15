@@ -3012,6 +3012,9 @@ class _UpgradeNotice(_ClosedModel):
     policy_check_settled: bool
     # Questions preparation has sent the reviewer since, with no kept answer.
     reviewer_requests: int = Field(ge=0)
+    # Writes Audiobookshelf may have received before the upgrade, each read
+    # back when the server started (#2200).
+    writes_kept_for_readback: int = Field(ge=0)
     # Fields a build since the last dismissed notice writes for the first
     # time (#2184).
     added_destinations: Annotated[
@@ -3898,6 +3901,32 @@ _BODY_PATTERN_LIMITS = (
 )
 
 
+# The anonymous health paths: no origin check, one fixed word each.
+_HEALTH_PATHS = frozenset({"/health/live", "/health/ready", "/health/owner"})
+
+
+def _register_health_routes(app: FastAPI, application: ReviewApplication) -> None:
+    """Liveness, readiness and the owner word (#2208, ADR-0114). The owner
+    route reads the word a background refresh keeps; it never reads the
+    database, and it says nothing more than the one word."""
+
+    @app.get("/health/live", include_in_schema=False)
+    def liveness() -> PlainTextResponse:
+        return PlainTextResponse("ok\n")
+
+    @app.get("/health/ready", include_in_schema=False)
+    def readiness() -> PlainTextResponse:
+        ready = application.ready()
+        return PlainTextResponse(
+            "ready\n" if ready else "draining\n", status_code=200 if ready else 503
+        )
+
+    @app.get("/health/owner", include_in_schema=False)
+    def owner() -> PlainTextResponse:
+        word = application.owner_word()
+        return PlainTextResponse(word + "\n", status_code=200 if word == "ok" else 503)
+
+
 def create_review_app(
     application: ReviewApplication,
     configuration: ReviewWebConfiguration,
@@ -3969,7 +3998,7 @@ def create_review_app(
         # header carrying a path and a `#` terminator reads as `/health/live` on
         # a request the router sent to a mutating API route
         # (GHSA-86qp-5c8j-p5mr). Routing itself dispatches on the scope path.
-        if request.scope["path"] not in {"/health/live", "/health/ready"}:
+        if request.scope["path"] not in _HEALTH_PATHS:
             if not _request_matches_origin(
                 request,
                 configuration.canonical_origin,
@@ -4036,17 +4065,7 @@ def create_review_app(
             return False
         return True
 
-    @app.get("/health/live", include_in_schema=False)
-    def liveness() -> PlainTextResponse:
-        return PlainTextResponse("ok\n")
-
-    @app.get("/health/ready", include_in_schema=False)
-    def readiness() -> PlainTextResponse:
-        ready = application.ready()
-        return PlainTextResponse(
-            "ready\n" if ready else "draining\n", status_code=200 if ready else 503
-        )
-
+    _register_health_routes(app, application)
     _register_routes(
         app,
         application,

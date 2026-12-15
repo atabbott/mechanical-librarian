@@ -16572,6 +16572,11 @@
             "minimum": 0.0,
             "title": "Set Aside Total",
             "type": "integer"
+          },
+          "writes_kept_for_readback": {
+            "minimum": 0.0,
+            "title": "Writes Kept For Readback",
+            "type": "integer"
           }
         },
         "required": [
@@ -16584,6 +16589,7 @@
           "set_aside_total",
           "policy_check_settled",
           "reviewer_requests",
+          "writes_kept_for_readback",
           "added_destinations"
         ],
         "title": "_UpgradeNotice",

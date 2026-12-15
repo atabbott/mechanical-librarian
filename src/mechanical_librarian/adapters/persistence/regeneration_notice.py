@@ -2,7 +2,8 @@
 
 The latest `derived_regenerations` row names the regeneration, its epoch and
 `decision_ordinal_hwm`: an owner answer at or below that ordinal was given
-before it. Each such answer's first final `carry_outcomes` row of that epoch
+before it, and its audit counts the writes it kept for their read-back
+(#2200). Each such answer's first final `carry_outcomes` row of that epoch
 is its book's first new case: carried is kept, the other final outcomes are
 asked again where the field has decision actions there. A record answer from
 before with no final row of that epoch is not yet checked while a new case
@@ -51,7 +52,11 @@ _PROVISIONAL = ",".join(
 )
 _LATEST_SQL = (
     "SELECT regeneration.regeneration_id,regeneration.derived_epoch_after,"
-    "regeneration.finished_at,regeneration.decision_ordinal_hwm,EXISTS("
+    "regeneration.finished_at,regeneration.decision_ordinal_hwm,"
+    # An audit row written before the run kept sent writes for their
+    # read-back has no such count (#2200).
+    "COALESCE(json_extract(regeneration.counts_document,"
+    "'$.writes_kept_for_readback'),0),EXISTS("
     "SELECT 1 FROM regeneration_notice_dismissals dismissal "
     "WHERE dismissal.regeneration_id=regeneration.regeneration_id) "
     "FROM derived_regenerations regeneration "
@@ -187,7 +192,7 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
             latest = self._connection.execute(_LATEST_SQL).fetchone()
             notice = None
             if latest is not None:
-                regeneration_id, epoch, finished_at, hwm, dismissed = latest
+                regeneration_id, epoch, finished_at, hwm, readback, dismissed = latest
                 bounds = {"epoch": epoch, "hwm": hwm}
                 kept, asked_again = self._connection.execute(
                     _FIRST_CASES_SQL, bounds
@@ -242,6 +247,7 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                     set_aside_total=total,
                     policy_check_settled=bool(settled),
                     reviewer_requests=requests,
+                    writes_kept_for_readback=readback,
                 )
             transaction.commit()
             return notice
