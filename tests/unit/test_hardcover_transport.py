@@ -23,11 +23,14 @@ from mechanical_librarian.application.metadata_report import (
     TargetSnapshot,
     metadata_discovery_plan,
 )
+from mechanical_librarian.domain.cover_evidence import CoverContextField
+from mechanical_librarian.domain.epub_inspection import DatePrecision
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
     FieldState,
     LocalClaim,
+    ProviderEvidenceKind,
     ProviderObservation,
     ProviderQueryKind,
     ProviderStatus,
@@ -65,6 +68,74 @@ def test_hardcover_publication_field_preserves_supported_precision(
         ClaimKind.PUBLICATION_DATE,
         lexical,
     )
+
+
+@pytest.mark.parametrize(
+    ("supplied", "stated", "precision"),
+    (
+        # January 1 stands for an unknown month and day (#2218).
+        ("2015-01-01", "2015", DatePrecision.YEAR),
+        ("2015-01-02", "2015-01-02", DatePrecision.DAY),
+        ("2015-02-01", "2015-02-01", DatePrecision.DAY),
+    ),
+)
+def test_a_january_first_release_date_states_its_year_alone(
+    supplied: str, stated: str, precision: DatePrecision
+) -> None:
+    """The edition's claim, its book's evidence and both covers read it alike."""
+    payload = hardcover_envelope(
+        [
+            {
+                "id": 1,
+                "book_id": 1,
+                "isbn_13": "9780306406157",
+                "title": "Edition title",
+                "release_date": supplied,
+                "image": {"url": "https://assets.hardcover.app/edition/1.jpg"},
+            }
+        ],
+        [
+            {
+                "id": 1,
+                "title": "Work title",
+                "release_date": supplied,
+                "image": {"url": "https://assets.hardcover.app/book/1.jpg"},
+            }
+        ],
+    )
+    result = HardcoverMetadataProvider(
+        "catalogue",
+        httpx.Client(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+        ),
+        65_536,
+    ).observe(isbn_lookup((isbn_claim(),)))
+    (candidate,) = result.observation.candidates
+    (claim,) = (
+        claim for claim in candidate.claims if claim.kind is ClaimKind.PUBLICATION_DATE
+    )
+    assert (stated, precision, supplied) == (
+        claim.value,
+        claim.date_precision,
+        claim.date_lexical,
+    )
+    (evidence,) = (
+        value
+        for value in candidate.evidence
+        if value.kind is ProviderEvidenceKind.FIRST_PUBLICATION_DATE
+    )
+    assert (stated, precision, supplied) == (
+        evidence.date_normalized,
+        evidence.date_precision,
+        evidence.value,
+    )
+    assert [stated, stated] == [
+        context.value
+        for cover in result.cover_descriptors
+        if cover.provenance is not None
+        for context in cover.provenance.context
+        if context.field is CoverContextField.PUBLICATION_DATE
+    ]
 
 
 def test_rich_schema_query_and_field_order_are_closed() -> None:

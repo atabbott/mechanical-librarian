@@ -982,6 +982,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** A Hardcover date of January 1 now counts
+  as the year only, because Hardcover gives it when the month and day are
+  unknown. An offered date no longer shows a day no source knows, and a day
+  other sources agree on is no longer held back. Evidence still shows the
+  date Hardcover gave (#2218).
 - **Derived regeneration required.** Sources that list the same series in
   different orders now give one option, in the order most of them give. Where
   only the order held it back, Automatic can now fill an empty series, and add

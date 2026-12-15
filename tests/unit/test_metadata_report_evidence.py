@@ -105,6 +105,7 @@ from mechanical_librarian.domain.metadata_report import (
     comparison_links,
     default_target_fields,
     derive_field_results,
+    finalize_candidate_comparisons,
     normalize_date_value,
     normalize_title,
     provider_access_time,
@@ -365,6 +366,51 @@ def test_provider_access_time_is_canonical_bounded_and_replay_stable(
             ProviderStatus.NO_MATCH,
             accessed_at=invalid,
         )
+
+
+def test_a_year_keeps_only_its_own_supplied_january_first() -> None:
+    """One supplied text may say more than it states: its year's January 1 (#2218)."""
+
+    def claim(lexical: str, precision: DatePrecision | None) -> ProviderClaim:
+        return ProviderClaim.create(
+            provider="catalogue",
+            candidate="edition-1",
+            kind=ClaimKind.PUBLICATION_DATE,
+            value=lexical,
+            state=FieldState.VALID,
+            scope=ClaimScope.EDITION,
+            applicability="not_applicable",
+            date_precision=precision,
+        )
+
+    year = claim("2015-01-01", DatePrecision.YEAR)
+    assert ("2015", "2015-01-01") == (year.value, year.date_lexical)
+    # Unless a source's reader says so, January 1 is the day it names.
+    assert DatePrecision.DAY is claim("2015-01-01", None).date_precision
+    for changed in ({"value": "2016"}, {"value": "2015-01-01"}):
+        with pytest.raises(ReportValueError):
+            replace(year, **changed)
+    for lexical, precision in (
+        ("2015-02-01", DatePrecision.YEAR),
+        ("2015-01", DatePrecision.YEAR),
+        ("2015-01-01", DatePrecision.MONTH),
+        ("2015-01-01T00:00:00Z", DatePrecision.YEAR),
+    ):
+        with pytest.raises(ReportValueError):
+            claim(lexical, precision)
+
+    # A manifestation that does not match keeps the date as text, still a year.
+    (text,) = finalize_candidate_comparisons(
+        ProviderCandidate("edition-1", "work-1", (year,)), (), "catalogue"
+    ).evidence
+    assert ProviderEvidenceKind.PUBLICATION_DATE_TEXT is text.kind
+    assert ("2015-01-01", "2015", DatePrecision.YEAR) == (
+        text.value,
+        text.date_normalized,
+        text.date_precision,
+    )
+    with pytest.raises(ReportValueError):
+        replace(text, date_normalized="2015-01-01")
 
 
 def test_provider_dates_preserve_lexical_normalized_precision_and_linkage() -> None:
