@@ -24,6 +24,10 @@ from mechanical_librarian.application.metadata_report import (
     persisted_lane_result,
     provider_observation,
 )
+from mechanical_librarian.domain.audiobook_corroboration import (
+    RECORDING_LINK_SOURCE,
+    needs_owner_band,
+)
 from mechanical_librarian.domain.metadata_report import (
     DispatchOutcome,
     OwnerLinkFacts,
@@ -138,6 +142,7 @@ def settle_owner_link(
     descriptors: tuple[ProviderCoverDescriptor, ...],
     *,
     work_title: str,
+    others: tuple[ProviderObservation, ...] = (),
 ) -> OwnerLinkPhase:
     """Re-check what the link phase read and name what it found.
 
@@ -147,7 +152,41 @@ def settle_owner_link(
     re-check's `contradicted`, then `unavailable` when a source could not be
     read (recovery retries it), then `merged`, `missing`, and finally
     `source_disabled` when no source of the link was asked.
+
+    The wide band follows the running time the owner saw, which is Audible's
+    own (#2220). Another source's copy past the tight band is kept only beside
+    Audible's product when that one was kept past it too; otherwise the copy
+    is refused on its running time, as under a link from a file. While Audible
+    has not answered, that refusal is no contradiction, so the link waits for
+    it. `others` are the observations a recovery retry leaves as they were.
     """
+
+    def contradiction(candidate: ProviderCandidate) -> OwnerLinkContradiction | None:
+        return owner_link_contradiction(
+            lookup.scope,
+            candidate,
+            link_claim=lookup.claim,
+            local_claims=plan.local_claims,
+            work_title=work_title,
+            library_languages=plan.library_languages,
+            echoed_languages=plan.echoed_languages,
+            echoed_narrators=plan.echoed_narrators,
+        )
+
+    def past_tight_band(candidate: ProviderCandidate) -> bool:
+        return lookup.runtime_confirmed and needs_owner_band(
+            candidate, plan.local_claims, plan.audio
+        )
+
+    linked = _linked_source_lane(lookup, (*observations, *others))
+    awaited = linked is not None and linked[1].status not in _ANSWERED
+    band_open = linked is not None and any(
+        past_tight_band(value) and contradiction(value) is None
+        for value in linked[0].candidates
+        if any(
+            value.identity == member.edition_identity for member in linked[1].candidates
+        )
+    )
     kept: list[tuple[str, ProviderCandidate]] = []
     reasons: list[OwnerLinkContradiction] = []
     settled: list[ProviderObservation] = []
@@ -160,20 +199,13 @@ def settle_owner_link(
         survivors: list[ProviderCandidate] = []
         for member in lane.candidates:
             candidate = candidates[member.edition_identity]
-            reason = owner_link_contradiction(
-                lookup.scope,
-                candidate,
-                link_claim=lookup.claim,
-                local_claims=plan.local_claims,
-                work_title=work_title,
-                library_languages=plan.library_languages,
-                echoed_languages=plan.echoed_languages,
-                echoed_narrators=plan.echoed_narrators,
-            )
-            if reason is None:
-                survivors.append(candidate)
-            else:
+            reason = contradiction(candidate)
+            if reason is not None:
                 reasons.append(reason)
+            elif band_open or not past_tight_band(candidate):
+                survivors.append(candidate)
+            elif not awaited:
+                reasons.append(OwnerLinkContradiction.RUNTIME)
         kept.extend((observation.provider, value) for value in survivors)
         settled.append(
             observation
@@ -187,6 +219,26 @@ def settle_owner_link(
         tuple(reasons),
     )
     return OwnerLinkPhase(facts, plan, tuple(settled), descriptors)
+
+
+def _linked_source_lane(
+    lookup: OwnerLinkLookup, observations: tuple[ProviderObservation, ...]
+) -> tuple[ProviderObservation, ProviderLaneObservation] | None:
+    """The link's own lane at the source a recording link is made from.
+
+    A retried observation comes before the one it replaces.
+    """
+    identity = owner_link_discovery_lane(lookup).identity
+    return next(
+        (
+            (observation, lane)
+            for observation in observations
+            if observation.authority == RECORDING_LINK_SOURCE
+            for lane in observation.lanes
+            if lane.identity == identity
+        ),
+        None,
+    )
 
 
 def _settled_facts(

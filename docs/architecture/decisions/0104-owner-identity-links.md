@@ -86,9 +86,16 @@ about the work, and it should steer what preparation reads.
    compared the running times. A recording chosen from a search is kept up to
    `RUNTIME_BAND_LOOSE_SECONDS` (600 s) from the file, because the
    confirmation showed the owner both times; the report records this as
-   `owner_link.runtime_confirmed`. A recording from an identifiers file stays
-   on the tight band, because nobody saw its running time. The flag is not part
-   of the link digest, which names the record alone, so a report reads the
+   `owner_link.runtime_confirmed`. The time the owner saw is Audible's, the
+   one source these links are made from, so the wide band follows Audible's own
+   product. Another source's copy of the ASIN past the tight band is kept only
+   beside an Audible product that was itself kept past it. Beside an Audible
+   product inside the tight band, or when Audible has no record or is off, the
+   copy is refused as before. While Audible has not answered, the refused copy is
+   no contradiction: the link reads `unavailable` and waits. A recovery
+   successor reads a retried copy beside what Audible already answered. A
+   recording from an identifiers file stays on the tight band, because nobody
+   saw its running time. The flag is not part of the link digest, which names the record alone, so a report reads the
    current link only when both agree: after the owner chooses a file link's ASIN
    from a search, the earlier report has not read the link. Every match the
    product makes itself stays on the tight band. The runtime must be stated on
@@ -169,7 +176,9 @@ about the work, and it should steer what preparation reads.
      linked, its values are offered where a recording's are, and nothing in
      the report is automatic: no decision, rich field, cover or description,
      whichever record or local value supports it
-     (`recording_identity_decides`). Everything that replays a report's
+     (`recording_identity_decides`). A value only the link supports asks the
+     owner with `owner_link_unqualified`, as inside the tight band, and the
+     policy preview shows no write. Everything that replays a report's
      admission reads the same function, so the report alone settles it.
 
    A record counts as kept through the link or its anchor

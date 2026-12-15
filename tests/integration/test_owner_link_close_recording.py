@@ -44,6 +44,7 @@ from mechanical_librarian.adapters.persistence.owner_links import (
 from mechanical_librarian.adapters.providers.audiosilo_metadata import (
     AudioSiloMetadataProvider,
 )
+from mechanical_librarian.application import cover_identity
 from mechanical_librarian.application.configuration import (
     MediaMountConfiguration,
     ReportLimits,
@@ -54,6 +55,7 @@ from mechanical_librarian.application.cover_policy import (
 from mechanical_librarian.application.description_advice import (
     admit_staged_description,
 )
+from mechanical_librarian.application.metadata_policy import _cell, preview_policy
 from mechanical_librarian.application.metadata_report import (
     AudioInspectionResult,
     InspectionResult,
@@ -67,6 +69,10 @@ from mechanical_librarian.application.owner_link_preparation import (
 from mechanical_librarian.application.provider_retry_successor import (
     ConfiguredProviderRetry,
     GenerateProviderRetrySuccessor,
+)
+from mechanical_librarian.application.review_web import (
+    InspectCurrentReviewCase,
+    _review_unselectable_evidence,
 )
 from mechanical_librarian.domain import shadow_outcome
 from mechanical_librarian.domain.audiobook_corroboration import (
@@ -94,6 +100,7 @@ from mechanical_librarian.domain.metadata_report import (
     OwnerLinkFacts,
     ProviderStatus,
     TargetDestination,
+    owner_link_lanes,
 )
 from mechanical_librarian.domain.owner_link import (
     OwnerLink,
@@ -124,6 +131,7 @@ from tests.support.metadata_report_doubles import (
 from tests.unit.test_cover_consideration import _audiobook_case
 from tests.unit.test_owner_link_recovery import _Repository
 from tests.unit.test_owner_link_report import _DescriptionRepository
+from tests.unit.test_policy_draft_fields import _Capture
 
 ASIN = payload("audible_search")["products"][0]["asin"]
 STATED = 58_200  # 970 minutes, in every source's copy of the recording.
@@ -134,6 +142,14 @@ FILED = OwnerLinkTarget(OwnerLinkScope.RECORDING, None, ASIN, None)
 SUBTITLE = "A Drowned Moon Story"
 _OWN_ASIN = (ClaimKind.ASIN, ASIN, "embedded_tag", None)
 _D = TargetDestination
+# The file agrees with the linked record, so its values do not rest on the
+# link alone.
+_SAME_VALUES = (
+    (ClaimKind.PUBLISHER, "Quillfeather Audio", "embedded_tag", None),
+    (ClaimKind.SUBTITLE, "A Drowned Moon Story", "embedded_tag", None),
+    (ClaimKind.LANGUAGE, "English", "embedded_tag", None),
+    (ClaimKind.CONTRIBUTOR, "Ilsa Brandt", "embedded_tag", "narrator"),
+)
 _EMPTY = dict.fromkeys(set(_D) - {_D.TITLE, _D.AUTHORS, _D.COVER})
 # An item already named as the record is, which a search may match itself.
 _NAMED = _EMPTY | {_D.TITLE: shadow.AUDIO_TITLE, _D.AUTHORS: (shadow.AUDIO_AUTHOR,)}
@@ -209,11 +225,8 @@ def _linked_references(report: MetadataReport) -> set[str]:
     }
 
 
-def _automatic(
-    path: Path, report: MetadataReport
-) -> tuple[set[str], dict[str, tuple[str, str]]]:
-    """What is decided with every qualified category Automatic, and the routes."""
-    path.mkdir(mode=0o700)
+def _profile(destination: str) -> MetadataPolicyProfile:
+    """Every category a record qualifies at one destination, the others at Ask."""
     options = dict(DEFAULT_OPTIONS) | {
         "genres": "fill_empty",
         "tags": "fill_empty",
@@ -221,14 +234,29 @@ def _automatic(
         "date_precision": "full_date",
     }
     qualified = cover_aware_qualified_policy_options()
-    profile = MetadataPolicyProfile.create(
+    return MetadataPolicyProfile.create(
         "Everything",
         options,
         {
-            key: "automatic" if f"{key}:{value}" in qualified else "ask"
+            key: destination if f"{key}:{value}" in qualified else "ask"
             for key, value in options.items()
         },
     )
+
+
+def _automatic(
+    path: Path, report: MetadataReport
+) -> tuple[set[str], dict[str, tuple[str, str]]]:
+    """What is decided with every qualified category Automatic, and the routes."""
+    return _case(path, report)[:2]
+
+
+def _case(
+    path: Path, report: MetadataReport
+) -> tuple[set[str], dict[str, tuple[str, str]], dict[str, dict[str, Any]]]:
+    """The same, and each field as its case's page reads it."""
+    path.mkdir(mode=0o700)
+    profile = _profile("automatic")
     resolved = resolve_policy(profile, report.target.library)
     with closing(open_repository(path / "state.sqlite3")) as repository:
         repository.enter_shadow_preview(1, ())
@@ -248,16 +276,21 @@ def _automatic(
         repository.publish_proposal(proposal)
         case = json.loads(repository.admit_review_case(proposal))["review_case_id"]
         if case is None:
-            return set(), {}
+            return set(), {}, {}
         outcomes = json.loads(repository.persist_shadow_outcome(case, 4))["outcomes"]
         decided = {
             json.loads(raw)["destination"]
             for raw in repository.get_review_case_decisions(case)
         }
-    return decided, {
-        value["destination"]: (value["disposition"], value["reason_code"])
-        for value in outcomes
-    }
+        fields = InspectCurrentReviewCase(repository).run(case)["fields"]
+    return (
+        decided,
+        {
+            value["destination"]: (value["disposition"], value["reason_code"])
+            for value in outcomes
+        },
+        {value["destination"]: value for value in fields},
+    )
 
 
 # --- B1 and B2: the card ----------------------------------------------------
@@ -437,6 +470,10 @@ def test_preparation_keeps_a_close_recording_the_owner_chose_from_a_search(
     outcome: tuple[str, str | None],
 ) -> None:
     # Each authority alone reads the linked ASIN, as when the others are off.
+    # Only Audible's own product, whose running time the owner saw, opens the
+    # wide band.
+    if authority != "audible_catalog" and seconds in {CLOSE, STATED - 600}:
+        outcome = ("contradicted", "runtime")
     with mock.patch.object(prep, "ASIN", ASIN):
         report = prep._recording_report(
             tmp_path,
@@ -481,20 +518,21 @@ def test_a_close_recording_is_still_contradicted_by_what_else_disagrees(
 
 
 @pytest.mark.parametrize(
-    ("link", "named", "band", "decides"),
+    ("link", "named", "listed"),
     [
-        pytest.param(FILED, False, False, False, id="from-a-file"),
-        pytest.param(LINK, False, True, False, id="from-a-search"),
-        pytest.param(FILED, True, False, True, id="from-a-file-work-matched"),
-        pytest.param(LINK, True, False, True, id="from-a-search-work-matched"),
+        pytest.param(FILED, False, False, id="from-a-file"),
+        pytest.param(LINK, False, False, id="from-a-search"),
+        pytest.param(FILED, True, False, id="from-a-file-work-matched"),
+        pytest.param(LINK, True, False, id="from-a-search-work-matched"),
+        pytest.param(LINK, True, True, id="beside-audibles-own-product"),
     ],
 )
 def test_a_gap_the_chapters_explain_keeps_either_link(
-    tmp_path: Path, link: OwnerLinkTarget, named: bool, band: bool, decides: bool
+    tmp_path: Path, link: OwnerLinkTarget, named: bool, listed: bool
 ) -> None:
-    # The files lack the 230 s of closing credits Audnexus lists. That keeps a
-    # link from a file too. The owner's band adds the values for review, and
-    # takes no authority from a recording the sources admit themselves.
+    # The files lack the 230 s of closing credits Audnexus lists. That keeps
+    # either link alike, and needs no owner's band: only Audible's product,
+    # which lists no chapters, does.
     lengths = [5_000 + 333 * index for index in range(9)]
     lengths.append(CLOSE - sum(lengths))
     ends = [sum(lengths[: index + 1]) * 1_000 for index in range(10)]
@@ -525,16 +563,19 @@ def test_a_gap_the_chapters_explain_keeps_either_link(
             tmp_path,
             link=link,
             current=_NAMED if named else _EMPTY,
-            audible=lambda _: prep._json({"products": [], "total_results": 0}),
+            audible=_audible()
+            if listed
+            else lambda _: prep._json({"products": [], "total_results": 0}),
             audio=audio_result(
                 ((ClaimKind.DURATION, f"{CLOSE}.000", "embedded_tag", None),),
                 chapters=chapters,
             ),
         )
     assert _outcome(report) == ("admitted", None)
-    assert bool(owner_band_recordings(report)) is band
-    assert admitted_audiobook_identity(report) is (band or decides)
-    assert recording_identity_decides(report) is decides
+    band = {provider for provider, _ in owner_band_recordings(report)}
+    assert band == ({"audible_catalog"} if listed else set())
+    assert admitted_audiobook_identity(report) is named
+    assert recording_identity_decides(report) is (named and not listed)
 
 
 def test_the_band_is_a_recording_links_alone_and_leaves_its_digest() -> None:
@@ -657,6 +698,232 @@ def test_choosing_the_filed_asin_from_a_search_waits_for_a_new_reading(
         assert state(searched) == "linked"
 
 
+# --- the sources disagree on the linked ASIN --------------------------------
+
+
+def _fails(_: httpx.Request) -> httpx.Response:
+    return httpx.Response(502)
+
+
+def _answers_none(request: httpx.Request) -> httpx.Response:
+    if request.url.path.endswith("/products"):
+        return prep._json({"products": [], "total_results": 0})
+    return httpx.Response(404, json={})
+
+
+def _audnexus(minutes: int) -> Callable[[httpx.Request], httpx.Response]:
+    """Audnexus's copy of whichever ASIN it is asked, at its own running time."""
+    book = shadow._audnexus
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chapters"):
+            return book(request)
+        body = json.loads(book(request).content)
+        return prep._json(body | {"runtimeLengthMin": minutes})
+
+    return handle
+
+
+def _disagreeing(
+    path: Path,
+    minutes: int,
+    seconds: int,
+    *facts: tuple[ClaimKind, str, str, str | None],
+    **changes: Any,
+) -> MetadataReport:
+    with mock.patch.object(shadow, "_audnexus", _audnexus(minutes)):
+        return _report(path, seconds, *facts, **changes)
+
+
+@pytest.mark.parametrize("gap", [4, 9], ids=["230-seconds", "9-minutes"])
+@pytest.mark.parametrize("current", [_EMPTY, _NAMED], ids=["unnamed", "named"])
+@pytest.mark.parametrize("own", [(), (_OWN_ASIN,)], ids=["no-asin", "own-asin"])
+def test_a_tight_link_loses_nothing_to_another_sources_running_time(
+    tmp_path: Path,
+    own: tuple[tuple[ClaimKind, str, str, str | None], ...],
+    current: dict[TargetDestination, object],
+    gap: int,
+) -> None:
+    # Audible, whose running time the owner saw, agrees with the files; only
+    # Audnexus's copy of the ASIN is minutes off. A link from a file never had
+    # a wide band, so it reads what this one read before there was one.
+    def read(name: str, link: OwnerLinkTarget) -> tuple[MetadataReport, Any]:
+        report = _disagreeing(
+            tmp_path / name,
+            STATED // 60 + gap,
+            STATED,
+            *own,
+            *_SAME_VALUES,
+            link=link,
+            current=current,
+        )
+        return report, _automatic(tmp_path / f"{name}-decided", report)
+
+    searched, (decided, outcomes) = read("searched", LINK)
+    filed, before = read("filed", FILED)
+    assert _outcome(searched) == _outcome(filed) == ("admitted", None)
+    assert not owner_band_recordings(searched)
+    assert (decided, outcomes) == before
+    assert _alternatives(searched) == _alternatives(filed)
+    if not own:
+        # Audnexus's copy is refused, so nothing of it stands in the way.
+        assert "publisher" in decided
+
+
+def test_a_close_link_decides_nothing_beside_a_copy_inside_the_tight_band(
+    tmp_path: Path,
+) -> None:
+    report = _disagreeing(
+        tmp_path / "r", CLOSE // 60, CLOSE, *_SAME_VALUES, current=_NAMED
+    )
+    assert _outcome(report) == ("admitted", None)
+    assert {name for name, _ in owner_band_recordings(report)} == {"audible_catalog"}
+    assert admitted_audiobook_identity(report)
+    assert not recording_identity_decides(report)
+    assert _automatic(tmp_path / "a", report)[0] == set()
+    # Control: Audnexus's copy alone would have decided.
+    alone = _disagreeing(
+        tmp_path / "alone",
+        CLOSE // 60,
+        CLOSE,
+        *_SAME_VALUES,
+        current=_NAMED,
+        audible=_answers_none,
+    )
+    assert recording_identity_decides(alone)
+    assert _automatic(tmp_path / "b", alone)[0]
+
+
+@pytest.mark.parametrize(
+    ("audible", "outcome"),
+    [
+        # Audible may still show the running time the owner saw, so the link
+        # waits for it rather than reading contradicted.
+        pytest.param(_fails, ("unavailable", None), id="does-not-answer"),
+        pytest.param(_answers_none, ("contradicted", "runtime"), id="has-no-record"),
+    ],
+)
+def test_without_audibles_product_another_source_keeps_the_tight_band(
+    tmp_path: Path,
+    audible: Callable[[httpx.Request], httpx.Response],
+    outcome: tuple[str, str | None],
+) -> None:
+    for seconds, read in ((CLOSE, outcome), (STATED, ("admitted", None))):
+        path = tmp_path / str(seconds)
+        path.mkdir()
+        searched = _report(path / "s", seconds, *_SAME_VALUES, audible=audible)
+        filed = _report(path / "f", seconds, *_SAME_VALUES, audible=audible, link=FILED)
+        assert _outcome(searched) == read
+        assert not owner_band_recordings(searched)
+        assert _alternatives(searched) == _alternatives(filed)
+        decided = _automatic(path / "a", searched)
+        assert decided == _automatic(path / "b", filed)
+    assert admitted_audiobook_identity(searched)
+
+
+def test_a_product_of_audibles_refused_for_its_narrators_opens_no_band(
+    tmp_path: Path,
+) -> None:
+    def other_narrator(product: dict[str, Any]) -> None:
+        product["narrators"] = [{"name": "Someone Else"}]
+
+    report = _report(tmp_path, CLOSE, *_SAME_VALUES, audible=_audible(other_narrator))
+    assert _outcome(report)[0] == "contradicted"
+    assert not owner_band_recordings(report)
+    assert all(not lane.candidates for _, lane in owner_link_lanes(report))
+
+
+def _retried(
+    source: MetadataReport,
+    name: str,
+    answer: Callable[[httpx.Request], httpx.Response],
+    seconds: int,
+    *facts: tuple[ClaimKind, str, str, str | None],
+) -> tuple[MetadataReport, bool]:
+    """One source's failed lanes retried, and whether the work is prepared afresh."""
+    provider = {
+        "audible_catalog": shadow.AudibleCatalogMetadataProvider,
+        "audnexus": shadow.AudnexusMetadataProvider,
+    }[name]
+    binding = ProviderBinding(
+        name, True, lambda: shadow._audio_client(provider, name, answer), authority=name
+    )
+    snapshot = TargetSnapshot(
+        "audiobook",
+        source.target.current_title,
+        (TargetFile("a" * 64, "book.m4b", "m4b"),),
+        prep._cover(source.target.fields),
+        fields=source.target.fields,
+    )
+    configured = ConfiguredProviderRetry(binding, name, 1)
+    afresh: list[MetadataReport] = []
+    successor = GenerateProviderRetrySuccessor(
+        target=FakeTarget([snapshot] * 4),
+        inspector=FakeInspector(InspectionResult("c" * 64, ())),
+        audio_inspector=FakeAudioInspector(_local(seconds, *facts)),
+        repository_factory=lambda: cast(Any, _Repository(source)),
+        provider_resolver=cast(Any, lambda *_: configured),
+        mount=MediaMountConfiguration("audiobooks", "/media", "/library", True),
+        limits=ReportLimits(),
+        after_publication=lambda *_: None,
+        owner_link_admitted=lambda _, report: afresh.append(report),
+    ).run(
+        source.report_id,
+        tuple(
+            sorted(
+                lane.identity
+                for lane in prep._provider(source, name).lanes
+                if lane.status is ProviderStatus.UNAVAILABLE
+            )
+        ),
+        provider_name=name,
+        adapter=name,
+        generation=1,
+    )
+    return MetadataReport.from_json(successor), bool(afresh)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "minutes", "kept", "band"),
+    [
+        pytest.param(CLOSE, STATED // 60, True, True, id="both-close"),
+        pytest.param(STATED, STATED // 60 + 4, False, False, id="only-the-retry-close"),
+        pytest.param(CLOSE, CLOSE // 60, True, True, id="only-audible-close"),
+    ],
+)
+def test_a_retried_source_is_read_beside_what_audible_listed(
+    tmp_path: Path, seconds: int, minutes: int, kept: bool, band: bool
+) -> None:
+    # Audible answered; Audnexus did not, and answers the retry. The successor
+    # reads what one preparation would have, whichever answered first.
+    with mock.patch.object(shadow, "_audnexus", _fails):
+        source = _report(tmp_path / "source", seconds)
+    successor, _ = _retried(source, "audnexus", _audnexus(minutes), seconds)
+    at_once = _disagreeing(tmp_path / "at-once", minutes, seconds)
+    for report in (successor, at_once):
+        assert _outcome(report) == ("admitted", None)
+        (lane,) = (
+            lane
+            for provider, lane in owner_link_lanes(report)
+            if provider.provider == "audnexus"
+        )
+        assert bool(lane.candidates) is kept
+        assert bool(owner_band_recordings(report)) is band
+    assert owner_band_recordings(successor) == owner_band_recordings(at_once)
+    if band:
+        assert _alternatives(successor) == _alternatives(at_once)
+
+
+def test_a_waiting_link_is_kept_once_audible_answers(tmp_path: Path) -> None:
+    waiting = _report(tmp_path / "r", CLOSE, audible=_fails)
+    assert _outcome(waiting) == ("unavailable", None)
+    successor, afresh = _retried(waiting, "audible_catalog", _audible(), CLOSE)
+    assert _outcome(successor) == ("admitted", None)
+    assert {name for name, _ in owner_band_recordings(successor)} == {"audible_catalog"}
+    # The work is prepared afresh, which reads Audnexus's copy again too.
+    assert afresh
+
+
 # --- B6: the recording's values reach the owner -----------------------------
 
 
@@ -710,14 +977,6 @@ _OWN_VALUES = (
     (ClaimKind.PUBLISHER, "Own Publisher", "embedded_tag", None),
     (ClaimKind.SUBTITLE, "Own Subtitle", "embedded_tag", None),
     (ClaimKind.GENRE, "Mystery", "embedded_tag", None),
-    (ClaimKind.CONTRIBUTOR, "Ilsa Brandt", "embedded_tag", "narrator"),
-)
-# The file agrees with the linked record, so its values do not rest on the
-# link alone.
-_SAME_VALUES = (
-    (ClaimKind.PUBLISHER, "Quillfeather Audio", "embedded_tag", None),
-    (ClaimKind.SUBTITLE, "A Drowned Moon Story", "embedded_tag", None),
-    (ClaimKind.LANGUAGE, "English", "embedded_tag", None),
     (ClaimKind.CONTRIBUTOR, "Ilsa Brandt", "embedded_tag", "narrator"),
 )
 
@@ -820,6 +1079,101 @@ def test_a_value_supported_beyond_the_link_is_still_not_automatic(
             assert outcomes[destination][0] == "manual"
 
 
+def test_review_never_lists_a_close_recording_as_one_that_does_not_match(
+    tmp_path: Path,
+) -> None:
+    def refused(report: MetadataReport) -> set[str]:
+        return {
+            str(value["source"])
+            for value in _review_unselectable_evidence(report, set()).values()
+            if "running time" in str(value["observation"])
+        }
+
+    report = _report(tmp_path)
+    assert refused(report) == set()
+    assert refused(_unconfirmed(report)) == {"Audible", "Audnexus"}
+
+
+_LINK_ALONE = "Only the book you linked supports this value, so it is left to you."
+
+
+@pytest.mark.parametrize("current", [_EMPTY, _NAMED], ids=["unnamed", "named"])
+def test_a_value_only_the_link_supports_asks_as_it_does_inside_the_tight_band(
+    tmp_path: Path, current: dict[TargetDestination, object]
+) -> None:
+    def page(name: str, seconds: int) -> dict[str, tuple[object, ...]]:
+        report = _report(tmp_path / name, seconds, current=current)
+        _, _, fields = _case(tmp_path / f"{name}-a", report)
+        return {
+            destination: tuple(
+                field[key]
+                for key in (
+                    "classification",
+                    "classification_reason",
+                    "automatic_withheld_reason",
+                )
+            )
+            for destination, field in fields.items()
+        }
+
+    tight, close = page("tight", STATED), page("close", CLOSE)
+    linked = {name for name, value in tight.items() if value[2] == _LINK_ALONE}
+    assert {"publisher", "language", "narrators", "subtitle"} <= linked
+    assert ("authors" in linked) is (current is _EMPTY)
+    for name in linked:
+        assert close[name] == tight[name]
+        assert close[name][:2] == ("manual_fallback", "This field needs your choice.")
+    # No field says both that nothing is asked and that a value is left over.
+    for _, reason, withheld in close.values():
+        assert "No review is needed" not in str(reason) or "left to you" not in str(
+            withheld
+        )
+
+
+def test_a_value_more_than_the_link_supports_is_not_called_the_links_or_unoffered(
+    tmp_path: Path,
+) -> None:
+    report = _beside_another_listing(tmp_path / "r")
+    _, outcomes, fields = _case(tmp_path / "a", report)
+    # Automatic is offered for these changes, and decides them without the
+    # close link, so neither sentence would be true.
+    for destination in ("genres", "tags", "description"):
+        assert outcomes[destination] == ("manual", "no_eligible_action")
+        assert fields[destination]["automatic_withheld_reason"] == (
+            "No value was chosen for you, and no more specific reason is known."
+        )
+
+
+def test_the_policy_preview_writes_nothing_beside_a_close_link(tmp_path: Path) -> None:
+    def cells(report: MetadataReport) -> dict[str, tuple[str, str | None]]:
+        library = report.target.library
+        capture = _Capture((report,), _profile("ask"))
+        preview = preview_policy(_profile("automatic"), (library,), {}, capture)
+        (case,) = preview.libraries[0].comparisons
+        if owner_band_recordings(report):
+            # Automatic is offered for these changes; the link stops it.
+            reasons = {field.draft.reason for field in case.fields}
+            assert "automatic_unqualified" not in reasons
+        return {
+            field.destination: _cell(field.draft, field.draft_destination)
+            for field in case.fields
+        }
+
+    for name, report in (
+        ("linked", _report(tmp_path / "linked", current=_NAMED)),
+        ("beside", _beside_another_listing(tmp_path / "beside")),
+    ):
+        close = cells(report)
+        assert "write" not in {effect for effect, _ in close.values()}, name
+        for destination in ("genres", "tags", "description"):
+            assert close[destination][0] == "ask"
+            assert close[destination][1]
+    # Control: without the link, the other listing's values are written.
+    without = cells(_unconfirmed(report))
+    for destination in ("genres", "tags", "description"):
+        assert without[destination] == ("write", close[destination][1])
+
+
 class _Covers(shadow._DescriptorObserver):
     """Retrieves one cover for each descriptor a source's record states."""
 
@@ -876,14 +1230,33 @@ def test_a_cover_beside_a_close_link_is_the_owners_choice_alone(
             )
         return candidates
 
-    for report in (
+    close = (
         _report(tmp_path / "close", cover_observer=_Covers()),
         _beside_another_listing(tmp_path / "other", cover_observer=_Covers()),
-    ):
+    )
+    for report in close:
         candidates = gallery(report)
         assert candidates
         assert all(value["manual_eligible"] is True for value in candidates)
         assert not any(value["selectable"] for value in candidates)
+    # Nor is one whose own identity would let Automatic choose it.
+    verified: tuple[str, list[str], list[str]] = (
+        "verified_work_match",
+        ["accepted_or_associated_work_identifier"],
+        [],
+    )
+    with mock.patch.object(cover_identity, "_classify_sources", lambda *_: verified):
+        for report in close:
+            assert not any(value["selectable"] for value in gallery(report))
+        matched = _report(
+            tmp_path / "matched",
+            STATED,
+            _OWN_ASIN,
+            link=None,
+            current=_NAMED,
+            cover_observer=_Covers(),
+        )
+        assert any(value["selectable"] for value in gallery(matched))
 
 
 class _Read(Exception):
@@ -1005,65 +1378,19 @@ def test_a_work_link_to_the_same_record_keeps_no_recording_value(
 
 
 @pytest.mark.parametrize(
-    ("provider", "outcome"),
+    ("link", "outcome"),
     [
-        pytest.param("audible_catalog", ("admitted", None), id="from-a-search"),
-        pytest.param(None, ("contradicted", "runtime"), id="from-a-file"),
+        pytest.param(LINK, ("admitted", None), id="from-a-search"),
+        pytest.param(FILED, ("contradicted", "runtime"), id="from-a-file"),
     ],
 )
 def test_a_recovery_successor_settles_the_link_in_its_own_band(
-    tmp_path: Path, provider: str | None, outcome: tuple[str, str | None]
+    tmp_path: Path, link: OwnerLinkTarget, outcome: tuple[str, str | None]
 ) -> None:
-    answers: list[Callable[[httpx.Request], httpx.Response]] = [
-        lambda _: httpx.Response(502)
-    ]
-    binding = ProviderBinding(
-        "audnexus",
-        True,
-        lambda: shadow._audio_client(
-            shadow.AudnexusMetadataProvider,
-            "audnexus",
-            lambda request: answers[-1](request),
-        ),
-        authority="audnexus",
-    )
-    audio = _local(CLOSE)
-    with mock.patch.object(prep, "ASIN", ASIN):
-        source = prep._recording_report(
-            tmp_path, None, provider=provider, binding=binding, audio=audio
-        )
+    with mock.patch.object(shadow, "_audnexus", _fails):
+        source = _report(tmp_path, CLOSE, link=link, audible=_fails)
     assert _outcome(source)[0] == "unavailable"
-    answers.append(shadow._audnexus)
-    observation = prep._provider(source, "audnexus")
-    selected = TargetFile("a" * 64, "book.m4b", "m4b")
-    snapshot = TargetSnapshot(
-        "audiobook", prep.LOCAL_TITLE, (selected,), fields=prep._fields()
-    )
-    configured = ConfiguredProviderRetry(binding, "audnexus", 1)
-    successor = MetadataReport.from_json(
-        GenerateProviderRetrySuccessor(
-            target=FakeTarget([snapshot] * 4),
-            inspector=FakeInspector(InspectionResult("c" * 64, ())),
-            audio_inspector=FakeAudioInspector(audio),
-            repository_factory=lambda: cast(Any, _Repository(source)),
-            provider_resolver=cast(Any, lambda *_: configured),
-            mount=MediaMountConfiguration("audiobooks", "/media", "/library", True),
-            limits=ReportLimits(),
-            after_publication=lambda *_: None,
-        ).run(
-            source.report_id,
-            tuple(
-                sorted(
-                    lane.identity
-                    for lane in observation.lanes
-                    if lane.status is ProviderStatus.UNAVAILABLE
-                )
-            ),
-            provider_name="audnexus",
-            adapter="audnexus",
-            generation=1,
-        )
-    )
+    successor, _ = _retried(source, "audible_catalog", _audible(), CLOSE)
     assert _outcome(successor) == outcome
     facts = successor.owner_link
     assert facts is not None and source.owner_link is not None

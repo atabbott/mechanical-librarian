@@ -292,7 +292,7 @@ An owner-linked work is read through the link first, on its own `link` lane ([AD
 a work link by its key, an edition link as its ISBN and a recording link as
 its ASIN. Edition links are re-checked against the stated format and
 recording links against the variant, the narrators and a stated runtime, in
-the loose band if chosen in Find this book, else the tight; a record that
+the loose band where ADR-0104 allows it, else the tight; a record that
 fails is dropped. The report's `owner_link` outcome is `admitted`, `contradicted` with its reason, `unavailable`, `merged`,
 `missing`, `source_disabled` or `medium_changed`.
 

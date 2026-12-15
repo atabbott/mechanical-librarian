@@ -568,6 +568,7 @@ class GenerateProviderRetrySuccessor:
                 (plan, main_part),
                 lookup,
                 source.target.current_title or "",
+                source.providers,
             )
         return _RetryScope(
             plan,
@@ -1029,7 +1030,8 @@ class _RetryScope:
 
     `part` is that phase's lanes of the source observation and `other` the
     rest, rejoined after the merge. `link` is set when the retried phase is
-    the owner link's, whose answer is re-checked as the link phase's is.
+    the owner link's, whose answer is re-checked as the link phase's is,
+    beside what the source's own `providers` read.
     """
 
     plan: MetadataDiscoveryPlan
@@ -1038,6 +1040,7 @@ class _RetryScope:
     other: tuple[MetadataDiscoveryPlan, ProviderObservation] | None = None
     link: OwnerLinkLookup | None = None
     work_title: str = ""
+    providers: tuple[ProviderObservation, ...] = ()
 
     def rechecked(
         self, replacement: ProviderObservation
@@ -1046,7 +1049,12 @@ class _RetryScope:
         if self.link is None:
             return replacement, None
         phase = settle_owner_link(
-            self.link, self.plan, (replacement,), (), work_title=self.work_title
+            self.link,
+            self.plan,
+            (replacement,),
+            (),
+            work_title=self.work_title,
+            others=self.providers,
         )
         facts = cast("OwnerLinkFacts", phase.facts)
         return phase.observations[0], facts.reason

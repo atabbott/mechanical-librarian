@@ -98,6 +98,9 @@ RUNTIME_BAND_TIGHT_SECONDS: Final = 90
 # the same recording with a different intro, outro, or end-credit block.
 # Beyond it, two recordings of one work are the ordinary explanation.
 RUNTIME_BAND_LOOSE_SECONDS: Final = 600
+# The one source a recording link is made from, so the running time the owner
+# saw is this source's own (#2220).
+RECORDING_LINK_SOURCE: Final = "audible_catalog"
 # Every audiobook authority states its runtime in whole minutes, truncated, so
 # the running time a minute states runs up to 59 seconds past it (#1307).
 MINUTE_FLOOR_SECONDS: Final = 59
@@ -1014,6 +1017,7 @@ __all__ = [
     "CorroborationSignal",
     "CorroborationValueError",
     "MINUTE_FLOOR_SECONDS",
+    "RECORDING_LINK_SOURCE",
     "RUNTIME_BAND_LOOSE_SECONDS",
     "RUNTIME_BAND_TIGHT_SECONDS",
     "STRONG_CHAPTER_AGREEMENT_MINIMUM",
@@ -1027,6 +1031,7 @@ __all__ = [
     "local_claim_runtime_seconds",
     "local_runtime_seconds",
     "close_recording_runtime",
+    "needs_owner_band",
     "owner_band_recordings",
     "recording_identity_decides",
     "recording_runtime_refused",
@@ -1396,17 +1401,31 @@ def _source_admitted_identity(report: MetadataReport) -> bool:
     )
 
 
+def needs_owner_band(
+    candidate: ProviderCandidate,
+    local_claims: tuple[LocalClaim, ...],
+    audio: AudioFacts | None,
+) -> bool:
+    """Whether only the owner can make a product this recording (#2220).
+
+    The sources' own rules refuse its running time, its chapters explaining no
+    gap, and it is inside the loose band.
+    """
+    return close_recording_runtime(
+        candidate, local_claims
+    ) and candidate_recording_runtime_veto(candidate, local_claims, audio)
+
+
 def owner_band_recordings(report: MetadataReport) -> frozenset[tuple[str, str]]:
     """The products that count as this recording only on the owner's word (#2220).
 
     Each is named by provider and candidate identity. The owner linked the
-    recording from a search, having seen both running times; the link's own
-    lane kept the product after every other re-check; and its running time is
-    past the tight band but inside the loose one. Another audiobook source's
-    copy of the linked ASIN with a running time in the same band joins it: it
-    repeats what the owner accepted. A product the sources' own rules accept
-    anyway, its chapters explaining the gap under an admitted identity, is not
-    one.
+    recording from a search, and the link's own lane kept a product that needs
+    the owner's band, which `settle_owner_link` does only when the product of
+    the source that showed the owner its running time needs it. Every source's
+    copy of the linked ASIN that needs it too joins, whichever lane kept it: it
+    repeats what the owner accepted. Without one kept through the link there
+    are none, whatever another lane holds.
     """
     facts = report.owner_link
     if (
@@ -1414,41 +1433,21 @@ def owner_band_recordings(report: MetadataReport) -> frozenset[tuple[str, str]]:
         or not facts.runtime_confirmed
         or facts.outcome != "admitted"
         or report.audio is None
+        or not any(
+            candidate.identity in {value.edition_identity for value in lane.candidates}
+            and needs_owner_band(candidate, report.local_claims, report.audio)
+            for observation, lane in owner_link_lanes(report)
+            for candidate in observation.candidates
+        )
     ):
         return frozenset()
-    admitted: bool | None = None
-    found: set[tuple[str, str]] = set()
-    for observation, lane in owner_link_lanes(report):
-        kept = {member.edition_identity for member in lane.candidates}
-        for candidate in observation.candidates:
-            if candidate.identity not in kept or not close_recording_runtime(
-                candidate, report.local_claims
-            ):
-                continue
-            if not candidate_recording_runtime_veto(
-                candidate, report.local_claims, report.audio
-            ):
-                if admitted is None:
-                    admitted = _source_admitted_identity(report)
-                if admitted:
-                    continue
-            found.add((observation.provider, candidate.identity))
-    if found:
-        found.update(
-            (observation.provider, candidate.identity)
-            for observation in report.providers
-            if observation.authority in AUDIOBOOK_PROVIDER_AUTHORITIES
-            for candidate in (
-                *observation.candidates,
-                *observation.recording_lookup_candidates,
-            )
-            if facts.identity in _edition_asins(candidate)
-            and close_recording_runtime(candidate, report.local_claims)
-            and candidate_recording_runtime_veto(
-                candidate, report.local_claims, report.audio
-            )
-        )
-    return frozenset(found)
+    return frozenset(
+        (observation.provider, candidate.identity)
+        for observation in report.providers
+        for candidate in observation.candidates
+        if facts.identity in _edition_asins(candidate)
+        and needs_owner_band(candidate, report.local_claims, report.audio)
+    )
 
 
 def recording_runtime_refused(

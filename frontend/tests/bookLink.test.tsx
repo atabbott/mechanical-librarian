@@ -89,6 +89,17 @@ describe('the pill and the link view', () => {
       'Link contradicted. Audible now lists this recording as a different version of this audiobook. Change the link or withdraw it.',
     ],
     [
+      linked({
+        state: 'contradicted',
+        reason: 'runtime',
+        provider: null,
+        scope: 'recording',
+        identifier: 'B00B7NPRY8',
+      }),
+      'Link contradicted',
+      'Link contradicted. The recording’s running time does not match this audiobook. Change the link or withdraw it.',
+    ],
+    [
       linked({ state: 'needs_replacing', reason: 'missing' }),
       'Link needs replacing',
       'Link needs replacing. Hardcover no longer has this record. Change the link.',

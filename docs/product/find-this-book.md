@@ -117,7 +117,7 @@ place of Linked on {source}.
 | Linked, preparing | no preparation has read the current link yet, and the latest one did not fail |
 | Link not used yet | no preparation has read the current link, and the latest one could not finish; the link view gives the row's next step |
 | Linked, waiting for {source} | the source did not answer; provider recovery asks it again |
-| Link contradicted | an edition or recording no longer agrees with the record, with the reason |
+| Link contradicted | the record does not agree with the file, with the reason |
 | Link needs replacing | the source no longer has the record, merged it into another, is turned off for the library, or the work changed between ebook and audiobook |
 
 A link from an identifiers file names no source and no title. Its pill reads
@@ -155,7 +155,8 @@ ISBN or ASIN and never withdraws a decision you made.
 Automatic matching accepts a recording whose running time is within 90 seconds
 of your files, or up to 59 seconds more where the source states whole minutes.
 A recording you linked outside that is kept because you saw both
-times. Its values are offered for review, and while it is linked nothing on
+times. The time you saw is Audible's, so such a link may wait until Audible
+answers. Its values are offered for review, and while it is linked nothing on
 that work is decided automatically.
 
 ## Linking from a file

@@ -118,7 +118,7 @@ const contradictedReason = (link: OwnerLinkCurrent) => {
       return `${source} now lists this recording as a different version of this audiobook.`
     default:
       // The view carries no running times, so the line cannot name them.
-      return 'The recording’s running time no longer matches this audiobook.'
+      return 'The recording’s running time does not match this audiobook.'
   }
 }
 const replacingReason = (link: OwnerLinkCurrent, mediaKind: 'ebook' | 'audiobook') => {

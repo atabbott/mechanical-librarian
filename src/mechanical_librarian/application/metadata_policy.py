@@ -10,6 +10,10 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_cases import ReviewCaseError
 from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain.audiobook_corroboration import (
+    owner_band_recordings,
+    recording_identity_decides,
+)
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     qualified_policy_bases,
 )
@@ -532,6 +536,9 @@ def _outcome_fields(
         for destination, field in canonical_target_fields(report.target.fields).items()
     }
     settings, options = dict(policy.destinations), dict(policy.options)
+    # Beside a recording only the owner's link keeps, what stops Automatic is
+    # that link and not the kind of change, so no such reason is given (#2220).
+    owner_band = bool(owner_band_recordings(report))
     previews = []
     for destination, field in fields:
         outcome, target = outcomes.get(destination), targets[destination]
@@ -575,7 +582,7 @@ def _outcome_fields(
                     else outcome.reason_code
                     if conflict and outcome is not None
                     else "automatic_unqualified"
-                    if asked and settings[field] == "automatic"
+                    if asked and settings[field] == "automatic" and not owner_band
                     else None,
                 ),
             )
@@ -729,6 +736,31 @@ def _kept_without_alternative(
     return replace(preview, fields=tuple(map(owner_reading, preview.fields)))
 
 
+def _left_without_a_recording(
+    preview: RichMetadataPreview,
+    report: MetadataReport,
+    policy: ResolvedMetadataPolicy,
+) -> RichMetadataPreview:
+    """Read a write as left to the owner where no recording may decide it.
+
+    An audiobook with no admitted recording, or one only the owner's link keeps
+    (#2220), has no value written for it. The compiled preview stays as it is,
+    because the stored outcome reads its projected value to name it.
+    """
+    if report.audio is None or recording_identity_decides(report):
+        return preview
+    settings = dict(policy.destinations)
+    return replace(
+        preview,
+        fields=tuple(
+            replace(field, outcome="suggested", reason=None)
+            if field.outcome == "projected" and settings[field.field] == "automatic"
+            else field
+            for field in preview.fields
+        ),
+    )
+
+
 def _library_impact(
     captured: PolicyPreviewLibraryCapture,
     active: ResolvedMetadataPolicy,
@@ -778,14 +810,23 @@ def _library_impact(
         for report, proposal in pairs
     )
     active_cases = tuple(
-        _kept_without_alternative(
-            compile_rich_metadata_preview(active, report, compiled[0]), compiled[0]
+        _left_without_a_recording(
+            _kept_without_alternative(
+                compile_rich_metadata_preview(active, report, compiled[0]), compiled[0]
+            ),
+            report,
+            active,
         )
         for (report, _), compiled in zip(pairs, compiled_pairs, strict=True)
     )
     cases = tuple(
-        _kept_without_alternative(
-            compile_rich_metadata_preview(resolved, report, compiled[1]), compiled[1]
+        _left_without_a_recording(
+            _kept_without_alternative(
+                compile_rich_metadata_preview(resolved, report, compiled[1]),
+                compiled[1],
+            ),
+            report,
+            resolved,
         )
         for (report, _), compiled in zip(pairs, compiled_pairs, strict=True)
     )

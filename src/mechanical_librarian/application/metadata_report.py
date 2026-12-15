@@ -3698,14 +3698,12 @@ def _independent_lane_candidates(
     Each product keeps its runtime comparison and is admitted unless its
     runtime or variant names another recording. The owner's own recording
     link, made where both running times were shown, keeps one inside the
-    loose band (#2220).
+    loose band (#2220); `settle_owner_link` then drops another source's copy
+    unless Audible's own product is there too.
     """
     link = lookup.owner_link
-    confirmed = (
-        link is not None
-        and link.runtime_confirmed
-        and lookup.requested_asin == link.identity
-    )
+    # A plan carries its link only beside the link's own lane.
+    confirmed = link is not None and link.runtime_confirmed
     passed = tuple(
         _shaped_with_runtime_comparison(
             candidate,

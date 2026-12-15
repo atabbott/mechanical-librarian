@@ -23,6 +23,7 @@ from typing import Final, Literal, cast
 
 from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
+    RECORDING_LINK_SOURCE,
     RUNTIME_BAND_TIGHT_SECONDS,
     candidate_narrator_disjoint,
     candidate_recording_runtime_veto,
@@ -961,7 +962,7 @@ def _card_scopes(
     if work.medium == "ebook" and card.provider in EDITION_LINK_AUTHORITIES:
         reason = _edition_withheld(card, candidate)
         scope = OwnerLinkScope.EDITION
-    elif work.medium == "audiobook" and card.provider == "audible_catalog":
+    elif work.medium == "audiobook" and card.provider == RECORDING_LINK_SOURCE:
         reason = _recording_withheld(card, candidate, work)
         scope = OwnerLinkScope.RECORDING
     else:

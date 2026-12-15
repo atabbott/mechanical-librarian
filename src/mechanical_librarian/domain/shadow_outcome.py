@@ -444,8 +444,9 @@ def _audiobook_policy_identity(
 def _audiobook_destination(identity: str | None, policy_destination: str) -> str:
     """Route a recording to the owner unless a record qualifies its identity.
 
-    Beside a recording only the owner's band keeps, callers pass no identity,
-    so nothing is automatic (#2220).
+    Beside a recording only the owner's band keeps, callers pass an identity
+    only for a value withheld as the link's alone, so nothing is automatic
+    (#2220).
 
     Ignore, Ask and unsupported are the owner's own routing and stay exactly as
     resolved; only Automatic is withdrawn, so an unqualified recording reaches
@@ -521,6 +522,7 @@ def _rich_field_outcome(
     policy_option: str | None = None,
     requested_destination: str | None = None,
     link_only: bool = False,
+    owner_band: bool = False,
 ) -> ShadowFieldOutcome:
     candidate_id = (
         preview.source_candidate_id if preview.outcome == "projected" else None
@@ -564,7 +566,12 @@ def _rich_field_outcome(
         and preview.reason in _RICH_REFUSAL_REASONS[destination]
     ):
         reason_code = preview.reason
-    elif requested_destination == "automatic" and policy_destination == "ask":
+    elif (
+        requested_destination == "automatic"
+        and policy_destination == "ask"
+        # Automatic is offered for the change; the owner's link stops it (#2220).
+        and not owner_band
+    ):
         reason_code = "automatic_unqualified"
     action_id = "action_" + _digest(
         {
@@ -708,6 +715,8 @@ class _RichRouting:
     # Rich categories whose projected value cites only records the owner's
     # link or its anchor reached (#1477, S26).
     link_only: frozenset[str] = frozenset()
+    # Whether only the owner's running-time band keeps a recording (#2220).
+    owner_band: bool = False
 
 
 def _rich_routing(
@@ -827,6 +836,7 @@ def _rich_routing(
         subtitle_identity=subtitle_identity,
         carried_subtitle=carried_subtitle,
         link_only=link_only,
+        owner_band=owner_band,
     )
 
 
@@ -913,8 +923,14 @@ def _decision_policy_route(
             category, policy_option = identity.split(":", 1)
         else:
             identity = None
+        # Beside a recording only the owner's band keeps, a value only the link
+        # reached keeps its route too: its decision already withholds it, so it
+        # asks the owner as it does inside the tight band (#2220).
         policy_destination = _audiobook_destination(
-            identity if recording_identity_decides(report) else None,
+            identity
+            if recording_identity_decides(report)
+            or (decision.would_admit is not None and routing.owner_band)
+            else None,
             policy_destination,
         )
     return category, policy_option, policy_destination
@@ -1059,6 +1075,7 @@ def _rich_and_subtitle_outcomes(
                 catalogue_sha256=catalogue_sha256,
                 policy_option=rich_option,
                 link_only=category in routing.link_only,
+                owner_band=routing.owner_band,
             )
         )
     # The subtitle destination has two governing categories. An acting
@@ -1092,6 +1109,7 @@ def _rich_and_subtitle_outcomes(
                     else subtitle_identity.split(":", 1)[1]
                 ),
                 link_only="subtitle" in routing.link_only,
+                owner_band=routing.owner_band,
             )
         )
     elif title_layout_subtitle is not None:

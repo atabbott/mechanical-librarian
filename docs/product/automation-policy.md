@@ -230,7 +230,7 @@ link rules pass their own qualification (#1479). A field set to Automatic
 then reads "Only the book you linked supports this value, so it is left to
 you." The shadow record notes what Automatic would have chosen. While a work is
 linked to a recording whose running time only you accepted, nothing on it is
-decided automatically
+decided automatically, and the policy preview shows no write for it
 ([Find this book](find-this-book.md#after-a-link-changes)).
 
 Agreement counts only between independent sources. Several metadata sources
