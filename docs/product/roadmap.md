@@ -31,8 +31,11 @@ Checkpoints 0.1.0 to 0.29.2 built the product up to its current state:
 0.40.0 Upgrades without a command is delivered too. After the
 [steps before every upgrade](../operations/upgrades.md#before-every-upgrade),
 building the new release and starting it is the whole upgrade. Choices you
-made carry across it when the question is the same, and answers and covers
-already fetched are used again instead of being requested again.
+made carry across it when the question is the same, except those the
+[upgrade report](../operations/upgrades.md#the-report) says are asked again.
+Answers and covers already fetched are used again instead of being requested
+again, unless the file that keeps them is damaged or from an incompatible
+build.
 
 The [changelog](../../CHANGELOG.md) lists each change you can see.
 
