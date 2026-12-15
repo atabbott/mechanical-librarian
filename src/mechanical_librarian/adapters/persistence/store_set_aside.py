@@ -178,21 +178,24 @@ def _private(information: os.stat_result) -> bool:
 
 
 def _set_aside(data: Path, now: float) -> None:
-    for entry in os.listdir(data):
-        check = data / entry
-        if _CHECK.fullmatch(entry) and _private(check.lstat()):
-            shutil.rmtree(check)
     folder = data / SET_ASIDE
     try:
         information: os.stat_result | None = folder.lstat()
     except FileNotFoundError:
         information = None
+    except OSError as error:
+        raise _Unconfirmed(error.errno, error.strerror) from error
+    if information is not None and _private(information):
+        _confirm(data, folder)
+    for entry in os.listdir(data):
+        check = data / entry
+        if _CHECK.fullmatch(entry) and _private(check.lstat()):
+            shutil.rmtree(check)
     if information is not None:
         if not _private(information):
             # Not the folder this makes: nothing moves, and first boot and
             # each store's open refuse as before.
             return
-        _confirm(data, folder)
         _tidy(data, folder, now)
     created = information is None
     stamp = time.strftime(_STAMP, time.gmtime(now))
@@ -209,25 +212,27 @@ def _set_aside(data: Path, now: float) -> None:
 def _confirm(data: Path, folder: Path) -> None:
     """Sync each store's directory, the set-aside folder and each folder in
     it, so a move whose last rename an earlier start could not sync is
-    durable before any store opens; a sync that fails is `_Unconfirmed`."""
-    directories = [
-        folder / entry
-        for entry in sorted(os.listdir(folder))
-        if _FOLDER.fullmatch(entry) or _PARTIAL.fullmatch(entry)
-    ]
-    for directory in (*directories, folder, data / "private", data):
-        try:
-            if not stat.S_ISDIR(directory.lstat().st_mode):
+    durable before any store opens. Any directory that cannot be listed,
+    inspected, opened or synced is `_Unconfirmed`."""
+    try:
+        directories = [
+            folder / entry
+            for entry in sorted(os.listdir(folder))
+            if _FOLDER.fullmatch(entry) or _PARTIAL.fullmatch(entry)
+        ]
+        for directory in (*directories, folder, data / "private", data):
+            try:
+                if not stat.S_ISDIR(directory.lstat().st_mode):
+                    continue
+            except FileNotFoundError:
                 continue
-        except FileNotFoundError:
-            continue
-        descriptor = os.open(directory, _DIRECTORY)
-        try:
-            os.fsync(descriptor)
-        except OSError as error:
-            raise _Unconfirmed(error.errno, error.strerror) from error
-        finally:
-            os.close(descriptor)
+            descriptor = os.open(directory, _DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+    except OSError as error:
+        raise _Unconfirmed(error.errno, error.strerror) from error
 
 
 def _tidy(data: Path, folder: Path, now: float) -> None:
@@ -315,7 +320,13 @@ def _differs(
         # private copy of the file and its journal with the journal applied.
         folder.mkdir(mode=0o700, exist_ok=True)
         with _journal_applied_copy(main, folder / _PROBE) as copy:
-            return _healthy_other(copy, other_schema, name, "rw")
+            try:
+                return _healthy_other(copy, other_schema, name, "rw")
+            except sqlite3.Error as error:
+                if error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_FULL:
+                    # Applying the journal to the copy filled the volume.
+                    raise OSError(errno.ENOSPC, str(error)) from error
+                raise
     except OSError as error:
         if error.errno == errno.ENOSPC:
             # A full volume, not a store to leave: the start waits.
@@ -398,7 +409,13 @@ def _move(main: Path, folder: Path, name: str, stamp: str) -> bool:
                 dir_fd=inside,
             )
             try:
-                os.write(record, "".join(origin).encode())
+                # The whole record is written before the first file moves.
+                unwritten = memoryview("".join(origin).encode())
+                while unwritten:
+                    written = os.write(record, unwritten)
+                    if not written:
+                        raise OSError(errno.EIO, "origin record not written")
+                    unwritten = unwritten[written:]
                 os.fsync(record)
             finally:
                 os.close(record)
@@ -426,11 +443,13 @@ def _move(main: Path, folder: Path, name: str, stamp: str) -> bool:
 
 
 def _finish(main: Path, folder: Path, name: str, stamp: str) -> None:
-    """Finish a move a start was interrupted in. From the store's directory
-    it takes only a file the partial folder's record names by device and
-    inode, never one made there since. A partial folder that holds no moved
-    file is removed, and the store is checked as at any start; one whose
-    files cannot be accounted for is left as it is, and the start waits."""
+    """Finish a move a start was interrupted in. A partial folder that holds
+    no moved file is removed, record and all, and the store is checked as at
+    any start. Otherwise every file its record names must be in it already
+    or still in the store's directory with the recorded device and inode; it
+    takes only those, never a file made there since. A partial folder whose
+    files cannot be accounted for, or whose final name is taken, is left as
+    it is, and the start waits."""
     final = f"{name}-{stamp}"
     partial = f".{final}.partial"
     names = {main.name + suffix for suffix in ("", *_SIDECARS)}
@@ -439,26 +458,6 @@ def _finish(main: Path, folder: Path, name: str, stamp: str) -> None:
         inside = os.open(partial, _DIRECTORY, dir_fd=target)
         try:
             entries = set(os.listdir(inside))
-            origin = _origin(inside, main.name) if _ORIGIN in entries else None
-            if origin is not None:
-                source = os.open(main.parent, _DIRECTORY)
-                try:
-                    for file, identity in origin.items():
-                        if file in entries:
-                            continue
-                        try:
-                            information = os.stat(
-                                file, dir_fd=source, follow_symlinks=False
-                            )
-                        except FileNotFoundError:
-                            continue
-                        if (information.st_dev, information.st_ino) == identity:
-                            os.rename(file, file, src_dir_fd=source, dst_dir_fd=inside)
-                    os.fsync(inside)
-                    os.fsync(source)
-                finally:
-                    os.close(source)
-                entries = set(os.listdir(inside))
             moved = entries - {_ORIGIN}
             if not moved:
                 if _ORIGIN in entries:
@@ -466,13 +465,42 @@ def _finish(main: Path, folder: Path, name: str, stamp: str) -> None:
                 os.rmdir(partial, dir_fd=target)
                 os.fsync(target)
                 return
+            origin = _origin(inside, main.name) if _ORIGIN in entries else None
             if (
                 main.name not in moved
                 or moved - names
-                or (_ORIGIN in entries and origin is None)
+                or (_ORIGIN in entries and (origin is None or moved - set(origin)))
                 or os.path.lexists(folder / final)
             ):
                 raise _Unconfirmed(errno.EEXIST, "partial folder not accounted for")
+            remaining = {
+                file: identity
+                for file, identity in (origin or {}).items()
+                if file not in moved
+            }
+            if remaining:
+                source = os.open(main.parent, _DIRECTORY)
+                try:
+                    for file, identity in remaining.items():
+                        try:
+                            information = os.stat(
+                                file, dir_fd=source, follow_symlinks=False
+                            )
+                        except FileNotFoundError:
+                            information = None
+                        if (
+                            information is None
+                            or (information.st_dev, information.st_ino) != identity
+                        ):
+                            raise _Unconfirmed(
+                                errno.ENOENT, "a file the move took is missing"
+                            )
+                    for file in remaining:
+                        os.rename(file, file, src_dir_fd=source, dst_dir_fd=inside)
+                    os.fsync(inside)
+                    os.fsync(source)
+                finally:
+                    os.close(source)
             if _ORIGIN in entries:
                 os.unlink(_ORIGIN, dir_fd=inside)
                 os.fsync(inside)

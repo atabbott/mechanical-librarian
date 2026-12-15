@@ -10,6 +10,7 @@ so every other persistence module may depend on it.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import secrets
@@ -674,7 +675,8 @@ def _unlink_created(path: Path, expected: tuple[int, int]) -> None:
 @contextmanager
 def _journal_applied_copy(path: Path, scratch: Path) -> Iterator[Path]:
     """Copy `path` and any `-journal` or `-wal` file beside it into the new
-    owner-only directory `scratch`, which is removed on exit.
+    owner-only directory `scratch`, which is removed on exit. After an
+    error, a failed removal is ignored so the error is the one raised.
 
     Opening the copy read-write applies a hot journal to the copy, never to
     `path`: decide on the copy, and let SQLite roll back the original only
@@ -699,8 +701,13 @@ def _journal_applied_copy(path: Path, scratch: Path) -> Iterator[Path]:
                     raise OSError("database copy source is not a regular file")
                 shutil.copyfileobj(reader, writer)
         yield copy
-    finally:
-        shutil.rmtree(scratch)
+    except BaseException:
+        # A failed removal must not hide why the copy failed; a scratch
+        # directory left behind is removed at a later start.
+        with contextlib.suppress(OSError):
+            shutil.rmtree(scratch)
+        raise
+    shutil.rmtree(scratch)
 
 
 def _open_private_cache(
