@@ -146,7 +146,7 @@ def _wide(path: Path) -> None:
 
 
 def _foreign_owner(path: Path) -> None:
-    """Read by a start whose runtime user is another."""
+    """Read as owned by another user, in a directory the runtime user owns."""
 
 
 def _wal_sidecar(path: Path) -> None:
@@ -182,8 +182,19 @@ def test_any_other_store_is_left_for_its_opener_unchanged(
     path = _build(data, store, "earlier")
     spoil(path)
     before = _snapshot(data)
-    uid = os.geteuid() + (1 if spoil is _foreign_owner else 0)
-    with patch.object(store_set_aside.os, "geteuid", return_value=uid):
+    lstat = Path.lstat
+
+    def owned(self: Path, *arguments: object, **keywords: object) -> os.stat_result:
+        """The database alone reads as another user's; its directory stays
+        the runtime user's own."""
+        information = lstat(self, *arguments, **keywords)
+        if spoil is _foreign_owner and self == path:
+            fields = list(information[:10])
+            fields[4] += 1
+            return os.stat_result(fields)
+        return information
+
+    with patch.object(Path, "lstat", new=owned):
         assert set_aside_stores(data, clock=lambda: NOW) is None
     assert _snapshot(data) == before
     assert _events(capsys) == []
@@ -300,24 +311,82 @@ def test_a_hot_journaled_exact_store_is_left_with_its_journal(
     assert _snapshot(data) == before
 
 
-def _earlier_catalogue_in_wal(path: Path) -> None:
-    """An earlier catalogue whose last writes sit in its write-ahead log."""
+_GENERATION = (
+    "INSERT INTO catalogue_generations(generation,fingerprint,current) "
+    "VALUES(1,'" + "a" * 64 + "',1)"
+)
+
+
+def _earlier_catalogue_in_wal(
+    path: Path,
+    build: Callable[[Path], None] = _catalogue_earlier,
+    statement: str = _GENERATION,
+    suffixes: tuple[str, ...] = ("", "-wal", "-shm"),
+) -> None:
+    """An earlier catalogue whose last writes sit in its write-ahead log, or
+    another `build` whose last `statement` does; `suffixes` are the files
+    left at `path`."""
     work = path.with_name("work.sqlite3")
-    _catalogue_earlier(work)
+    build(work)
     connection = sqlite3.connect(work, isolation_level=None)
     connection.execute("PRAGMA journal_mode=WAL")
     connection.execute("PRAGMA wal_autocheckpoint=0")
-    connection.execute(
-        "INSERT INTO catalogue_generations(generation,fingerprint,current) "
-        "VALUES(1,?,1)",
-        ("a" * 64,),
-    )
-    for suffix in ("", "-wal", "-shm"):
+    connection.execute(statement)
+    for suffix in suffixes:
         shutil.copyfile(f"{work}{suffix}", f"{path}{suffix}")
         Path(f"{path}{suffix}").chmod(0o600)
     connection.close()
     for suffix in ("", "-wal", "-shm"):
         Path(f"{work}{suffix}").unlink(missing_ok=True)
+
+
+def test_a_catalogue_with_a_log_is_checked_without_changing_its_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An exact catalogue with committed writes in its log and no index:
+    the check reads a private copy, so no index appears beside it and
+    nothing moves."""
+    data = _volume(tmp_path)
+    path = data / "catalogue.sqlite3"
+    _earlier_catalogue_in_wal(
+        path, BUILDERS["catalogue"]["exact"], suffixes=("", "-wal")
+    )
+    before = _snapshot(data)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+    assert _events(capsys) == []
+
+
+def test_a_schema_change_only_in_the_log_is_seen(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A catalogue exact on disk whose committed log adds a table is another
+    schema: it moves with its log, unchanged, and no index is made."""
+    data = _volume(tmp_path)
+    path = data / "catalogue.sqlite3"
+    _earlier_catalogue_in_wal(
+        path,
+        BUILDERS["catalogue"]["exact"],
+        "CREATE TABLE catalogue_future(value TEXT)",
+        ("", "-wal"),
+    )
+    files = {
+        name: (data / name).read_bytes()
+        for name in os.listdir(data)
+        if name.startswith("catalogue")
+    }
+    immutable = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    try:
+        assert not catalogue_module.other_schema(immutable)
+    finally:
+        immutable.close()
+
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+
+    folder = data / "set-aside" / f"catalogue-{STAMP}"
+    assert {name: (folder / name).read_bytes() for name in os.listdir(folder)} == files
+    assert sorted(files) == ["catalogue.sqlite3", "catalogue.sqlite3-wal"]
+    assert _events(capsys) == [{"event": "store_set_aside", "store": "catalogue"}]
 
 
 def test_an_earlier_catalogue_moves_with_its_log_and_index(
@@ -481,7 +550,8 @@ def test_an_unsynced_last_rename_shows_set_aside_unfinished(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A move whose last rename may not survive a crash is not confirmed, so
-    the start waits instead of making a fresh store beside it."""
+    the start waits instead of making a fresh store beside it. The start that
+    confirms it logs the move, once."""
     data = _volume(tmp_path)
     _build(data, "catalogue", "earlier")
     final = data / "set-aside" / f"catalogue-{STAMP}"
@@ -494,13 +564,17 @@ def test_an_unsynced_last_rename_shows_set_aside_unfinished(
 
     with patch.object(store_set_aside.os, "fsync", side_effect=last_fails):
         assert set_aside_stores(data, clock=lambda: NOW) is Waiting.SET_ASIDE_UNFINISHED
-    assert os.listdir(final) == ["catalogue.sqlite3"]
+    assert sorted(os.listdir(final)) == [".unlogged", "catalogue.sqlite3"]
     assert not (data / "catalogue.sqlite3").exists()
     assert _events(capsys) == [
         {"event": "upgrade_waiting", "reason": "set_aside_unfinished"}
     ]
     assert set_aside_stores(data, clock=lambda: NOW + 5) is None
     assert os.listdir(data / "set-aside") == [f"catalogue-{STAMP}"]
+    assert os.listdir(final) == ["catalogue.sqlite3"]
+    assert _events(capsys) == [{"event": "store_set_aside", "store": "catalogue"}]
+    assert set_aside_stores(data, clock=lambda: NOW + 6) is None
+    assert _events(capsys) == []
 
 
 def test_a_start_whose_sync_still_fails_keeps_waiting(
@@ -544,7 +618,9 @@ def test_a_start_whose_sync_still_fails_keeps_waiting(
     synced.clear()
     with patch.object(store_set_aside.os, "fsync", side_effect=recorded):
         assert set_aside_stores(data, clock=lambda: NOW + 6) is None
-    assert _same(synced, [final, data / "set-aside", data / "private", data])
+    # The final folder last, once its mark is removed.
+    assert _same(synced, [final, data / "set-aside", data / "private", data, final])
+    del before[f"set-aside/catalogue-{STAMP}/.unlogged"]
     assert _snapshot(data) == before
 
 
@@ -959,6 +1035,37 @@ def test_a_start_killed_during_a_move_finishes_it_at_the_next(
     assert {name: (folder / name).read_bytes() for name in files} == files
     assert sorted(os.listdir(data)) == ["private", "set-aside"]
     assert _events(capsys) == [{"event": "store_set_aside", "store": "catalogue"}]
+
+
+@pytest.mark.parametrize("unsafe", ["wide", "link"])
+def test_a_partial_folder_that_is_not_private_is_left_and_waits(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], unsafe: str
+) -> None:
+    """A partial folder holding a moved database that is no longer private,
+    such as after a restore that widened it, is an earlier move this start
+    cannot finish: nothing changes, and no store opens beside it."""
+    data = _volume(tmp_path)
+    _build(data, "review_sessions", "earlier")
+    _killed_after(data, 1)
+    partial = data / "set-aside" / f".review_sessions-{STAMP}.partial"
+    if unsafe == "wide":
+        partial.chmod(0o755)
+    else:
+        elsewhere = tmp_path / "elsewhere"
+        partial.rename(elsewhere)
+        partial.symlink_to(elsewhere)
+    _events(capsys)
+    before = _snapshot(data)
+
+    assert (
+        set_aside_stores(data, clock=lambda: NOW + 60) is Waiting.SET_ASIDE_UNFINISHED
+    )
+
+    assert _snapshot(data) == before
+    assert not (data / PATHS["review_sessions"]).exists()
+    assert _events(capsys) == [
+        {"event": "upgrade_waiting", "reason": "set_aside_unfinished"}
+    ]
 
 
 def test_a_record_only_partial_folder_checks_the_store_again(

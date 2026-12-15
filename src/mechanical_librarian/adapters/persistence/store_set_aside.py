@@ -62,6 +62,9 @@ _SIDECARS = ("-journal", "-wal", "-shm")
 # the move takes, so finishing it takes no other file from the store's
 # directory. Removed before the partial folder is renamed.
 _ORIGIN = ".origin"
+# In a moved store's folder from just before its final rename until the move
+# is confirmed and logged, so a start that confirms it later logs it once.
+_UNLOGGED = ".unlogged"
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 # (log and folder name, path under the volume, mode bits its opener refuses,
@@ -233,6 +236,14 @@ def _confirm(data: Path, folder: Path) -> None:
                 os.close(descriptor)
     except OSError as error:
         raise _Unconfirmed(error.errno, error.strerror) from error
+    for directory in directories:
+        match = _FOLDER.fullmatch(directory.name)
+        if (
+            match
+            and _private(directory.lstat())
+            and os.path.lexists(directory / _UNLOGGED)
+        ):
+            _logged(directory, match[1])
 
 
 def _tidy(data: Path, folder: Path, now: float) -> None:
@@ -243,6 +254,9 @@ def _tidy(data: Path, folder: Path, now: float) -> None:
         for entry in sorted(os.listdir(descriptor)):
             information = os.stat(entry, dir_fd=descriptor, follow_symlinks=False)
             if not _private(information):
+                if _PARTIAL.fullmatch(entry):
+                    # An earlier move this start cannot finish: left as it is.
+                    raise _Unconfirmed(errno.EACCES, "partial folder is not private")
                 continue
             if entry == _PROBE:
                 shutil.rmtree(entry, dir_fd=descriptor)
@@ -310,14 +324,14 @@ def _differs(
             return False
         present.append(suffix)
     try:
-        if "-journal" not in present:
+        if "-journal" not in present and "-wal" not in present:
             # Without a log to read, an immutable open makes no -wal or -shm
             # file beside a store in write-ahead mode; the lock keeps writers
             # out.
-            mode = "ro" if "-wal" in present else "ro&immutable=1"
-            return _healthy_other(main, other_schema, name, mode)
-        # A read-only open cannot apply a hot journal, so the check reads a
-        # private copy of the file and its journal with the journal applied.
+            return _healthy_other(main, other_schema, name, "ro&immutable=1")
+        # A read-only open cannot apply a hot journal, and one that reads a
+        # write-ahead log writes its index beside the live file, so the check
+        # reads a private copy of the file and its journal or log.
         folder.mkdir(mode=0o700, exist_ok=True)
         with _journal_applied_copy(main, folder / _PROBE) as copy:
             try:
@@ -435,10 +449,9 @@ def _move(main: Path, folder: Path, name: str, stamp: str) -> bool:
         finally:
             os.close(inside)
             os.close(source)
-        _complete(target, partial, final)
+        _complete(folder, target, partial, final, name)
     finally:
         os.close(target)
-    emit_store_set_aside("store_set_aside", name)
     return True
 
 
@@ -458,10 +471,10 @@ def _finish(main: Path, folder: Path, name: str, stamp: str) -> None:
         inside = os.open(partial, _DIRECTORY, dir_fd=target)
         try:
             entries = set(os.listdir(inside))
-            moved = entries - {_ORIGIN}
+            moved = entries - {_ORIGIN, _UNLOGGED}
             if not moved:
-                if _ORIGIN in entries:
-                    os.unlink(_ORIGIN, dir_fd=inside)
+                for marker in entries:
+                    os.unlink(marker, dir_fd=inside)
                 os.rmdir(partial, dir_fd=target)
                 os.fsync(target)
                 return
@@ -506,10 +519,9 @@ def _finish(main: Path, folder: Path, name: str, stamp: str) -> None:
                 os.fsync(inside)
         finally:
             os.close(inside)
-        _complete(target, partial, final)
+        _complete(folder, target, partial, final, name)
     finally:
         os.close(target)
-    emit_store_set_aside("store_set_aside", name)
 
 
 def _origin(inside: int, main: str) -> dict[str, tuple[int, int]] | None:
@@ -534,13 +546,42 @@ def _origin(inside: int, main: str) -> dict[str, tuple[int, int]] | None:
     return origin if main in origin and text.endswith("\n") else None
 
 
-def _complete(target: int, partial: str, final: str) -> None:
-    """Rename a partial folder to its final name and sync it."""
+def _complete(folder: Path, target: int, partial: str, final: str, name: str) -> None:
+    """Mark a partial folder unlogged, rename it to its final name, sync
+    it and log the move. A sync that fails leaves the mark for the start
+    that confirms the move."""
+    inside = os.open(partial, _DIRECTORY, dir_fd=target)
+    try:
+        os.close(
+            os.open(
+                _UNLOGGED,
+                os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=inside,
+            )
+        )
+        os.fsync(inside)
+    finally:
+        os.close(inside)
     os.rename(partial, final, src_dir_fd=target, dst_dir_fd=target)
     try:
         os.fsync(target)
     except OSError as error:
         raise _Unconfirmed(error.errno, error.strerror) from error
+    _logged(folder / final, name)
+
+
+def _logged(moved: Path, name: str) -> None:
+    """Log a confirmed move, then remove its mark so no later start logs it
+    again; a mark that cannot be removed is tried again at the next start."""
+    emit_store_set_aside("store_set_aside", name)
+    with contextlib.suppress(OSError):
+        (moved / _UNLOGGED).unlink()
+        descriptor = os.open(moved, _DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
 
 __all__ = ["SET_ASIDE", "set_aside_stores"]
