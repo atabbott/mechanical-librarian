@@ -160,8 +160,8 @@ const Editor = ({ http, view }: { http: ReviewHttp; view: SettingsView }) => {
       <div className="cm-policy-settings-note">
         <p>
           With automatic application on, the adviser’s text is written without asking and can
-          replace a description you have. If its descriptions are wrong or poor, choose another
-          adviser.
+          replace a description you have. If its descriptions are wrong or poor, turn it off before
+          you choose another adviser.
         </p>
         {locked ? <p>These preferences are set in the deployment configuration.</p> : null}
       </div>

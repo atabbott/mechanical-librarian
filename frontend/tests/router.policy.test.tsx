@@ -2508,7 +2508,7 @@ it('saves description preferences independently next to Cover guidance and keeps
   // The switch writes whichever adviser the owner chose (ADR-0115).
   expect(
     within(region).getByText(
-      'With automatic application on, the adviser’s text is written without asking and can replace a description you have. If its descriptions are wrong or poor, choose another adviser.',
+      'With automatic application on, the adviser’s text is written without asking and can replace a description you have. If its descriptions are wrong or poor, turn it off before you choose another adviser.',
     ),
   ).toBeVisible()
   expect(within(region).queryByText(/written with your write permission/)).toBeNull()

@@ -398,8 +398,8 @@ but has no effect.
    Automatic application is off by default and has its own switch. On, it
    writes the adviser's text without asking and can replace a description you
    have. Read some of your adviser's descriptions in Library before turning it
-   on, and choose another model if they are wrong or poor. Saving a policy
-   draft does not save these preferences. In file mode, set the
+   on, and turn it off before you change adviser. Saving a policy draft does
+   not save these preferences. In file mode, set the
    `review.description_*` fields instead.
 2. In Settings → Reviewer, choose the Description adviser's model: a Claude or
    GPT family, or an OpenRouter model whose prices you test before selecting

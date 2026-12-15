@@ -36,9 +36,13 @@ model.
    - the switch is on (it is off by default) and Automatic is on, with no
      pause or suspension that covers descriptions;
    - the adviser marked its text `ready`, and the text meets the description
-     floor: valid plain text with no markup or visible cut-off, not a
-     placeholder and not mostly quoted praise;
-   - the field offers the owner a choice, and no owner answer or pin stands;
+     floor: valid plain text with no markup or visible cut-off, not one of the
+     listed placeholders, such as "no description available", and not mostly
+     quoted praise. A filler phrase outside that list passes;
+   - the field offers the owner a choice;
+   - no owner answer on this case and no pin on the book's description stands.
+     An answer given on an earlier case does not stop the advice being
+     admitted, but it does stop the write until the owner resumes the field;
    - the case, library description, book link, policy, cleanup choices,
      reviewer access revision and model are the ones the advice was made for.
    The write also needs the stored decision's manifest to match this version's
@@ -53,7 +57,7 @@ model.
    rewrite with its sources, and asks no second model about it.
 5. **What the owner is told.** Policy → Curation says that the switch writes
    the adviser's text without asking, that it can replace a description the
-   library has, and where to choose another adviser.
+   library has, and to turn it off before choosing another adviser.
 6. **The label tools go.** `scripts/description_advice_labels.py` and its
    guide are removed: nothing reads a label score.
 
