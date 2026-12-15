@@ -21,11 +21,12 @@ The container's own health check reads `/health/ready`; see
 
 Work waits on you when Audiobookshelf refused a connection's certificate, key
 or access; a book failed on a refused key or setting and waits for Scan now or
-Retry; a source's lookups wait for Retry now; Audiobookshelf refused a field
-you allowed writes to; Automatic was suspended because a decision could not be
-recorded; or preparation stopped. A book or connection that is
-tried again by itself, your own pause or suspension, and fields to review do
-not count. A server whose word could not be checked for five minutes answers
+Retry; a source's lookups wait for Retry now; Audiobookshelf refused the
+permission to write a field you allowed; Automatic was suspended because a
+decision could not be recorded; or preparation stopped. A book, connection or
+field that is tried again by itself, a book in a library you removed, your own
+pause or suspension, and fields to review do not count. A server whose word
+could not be checked for five minutes answers
 `503 needs_owner`. The word says nothing else
 ([ADR-0114](../architecture/decisions/0114-tell-a-monitor-when-work-waits-on-the-owner.md)).
 
@@ -41,11 +42,12 @@ incompatibility. Common causes are grouped by connection, library or category;
 a currentness conflict stays with its work item and field.
 
 A failed book that is tried again by itself is automatic recovery. A refused
-or unavailable connection is `target_connection`; a write suspension is
-`write_permission`, `write_field_unavailable`, `write_connection` or
-`write_hold`; a source waiting for Retry now is `provider_recovery`. Your
-Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and your
-suspension `owner_suspension`; a suspension set because an automatic decision
+or unavailable connection is `target_connection`. A refused write permission
+is `write_permission`; an unavailable field, a lost connection and a held
+field are `write_field_unavailable`, `write_connection` and `write_hold`, which
+clear by themselves. A source waiting for Retry now is `provider_recovery`.
+Your Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and
+your suspension `owner_suspension`; a suspension set because an automatic decision
 could not be recorded is `automatic_suspension`.
 
 ## Activity

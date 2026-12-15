@@ -287,7 +287,7 @@ configured certificate against the canonical host name. It stays on
 `/health/ready`, so Docker never restarts a container that only waits for
 you. To hear when work waits on you, point a monitor such as Uptime Kuma at
 `/health/owner`: it answers `503 needs_owner` until you act. Setup mode
-answers `404` there. The endpoints are described in
+does not serve it. The endpoints are described in
 [observability](observability.md#health-endpoints).
 
 ## Owner sessions
