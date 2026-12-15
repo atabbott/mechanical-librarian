@@ -1,14 +1,15 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 
 import type { DuplicateGroup, DuplicateMember } from '../api/http'
 import { formatRunningTime } from '../dates'
-import { byAuthors, count, formatLabel, tierLabel } from '../duplicates'
+import { ListPager } from '../components/ListControls'
+import { byAuthors, count, DUPLICATES_PAGE_SIZE, formatLabel, tierLabel } from '../duplicates'
 
 // Library → Duplicates, the list beside one group's copies compared row by row
-// (#1342, the owner's layout C). Keep choices and the selection live in the
-// view's state only: nothing is stored or sent (docs/architecture/security.md,
-// no browser storage).
+// (#1342, the owner's layout C), in the Works frame with search and paging
+// (#2194). Keep choices and the selection live in the view's state only:
+// nothing is stored or sent (docs/architecture/security.md, no browser storage).
 
 const reasonCopy = (group: DuplicateGroup) => {
   switch (group.reason) {
@@ -36,10 +37,14 @@ const reasonCopy = (group: DuplicateGroup) => {
   }
 }
 const copy = {
-  selectAll: (n: number) => `Select all ${String(n)} with a copy to keep`,
+  selectPage: 'Select this page',
+  // Every work in the result with a copy to keep, on every page (#2194).
+  selectAll: (n: number) => `Select all ${String(n)}`,
   clear: 'Clear selection',
-  chosen: (works: number, copies: number) =>
-    `${count(works, 'work', 'works')}, ${count(copies, 'copy', 'copies')} to remove`,
+  selected: (works: number, elsewhere: number) =>
+    `${count(works, 'work', 'works')} selected${elsewhere ? `, ${String(elsewhere)} of them on other pages` : ''}.`,
+  noMatch: 'No works match this search.',
+  clearSearch: 'Clear search',
   copyPaths: (n: number) => `Copy ${count(n, 'path', 'paths')}`,
   copied: (n: number) =>
     n === 1
@@ -238,15 +243,31 @@ export type Picked = Readonly<Record<string, string>>
 type Update<T> = (next: T | ((now: T) => T)) => void
 
 export function DuplicatesCompare(props: {
+  /** The groups that match the search, in list order. */
   groups: readonly DuplicateGroup[]
   /** The group named in the address, when it is still listed. */
   open: string | undefined
+  /** The group the address names, listed or not. Focus follows it alone, so
+   * a search that hides the open group and lets it back moves nothing. */
+  named: string | undefined
+  /** What the list says when the chosen level finds no work held twice. */
+  empty: string
   keeps: Keeps
   onKeeps: Update<Keeps>
   picked: Picked
   onPicked: Update<Picked>
   onOpen: (key: string) => void
   onBack: () => void
+  /** The list column's heading, Match and search, above the selection. */
+  head: ReactNode
+  /** The page asked for, counted from 1; past the last it shows the last. */
+  page: number
+  onPage: (page: number) => Promise<void>
+  /** A search names no work: its words, and the way to clear it. */
+  searching: boolean
+  onClearSearch: () => void
+  /** What sits under the comparison: the summary and the notes. */
+  below: ReactNode
 }) {
   const { groups, keeps, picked } = props
   const setKeeps = props.onKeeps
@@ -254,57 +275,95 @@ export function DuplicatesCompare(props: {
   const id = useId()
   const [copied, setCopied] = useState<{ text: string; ok: boolean } | null>(null)
   const buttons = useRef(new Map<string, HTMLButtonElement>())
+  const pages = Math.max(1, Math.ceil(groups.length / DUPLICATES_PAGE_SIZE))
+  const at = Math.min(Math.max(1, props.page), pages)
+  const onPage = groups.slice((at - 1) * DUPLICATES_PAGE_SIZE, at * DUPLICATES_PAGE_SIZE)
 
   const keepOf = (g: DuplicateGroup) => {
     const chosen = keeps[g.key]
     return chosen?.of === members(g) ? chosen.keep : g.recommended
   }
   const isPicked = (g: DuplicateGroup) => picked[g.key] === members(g) && keepOf(g) !== null
+  // Select all and the count act on the whole result, every page included, so
+  // a batch never leaves out a work the owner cannot see (#2194).
   const eligible = groups.filter((g) => keepOf(g) !== null)
+  const pageEligible = onPage.filter((g) => keepOf(g) !== null)
   const chosen = groups.filter(isPicked)
+  const elsewhere = chosen.filter((g) => !onPage.includes(g)).length
   const paths = chosen.flatMap((g) =>
     g.members.filter((m) => m.key !== keepOf(g)).map((m) => m.path),
   )
   const text = paths.join('\n')
   const allPicked = eligible.length > 0 && chosen.length === eligible.length
-  const current = groups.find((g) => g.key === props.open) ?? groups[0]
+  const pagePicked = pageEligible.length > 0 && pageEligible.every(isPicked)
+  const current = groups.find((g) => g.key === props.open) ?? onPage[0]
+  const pick = (list: readonly DuplicateGroup[], on: boolean) =>
+    setPicked((now): Picked => {
+      const keys = new Set(list.map((g) => g.key))
+      const others = Object.entries(now).filter(([key]) => !keys.has(key))
+      const added = on ? list.map((g): [string, string] => [g.key, members(g)]) : []
+      return Object.fromEntries([...others, ...added])
+    })
 
   // Opening a group moves focus to its heading; leaving it, by "All
   // duplicates" or Back, returns focus to its button in the list.
-  const shown = useRef(props.open)
+  // A page move starts the new page at its top with focus on its first work,
+  // as Works' pager does; the button that moved may be gone. This runs once
+  // the address has moved, after the router's own scroll handling (#2194).
+  const side = useRef<HTMLElement>(null)
+  const selectPage = useRef<HTMLInputElement>(null)
+  const turn = (to: number) =>
+    void props
+      .onPage(to)
+      .then(() => {
+        if (side.current) side.current.scrollTop = 0
+        side.current?.querySelector<HTMLButtonElement>('.dup-list button')?.focus()
+      })
+      // A move the router gives up leaves the page, and focus, where they were.
+      .catch(() => undefined)
+
+  const shown = useRef(props.named)
   useEffect(() => {
     const before = shown.current
-    shown.current = props.open
-    if (before === props.open) return
-    if (props.open !== undefined) document.getElementById(`${id}-detail`)?.focus()
+    shown.current = props.named
+    if (before === props.named) return
+    if (props.named !== undefined) document.getElementById(`${id}-detail`)?.focus()
     else if (before !== undefined) buttons.current.get(before)?.focus()
-  }, [id, props.open])
+  }, [id, props.named])
 
-  if (!current) return null
   return (
-    <div className={`dup-compare${props.open === undefined ? '' : ' has-selection'}`}>
-      <div className="dup-side">
-        <div className="dup-batch" role="group" aria-label="Several works at once">
-          {eligible.length ? (
+    <div
+      className={`library-workspace dup-compare${props.open === undefined ? '' : ' has-selection'}`}
+    >
+      <section ref={side} className="library-works dup-side" aria-labelledby="dup-side-title">
+        {props.head}
+        {eligible.length ? (
+          <div className="dup-select" role="group" aria-label="Several works at once">
+            <label className="dup-select-page">
+              <input
+                ref={selectPage}
+                type="checkbox"
+                checked={pagePicked}
+                disabled={!pageEligible.length}
+                onChange={() => pick(pageEligible, !pagePicked)}
+              />
+              <span>{copy.selectPage}</span>
+            </label>
+            <button
+              type="button"
+              className="dup-select-all"
+              onClick={() => (allPicked ? setPicked({}) : pick(eligible, true))}
+            >
+              {allPicked ? copy.clear : copy.selectAll(eligible.length)}
+            </button>
+          </div>
+        ) : null}
+        {chosen.length ? (
+          <div className="dup-batch">
+            <p className="dup-batch-count" aria-live="polite">
+              {copy.selected(chosen.length, elsewhere)}
+            </p>
             <div className="dup-batch-line">
-              <button
-                type="button"
-                className="dup-select-all"
-                onClick={() =>
-                  setPicked(
-                    allPicked
-                      ? {}
-                      : Object.fromEntries(eligible.map((g) => [g.key, members(g)] as const)),
-                  )
-                }
-              >
-                {allPicked ? copy.clear : copy.selectAll(eligible.length)}
-              </button>
-            </div>
-          ) : null}
-          {chosen.length ? (
-            <div className="dup-batch-line">
-              <span>{copy.chosen(chosen.length, paths.length)}</span>
               <button
                 type="button"
                 className="button-primary"
@@ -312,76 +371,107 @@ export function DuplicatesCompare(props: {
               >
                 {copy.copyPaths(paths.length)}
               </button>
-            </div>
-          ) : null}
-          <p className="dup-batch-note" role="status" id={`${id}-copied`}>
-            {copied?.text === text && chosen.length
-              ? copied.ok
-                ? copy.copied(paths.length)
-                : copy.notCopied
-              : null}
-          </p>
-          {copied?.text === text && chosen.length && !copied.ok ? (
-            <textarea
-              className="dup-paths"
-              readOnly
-              aria-labelledby={`${id}-copied`}
-              rows={Math.min(paths.length, 8)}
-              value={text}
-            />
-          ) : null}
-        </div>
-        <ol className="dup-list" aria-label="Works held more than once">
-          {groups.map((g, i) => {
-            const can = keepOf(g) !== null
-            const why = `${id}-why-${String(i)}`
-            return (
-              <li key={g.key} className={g.key === current.key ? 'is-current' : undefined}>
-                <input
-                  type="checkbox"
-                  aria-label={`Select ${g.title}`}
-                  aria-describedby={can ? undefined : why}
-                  checked={isPicked(g)}
-                  disabled={!can}
-                  onChange={() =>
-                    setPicked((now) => {
-                      const next = Object.entries(now).filter(([key]) => key !== g.key)
-                      return Object.fromEntries(isPicked(g) ? next : [...next, [g.key, members(g)]])
-                    })
-                  }
-                />
+              {allPicked ? null : (
                 <button
                   type="button"
-                  ref={(node) => {
-                    if (node) buttons.current.set(g.key, node)
-                    else buttons.current.delete(g.key)
+                  className="dup-clear"
+                  onClick={() => {
+                    setPicked({})
+                    // The box and this button go; focus stays in the selection row.
+                    selectPage.current?.focus()
                   }}
-                  aria-current={g.key === current.key ? 'true' : undefined}
-                  onClick={() => props.onOpen(g.key)}
                 >
-                  <span className="dup-list-title">{g.title}</span>
-                  <span className="dup-list-meta">{copy.meta(g)}</span>
-                  {can ? null : (
-                    <span className="dup-list-why" id={why}>
-                      {copy.chooseFirst}
-                    </span>
-                  )}
+                  {copy.clear}
                 </button>
-              </li>
-            )
-          })}
-        </ol>
+              )}
+            </div>
+          </div>
+        ) : null}
+        <p className="dup-batch-note" role="status" id={`${id}-copied`}>
+          {copied?.text === text && chosen.length
+            ? copied.ok
+              ? copy.copied(paths.length)
+              : copy.notCopied
+            : null}
+        </p>
+        {copied?.text === text && chosen.length && !copied.ok ? (
+          <textarea
+            className="dup-paths"
+            readOnly
+            aria-labelledby={`${id}-copied`}
+            rows={Math.min(paths.length, 8)}
+            value={text}
+          />
+        ) : null}
+        {groups.length ? (
+          <ol className="dup-list" aria-label="Works held more than once">
+            {onPage.map((g, i) => {
+              const can = keepOf(g) !== null
+              const why = `${id}-why-${String(i)}`
+              return (
+                <li key={g.key} className={g.key === current?.key ? 'is-current' : undefined}>
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${g.title}`}
+                    aria-describedby={can ? undefined : why}
+                    checked={isPicked(g)}
+                    disabled={!can}
+                    onChange={() => pick([g], !isPicked(g))}
+                  />
+                  <button
+                    type="button"
+                    ref={(node) => {
+                      if (node) buttons.current.set(g.key, node)
+                      else buttons.current.delete(g.key)
+                    }}
+                    aria-current={g.key === current?.key ? 'true' : undefined}
+                    onClick={() => props.onOpen(g.key)}
+                  >
+                    <span className="dup-list-title">{g.title}</span>
+                    <span className="dup-list-meta">{copy.meta(g)}</span>
+                    {can ? null : (
+                      <span className="dup-list-why" id={why}>
+                        {copy.chooseFirst}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              )
+            })}
+          </ol>
+        ) : props.searching ? (
+          <div className="empty-copy">
+            <p>{copy.noMatch}</p>
+            <button type="button" onClick={props.onClearSearch}>
+              {copy.clearSearch}
+            </button>
+          </div>
+        ) : (
+          <p className="covers-empty">{props.empty}</p>
+        )}
+        {pages > 1 ? (
+          <ListPager
+            page={at}
+            previous={at > 1 ? { go: () => turn(at - 1) } : undefined}
+            next={at < pages ? { go: () => turn(at + 1) } : undefined}
+          />
+        ) : null}
+      </section>
+      <div className="workspace-detail">
+        {current ? (
+          <Detail
+            key={current.key}
+            group={current}
+            keep={keepOf(current)}
+            onKeep={(member) =>
+              setKeeps((now) => ({ ...now, [current.key]: { of: members(current), keep: member } }))
+            }
+            onBack={props.onBack}
+            headingId={`${id}-detail`}
+          />
+        ) : null}
+        {props.below}
       </div>
-      <Detail
-        key={current.key}
-        group={current}
-        keep={keepOf(current)}
-        onKeep={(member) =>
-          setKeeps((now) => ({ ...now, [current.key]: { of: members(current), keep: member } }))
-        }
-        onBack={props.onBack}
-        headingId={`${id}-detail`}
-      />
     </div>
   )
 }

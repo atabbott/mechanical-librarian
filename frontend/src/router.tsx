@@ -119,14 +119,19 @@ const coverTab = (value: unknown) =>
 export const normalizeLibrarySearch = (search: Record<string, unknown>): LibrarySearch => {
   const lens = libraryLens(search.lens)
   // The Covers view keeps its own tab and open book; Works ignores both.
-  // Duplicates keeps its open group and a match level other than the default.
+  // Duplicates keeps its open group, a match level other than the default,
+  // its search and its page after the first.
   if (search.view === 'duplicates') {
     const group = bounded(search.group)
+    const q = bounded(search.q)
+    const page = Number(search.page)
     return {
       lens,
       view: 'duplicates',
       ...(group ? { group } : {}),
       ...(search.match === 'title_and_creator_exact' ? { match: search.match } : {}),
+      ...(q ? { q } : {}),
+      ...(Number.isSafeInteger(page) && page > 1 && page <= 1_000_000 ? { page } : {}),
     }
   }
   if (search.view === 'covers') {
