@@ -154,7 +154,8 @@ that says to open the published address and which forwarding headers the proxy
 must send.
 
 Allow the container outbound access only to your Audiobookshelf server, the
-metadata providers you enable and, if used, OpenRouter.
+metadata providers you enable and, if used, the reviewer services whose keys
+you saved: Anthropic, OpenAI or OpenRouter.
 Open Library covers also need `archive.org` and `*.us.archive.org`, which
 serve its older covers. What each client contacts is in
 [security](../architecture/security.md#credentials-and-egress).
@@ -382,7 +383,7 @@ but keeps its history.
 
 **Upgrading from a build with Codex.** Earlier builds could also run a
 contained Codex reviewer. A task you had given to Codex is off until you choose
-an OpenRouter model for it in Settings → Reviewer; advice and history Codex
+a model for it in Settings → Reviewer; advice and history Codex
 wrote stay readable. The image no longer creates or uses `/data/reviewer`, so
 you may delete it, and a bootstrap's `cover_reviewer_profile_file` is accepted
 but has no effect.

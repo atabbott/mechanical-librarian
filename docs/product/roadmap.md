@@ -28,6 +28,12 @@ Checkpoints 0.1.0 to 0.29.2 built the product up to its current state:
 - Plain words in the workspace, which is built to WCAG 2.2 AA and holds
   still on phones and at 200% text.
 
+0.40.0 Upgrades without a command is delivered too. After the
+[steps before every upgrade](../operations/upgrades.md#before-every-upgrade),
+building the new release and starting it is the whole upgrade. Choices you
+made carry across it when the question is the same, and answers and covers
+already fetched are used again instead of being requested again.
+
 The [changelog](../../CHANGELOG.md) lists each change you can see.
 
 ## In progress
@@ -52,6 +58,12 @@ The [changelog](../../CHANGELOG.md) lists each change you can see.
   install starts safely, or says why it stopped.
 - 0.37.0 Provider economy. Mechanical Librarian reuses answers it already has,
   so it asks each source less often for the same evidence.
+- 0.38.0 Owner-directed matching. From a work in Library, you can search one
+  source and choose which of its books the work is. After one search, a work
+  that Library lists as Not matched becomes an ordinary review case.
+- 0.39.0 Owner trust. You can correct what Mechanical Librarian wrote without
+  waiting. You can also change policy or access and know what the change will
+  do.
 
 ## Next
 
@@ -61,16 +73,6 @@ The [changelog](../../CHANGELOG.md) lists each change you can see.
   Librarian tells you what happened to them.
 - 0.35.0 Library health findings. Mechanical Librarian reports unreadable
   files and files the library never indexed. It changes none of them.
-- 0.38.0 Owner-directed matching. From a work in Library, you can search one
-  source and choose which of its books the work is. After one search, a work
-  that Library lists as Not matched becomes an ordinary review case.
-- 0.39.0 Owner trust. You can correct what Mechanical Librarian wrote without
-  waiting. You can also change policy or access and know what the change will
-  do.
-- 0.40.0 Upgrades without a command. After the
-  [steps before every upgrade](../operations/upgrades.md#before-every-upgrade),
-  building the new release and starting it is the whole upgrade. Choices you
-  made carry across it when the question is the same.
 
 ## 1.0.0 first public release
 

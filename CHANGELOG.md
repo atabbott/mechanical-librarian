@@ -19,7 +19,7 @@ for those.
 Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
 
-## 0.40.0 — Upgrades without a command (in progress)
+## 0.40.0 — Upgrades without a command
 
 - A schema change to the catalogue, provider-recovery or session database no
   longer stops the container: the start moves that file into `/data/set-aside/`

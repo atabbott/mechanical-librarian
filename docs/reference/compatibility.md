@@ -205,7 +205,8 @@ guarded field-effect path as an owner decision
 These are refused rather than interpreted:
 
 - any earlier database, report, proposal, review, decision, outcome, consent,
-  settings, setup or session state;
+  settings, setup or session state, except as
+  [the clean-state rule](#the-clean-state-rule) describes;
 - configuration documents other than `config-v14` and `review-bootstrap-v2`;
 - batch manifests other than `batch-manifest-v5`, subcommands not listed in
   Deployment, and any browser bundle whose identity does not match the build;
