@@ -12,6 +12,7 @@ an idempotent replay and a stale case but before the matching check
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ from mechanical_librarian.adapters.persistence.owner_links import (
     owner_link_bound,
     record_owner_link,
 )
+from mechanical_librarian.application.field_effects import authority_from_decision
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.human_decision import HumanDecisionError
 from mechanical_librarian.domain.owner_link import (
@@ -242,7 +244,25 @@ def test_an_unreadable_link_store_is_a_storage_fault_at_the_write(
     def unreadable(*_: object) -> bool:
         raise OwnerLinkStoreError("persisted owner link is unavailable")
 
-    monkeypatch.setattr(description_advice, "owner_link_bound", unreadable)
-    with pytest.raises(FieldEffectError) as error:
-        PersistedFieldEffectAuthority(repository).resolve(decision)
-    assert error.value.code == "persistence"
+    authority = PersistedFieldEffectAuthority(repository)
+    projected = authority_from_decision(decision)
+    assert projected is not None
+    planned = replace(projected, source="persisted_review_case")
+    repository._connection.execute(
+        "INSERT INTO field_effect_authorities(decision_id,current,updated_at,document)"
+        " VALUES(?,1,12,'{}')",
+        (decision.decision_id,),
+    )
+    assert authority.current(planned)
+    with monkeypatch.context() as outage:
+        outage.setattr(description_advice, "owner_link_bound", unreadable)
+        with pytest.raises(FieldEffectError) as error:
+            authority.resolve(decision)
+        assert error.value.code == "persistence"
+        # A claimed write meets the fault here: False would stale it for good.
+        with pytest.raises(FieldEffectError) as error:
+            authority.current(planned)
+        assert error.value.code == "persistence"
+    assert authority.current(planned)
+    _link(repository._connection, binding.review_case_id)
+    assert not authority.current(planned)

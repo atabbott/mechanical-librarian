@@ -45,6 +45,8 @@ model.
      admitted, but it does stop the write until the owner resumes the field;
    - the case, library description, book link, policy, cleanup choices,
      reviewer access revision and model are the ones the advice was made for.
+   Advice prepared beside a source that only the owner's book link kept is
+   still never admitted (ADR-0104).
    The write also needs the stored decision's manifest to match this version's
    instruction, output schema and cleanup choices. The book link condition is
    new for Automatic: until now only the owner's own choice was refused after
@@ -84,11 +86,12 @@ model.
   ([ADR-0107](0107-write-description-formatting.md)). After that the
   owner can choose a source's description or the adviser's. Activity still
   shows the replaced text, but the app cannot put it back.
-- Many descriptions can change at once. An unchanged book is not prepared
-  again on its own, but some changes prepare every book with something to
-  review, for example an upgrade that regenerates the library, or saving the
-  description adviser or a description setting. With the switch on, each
-  ready result is then written. The changelog says so.
+- Many descriptions can change at once. A book is prepared again when
+  it changes or when a scheduled search changes what the sources offer. Some
+  changes prepare every book with something to review, for example an upgrade
+  that regenerates the library, or saving the description adviser or a
+  description setting. With the switch on, each ready result that meets the
+  conditions above is then written. The changelog says so.
 - Nothing here can tell that a source was matched to the wrong book. The
   work-matching rules own that.
 
