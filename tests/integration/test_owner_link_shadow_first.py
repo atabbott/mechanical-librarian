@@ -419,6 +419,7 @@ def _audio_report(
         if titled
         else None,
         (selected,),
+        prep._cover(fields),
         fields=fields,
     )
     bindings = (

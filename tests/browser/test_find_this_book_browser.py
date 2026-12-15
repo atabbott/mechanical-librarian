@@ -938,7 +938,7 @@ def test_the_confirmation_shows_both_running_times_and_what_each_scope_uses(
             [
                 book,
                 "This recording also uses its subtitle, authors, narrators,"
-                " publisher, and language.",
+                " publisher, language, and cover.",
             ]
         )
         scopes = confirm.get_by_role("group", name="Link as")

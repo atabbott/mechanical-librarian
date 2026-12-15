@@ -46,10 +46,12 @@ from mechanical_librarian.application.configuration import (
 )
 from mechanical_librarian.application.metadata_report import (
     AudioInspectionResult,
+    CoverObserver,
     GenerateMetadataReport,
     InspectionResult,
     ProviderBinding,
     ReportRepository,
+    TargetCover,
     TargetFile,
     TargetSnapshot,
 )
@@ -143,6 +145,19 @@ def _fields(title: str = LOCAL_TITLE) -> tuple[TargetField, ...]:
     )
 
 
+def _cover(fields: tuple[TargetField, ...]) -> TargetCover | None:
+    """The cover file behind a populated cover field."""
+    return next(
+        (
+            TargetCover("descriptor", "/cover", ITEM)
+            for field in fields
+            if field.destination is TargetDestination.COVER
+            and field.state is TargetFieldState.VALUE
+        ),
+        None,
+    )
+
+
 def _json(value: object) -> httpx.Response:
     return httpx.Response(200, headers={"content-type": "application/json"}, json=value)
 
@@ -219,9 +234,15 @@ def _prepare_ebook(
     bindings: tuple[ProviderBinding, ...],
     claims: tuple[LocalClaim, ...] = (),
     repository_factory: Callable[[], ReportRepository] | None = None,
+    *,
+    fields: tuple[TargetField, ...] | None = None,
+    cover_observer: CoverObserver | None = None,
 ) -> MetadataReport:
     selected = TargetFile("a" * 64, "book.epub", "epub")
-    snapshot = TargetSnapshot("ebook", LOCAL_TITLE, (selected,), fields=_fields())
+    fields = fields or _fields()
+    snapshot = TargetSnapshot(
+        "ebook", LOCAL_TITLE, (selected,), _cover(fields), fields=fields
+    )
     return MetadataReport.from_json(
         GenerateMetadataReport(
             target=FakeTarget([snapshot, snapshot]),
@@ -241,6 +262,7 @@ def _prepare_ebook(
             ),
             mount=MediaMountConfiguration("books", "/media", "/library", True),
             limits=ReportLimits(),
+            cover_observer=cover_observer,
         ).run(ITEM, 0)
     )
 

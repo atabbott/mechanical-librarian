@@ -44,7 +44,17 @@
     "audiobook": {
       "audible_catalog": {
         "work": ["title", "series", "description"],
-        "recording": ["subtitle", "authors", "narrators", "publisher", "language"]
+        "recording": [
+          "title",
+          "subtitle",
+          "authors",
+          "narrators",
+          "series",
+          "publisher",
+          "description",
+          "language",
+          "cover"
+        ]
       },
       "hardcover": { "work": [] },
       "open_library": { "work": [] }
@@ -52,19 +62,19 @@
     "ebook": {
       "google_books": {
         "work": ["title", "authors", "description", "language"],
-        "edition": []
+        "edition": ["title", "authors", "description", "language"]
       },
       "hardcover": {
-        "work": ["title", "series", "genres", "description", "tags"],
-        "edition": ["language"]
+        "work": ["title", "series", "genres", "description", "tags", "cover"],
+        "edition": ["title", "series", "genres", "description", "language", "tags", "cover"]
       },
       "inventaire": {
-        "work": ["title", "authors", "series"],
-        "edition": ["language"]
+        "work": ["title", "authors", "series", "cover"],
+        "edition": ["series", "language", "cover"]
       },
       "open_library": {
-        "work": ["title", "description", "language"],
-        "edition": []
+        "work": ["title", "description", "language", "cover"],
+        "edition": ["title", "description", "language", "cover"]
       }
     }
   },

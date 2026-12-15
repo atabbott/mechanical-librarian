@@ -289,7 +289,8 @@ export const scopeButtons = {
 /**
  * What each offered scope uses, one line each (#2220). The fields come from the
  * shared vocabulary, which a backend test holds to what preparation offers. A
- * scope that promises no field of its own has no line.
+ * recording or edition that uses all the book does names only what it adds,
+ * and a scope with nothing to name has no line.
  */
 export const scopeLines = (
   card: OwnerSearchCard,
@@ -299,15 +300,18 @@ export const scopeLines = (
   const sources: Readonly<
     Record<string, Readonly<Partial<Record<OwnerLinkScope, readonly string[]>>>>
   > = settingsVocabulary.owner_link_fields[medium]
+  const used = (scope: OwnerLinkScope) =>
+    card.scopes.includes(scope) ? (sources[provider]?.[scope] ?? []) : []
+  const book = used('work')
   return card.scopes.flatMap((scope) => {
-    const fields = TARGET_DESTINATIONS.filter((each) => sources[provider]?.[scope]?.includes(each))
-    if (!fields.length) return []
-    const list = listPhrase(fields.map(destinationPhrase))
-    return [
-      scope === 'work'
-        ? `This book uses the record’s ${list}.`
-        : `${scopeButtons[scope]} also uses its ${list}.`,
-    ]
+    const fields = used(scope)
+    const adds = scope !== 'work' && book.length > 0 && book.every((each) => fields.includes(each))
+    const named = TARGET_DESTINATIONS.filter(
+      (each) => fields.includes(each) && !(adds && book.includes(each)),
+    )
+    if (!named.length) return []
+    const list = listPhrase(named.map(destinationPhrase))
+    return [`${scopeButtons[scope]} ${adds ? 'also uses its' : 'uses the record’s'} ${list}.`]
   })
 }
 

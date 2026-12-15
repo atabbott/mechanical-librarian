@@ -602,7 +602,7 @@ describe('the dialog', () => {
     ).toBeVisible()
     expect(
       within(dialog).getByText(
-        'This book uses the record’s title, series, genres, description, and tags.',
+        'This book uses the record’s title, series, genres, description, tags, and cover.',
       ),
     ).toBeVisible()
     expect(within(dialog).queryByText(/^This edition also uses/u)).toBeNull()
@@ -962,20 +962,30 @@ describe('what each scope uses', () => {
     const offered = card({ scopes: ['work', 'recording'] })
     expect(scopeLines(offered, 'audible_catalog', 'audiobook')).toEqual([
       'This book uses the record’s title, series, and description.',
-      'This recording also uses its subtitle, authors, narrators, publisher, and language.',
+      'This recording also uses its subtitle, authors, narrators, publisher, language, and cover.',
     ])
     expect(scopeLines(card({ scopes: ['work'] }), 'audible_catalog', 'audiobook')).toEqual([
       'This book uses the record’s title, series, and description.',
     ])
     expect(scopeLines(card(), 'hardcover', 'ebook')).toEqual([
-      'This book uses the record’s title, series, genres, description, and tags.',
+      'This book uses the record’s title, series, genres, description, tags, and cover.',
       'This edition also uses its language.',
+    ])
+  })
+
+  it('names every field of an edition that leaves out some of the book’s', () => {
+    expect(scopeLines(card(), 'inventaire', 'ebook')).toEqual([
+      'This book uses the record’s title, authors, series, and cover.',
+      'This edition uses the record’s series, language, and cover.',
     ])
   })
 
   it('says nothing where a link of that scope does not always add a field', () => {
     expect(scopeLines(card(), 'open_library', 'ebook')).toEqual([
-      'This book uses the record’s title, description, and language.',
+      'This book uses the record’s title, description, language, and cover.',
+    ])
+    expect(scopeLines(card(), 'google_books', 'ebook')).toEqual([
+      'This book uses the record’s title, authors, description, and language.',
     ])
     expect(scopeLines(card({ scopes: ['work'] }), 'hardcover', 'audiobook')).toEqual([])
   })

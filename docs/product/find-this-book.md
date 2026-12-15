@@ -97,8 +97,10 @@ with an ISBN that is not a print or audio edition) or This recording (an
 Audible record whose narrators and version agree with the file and whose
 running time is within ten minutes of it). A scope that is not offered says
 why. Above the buttons, a line for each scope names the fields it uses, such
-as "This recording also uses its subtitle, authors, narrators, publisher, and
-language." A scope that adds none has no line.
+as "This recording also uses its subtitle, authors, narrators, publisher,
+language, and cover." A scope that adds none has no line. The line names what
+every such link can offer. A field the record leaves out adds nothing, nor
+does a cover while covers are off for that source.
 
 Choosing records the link with your account and the time. The work is marked
 to be prepared again, and its library's scan is asked to start. While

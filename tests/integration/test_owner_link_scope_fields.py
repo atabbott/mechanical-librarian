@@ -2,10 +2,11 @@
 
 `owner_link_fields` in the shared settings vocabulary is the confirmation's
 copy. Each entry is derived here from real reports (#2220): one source's
-record, stating everything the source can state, is linked at each scope, and
-the destinations offering one of its claims are read back. An audiobook is
-prepared with its recording matched and unmatched, and only what both offer is
-promised. A recording or edition names what it adds to the book.
+record, stating every field the source can state and a cover, is linked at each
+scope, and the destinations offering one of its claims or covers are read back.
+The book is prepared with its other fields empty and with other values in them,
+always over a full-size current cover; an audiobook also with its recording
+matched and unmatched. Only what every case offers is promised.
 """
 
 from __future__ import annotations
@@ -19,6 +20,9 @@ import httpx
 import pytest
 
 import mechanical_librarian.interfaces.web
+from mechanical_librarian.adapters.cover_evidence_observer import (
+    CoverEvidenceObserver,
+)
 from mechanical_librarian.adapters.providers.hardcover_metadata import (
     HardcoverMetadataProvider,
 )
@@ -30,14 +34,35 @@ from mechanical_librarian.adapters.providers.open_library_metadata import (
     OpenLibraryMetadataProvider,
     OpenLibraryPacer,
 )
-from mechanical_librarian.application.metadata_report import ProviderBinding
+from mechanical_librarian.adapters.providers.remote_cover import (
+    CoverDeadline,
+    final_host,
+)
+from mechanical_librarian.application.configuration import (
+    ProviderConnectionConfiguration,
+)
+from mechanical_librarian.application.metadata_report import (
+    ProviderBinding,
+    ProviderCoverDescriptor,
+)
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
 )
+from mechanical_librarian.domain.cover_evidence import (
+    CoverArtifact,
+    CoverSource,
+    CoverSourceKind,
+    CoverSourceState,
+    cover_source_id,
+)
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
+    LocalClaim,
     MetadataReport,
     TargetDestination,
+    TargetField,
+    TargetFieldState,
+    TargetSeries,
     owner_link_lanes,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -50,14 +75,38 @@ from mechanical_librarian.infrastructure.security.credentials import inventaire_
 from tests.integration import test_owner_link_preparation as prep
 from tests.integration import test_owner_link_shadow_first as shadow
 from tests.support.audiobook_providers import payload
-from tests.support.hardcover_evidence import books_envelope, hardcover_answer
-from tests.support.metadata_report_doubles import audio_result
+from tests.support.hardcover_evidence import (
+    books_envelope,
+    hardcover_answer,
+    isbn_claim,
+)
+from tests.support.metadata_report_doubles import FakeTarget, audio_result
 
 ASIN = payload("audible_search")["products"][0]["asin"]
 DESCRIPTION = "A keeper mends the harbour lamp before the long night arrives."
 SUBTITLE = "A Harbour Tale"
 PUBLISHER = "Quillfeather Press"
 SERIES = "Harbour Lamps"
+MATCHED, CLOSE, UNMATCHED = "58200.000", "57970.000", "40000.000"
+# The values the book holds beside a title and authors, and beside a cover
+# large enough that an unmatched audiobook keeps it.
+_HELD: dict[TargetDestination, object] = {
+    TargetDestination.SUBTITLE: "Another Line",
+    TargetDestination.NARRATORS: ("Someone Else",),
+    TargetDestination.SERIES: (TargetSeries("Other Run", "7"),),
+    TargetDestination.GENRES: ("Cooking",),
+    TargetDestination.PUBLISHED_YEAR: "2001",
+    TargetDestination.PUBLISHED_DATE: "2001-01-01",
+    TargetDestination.PUBLISHER: "Other House",
+    TargetDestination.DESCRIPTION: "Something else entirely about boats at sea.",
+    TargetDestination.LANGUAGE: "English",
+    TargetDestination.TAGS: ("old",),
+    TargetDestination.COVER: "cover",
+}
+_CLEARED: dict[TargetDestination, object] = dict.fromkeys(
+    set(TargetDestination) - {TargetDestination.TITLE, TargetDestination.AUTHORS}
+) | {TargetDestination.COVER: "cover"}
+_STATES = (_CLEARED, _HELD)
 # Everything but the fields an identifier or an adult-content flag fills: no
 # link proposes an identifier, and the flag is stated by few records.
 _UNPROMISED = {
@@ -65,6 +114,69 @@ _UNPROMISED = {
     TargetDestination.ASIN,
     TargetDestination.EXPLICIT,
 }
+
+
+class _Covers(CoverEvidenceObserver):
+    """The real cover admission, with only the pictures synthetic."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            mock.Mock(),
+            mock.Mock(),
+            (
+                ProviderConnectionConfiguration("hardcover", True, True, "/secret"),
+                ProviderConnectionConfiguration(
+                    "open_library", True, True, None, "open_library", "a@example.test"
+                ),
+                ProviderConnectionConfiguration(
+                    "inventaire", True, True, None, "inventaire"
+                ),
+                ProviderConnectionConfiguration(
+                    "audible_catalog",
+                    True,
+                    True,
+                    None,
+                    "audible_catalog",
+                    marketplaces=("us",),
+                ),
+            ),
+        )
+
+    @staticmethod
+    def _picture(content: str) -> CoverArtifact:
+        return CoverArtifact.create(
+            content.encode(), content.encode(), "image/png", 640, 640
+        )
+
+    def observe_current(self, *_: object, **__: object) -> tuple[CoverSource, ...]:
+        return (
+            CoverSource(
+                cover_source_id(CoverSourceKind.ABS, "current"),
+                CoverSourceKind.ABS,
+                CoverSourceState.RETRIEVED,
+                self._picture("current"),
+            ),
+        )
+
+    def _remote(
+        self, descriptor: ProviderCoverDescriptor, deadline: CoverDeadline
+    ) -> CoverSource:
+        assert descriptor.url is not None and descriptor.terminal_state is None
+        return CoverSource(
+            descriptor.source_id,
+            descriptor.kind,
+            CoverSourceState.RETRIEVED,
+            self._picture(descriptor.url),
+            provenance=descriptor.provenance,
+            final_host=final_host(descriptor.redirects, descriptor.url),
+        )
+
+
+@pytest.fixture(autouse=True)
+def _current_cover(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        FakeTarget, "read_cover", lambda *_, **__: b"current", raising=False
+    )
 
 
 def _copy() -> dict[str, dict[str, dict[str, list[str]]]]:
@@ -77,7 +189,7 @@ def _copy() -> dict[str, dict[str, dict[str, list[str]]]]:
 
 
 def _offered(report: MetadataReport, source: str) -> set[TargetDestination]:
-    """The destinations offering a claim of the linked source's own record."""
+    """The destinations offering a claim or cover of the source's own record."""
     assert report.owner_link is not None
     assert report.owner_link.outcome == "admitted"
     linked = {
@@ -94,6 +206,14 @@ def _offered(report: MetadataReport, source: str) -> set[TargetDestination]:
         for claim in candidate.claims
     }
     assert references
+    covers = {
+        cover.source_id
+        for cover in report.cover_sources
+        if cover.provenance is not None and cover.provenance.provider == source
+    }
+    # Google Books states no cover this build reads.
+    assert bool(covers) is (source != "google_books")
+    references |= covers
     return {
         result.destination
         for result in evaluate_report(report).results
@@ -112,6 +232,7 @@ def _hardcover(title: str, author: str) -> HardcoverMetadataProvider:
         "title": title,
         "description": DESCRIPTION,
         "release_date": "2019-03-04",
+        "image": {"url": "https://assets.hardcover.app/book.png"},
         "contributions": names,
         "book_series": [{"id": 5, "position": 2, "series": {"id": 6, "name": SERIES}}],
         "taggings": [
@@ -133,6 +254,7 @@ def _hardcover(title: str, author: str) -> HardcoverMetadataProvider:
         "title": title,
         "subtitle": SUBTITLE,
         "release_date": "2020-05-06",
+        "image": {"url": "https://assets.hardcover.app/edition.png"},
         "publisher": {"id": 3, "name": PUBLISHER},
         "language": {"id": 1, "language": "English", "code2": "en", "code3": "eng"},
         "contributions": names,
@@ -166,6 +288,7 @@ def _open_library(title: str, author: str) -> OpenLibraryMetadataProvider:
             "physical_format": "eBook",
             "publishers": [PUBLISHER],
             "publish_date": "May 6, 2020",
+            "covers": [101],
             "languages": [{"key": "/languages/eng"}],
         },
         "/works/OL5W.json": {
@@ -175,6 +298,7 @@ def _open_library(title: str, author: str) -> OpenLibraryMetadataProvider:
             "description": DESCRIPTION,
             "subjects": ["Fantasy"],
             "first_publish_date": "2019",
+            "covers": [102],
             "authors": [
                 {
                     "author": {"key": "/authors/OL7A"},
@@ -245,6 +369,10 @@ def _inventaire(title: str, author: str) -> InventaireMetadataProvider:
             "wdt:P577": ["2020-05-06"],
         },
     }
+    images = {
+        uri: {"url": "/img/entities/" + digit * 40}
+        for uri, digit in (("wd:Q100", "a"), (edition, "b"))
+    }
     labels = {
         "wd:Q100": title,
         edition: title,
@@ -265,6 +393,7 @@ def _inventaire(title: str, author: str) -> InventaireMetadataProvider:
                         "uri": uri,
                         "labels": {"en": labels[uri]},
                         "claims": claims.get(uri, {}),
+                        **({"image": images[uri]} if uri in images else {}),
                     }
                     for uri in (redirects.get(each, each) for each in asked)
                 },
@@ -292,7 +421,14 @@ _SOURCES: dict[str, tuple[str, Callable[[str, str], object]]] = {
 }
 
 
-def _ebook(path: Path, provider: str, scope: OwnerLinkScope) -> MetadataReport:
+def _ebook(
+    path: Path,
+    provider: str,
+    scope: OwnerLinkScope,
+    current: dict[TargetDestination, object] = _CLEARED,
+    claims: tuple[LocalClaim, ...] = (),
+) -> MetadataReport:
+    path.mkdir(mode=0o700)
     identity, source = _SOURCES[provider]
     store = prep._store(path)
     prep._link(
@@ -316,6 +452,20 @@ def _ebook(path: Path, provider: str, scope: OwnerLinkScope) -> MetadataReport:
                 authority=provider,
             ),
         ),
+        claims,
+        fields=tuple(
+            field
+            if field.destination not in current
+            else TargetField(field.destination, TargetFieldState.EMPTY, None)
+            if current[field.destination] is None
+            else TargetField(
+                field.destination,
+                TargetFieldState.VALUE,
+                current[field.destination],  # type: ignore[arg-type]
+            )
+            for field in prep._fields()
+        ),
+        cover_observer=_Covers(),
     )
 
 
@@ -332,7 +482,11 @@ def _full_audible(request: httpx.Request) -> httpx.Response:
 
 
 def _audiobook(
-    path: Path, provider: str, scope: OwnerLinkScope, *, matched: bool
+    path: Path,
+    provider: str,
+    scope: OwnerLinkScope,
+    duration: str,
+    current: dict[TargetDestination, object] = _CLEARED,
 ) -> MetadataReport:
     path.mkdir(mode=0o700)
     identity = ASIN if provider == "audible_catalog" else _SOURCES[provider][0]
@@ -358,23 +512,19 @@ def _audiobook(
                 (
                     (
                         ClaimKind.DURATION,
-                        "58200.000" if matched else "40000.000",
+                        duration,
                         "embedded_tag",
                         None,
                     ),
                 )
             ),
-            current=dict.fromkeys(
-                set(TargetDestination)
-                - {
-                    TargetDestination.TITLE,
-                    TargetDestination.AUTHORS,
-                    TargetDestination.COVER,
-                }
-            ),
+            current=current,
             audible=_full_audible,
+            cover_observer=_Covers(),
         )
-    assert admitted_audiobook_identity(report) is matched
+    assert admitted_audiobook_identity(report) is (
+        duration == MATCHED or scope is OwnerLinkScope.RECORDING
+    )
     return report
 
 
@@ -386,15 +536,46 @@ def _in_field_order(fields: set[TargetDestination]) -> list[str]:
 def test_an_ebook_scope_line_names_what_the_link_offers(
     tmp_path: Path, provider: str
 ) -> None:
-    (tmp_path / "work").mkdir(mode=0o700)
-    (tmp_path / "edition").mkdir(mode=0o700)
-    work = _offered(_ebook(tmp_path / "work", provider, OwnerLinkScope.WORK), provider)
-    edition = _offered(
-        _ebook(tmp_path / "edition", provider, OwnerLinkScope.EDITION), provider
-    )
     assert _copy()["ebook"][provider] == {
-        "work": _in_field_order(work),
-        "edition": _in_field_order(edition - work),
+        scope.value: _in_field_order(
+            set.intersection(
+                *(
+                    _offered(
+                        _ebook(tmp_path / f"{scope}{index}", provider, scope, current),
+                        provider,
+                    )
+                    for index, current in enumerate(_STATES)
+                )
+            )
+        )
+        for scope in (OwnerLinkScope.WORK, OwnerLinkScope.EDITION)
+    }
+
+
+@pytest.mark.parametrize("provider", sorted(LINK_SOURCES_BY_MEDIUM["ebook"]))
+def test_an_editions_own_fields_need_the_files_own_isbn(
+    tmp_path: Path, provider: str
+) -> None:
+    # Publisher and subtitle wait on the file stating the linked ISBN, and one
+    # source's publication date is never offered, so no line promises them.
+    beyond = _offered(
+        _ebook(
+            tmp_path / "stated",
+            provider,
+            OwnerLinkScope.EDITION,
+            claims=(isbn_claim(),),
+        ),
+        provider,
+    ) - _offered(
+        _ebook(tmp_path / "unstated", provider, OwnerLinkScope.EDITION), provider
+    )
+    assert beyond == {
+        TargetDestination.PUBLISHER,
+        *(
+            {TargetDestination.SUBTITLE}
+            if provider in {"hardcover", "open_library"}
+            else set()
+        ),
     }
 
 
@@ -402,24 +583,30 @@ def test_an_ebook_scope_line_names_what_the_link_offers(
 def test_an_audiobook_scope_line_names_what_the_link_offers(
     tmp_path: Path, provider: str
 ) -> None:
-    work = _offered(
-        _audiobook(tmp_path / "a", provider, OwnerLinkScope.WORK, matched=True),
-        provider,
-    ) & _offered(
-        _audiobook(tmp_path / "b", provider, OwnerLinkScope.WORK, matched=False),
-        provider,
-    )
-    expected = {"work": _in_field_order(work)}
+    durations = {OwnerLinkScope.WORK: (MATCHED, UNMATCHED)}
     if provider == "audible_catalog":
-        recording = _offered(
-            _audiobook(
-                tmp_path / "c", provider, OwnerLinkScope.RECORDING, matched=True
-            ),
-            provider,
+        durations[OwnerLinkScope.RECORDING] = (MATCHED, CLOSE)
+    assert _copy()["audiobook"][provider] == {
+        scope.value: _in_field_order(
+            set.intersection(
+                *(
+                    _offered(
+                        _audiobook(
+                            tmp_path / f"{scope}{duration}{index}",
+                            provider,
+                            scope,
+                            duration,
+                            current,
+                        ),
+                        provider,
+                    )
+                    for duration in each
+                    for index, current in enumerate(_STATES)
+                )
+            )
         )
-        assert work < recording
-        expected["recording"] = _in_field_order(recording - work)
-    assert _copy()["audiobook"][provider] == expected
+        for scope, each in durations.items()
+    }
 
 
 def test_every_link_source_has_its_lines() -> None:
