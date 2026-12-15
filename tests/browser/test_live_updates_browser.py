@@ -451,6 +451,101 @@ def test_a_fresh_tab_reads_its_open_work_and_its_library_page_once() -> None:
             browser.close()
 
 
+# Headless pages always report visible, so a page here is in the background only
+# because this says so, until the test brings it forward.
+_BACKGROUND_TAB = """
+(() => {
+  let hidden = true
+  Object.defineProperty(document, 'visibilityState', { get: () => (hidden ? 'hidden' : 'visible') })
+  Object.defineProperty(document, 'hidden', { get: () => hidden })
+  window.__showTab = (visible) => {
+    hidden = !visible
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+})()
+"""
+
+
+def test_tabs_in_the_background_hold_no_stream_and_leave_the_browser_free() -> None:
+    """A browser holds about six HTTP/1.1 connections per server, and each tab
+    held its stream open for good, so a seventh tab never loaded (#2213). A tab
+    in the background now holds none, and one brought forward resumes from the
+    position it saw."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        os.chmod(root, 0o700)
+        hash_path = root / "owner.hash"
+        hash_path.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
+        os.chmod(hash_path, 0o600)
+        certificate, key = _certificate(root)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(
+                ignore_https_errors=True,
+                viewport={"width": 1440, "height": 900},
+            )
+            context.add_init_script(_BACKGROUND_TAB)
+            streams: list[Request] = []
+            ended: list[Request] = []
+
+            def is_stream(request: Request) -> bool:
+                return request.url.split("?", 1)[0].endswith("/api/v1/updates")
+
+            context.on(
+                "request",
+                lambda request: streams.append(request) if is_stream(request) else None,
+            )
+            for event in ("requestfinished", "requestfailed"):
+                context.on(
+                    event,
+                    lambda request: (
+                        ended.append(request) if is_stream(request) else None
+                    ),
+                )
+            with (
+                closing(ReservedPort()) as reserved_port,
+                _server(
+                    database=root / "review.sqlite3",
+                    hash_path=hash_path,
+                    certificate=certificate,
+                    key=key,
+                    port=reserved_port,
+                ) as (origin, _case_id),
+                _closing_context(context),
+            ):
+                pages = [context.new_page()]
+                _login(pages[0], origin)
+                pages[0].get_by_role("heading", name="Works", exact=True).wait_for()
+                # More tabs than the browser has connections for this server:
+                # had each held a stream, the last would never have loaded.
+                for _ in range(6):
+                    page = context.new_page()
+                    page.goto(f"{origin}/library")
+                    page.get_by_role("heading", name="Works", exact=True).wait_for(
+                        timeout=15_000
+                    )
+                    pages.append(page)
+                pages[-1].wait_for_timeout(1_500)
+                assert streams == []
+
+                shown = pages[3]
+                shown.evaluate("() => window.__showTab(true)")
+                assert _wait_until(shown, lambda: bool(streams)), "no stream opened"
+                assert re.search(r"\?after=[0-9a-f]{16}-[0-9]+$", streams[0].url), (
+                    streams[0].url
+                )
+                assert streams[0].frame.page == shown
+                assert streams[0].response() is not None
+
+                shown.evaluate("() => window.__showTab(false)")
+                assert _wait_until(shown, lambda: streams[0] in ended), (
+                    "hiding the tab did not end its stream"
+                )
+                shown.wait_for_timeout(1_000)
+                assert len(streams) == 1
+            browser.close()
+
+
 # `libraryRefreshMilliseconds` in frontend/src/liveInvalidation.ts (#1224).
 _LIBRARY_REFRESH_SECONDS = 1.5
 
