@@ -1794,7 +1794,7 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
   .variant-m-workspace .library-workspace.covers-frame:not(.covers-frame-stacked, .has-selection) .library-works { position:static; max-height:none; min-height:0; overflow:visible; border-right:0; }
   /* Only a decision's notice or a linked book's failure stays, above the
      list, so neither is lost with the open book. */
-  .variant-m-workspace .library-workspace.covers-frame:not(.covers-frame-stacked, .has-selection) .workspace-detail { order:-1; padding-block:16px 0; border:0; }
+  .variant-m-workspace .library-workspace.covers-frame:not(.covers-frame-stacked, .has-selection) .workspace-detail { display:block; order:-1; min-height:0; padding-block:16px 0; border:0; }
   .variant-m-workspace .library-workspace.covers-frame:not(.covers-frame-stacked, .has-selection) .workspace-detail > :not(.covers-notice, .covers-failure) { display:none; }
   .variant-m-workspace .library-workspace.covers-frame:not(.covers-frame-stacked, .has-selection) .workspace-detail:not(:has(> .covers-failure, > .covers-notice:not(:empty))) { display:none; }
 }

@@ -1677,6 +1677,47 @@ describe('Measured cover rules (#1363)', () => {
     await waitFor(() => expect(screen.getByRole('link', { name: 'Second Book' })).toHaveFocus())
   })
 
+  it('leaves a new search as it is when a Keep from before it answers late', async () => {
+    wideScreen()
+    const user = userEvent.setup()
+    const before = page('switched', [
+      switchedFor('case-1', 'below_floor'),
+      switchedFor('case-2', 'below_floor'),
+    ])
+    const found = { ...page('switched', [switchedFor('case-3', 'below_floor')]), query: 'third' }
+    const http = coversHttp({ switched: before })
+    http.getCovers.mockImplementation(async (view, at) =>
+      view !== 'switched' ? page(view, []) : at?.q === 'third' ? found : before,
+    )
+    const recorded = http.recordDecision.getMockImplementation()
+    if (!recorded) throw new Error('a decision double is required')
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    http.recordDecision.mockImplementationOnce(async (...args) => {
+      await gate
+      return recorded(...args)
+    })
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=switched', http)
+    const row = await shownSwitched('First Book')
+    await user.click(within(row).getByRole('button', { name: 'Keep' }))
+    await waitFor(() => expect(http.recordDecision).toHaveBeenCalledOnce())
+    const box = screen.getByRole('searchbox', { name: 'Search title or author' })
+    await user.type(box, 'third{Enter}')
+    // A new search opens its first row, so the address names it.
+    await shownSwitched('Third Book')
+    expect(router.state.location.search.cover).toBe('case-3')
+    await act(async () => {
+      release()
+      await gate
+    })
+    expect(await screen.findByText('Kept First Book.')).toBeVisible()
+    // The answer is recorded, but the search keeps the row it shows.
+    expect(router.state.location.search.cover).toBe('case-3')
+    expect(within(await shownSwitched()).getByRole('link', { name: 'Third Book' })).toBeVisible()
+  })
+
   it('shows a suggestion To decide with its fault and no filter', async () => {
     const decidePage = page('decide', [
       work('case-1', 'proposal', { suggestion: { reason: 'unreadable', taste: null } }),

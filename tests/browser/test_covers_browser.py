@@ -311,8 +311,8 @@ def test_between_phone_and_desktop_the_list_shows_alone_until_a_book_opens(
         context.close()
 
 
-@pytest.mark.parametrize("width", [800, 1024])
-def test_between_phone_and_desktop_a_linked_book_that_fails_says_so_above_the_list(
+@pytest.mark.parametrize("width", [390, 800, 1024])
+def test_below_desktop_a_linked_book_that_fails_says_so_above_the_list(
     browser: Browser, width: int
 ) -> None:
     """A linked book that cannot be read opens nothing, so the list shows;

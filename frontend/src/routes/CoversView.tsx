@@ -1086,8 +1086,7 @@ function CoverQueue({
  * measured rule that switched them; fills only under All (#1363 Q14, #1372
  * PR 5 E1). Component state, not a URL parameter; it filters the page shown.
  */
-type Matcher = (work: CoverWorkView) => boolean
-function useSwitchedShow(works: readonly CoverWorkView[], onShow: (matches: Matcher) => void) {
+function useSwitchedShow(works: readonly CoverWorkView[]) {
   const [show, setShow] = useState('all')
   const versions = [
     ...new Set(
@@ -1108,12 +1107,11 @@ function useSwitchedShow(works: readonly CoverWorkView[], onShow: (matches: Matc
   })
   const options = [...versions, ...faults]
   const shown = options.some((option) => option.value === show) ? show : 'all'
-  const matcher = (value: string) => (work: CoverWorkView) =>
-    value === 'all' ||
-    (value.startsWith('taste-')
-      ? `taste-${String(work.switched?.taste?.version)}` === value
-      : work.switched?.reason === value)
-  const matches = matcher(shown)
+  const matches = (work: CoverWorkView) =>
+    shown === 'all' ||
+    (shown.startsWith('taste-')
+      ? `taste-${String(work.switched?.taste?.version)}` === shown
+      : work.switched?.reason === shown)
   const control = options.length ? (
     <div className="covers-show">
       <span aria-hidden="true">Show</span>
@@ -1122,10 +1120,7 @@ function useSwitchedShow(works: readonly CoverWorkView[], onShow: (matches: Matc
         compact
         value={shown}
         options={[{ value: 'all', label: 'All' }, ...options]}
-        onChange={(value) => {
-          setShow(value)
-          onShow(matcher(value))
-        }}
+        onChange={setShow}
       />
     </div>
   ) : null
@@ -1232,8 +1227,12 @@ export default function CoversView() {
     })
   }
   // A Show that leaves out the open row closes it (#2194).
-  const switched = useSwitchedShow(works, (matches) => {
-    if (selected && works.includes(selected) && !matches(selected)) select(undefined)
+  const switched = useSwitchedShow(works)
+  // A Show that leaves out the open row closes it (#2194).
+  const hidden =
+    selected !== undefined && works.includes(selected) && !switched.rows.includes(selected)
+  useEffect(() => {
+    if (hidden) select(undefined, true)
   })
   const endPicks = (end: CalibrationEnd) => {
     if (end.kind === 'done') {
