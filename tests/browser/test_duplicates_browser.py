@@ -22,13 +22,23 @@ the duplicates read is the cohort's (`fidelity_cohort._duplicates`).
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterator
 from contextlib import ExitStack
 from typing import Any, cast
 
 import pytest
-from playwright.sync_api import Browser, BrowserContext, Page, expect, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    BrowserContext,
+    Page,
+    Route,
+    expect,
+    sync_playwright,
+)
 
+from tests.browser.fidelity_cohort import rich_payload
 from tests.browser.test_react_platform_artifact import _serve_cohort
 from tests.browser.text_size import set_root_text
 
@@ -419,5 +429,77 @@ def test_320_pixels_with_200_percent_text_reads_whole_in_both_themes(
             expect(page.locator(".dup-detail .dup-recommended")).to_have_count(1)
             assert page.evaluate(_FIRST_COPY)["outside"] == [], f"{scheme} chip"
             page.get_by_role("button", name="All duplicates").click()
+    finally:
+        context.close()
+
+
+# Where the list column and the focused work sit after a page move: the
+# column's own scroll, and whether the focused row is inside both the column
+# and the window.
+_AFTER_PAGE_MOVE = """() => {
+  const column = document.querySelector('.library-works').getBoundingClientRect()
+  const row = document.activeElement.getBoundingClientRect()
+  return {
+    scrollTop: Math.round(document.querySelector('.library-works').scrollTop),
+    title: document.activeElement.querySelector('.dup-list-title')?.textContent ?? null,
+    inColumn: row.top >= column.top - 1 && row.bottom <= column.bottom + 1,
+    inWindow: row.top >= -1 && row.bottom <= window.innerHeight + 1,
+  }
+}"""
+
+
+def _hex(text: str) -> str:
+    """A key in the read's form: 64 hex digits."""
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _thirty_groups(route: Route) -> None:
+    """Answer the duplicates read with 30 groups cloned from the cohort's."""
+    read = cast("dict[str, Any]", rich_payload(route.request.url))
+    base = read["groups"]
+    groups = []
+    for i in range(30):
+        group = json.loads(json.dumps(base[i % len(base)]))
+        group["key"] = _hex(f"paged-{i}")
+        group["title"] = f"Volume {i + 1:02d}"
+        for j, member in enumerate(group["members"]):
+            member["key"] = _hex(f"paged-{i}-{j}")
+        if group.get("recommended"):
+            group["recommended"] = group["members"][0]["key"]
+        groups.append(group)
+    read["groups"] = groups
+    route.fulfill(content_type="application/json", body=json.dumps(read))
+
+
+@pytest.mark.parametrize(("width", "text"), [(1440, None), (320, "200%")])
+def test_a_page_move_starts_the_next_page_at_its_top_with_focus_on_its_first_work(
+    browser: Browser, width: int, text: str | None
+) -> None:
+    context = _context(browser, width)
+    try:
+        page = context.new_page()
+        _serve_cohort(page)
+        page.route("**/api/v1/library/duplicates*", _thirty_groups)
+        page.goto(_VIEW_URL)
+        expect(_list(page)).to_be_visible()
+        if text:
+            set_root_text(page, text)
+        # Scroll to the pager at the list's end, as the owner would, and move.
+        _list(page).hover()
+        for _ in range(12):
+            page.mouse.wheel(0, 600)
+        page.wait_for_timeout(300)
+        page.get_by_role("button", name="Next").click()
+        expect(page.get_by_text("Page 2")).to_be_visible()
+        page.wait_for_function(
+            "() => document.activeElement.closest('.dup-list') !== null"
+        )
+        page.wait_for_timeout(300)
+        assert page.evaluate(_AFTER_PAGE_MOVE) == {
+            "scrollTop": 0,
+            "title": "Volume 26",
+            "inColumn": True,
+            "inWindow": True,
+        }
     finally:
         context.close()

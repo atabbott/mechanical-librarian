@@ -286,7 +286,7 @@ export default function DuplicatesView() {
             head={head}
             page={page}
             onPage={(to) =>
-              void navigate({
+              navigate({
                 search: (current) => {
                   const next = { ...current }
                   delete next.group
@@ -294,6 +294,8 @@ export default function DuplicatesView() {
                   else delete next.page
                   return next
                 },
+                // The list column scrolls itself to the new page's top.
+                resetScroll: false,
               })
             }
             searching={q !== ''}

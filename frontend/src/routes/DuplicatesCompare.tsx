@@ -262,7 +262,7 @@ export function DuplicatesCompare(props: {
   head: ReactNode
   /** The page asked for, counted from 1; past the last it shows the last. */
   page: number
-  onPage: (page: number) => void
+  onPage: (page: number) => Promise<void>
   /** A search names no work: its words, and the way to clear it. */
   searching: boolean
   onClearSearch: () => void
@@ -308,21 +308,15 @@ export function DuplicatesCompare(props: {
   // Opening a group moves focus to its heading; leaving it, by "All
   // duplicates" or Back, returns focus to its button in the list.
   // A page move starts the new page at its top with focus on its first work,
-  // as Works' pager does; the button that moved may be gone (#2194).
+  // as Works' pager does; the button that moved may be gone. This runs once
+  // the address has moved, after the router's own scroll handling (#2194).
   const side = useRef<HTMLElement>(null)
   const selectPage = useRef<HTMLInputElement>(null)
-  const paged = useRef(false)
-  const first = onPage[0]?.key
-  useEffect(() => {
-    if (!paged.current) return
-    paged.current = false
-    if (side.current) side.current.scrollTop = 0
-    if (first !== undefined) buttons.current.get(first)?.focus()
-  }, [at, first])
-  const turn = (to: number) => {
-    paged.current = true
-    props.onPage(to)
-  }
+  const turn = (to: number) =>
+    void props.onPage(to).then(() => {
+      if (side.current) side.current.scrollTop = 0
+      side.current?.querySelector<HTMLButtonElement>('.dup-list button')?.focus()
+    })
 
   const shown = useRef(props.named)
   useEffect(() => {
