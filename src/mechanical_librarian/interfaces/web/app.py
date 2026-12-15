@@ -3021,6 +3021,8 @@ class _UpgradeNoticeResponse(_ClosedModel):
 class _RestorePointResponse(_ClosedModel):
     # An opaque digest, or None when no restore point is kept (#2164).
     revision: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")] | None
+    # The second the server deletes it, or None when it has no day (#2187).
+    deletes_at: Annotated[StrictInt, Field(ge=0)] | None
 
 
 class _RestorePointDeleteRequest(_ClosedModel):
@@ -6614,10 +6616,10 @@ def _register_restore_point_routes(
     ) -> _RestorePointResponse:
         _require_session(sessions, ml_session)
         try:
-            revision = application.restore_point()
+            revision, deletes_at = application.restore_point()
         except Exception:
             raise HTTPException(503, detail={"code": "unavailable"}) from None
-        return _RestorePointResponse(revision=revision)
+        return _RestorePointResponse(revision=revision, deletes_at=deletes_at)
 
     @app.delete(
         "/api/v1/restore-point",

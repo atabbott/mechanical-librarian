@@ -15,6 +15,7 @@ import { bookSearch } from '../coverDecision'
 import { destinationLabel } from '../labels'
 import { useLibraryName } from '../libraryNames'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
+import { useKeptUntil } from '../restorePointDay'
 import { handoffConsentQuery } from '../router'
 import { lapsedSentence } from '../writeConsent'
 import { Button } from './Button'
@@ -88,7 +89,11 @@ const upgradeNoticeCopy = {
     questions === 1
       ? 'Since the upgrade, the reviewer has been asked 1 question it had not answered before.'
       : `Since the upgrade, the reviewer has been asked ${count(questions)} questions it had not answered before.`,
-  restorePointKept: 'A copy of the database from before the upgrade is kept.',
+  // `day` is Settings' day, on one line, until it passes (#2187).
+  restorePointKept: (day: string | null) =>
+    day === null
+      ? 'A copy of the database from before the upgrade is kept.'
+      : `A copy of the database from before the upgrade is kept until ${day}.`,
   restorePointDelete: 'Delete it in Settings',
   restorePointWhen: ' once you are satisfied.',
   dismiss: 'Dismiss',
@@ -267,6 +272,7 @@ export const UpgradeNotice = ({
     retry: false,
     enabled: !!notice,
   })
+  const keptDay = useKeptUntil(restorePoint.data?.deletes_at ?? null)
   const consent = useQuery({ ...handoffConsentQuery(http), enabled: !!notice })
   const lapses = consent.data?.lapsed_consents ?? []
   const untitled = notice?.set_aside.some((item) => item.title === null) ?? false
@@ -296,7 +302,7 @@ export const UpgradeNotice = ({
     .filter((group) => group.items.length > 0)
   const restoreLine = kept ? (
     <>
-      {copy.restorePointKept}{' '}
+      {copy.restorePointKept(keptDay)}{' '}
       <Link to="/settings" search={{ group: 'access' }}>
         {copy.restorePointDelete}
       </Link>
@@ -314,7 +320,7 @@ export const UpgradeNotice = ({
       <div>
         {brief ? (
           // The first sentence only, so the rail keeps its height.
-          <p>{lead[0] ?? tail[0] ?? copy.restorePointKept}</p>
+          <p>{lead[0] ?? tail[0] ?? copy.restorePointKept(keptDay)}</p>
         ) : (
           <>
             {lead.length ? <p>{lead.join(' ')}</p> : null}

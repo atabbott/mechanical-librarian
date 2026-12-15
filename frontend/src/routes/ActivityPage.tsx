@@ -23,7 +23,7 @@ import { StatusPill } from '../components/StatusPill'
 import { UpgradeNotice } from '../components/UpgradeNotice'
 import { Dropdown } from '../components/Dropdown'
 import { useRouteReadyFocus } from '../focus'
-import { destinationLabel, destinationPhrase, writeHoldReasons } from '../labels'
+import { destinationLabel, destinationPhrase, writeHoldReasons, writeHoldSubject } from '../labels'
 import { useLibraryName } from '../libraryNames'
 import {
   consentBasis,
@@ -1388,7 +1388,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 <div className="cm-activity-recovery-facts" aria-label="Write holds">
                   {suspensions.map((item, index) => (
                     <p key={`${item.connection}:${item.destination ?? ''}:${String(index)}`}>
-                      Writes are held because {writeHoldReasons[item.reason]}.
+                      {writeHoldSubject(item.destination)} are held because{' '}
+                      {writeHoldReasons[item.reason]}.
                     </p>
                   ))}
                 </div>

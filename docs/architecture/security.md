@@ -203,9 +203,9 @@ revision check and the settings and secret update are one transaction. A
 secret is 1 to 2,048 printable non-whitespace ASCII characters with no scheme
 prefix; reads show only presence and, from eight characters, the last four.
 Reviewer paths are never browser fields. When `/data/config.json` exists,
-covered writes are refused and the store is not read. Delete restore point
-removes only `regenerate-derived`'s private copies, via the bound `/data`,
-following no link, and writes no database.
+covered writes are refused and the store is not read. Restore point deletes
+(Settings or 30-day) remove only `regenerate-derived`'s copies and their
+cover-file lists, via bound `/data`, following no link, writing no database.
 
 New settings start a dormant successor runtime under one cutover lock. A
 commit failure keeps the predecessor; a fault after commit stops the server
@@ -296,9 +296,9 @@ transport detail: the owner's CSRF-bound check, or a backoff for availability.
 
 ### Providers and recovery
 
-Metadata providers, provider cover admission and recovery are
-specified in [provider egress](provider-egress.md), part of this
-authority: a change there is reviewed exactly as a change here.
+Metadata providers, provider cover admission and recovery are in
+[provider egress](provider-egress.md), part of this authority: a change
+there is reviewed exactly as one here.
 
 ## Parsers and hostile input
 
@@ -742,8 +742,8 @@ None of these has target-write, media-write or startup authority.
   authority and closes unsent writes, Resume requests and policy checks. Its report names no
   title, path, value or credential.
 - [Reviewer cost measurement](../development/reviewer-cost-measurement.md)
-  is read-only by default; paid runs need explicit confirmation and a
-  monitored budget, which an in-flight request may overshoot.
+  is read-only by default; paid runs need confirmation and a monitored
+  budget, which an in-flight request may overshoot.
 - The [model qualifier](../operations/model-qualifier.md) pays only after its
   preflight's confirmation code, under a cap, with the key from an owner-only
   file; its pack and request files stay with the owner, and only counts are

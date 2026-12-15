@@ -3,12 +3,15 @@
 The child runs the real `regenerate-derived`, or the container start's
 upgrade, over a store of an earlier build, which lacks one of this build's
 plain indexes. It kills itself with SIGKILL while the restore point is
-verified, inside the update's transaction after the index is built, or as the
-transaction commits, each after spilling every page so the database file
-itself was written. The retained copy holds the store as it was; after the
-command, the earlier build recovers the journal and opens the store with its
-objects and rows as they were; and the next start, recovering the journal
-itself when nothing else did, updates it in place, keeping one restore point.
+verified, while its list is written (#2187), inside the update's transaction
+after the index is built, or as the transaction commits, each after spilling
+every page so the database file itself was written. The retained copy holds
+the store as it was, and a copy killed before its list keeps every cover
+file; after the command, the earlier build recovers the journal and opens the
+store with its objects and rows as they were; and the next start, recovering
+the journal itself when nothing else did, updates it in place and deletes its
+own copy, which replaced the killed run's copy of the same epoch, so no
+restore point is left.
 A write killed over a store that needs a regeneration is recovered by the
 start, which then regenerates from the last committed store (#2155).
 """
@@ -27,6 +30,7 @@ import pytest
 
 from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.regeneration_backup import kept_files
 from mechanical_librarian.application.proposal_sets import CreateProposalSet
 from mechanical_librarian.domain.proposal_set import ProposalSet
 from tests.support.genre_reports import genre_report
@@ -54,6 +58,14 @@ def verify(source, copy):
         os.kill(os.getpid(), signal.SIGKILL)
     real_verify(source, copy)
 regeneration._verify_copy = verify
+real_rename = os.rename
+def rename(source, target, **keywords):
+    # The list is written and synced in the scratch folder, not yet beside
+    # the copy.
+    if moment == "list" and str(target).endswith(".files"):
+        os.kill(os.getpid(), signal.SIGKILL)
+    real_rename(source, target, **keywords)
+regeneration.os.rename = rename
 def kill(statement):
     if statement == "COMMIT":
         os.kill(os.getpid(), signal.SIGKILL)
@@ -102,9 +114,10 @@ def _state(path: Path) -> tuple[object, ...]:
         connection.close()
 
 
-@pytest.mark.parametrize(
-    "moment", ["backup", "inside", "commit"], ids=["backup", "inside", "commit"]
-)
+_MOMENTS = ["backup", "list", "inside", "commit"]
+
+
+@pytest.mark.parametrize("moment", _MOMENTS, ids=_MOMENTS)
 @pytest.mark.parametrize("entry", ["command", "start"], ids=["command", "start"])
 def test_a_kill_during_the_index_update_leaves_the_earlier_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str, moment: str
@@ -132,7 +145,17 @@ def test_a_kill_during_the_index_update_leaves_the_earlier_database(
 
     assert killed.returncode == -signal.SIGKILL, killed.stderr
     (alias,) = root.glob(".metadata-report-binding-*.sqlite")
-    if moment != "backup":
+    if moment == "list":
+        # The copy is in, without its list, so it keeps every cover file.
+        assert os.listdir(root / "regeneration-backup") == ["epoch-0.sqlite3"]
+        assert _state(root / "regeneration-backup" / "epoch-0.sqlite3") == earlier
+        parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            kept = kept_files(parent, None)
+        finally:
+            os.close(parent)
+        assert kept is not None and kept.names is None
+    if moment in {"inside", "commit"}:
         assert Path(f"{alias}-journal").stat().st_size > 0
         assert _state(root / "regeneration-backup" / "epoch-0.sqlite3") == earlier
     if entry == "command":
@@ -148,7 +171,7 @@ def test_a_kill_during_the_index_update_leaves_the_earlier_database(
     assert opens(path)
     assert _state(path)[1] == earlier[1]
     assert not list(root.glob(".metadata-report-*"))
-    assert os.listdir(root / "regeneration-backup") == ["epoch-0.sqlite3"]
+    assert os.listdir(root / "regeneration-backup") == []
     again = _child(path, "command", "complete")
     assert again.stdout.split() == ["nothing_to_do"], again.stderr
 

@@ -2021,3 +2021,47 @@ def test_opening_a_work_parses_each_document_once_per_text(tmp_path, monkeypatch
         assert totals["ProposalSet"] == totals["create_from_data"]
     finally:
         fixture.close()
+
+
+def test_shutdown_keeps_the_state_owner_open_while_a_restore_point_check_runs(
+    repository: FakeReviewRepository,
+) -> None:
+    """A 30-day check still deleting when the shutdown budget ends uses the
+    state owner, so `stop` reports the lane unfinished and leaves the owner
+    open instead of closing it under the delete (#2187)."""
+    entered = threading.Event()
+    release = threading.Event()
+    closed: list[str] = []
+
+    def lapse_restore_point(now: int) -> bool:
+        entered.set()
+        release.wait(10)
+        return False
+
+    repository.restore_point_deletes_at = lambda: _NOW  # type: ignore[method-assign]
+    repository.lapse_restore_point = lapse_restore_point  # type: ignore[method-assign]
+    repository.close = lambda: closed.append("closed")  # type: ignore[method-assign]
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=0,
+        close_state_owner=True,
+        restore_point_lapse=True,
+    )
+    application.start()
+    try:
+        assert entered.wait(10)
+        with pytest.raises(ReviewApplicationError, match="^unavailable$"):
+            application.stop()
+        assert closed == []
+    finally:
+        release.set()

@@ -696,6 +696,13 @@ class GuardedFieldApplication:
         if plan.destination == "cover":
             try:
                 self._cover_recovery.capture(plan)
+            except TargetServiceUnavailable as error:
+                # The cover read was refused before anything was sent: it is
+                # recorded as the read before the write is, so an outage is
+                # waited out and an unexpected answer holds the field (#2188).
+                return self._unavailable_before_send(
+                    operation, error, affected_review_case_ids
+                )
             except Exception:
                 # No restorable pre-image means no cover write may proceed, and
                 # the refusal is durable: the plan is staled with this failure
@@ -1142,24 +1149,12 @@ class GuardedFieldApplication:
                 )
         try:
             observed = self._target.read(plan)
-        except Exception as error:
-            # Breadth only reaches the typed suspension record: every error that
-            # is not a declared target unavailability is re-raised unchanged, so
-            # this handler classifies nothing it has not recognised.
-            affected = self._persist_target_suspension(
-                plan, error, affected_review_case_ids
+        except TargetServiceUnavailable as error:
+            return self._unavailable_before_send(
+                operation, error, affected_review_case_ids
             )
-            if isinstance(error, TargetServiceUnavailable):
-                return self._with_affected_review_cases(
-                    self._stale(
-                        operation,
-                        self._connection_failure(plan)
-                        if error.scope == "connection"
-                        else "capability",
-                    ),
-                    affected,
-                )
-            raise
+        # Every error that is not a declared target unavailability propagates
+        # unchanged, so this read classifies nothing it has not recognised.
         if not observed.matches(plan, desired=False, check_version=True):
             # A retry whose earlier request may have landed, and did: record
             # what this read shows instead of a change it did not make. Only
@@ -1177,6 +1172,33 @@ class GuardedFieldApplication:
         if self._draining.is_set():
             raise GuardedApplicationError("draining")
         return None
+
+    def _unavailable_before_send(
+        self,
+        operation: FieldEffectOperation,
+        error: TargetServiceUnavailable,
+        affected_review_case_ids: set[str] | None,
+    ) -> FieldEffectOperation:
+        """Record a read refused before the claim, where nothing was sent."""
+        affected = self._persist_target_suspension(
+            operation.plan, error, affected_review_case_ids
+        )
+        if (error.scope, error.reason) == (
+            "destination",
+            "unexpected_effect_behavior",
+        ):
+            # The plan waits, unclaimed, behind the field's hold, and meets
+            # every guard again once it lifts (#2188).
+            return self._with_affected_review_cases(operation, affected)
+        return self._with_affected_review_cases(
+            self._stale(
+                operation,
+                self._connection_failure(operation.plan)
+                if error.scope == "connection"
+                else "capability",
+            ),
+            affected,
+        )
 
     def _connection_failure(self, plan: FieldEffectPlan) -> str:
         """Name a stale caused only by a lost connection, within its bound."""

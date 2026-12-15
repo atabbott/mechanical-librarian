@@ -128,6 +128,7 @@ def create_transport_test_app(
     owner_password: StoreOwnerPassword | None = None,
     owner_search: OwnerSearchService | None = None,
     mount_paths: dict[str, str] | None = None,
+    restore_point_lapse: bool = False,
 ):
     """Wire synthetic store capabilities before creating the HTTP adapter.
 
@@ -183,6 +184,7 @@ def create_transport_test_app(
         provider_throttling=provider_throttling,
         owner_search=owner_search,
         mount_paths=mount_paths,
+        restore_point_lapse=restore_point_lapse,
     )
     with patch(
         "mechanical_librarian.interfaces.web.app.ReactAssetLoader",

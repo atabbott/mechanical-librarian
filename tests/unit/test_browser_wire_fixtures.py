@@ -955,13 +955,15 @@ def test_upgrade_notice_after_a_start_that_set_aside_work(
 
 
 def test_restore_point(tmp_path: Path) -> None:
-    """#2164: the read while `regenerate-derived` keeps a restore point."""
+    """#2164: the read while `regenerate-derived` keeps a restore point, and
+    the day the server deletes it (#2187), from a fixed file time."""
     path = tmp_path / "reports.sqlite"
     repository = open_repository(path, cross_thread=True)
     try:
         folder = tmp_path / "regeneration-backup"
         folder.mkdir(mode=0o700)
         (folder / "epoch-0.sqlite3").write_bytes(b"a verified copy")
+        os.utime(folder / "epoch-0.sqlite3", (1_700_000_000, 1_700_000_000))
         revision = repository.restore_point_revision()
         assert revision is not None
         with _signed_in(tmp_path, repository) as live:

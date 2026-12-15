@@ -52,6 +52,7 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.interfaces.web.react_assets import ReactAssetLoader
+from tests.browser.test_restore_point_browser import _KEPT_UNTIL, _TAKEN
 from tests.browser.test_review_browser import (
     _DEFAULT_SETTINGS_DOCUMENT,
     _PASSWORD,
@@ -287,6 +288,13 @@ def test_an_answer_asked_again_says_why_under_the_question_and_in_attention(
 
 
 _NOTICE = "1 of your answers is asked again after the upgrade. The other one was kept."
+# The restore point the run kept, with the day the server deletes it (#2187),
+# as Settings says it: on one line, in en-GB and UTC.
+_RESTORE_LINE = (
+    "A copy of the database from before the upgrade is kept until "
+    f"{_KEPT_UNTIL.replace(' ', chr(0xA0))}. "
+    "Delete it in Settings once you are satisfied."
+)
 # The Attention rail says only the first sentence, with Dismiss beside it.
 _NOTICE_BRIEF = "1 of your answers is asked again after the upgrade."
 _BESIDE_DISMISS = """(notice) => {
@@ -301,10 +309,15 @@ def test_the_upgrade_notice_shows_on_activity_and_in_attention_until_dismissed()
     None
 ):
     """V21: the notice is under the Activity heading and in the Attention
-    rail; Dismiss in one place hides it in both, and it stays dismissed."""
+    rail; Dismiss in one place hides it in both, and it stays dismissed.
+    Activity's notice says the day the restore point is deleted (#2187)."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         _regenerated_library(root)
+        # The run's copy was taken 10 days ago, so the server deletes it in
+        # 20; its list records the store's clock, which is earlier.
+        (copy,) = (root / "regeneration-backup").glob("epoch-*.sqlite3")
+        os.utime(copy, (_TAKEN, _TAKEN))
         with _served(root) as origin, _page() as page:
             _login(page, origin)
             page.goto(f"{origin}/activity")
@@ -313,6 +326,9 @@ def test_the_upgrade_notice_shows_on_activity_and_in_attention_until_dismissed()
             notice = page.locator(".cm-upgrade-notice")
             expect(notice).to_have_count(1)
             expect(notice).to_contain_text(_NOTICE)
+            restore = notice.locator("p", has_text="A copy of the database")
+            expect(restore).to_have_count(1)
+            assert restore.text_content() == _RESTORE_LINE
             # Directly under the heading's header.
             assert page.evaluate(
                 """() => {

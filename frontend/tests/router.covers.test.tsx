@@ -1009,6 +1009,36 @@ describe('Covers view (#1633)', () => {
     expect(screen.queryByRole('button', { name: 'Show more covers' })).toBeNull()
   })
 
+  it('gives no book focus when the tab changes before Show more covers answers', async () => {
+    const user = userEvent.setup()
+    const http = coversHttp({})
+    let release: () => void = () => undefined
+    const kept = page('kept', [work('case-1', 'kept')], 'cursor-2')
+    const all = page('all', [
+      work('case-1', 'kept'),
+      work('case-2', 'kept'),
+      work('case-3', 'kept'),
+    ])
+    http.getCovers.mockImplementation(async (view, at) => {
+      if (at?.cursor !== 'cursor-2')
+        return view === 'kept' ? kept : view === 'all' ? all : page(view, [])
+      await new Promise<void>((resolve) => (release = resolve))
+      return page('kept', [work('case-4', 'kept')])
+    })
+    renderRoute('/library?lens=all&view=covers&tab=kept', http)
+    await user.click(await screen.findByRole('button', { name: 'Show more covers' }))
+    const tabs = screen.getByRole('navigation', { name: 'Cover views' })
+    await user.click(within(tabs).getByRole('button', { name: /^All/u }))
+    const second = await screen.findByRole('button', { name: /Second Book/u })
+    await act(async () => {
+      release()
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+    })
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)))
+    expect(second).not.toHaveFocus()
+    expect(document.activeElement?.closest('.covers-list')).toBeNull()
+  })
+
   it('counts from the newest page after Show more covers', async () => {
     const user = userEvent.setup()
     const http = coversHttp({})

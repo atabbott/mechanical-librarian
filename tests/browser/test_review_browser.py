@@ -603,6 +603,9 @@ def _server(
     on_app: Callable[[Any], None] | None = None,
     owner_password: Literal["file", "store"] | None = None,
     write_consent: Callable[[Any], tuple[str, ...]] | None = None,
+    # The generation's clock, with the served lapse of the restore point
+    # composed (#2187); by default the clock reads 1,000 and no lapse runs.
+    restore_point_lapse_at: int | None = None,
 ):
     repository = open_repository(database, create=True, cross_thread=True)
     if (
@@ -1904,7 +1907,8 @@ def _server(
         repository,
         review_configuration,
         session_store=session_store,
-        clock=lambda: 1_000,
+        clock=lambda: restore_point_lapse_at or 1_000,
+        restore_point_lapse=restore_point_lapse_at is not None,
         close_repository=True,
         owner_search=_owner_search(repository),
         policy_libraries=(

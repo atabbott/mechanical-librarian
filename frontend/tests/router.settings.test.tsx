@@ -663,7 +663,10 @@ describe('owner settings route', () => {
     const user = userEvent.setup()
     const http = createHttp()
     http.getSettings = vi.fn(async () => view())
-    http.getRestorePoint = vi.fn(async () => ({ revision: 'a'.repeat(64) }))
+    http.getRestorePoint = vi.fn(async () => ({
+      revision: 'a'.repeat(64),
+      deletes_at: 1_900_000_000,
+    }))
     renderRoute('/settings?group=access', http)
     await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
     const rows = [...window.document.querySelectorAll('.settings-sheet .settings-field-title')]
