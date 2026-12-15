@@ -26,8 +26,8 @@ permission to write a field you allowed; Automatic was suspended because a
 decision could not be recorded; or preparation stopped. A book, connection or
 field that is tried again by itself, a book in a library you removed, your own
 pause or suspension, and fields to review do not count. A server whose word
-could not be checked for five minutes answers
-`503 needs_owner`. The word says nothing else
+could not be checked for five minutes answers `503 needs_owner`, and a ready
+server whose first check failed answers it at once. The word says nothing else
 ([ADR-0114](../architecture/decisions/0114-tell-a-monitor-when-work-waits-on-the-owner.md)).
 
 ## Operational status
@@ -41,7 +41,8 @@ field or category suspension, authentication failure, backup failure or service
 incompatibility. Common causes are grouped by connection, library or category;
 a currentness conflict stays with its work item and field.
 
-A failed book that is tried again by itself is automatic recovery. A refused
+A failed book that is tried again by itself is automatic recovery; one in a
+library you removed is not listed. A refused
 or unavailable connection is `target_connection`. A refused write permission
 is `write_permission`; an unavailable field, a lost connection and a held
 field are `write_field_unavailable`, `write_connection` and `write_hold`, which
