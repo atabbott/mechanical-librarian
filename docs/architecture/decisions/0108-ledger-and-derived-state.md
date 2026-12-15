@@ -1382,12 +1382,14 @@ other schema.
 
 Before the server starts, the container entry point checks each store without
 changing it. When the file is the runtime user's own, opens, passes SQLite's
-integrity check, and its objects or catalogue version differ from this
-build's, the entry point moves it, with any `-journal`, `-wal` or `-shm` file
-beside it, into `/data/set-aside/<store>-<time>/`, and the server creates a
-fresh store. A file with a rollback journal is checked on a private copy with
-the journal applied. A later build's file is moved the same way. Anything else
-is left for the server's open, which refuses as today.
+integrity check and its own CHECK constraints, and its objects or catalogue
+version differ from this build's, the entry point moves it, with any
+`-journal` file beside it and, for the catalogue, any `-wal` or `-shm` file,
+into `/data/set-aside/<store>-<time>/`, and the server creates a fresh store.
+A file with a rollback journal is checked on a private copy with the journal
+applied. A later build's file is moved the same way. A recovery or session
+database with a `-wal` or `-shm` file beside it, and anything else, is left
+for the server's open, which refuses as today.
 
 The move holds the volume's lock; while another process holds it, the waiting
 page shows. A start interrupted during a move finishes it before any store

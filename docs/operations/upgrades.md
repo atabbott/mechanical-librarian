@@ -386,8 +386,8 @@ When a build changes the schema of the catalogue, the provider-recovery
 database or the session database, the container moves the old file into
 `/data/set-aside/` when it starts and creates a fresh one. A `store_set_aside`
 log line names the store. The next scan fills the catalogue, pending provider
-retries are lost, and every browser signs in again. The folder is deleted 30
-days later.
+retries are lost, and every browser signs in again. Each folder is deleted at a
+later start once 30 days old.
 
 | Refused | What to do |
 | --- | --- |
@@ -441,10 +441,7 @@ that is the next attempt.
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
 | "Audiobookshelf may have received a write the previous build sent, so nothing was changed. Start the previous build with the connection reachable and let it finish. Upgrades has the steps." | [Writes still under way](#writes-still-under-way). |
 | "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
-
-When the page shows because a store could not be moved to `/data/set-aside/`,
-do not restore a backup: free space or fix the volume's ownership, then
-restart, and the start finishes the move.
+| "A database was partly moved to /data/set-aside/. Do not restore a backup. Free space on /data or fix its ownership, then restart the container to finish the move." | Free space, or give the runtime user ownership of `/data`, then restart. |
 
 ## What is refused
 

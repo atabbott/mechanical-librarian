@@ -53,8 +53,8 @@ rule for everything else.
   validated when they are read. Scalars keep their exact JSON types: a boolean
   is never accepted as a count, sequence or timestamp.
 - **Nothing is silently deleted.** A refused file is left as it was. Keep it
-  offline if it has value. A store moved to `/data/set-aside/` is deleted 30
-  days later, with a log line.
+  offline if it has value. A store moved to `/data/set-aside/` is deleted at
+  a later start once 30 days old, with a log line.
 - **Restart and recovery are supported within the current schema.** Restart,
   replay and crash recovery work on exact-current state only. They never
   upgrade an older store.
