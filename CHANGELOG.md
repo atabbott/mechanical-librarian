@@ -964,6 +964,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** A Hardcover date of January 1 now counts
+  as the year only, because Hardcover gives it when the month and day are
+  unknown. An offered date no longer shows a day no source knows, and a day
+  other sources agree on is no longer held back. Evidence still shows the
+  date Hardcover gave (#2218).
 - Opening many tabs no longer leaves a new tab on "Loading library…" or a
   choice on "Recording choice…": a tab in the background no longer holds a
   connection, and catches up when you return to it (#2213).

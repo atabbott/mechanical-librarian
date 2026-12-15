@@ -4386,6 +4386,14 @@ def _choice_observation(evidence: dict[str, str | None]) -> tuple[str, str | Non
         # once (#1286).
         if text.casefold().startswith(kind.casefold() + ":"):
             text = text[len(kind) + 1 :].strip() or text
+        # A supplied January 1 read as its year keeps its own text (#2218).
+        if (
+            claim_kind == "publication_date"
+            and fact.get("date_precision") == "year"
+            and type(supplied := fact.get("date_lexical")) is str
+            and supplied != value
+        ):
+            text = f"{text}, given as {_choice_text(supplied)}"
         return f"{kind}: {text}", text if claim_kind == "language" else None
     return f"{kind}: the value cannot be shown.", None
 

@@ -120,10 +120,10 @@ from mechanical_librarian.domain.work_identity import (
 if TYPE_CHECKING:
     from mechanical_librarian.domain.owner_link import OwnerLinkLookup
 
-# v86: the report records the records it carried from the current report of
-# the same file and each source's `record` lane, which looks one up when a
-# scheduled search lets it go (#1353, ADR-0111).
-REPORT_SCHEMA = "metadata-report-v86"
+# v87: a Hardcover January 1 date states its year alone and keeps its supplied
+# text, where v86 read it as a full date, so a v86 report cannot be read as
+# current (#2218).
+REPORT_SCHEMA = "metadata-report-v87"
 COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v6"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
@@ -1247,11 +1247,29 @@ def normalize_date_value(value: str) -> tuple[str, DatePrecision]:
         raise ReportValueError("date lexical value is invalid") from error
 
 
+def stated_date_value(
+    lexical: str, precision: DatePrecision | None
+) -> tuple[str, DatePrecision]:
+    """Read a supplied date, as its year where that is all its January 1 states.
+
+    Hardcover gives only full dates and uses January 1 for an unknown month
+    and day (#2218). Such a date keeps its supplied text beside the year.
+    """
+    normalized, actual = normalize_date_value(lexical)
+    if (
+        precision is DatePrecision.YEAR
+        and actual is DatePrecision.DAY
+        and normalized.endswith("-01-01")
+    ):
+        return normalized[:4], DatePrecision.YEAR
+    return normalized, actual
+
+
 def publication_date_is_voting(value: str, precision: DatePrecision) -> bool:
     """Accept only source lexicals whose retained precision can vote."""
     if type(precision) is not DatePrecision:
         raise ReportValueError("date precision is inconsistent")
-    _, actual = normalize_date_value(value)
+    _, actual = stated_date_value(value, precision)
     if actual is not precision:
         raise ReportValueError("date precision is inconsistent")
     return (
@@ -2091,7 +2109,7 @@ class ProviderClaim:
                 type(self.date_precision) is not DatePrecision
                 or type(self.date_lexical) is not str
                 or (self.value, self.date_precision)
-                != normalize_date_value(self.date_lexical)
+                != stated_date_value(self.date_lexical, self.date_precision)
             )
         ) or (
             (not is_date or self.state is not FieldState.VALID)
@@ -2156,7 +2174,9 @@ class ProviderClaim:
             )
             if state is FieldState.VALID and value is not None:
                 date_lexical = value if date_lexical is None else date_lexical
-                normalized, inferred_precision = normalize_date_value(date_lexical)
+                normalized, inferred_precision = stated_date_value(
+                    date_lexical, date_precision
+                )
                 value = normalized
                 date_precision = (
                     inferred_precision if date_precision is None else date_precision
@@ -2370,7 +2390,9 @@ class ProviderEvidence:
             expected_event is not None or is_publication_text
         ) and self.date_normalized is None:
             try:
-                normalized, precision = normalize_date_value(self.value)
+                normalized, precision = stated_date_value(
+                    self.value, self.date_precision
+                )
             except ReportValueError:
                 pass
             else:
@@ -2400,7 +2422,7 @@ class ProviderEvidence:
                 or (self.date_precision is None) != (self.date_normalized is None)
                 or (
                     self.date_normalized is not None
-                    and normalize_date_value(self.value)
+                    and stated_date_value(self.value, self.date_precision)
                     != (self.date_normalized, self.date_precision)
                 )
             ):
@@ -8392,6 +8414,7 @@ def finalize_candidate_comparisons(
                     claim.date_lexical,
                     ClaimScope.EDITION,
                     date_event=DateEvent.MANIFESTATION_PUBLICATION,
+                    date_precision=claim.date_precision,
                     date_confidence=DateLinkConfidence.UNRESOLVED,
                     source_ordinal=next_source_ordinal,
                 )

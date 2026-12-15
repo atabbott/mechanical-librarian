@@ -470,7 +470,7 @@ and rate-limit holds are in
   asks with one to four distinct EPUB package creators that have no role or an
   author role, and the lane records that basis. A WORK lane keeps no overflow
   witness ([ADR-0056](../architecture/decisions/0056-edition-overflow-work-witness.md)).
-- **Google Books.** The work relation is `unresolved`; none is invented.
+- **Google Books.** The work relation is `unresolved`.
   Descriptions use the inert Google Books visible-text projection. The
   optional API key appears in no report, log or artifact.
 - **Open Library.** A closed allowlist of rich evidence is kept; subjects stay
@@ -494,8 +494,7 @@ before it sends a request
 ([ADR-0101](../architecture/decisions/0101-reuse-stored-provider-answers.md)).
 An answer held for the same request is read exactly as a live one: it counts
 against the same attempt, retry and byte ceilings and passes the same decoder
-and parser. Only the pacing wait and the request are skipped. A miss asks the
-provider. The provider's `accessed_at` is set by its first request:
+and parser. Only the pacing wait and the request are skipped. The provider's `accessed_at` is set by its first request:
 the fetch time of the held answer that served it, or now when that request
 goes live.
 
@@ -516,10 +515,11 @@ goes live.
 
 - Dates keep their exact lexical, precision, event and scope; precision is
   never filled in. Only `Z` or `±HH:MM` offsets become typed claims.
-- On an audiobook title-and-author lane, Hardcover's book states its release
-  date as the work's first publication (`work_first_publication`, work
-  scope), last among the book's claims. It is offered only while no recording
-  is admitted; an ebook lane states none
+- A Hardcover January 1 is its year alone, kept beside the supplied date:
+  Hardcover uses it for an unknown month and day. No other source's is.
+- On an audiobook title-and-author lane, Hardcover's release date is the
+  work's first publication (`work_first_publication`, work scope), last among
+  the book's claims and offered only while no recording is admitted
   ([ADR-0061](../architecture/decisions/0061-audiobook-provider-posture.md)).
 - A provider date counts for this edition only when a checksum-valid local and
   provider ISBN family match exactly. Other dates stay visible as incompatible.
@@ -529,7 +529,6 @@ goes live.
   Diacritics are never stripped.
 - A provider title or subtitle with a control or format character (such as
   U+200B) is a value-free `malformed` claim; over-long text is `oversized`.
-  Safe Unicode is kept exactly and never stripped into agreement.
 - Creator agreement needs the complete ordered same-role set; a producer
   suffix is ignored. Fuzzy matching, token subsets, rank and repeated queries
   never create agreement.
