@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -38,6 +39,7 @@ from mechanical_librarian.application.review_web import (
     _cursor_binding,
     _report_authors,
     _report_facts,
+    _review_search,
 )
 from mechanical_librarian.domain.review_browse import LibraryReportFacts
 
@@ -45,8 +47,10 @@ from mechanical_librarian.domain.review_browse import LibraryReportFacts
 # rule's reason, either of which may be absent (#1372 PR 4b).
 # v3: a switch names the taste profile version and rules that made it, or
 # null for a measured switch or fill (#1372 PR 5, K10).
-ReviewCoversSchemaVersion = Literal["review-covers-v3"]
-REVIEW_COVERS_SCHEMA: Final[ReviewCoversSchemaVersion] = "review-covers-v3"
+# v4: a page names its number, the search it holds and a cursor back to the
+# page before (#2194).
+ReviewCoversSchemaVersion = Literal["review-covers-v4"]
+REVIEW_COVERS_SCHEMA: Final[ReviewCoversSchemaVersion] = "review-covers-v4"
 ReviewCoverCalibrationSchemaVersion = Literal["review-cover-calibration-v3"]
 REVIEW_COVER_CALIBRATION_SCHEMA: Final[ReviewCoverCalibrationSchemaVersion] = (
     "review-cover-calibration-v3"
@@ -63,8 +67,13 @@ COVER_GROUPS: tuple[CoverGroup, ...] = (
     "auto",
     "none",
 )
-# Pages of 50 books, with "Show more covers" for the next (#1363 Q9).
-COVER_PAGE_SIZE = 50
+# Pages of 25 works, as Works shows, and 50 covers under All's wall (#2194).
+COVER_PAGE_SIZE: dict[CoverView, int] = {
+    "decide": 25,
+    "kept": 25,
+    "switched": 25,
+    "all": 50,
+}
 # One calibration session's picks (#1372 S3), and how many of them may share
 # a first author, or a series.
 CALIBRATION_SIZE = 25
@@ -169,6 +178,9 @@ class CalibrationRow:
 class CoverPageSnapshot:
     rows: tuple[CoverRow, ...]
     counts: dict[CoverView, int]
+    # The tab's works matching the search before this page, and in all.
+    before: int = 0
+    matched: int = 0
 
 
 class CoverBrowseStore(Protocol):
@@ -178,6 +190,9 @@ class CoverBrowseStore(Protocol):
         limit: int,
         after: CoverKey | None,
         review_case_id: str | None = None,
+        *,
+        before: CoverKey | None = None,
+        search: str | None = None,
     ) -> CoverPageSnapshot: ...
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]: ...
     def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None: ...
@@ -285,9 +300,14 @@ def _cover_item(
     }
 
 
-def _encode_cover_cursor(key: CoverKey, view: CoverView) -> str:
+CoverDirection = Literal["after", "before"]
+
+
+def _encode_cover_cursor(
+    key: CoverKey, view: CoverView, query: str | None, direction: CoverDirection
+) -> str:
     payload = json.dumps(
-        [_cursor_binding("covers", view, None), *key],
+        [_cursor_binding("covers", view, query), direction, *key],
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")
@@ -297,7 +317,11 @@ def _encode_cover_cursor(key: CoverKey, view: CoverView) -> str:
     return cursor
 
 
-def _decode_cover_cursor(cursor: str | None, view: CoverView) -> CoverKey | None:
+def _decode_cover_cursor(
+    cursor: str | None, view: CoverView, query: str | None
+) -> tuple[CoverDirection, CoverKey] | None:
+    """A cursor's direction and row key. A cursor is bound to its tab and
+    search, so one minted under another search is refused."""
     if cursor is None:
         return None
     try:
@@ -315,17 +339,18 @@ def _decode_cover_cursor(cursor: str | None, view: CoverView) -> CoverKey | None
         types = _KEY_TYPES[view]
         if (
             type(raw) is not list
-            or len(raw) != len(types) + 1
-            or raw[0] != _cursor_binding("covers", view, None)
+            or len(raw) != len(types) + 2
+            or raw[0] != _cursor_binding("covers", view, query)
+            or raw[1] not in ("after", "before")
             or any(
                 type(value) is not kind
-                for value, kind in zip(raw[1:], types, strict=True)
+                for value, kind in zip(raw[2:], types, strict=True)
             )
         ):
             raise ValueError
     except (ValueError, UnicodeDecodeError):
         raise ReviewWebError("request") from None
-    return tuple(raw[1:])
+    return raw[1], tuple(raw[2:])
 
 
 def cover_page(
@@ -333,22 +358,43 @@ def cover_page(
     view: str,
     cursor: str | None,
     cover: str | None = None,
+    *,
+    query: str | None = None,
 ) -> dict[str, object]:
     """One page of a Covers tab, with every tab's count.
 
     ``cover`` reads only that book under the tab, so a link to a book past
-    the first page opens it on its own; it takes no cursor.
+    the first page opens it on its own; it takes no cursor and no search.
+    ``query`` keeps the works whose title or an author holds it. A page names
+    its number and the cursors to the pages either side (#2194).
     """
     if view not in COVER_VIEWS:
         raise ReviewWebError("request")
+    search = _review_search(query)
     if cover is not None and (
-        cursor is not None or type(cover) is not str or not _CASE_ID.fullmatch(cover)
+        cursor is not None
+        or search is not None
+        or type(cover) is not str
+        or not _CASE_ID.fullmatch(cover)
     ):
         raise ReviewWebError("request")
-    after = _decode_cover_cursor(cursor, view)
+    size = COVER_PAGE_SIZE[view]
+    decoded = _decode_cover_cursor(cursor, view, search)
+    direction, key = decoded if decoded is not None else ("after", None)
     try:
-        snapshot = store.read_review_covers(view, COVER_PAGE_SIZE + 1, after, cover)
-        page = snapshot.rows[:COVER_PAGE_SIZE]
+        snapshot = store.read_review_covers(
+            view,
+            size,
+            key if direction == "after" else None,
+            cover,
+            before=key if direction == "before" else None,
+            search=search,
+        )
+        if direction == "before" and not snapshot.rows:
+            # Every work before this page has left the tab since: Previous
+            # starts again from the first page rather than an empty one.
+            snapshot = store.read_review_covers(view, size, None, None, search=search)
+        page = snapshot.rows[:size]
         items = [_cover_item(row) for row in page]
     except ReviewWebError:
         raise
@@ -356,12 +402,21 @@ def cover_page(
         # The store is bound by composition and declares no error type; a page
         # this view cannot render fails whole rather than dropping a work.
         raise ReviewWebError("unavailable") from error
+    # One book read on its own sits on no page of the tab.
+    paged = cover is None
     return {
         "counts": dict(snapshot.counts),
         "items": items,
-        "next_cursor": _encode_cover_cursor(page[-1].key, view)
-        if len(snapshot.rows) > COVER_PAGE_SIZE
+        "next_cursor": _encode_cover_cursor(page[-1].key, view, search, "after")
+        if paged and page and snapshot.matched - snapshot.before - len(page) > 0
         else None,
+        # The page holding the works before this one; after decisions it may
+        # hold fewer than a page (#1633 B1 keeps Next from skipping).
+        "page": math.ceil(snapshot.before / size) + 1 if paged else 1,
+        "previous_cursor": _encode_cover_cursor(page[0].key, view, search, "before")
+        if paged and page and snapshot.before > 0
+        else None,
+        "query": search,
         "schema_version": REVIEW_COVERS_SCHEMA,
         "view": view,
     }

@@ -2184,6 +2184,9 @@ class _CoversResponse(_ClosedModel):
     counts: _CoverCounts
     items: list[_CoverWork] = Field(max_length=50)
     next_cursor: str | None
+    page: int = Field(ge=1)
+    previous_cursor: str | None
+    query: str | None = Field(max_length=128)
     schema_version: ReviewCoversSchemaVersion
     view: Literal["decide", "kept", "switched", "all"]
 
@@ -6042,12 +6045,15 @@ def _register_cover_routes(
         view: Literal["decide", "kept", "switched", "all"] = Query(default="decide"),
         cursor: str | None = Query(default=None, max_length=6144),
         cover: str | None = Query(default=None, max_length=76),
+        q: str | None = Query(default=None, max_length=128),
         ml_session: str | None = Security(session_cookie),
     ) -> _CoversResponse | Response:
-        """Read-only: one page of 50 books under a Covers tab, with each count.
+        """Read-only: one page under a Covers tab, with each tab's count: 25
+        works, or 50 under All, with cursors to the pages either side.
 
-        With ``cover``, the page holds only that book, wherever it falls in
-        the tab, so a link opens it without reading the pages before it.
+        ``q`` keeps the works whose title or an author holds it. With
+        ``cover``, the page holds only that book, wherever it falls in the
+        tab, so a link opens it without reading the pages before it.
         """
 
         def read(check_active: Callable[[], None]) -> _CoversResponse:
@@ -6058,6 +6064,7 @@ def _register_cover_routes(
                         view=view,
                         cursor=cursor,
                         cover=cover,
+                        query=q,
                         check_active=check_active,
                     )
                 )

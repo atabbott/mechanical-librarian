@@ -236,7 +236,7 @@ export interface LibrarySearch {
   /** Duplicates: the open group's key, and the match level when not the default. */
   group?: string
   match?: DuplicatesMatch
-  /** Duplicates: the list page after the first; Works pages by `cursor`. */
+  /** Duplicates: the list page after the first; Works and Covers page by `cursor`. */
   page?: number
   /** The Covers tab, and the book whose covers are open in it. */
   tab?: CoversTab
@@ -1543,7 +1543,7 @@ export interface ReviewHttp {
   /** A Covers tab's page after `cursor`, or only the book `cover` under it. */
   getCovers(
     view: CoverTab,
-    at?: { cursor?: string; cover?: string },
+    at?: { cursor?: string; cover?: string; q?: string },
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<CoversView>
@@ -2106,13 +2106,14 @@ export class ReviewApiClient implements ReviewHttp {
   }
   async getCovers(
     view: CoverTab,
-    at: { cursor?: string; cover?: string } = {},
+    at: { cursor?: string; cover?: string; q?: string } = {},
     signal?: AbortSignal,
     workClass: ReadWorkClass = 'foreground',
   ) {
     const p = new URLSearchParams({ view })
     if (at.cursor) p.set('cursor', at.cursor)
     if (at.cover) p.set('cover', at.cover)
+    if (at.q) p.set('q', at.q)
     return await this.read(`/api/v1/covers?${p}`, signal, workClass)
   }
   async getDuplicates(

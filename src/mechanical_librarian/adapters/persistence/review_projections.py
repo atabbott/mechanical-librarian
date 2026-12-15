@@ -1365,6 +1365,9 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         limit: int,
         after: CoverKey | None,
         review_case_id: str | None = None,
+        *,
+        before: CoverKey | None = None,
+        search: str | None = None,
     ) -> CoverPageSnapshot:
         with self._consistent_review_read():
             return read_cover_page(
@@ -1374,6 +1377,8 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 after,
                 review_case_id,
                 self._current_cover_authority(),
+                before=before,
+                search=search,
             )
 
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]:

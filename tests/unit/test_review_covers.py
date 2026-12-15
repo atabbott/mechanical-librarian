@@ -90,10 +90,14 @@ class _Library:
 
 
 def _page(
-    store: Any, view: str, cursor: Any, cover: str | None = None
+    store: Any,
+    view: str,
+    cursor: Any,
+    cover: str | None = None,
+    query: str | None = None,
 ) -> dict[str, Any]:
     """``cover_page``'s document, typed for the assertions below."""
-    return cast(dict[str, Any], cover_page(store, view, cursor, cover))
+    return cast(dict[str, Any], cover_page(store, view, cursor, cover, query=query))
 
 
 # A calibration library's base report offers up to three more candidates,
@@ -639,12 +643,16 @@ def test_a_replaced_preview_is_missing_unless_listed_and_bound(
     assert error.value.code == "missing"
 
 
-def test_pages_hold_fifty_books_and_a_cursor_reads_the_rest(tmp_path: Path) -> None:
-    items = tuple(f"item-{index}" for index in range(1, COVER_PAGE_SIZE + 3))
+def test_pages_hold_twenty_five_works_and_read_forward_and_back(
+    tmp_path: Path,
+) -> None:
+    size = COVER_PAGE_SIZE["kept"]
+    items = tuple(f"item-{index}" for index in range(1, size + 3))
     with _library(tmp_path, items) as library:
         first = _page(library.repository, "kept", None)
-        assert len(first["items"]) == COVER_PAGE_SIZE
-        assert first["counts"]["kept"] == COVER_PAGE_SIZE + 2
+        assert len(first["items"]) == size
+        assert (first["page"], first["previous_cursor"]) == (1, None)
+        assert first["counts"]["kept"] == size + 2
         cursor = first["next_cursor"]
         assert isinstance(cursor, str)
         # A book on the first page leaves the tab, as a decision moves it: the
@@ -652,19 +660,118 @@ def test_pages_hold_fifty_books_and_a_cursor_reads_the_rest(tmp_path: Path) -> N
         _switch(library, "item-1", plan="1", at=100, original=None)
         second = _page(library.repository, "kept", cursor)
         assert len(second["items"]) == 2
-        assert second["next_cursor"] is None
-        assert second["counts"]["kept"] == COVER_PAGE_SIZE + 1
+        assert (second["page"], second["next_cursor"]) == (2, None)
+        assert second["counts"]["kept"] == size + 1
         shown = {item["review_case_id"] for item in first["items"] + second["items"]}
         assert shown == set(library.cases.values())
-        # A cursor is bound to its tab.
+        # Previous reads the works before the page: the first page less the
+        # one that left, so nothing is shown twice.
+        back = _page(library.repository, "kept", second["previous_cursor"])
+        assert (back["page"], back["previous_cursor"]) == (1, None)
+        assert [item["review_case_id"] for item in back["items"]] == [
+            item["review_case_id"] for item in first["items"][1:]
+        ]
+        forward = _page(library.repository, "kept", back["next_cursor"])
+        assert forward["items"] == second["items"]
+        # A cursor is bound to its tab and its search.
         with pytest.raises(ReviewWebError):
             _page(library.repository, "all", cursor)
+        with pytest.raises(ReviewWebError):
+            _page(library.repository, "kept", cursor, query="item")
     with pytest.raises(ReviewWebError):
         _page(library.repository, "everything", None)
 
 
+def test_previous_starts_again_from_the_first_page_once_the_works_before_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(COVER_PAGE_SIZE, "kept", 2)
+    with _library(tmp_path, tuple(f"item-{index}" for index in range(1, 6))) as library:
+        named = {case: item for item, case in library.cases.items()}
+        first = _page(library.repository, "kept", None)
+        second = _page(library.repository, "kept", first["next_cursor"])
+        # Both books on the first page are decided and leave Kept.
+        for index, shown in enumerate(first["items"], start=1):
+            _switch(
+                library,
+                named[shown["review_case_id"]],
+                plan=str(index),
+                at=100 * index,
+                original=None,
+            )
+        back = _page(library.repository, "kept", second["previous_cursor"])
+    assert back["items"] == second["items"]
+    assert (back["page"], back["previous_cursor"]) == (1, None)
+    assert isinstance(back["next_cursor"], str)
+
+
+def test_switched_reads_back_newest_first_and_counts_the_works_before(
+    tmp_path: Path,
+) -> None:
+    """Switched runs newest first, so a page read back from a key reverses it
+    and still lists the page in the tab's order."""
+    items = tuple(f"item-{index}" for index in range(1, 6))
+    with _library(tmp_path, items) as library:
+        for index, item in enumerate(items, start=1):
+            _switch(library, item, plan=str(index), at=100 * index, original=None)
+        store = library.repository
+        first = store.read_review_covers("switched", 2, None)
+        second = store.read_review_covers("switched", 2, first.rows[-1].key)
+        back = store.read_review_covers("switched", 2, None, before=second.rows[0].key)
+    assert [row.switched_at for row in first.rows + second.rows] == [500, 400, 300, 200]
+    assert (first.before, first.matched) == (0, 5)
+    assert (second.before, second.matched) == (2, 5)
+    assert back.rows == first.rows
+    assert back.before == 0
+
+
+def test_all_holds_fifty_covers_a_page(tmp_path: Path) -> None:
+    items = tuple(f"item-{index}" for index in range(1, 31))
+    with _library(tmp_path, items) as library:
+        every = _page(library.repository, "all", None)
+        kept = _page(library.repository, "kept", None)
+    assert COVER_PAGE_SIZE["all"] == 50
+    assert (len(every["items"]), every["next_cursor"]) == (30, None)
+    assert len(kept["items"]) == 25
+    assert isinstance(kept["next_cursor"], str)
+
+
+def test_a_search_keeps_the_works_whose_title_or_an_author_holds_it(
+    tmp_path: Path,
+) -> None:
+    works = {
+        "item-1": _Work(authors=("Mara Venn",)),
+        "item-2": _Work(authors=("Hal Okafor",)),
+        "item-3": _Work(authors=("Petra 100% Lund",)),
+    }
+    with _library(tmp_path, tuple(works), works=works) as library:
+        title = _page(library.repository, "all", None)["items"][0]["title"]
+        found = _page(library.repository, "all", None, query="  hal   OKAFOR ")
+        assert [item["review_case_id"] for item in found["items"]] == [
+            library.cases["item-2"]
+        ]
+        # The search is echoed as read, and the tab counts stay the tab's.
+        assert found["query"] == "hal OKAFOR"
+        assert found["counts"]["all"] == 3
+        assert (found["page"], found["next_cursor"], found["previous_cursor"]) == (
+            1,
+            None,
+            None,
+        )
+        # % and _ are the text itself, not patterns.
+        assert len(_page(library.repository, "all", None, query="100%")["items"]) == 1
+        assert len(_page(library.repository, "all", None, query="%")["items"]) == 1
+        assert _page(library.repository, "all", None, query="_")["items"] == []
+        # Every work shares the title.
+        assert (
+            len(_page(library.repository, "kept", None, query=title.upper())["items"])
+            == 3
+        )
+        assert _page(library.repository, "all", None, query="   ")["query"] is None
+
+
 def test_a_linked_book_is_read_on_its_own_wherever_it_falls(tmp_path: Path) -> None:
-    items = tuple(f"item-{index}" for index in range(1, COVER_PAGE_SIZE + 3))
+    items = tuple(f"item-{index}" for index in range(1, COVER_PAGE_SIZE["all"] + 3))
     with _library(tmp_path, items) as library:
         # The last book by title, past the first page.
         last = _page(
@@ -674,17 +781,37 @@ def test_a_linked_book_is_read_on_its_own_wherever_it_falls(tmp_path: Path) -> N
         )["items"][-1]
         page = _page(library.repository, "all", None, last["review_case_id"])
         assert page["items"] == [last]
-        assert page["next_cursor"] is None
-        assert page["counts"]["all"] == COVER_PAGE_SIZE + 2
+        # It sits on no page of the tab: no number past the first, no cursors.
+        assert (page["page"], page["next_cursor"], page["previous_cursor"]) == (
+            1,
+            None,
+            None,
+        )
+        assert page["counts"]["all"] == COVER_PAGE_SIZE["all"] + 2
         # Only under a tab that holds it, and never with a cursor.
         assert (
             _page(library.repository, "switched", None, last["review_case_id"])["items"]
             == []
         )
-        for cursor, cover in (("x", last["review_case_id"]), (None, "review_case_x")):
-            with pytest.raises(ReviewWebError) as refused:
-                _page(library.repository, "all", cursor, cover)
-            assert refused.value.code == "request"
+
+
+@pytest.mark.parametrize(
+    ("cursor", "cover", "query"),
+    [
+        pytest.param(None, None, "x" * 129, id="search-too-long"),
+        pytest.param(None, "item-2", "hal", id="linked-book-with-search"),
+        pytest.param("x", "item-1", None, id="linked-book-with-cursor"),
+        pytest.param(None, "review_case_x", None, id="book-not-held"),
+    ],
+)
+def test_a_covers_read_refuses_what_it_cannot_answer(
+    tmp_path: Path, cursor: str | None, cover: str | None, query: str | None
+) -> None:
+    with _library(tmp_path, ("item-1", "item-2")) as library:
+        linked = library.cases.get(cover, cover) if cover else None
+        with pytest.raises(ReviewWebError) as refused:
+            _page(library.repository, "all", cursor, linked, query=query)
+        assert refused.value.code == "request"
 
 
 @contextmanager
@@ -767,6 +894,10 @@ def test_the_covers_route_is_private_bounded_and_serves_previews_only(
             assert before.headers["cache-control"] == "no-store, private"
             assert client.get("/api/v1/covers?view=everything").status_code == 422
             assert client.get("/api/v1/covers?cursor=bogus").status_code == 400
+            assert client.get("/api/v1/covers?q=" + "x" * 129).status_code == 422
+            searched = client.get("/api/v1/covers?view=all&q=nothing+here").json()
+            assert (searched["items"], searched["query"]) == ([], "nothing here")
+            assert searched["counts"]["all"] == 2
             linked = client.get(
                 f"/api/v1/covers?view=all&cover={library.cases['item-2']}"
             ).json()
@@ -1031,7 +1162,7 @@ def test_a_cursor_carries_the_longest_accepted_title_and_item(
     """A page ending on a long title or item id still reads the next page."""
     title = "\u66f8" * 512
     items = tuple(
-        f"{index:03d}-" + "i" * 500 for index in range(1, COVER_PAGE_SIZE + 3)
+        f"{index:03d}-" + "i" * 500 for index in range(1, COVER_PAGE_SIZE["all"] + 3)
     )
     with _library(tmp_path, items, title=title) as library:
         first = _page(library.repository, "all", None)
