@@ -442,6 +442,10 @@ that is the next attempt.
 | "Audiobookshelf may have received a write the previous build sent, so nothing was changed. Start the previous build with the connection reachable and let it finish. Upgrades has the steps." | [Writes still under way](#writes-still-under-way). |
 | "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
 
+When the page shows because a store could not be moved to `/data/set-aside/`,
+do not restore a backup: free space or fix the volume's ownership, then
+restart, and the start finishes the move.
+
 ## What is refused
 
 The container does not start the server on the application database in these

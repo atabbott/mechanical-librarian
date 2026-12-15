@@ -432,7 +432,9 @@ def test_the_set_aside_runs_after_the_upgrade_and_only_when_it_goes_ahead(
             "set_aside_stores",
             "select_first_boot_mode",
         ]
-        calls.set_aside_stores.assert_called_once_with(root)
+        calls.set_aside_stores.assert_called_once_with(
+            root, grace_seconds=container.STOP_GRACE_SECONDS
+        )
         calls.reset_mock()
         calls.upgrade_on_start.return_value = Waiting.NEWER_BUILD
         container.main([])

@@ -8,6 +8,8 @@ alone is refused by its opener as before.
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -210,18 +212,25 @@ def _events(capsys: pytest.CaptureFixture[str]) -> list[dict[str, object]]:
     return [json.loads(line) for line in capsys.readouterr().err.splitlines()]
 
 
-def _hot(path: Path) -> None:
+def _hot(
+    path: Path,
+    statements: tuple[str, ...] = ("CREATE TABLE IF NOT EXISTS filler(value BLOB)",),
+    padding: str = "INSERT INTO filler VALUES(randomblob(2000))",
+) -> None:
     """Leave a hot rollback journal beside `path`, as a crash mid-write does:
-    the file and journal are copied while a write is spilled but uncommitted."""
+    the file and journal are copied while a write is spilled but uncommitted.
+    By default the write adds a table, so the file read without its journal
+    is another schema than the file the journal restores."""
     work = path.with_name("work-" + path.name)
     shutil.copyfile(path, work)
     connection = sqlite3.connect(work, isolation_level=None)
     connection.execute("PRAGMA journal_mode=DELETE")
     connection.execute("PRAGMA cache_size=1")
     connection.execute("BEGIN IMMEDIATE")
-    connection.execute("CREATE TABLE IF NOT EXISTS filler(value BLOB)")
+    for statement in statements:
+        connection.execute(statement)
     for _ in range(200):
-        connection.execute("INSERT INTO filler VALUES(?)", (os.urandom(2000),))
+        connection.execute(padding)
     shutil.copyfile(work, path)
     shutil.copyfile(f"{work}-journal", f"{path}-journal")
     connection.execute("ROLLBACK")
@@ -514,17 +523,157 @@ def test_a_held_volume_lock_shows_in_use_and_moves_nothing(
     assert _events(capsys) == [{"event": "upgrade_waiting", "reason": "in_use"}]
 
 
-def test_a_failed_move_shows_stopped(
+def test_a_move_that_fails_before_moving_a_file_leaves_the_store(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nothing is half-moved: the empty partial folder goes, the store stays
+    for its opener, and the start goes on without a waiting page."""
+    data = _volume(tmp_path)
+    _build(data, "catalogue", "earlier")
+    before = _snapshot(data)
+    refused = OSError(errno.EACCES, "refused")
+    with patch.object(store_set_aside.os, "rename", side_effect=refused):
+        assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+    assert _events(capsys) == []
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert os.listdir(data / "set-aside") == [f"catalogue-{STAMP}"]
+
+
+def test_a_full_volume_shows_no_space_and_moves_nothing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     data = _volume(tmp_path)
     _build(data, "catalogue", "earlier")
-    with patch.object(store_set_aside.os, "rename", side_effect=OSError):
+    before = _snapshot(data)
+    mkdir = os.mkdir
+
+    def full(path: object, *arguments: object, **keywords: object) -> None:
+        if str(path).endswith(".partial"):
+            raise OSError(errno.ENOSPC, "full")
+        mkdir(path, *arguments, **keywords)  # type: ignore[arg-type]
+
+    with patch.object(store_set_aside.os, "mkdir", side_effect=full):
+        assert set_aside_stores(data, clock=lambda: NOW) is Waiting.NO_SPACE
+    assert _snapshot(data) == before
+    assert _events(capsys) == [{"event": "upgrade_waiting", "reason": "no_space"}]
+
+
+def test_a_move_that_fails_after_moving_a_file_shows_stopped(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No store opens beside a half-moved one; the next start finishes it."""
+    data = _volume(tmp_path)
+    path = data / "catalogue.sqlite3"
+    _earlier_catalogue_in_wal(path)
+    rename = os.rename
+    calls = 0
+
+    def second_fails(*arguments: object, **keywords: object) -> None:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise OSError(errno.EIO, "failed")
+        rename(*arguments, **keywords)  # type: ignore[arg-type]
+
+    with patch.object(store_set_aside.os, "rename", side_effect=second_fails):
         assert set_aside_stores(data, clock=lambda: NOW) is Waiting.STOPPED
+    partial = data / "set-aside" / f".catalogue-{STAMP}.partial"
+    assert os.listdir(partial) == ["catalogue.sqlite3"]
     assert _events(capsys) == [{"event": "upgrade_waiting", "reason": "stopped"}]
-    # The next start finishes the move.
     assert set_aside_stores(data, clock=lambda: NOW + 5) is None
     assert os.listdir(data / "set-aside") == [f"catalogue-{STAMP}"]
+    assert sorted(os.listdir(data)) == ["private", "set-aside"]
+
+
+def test_a_start_waits_for_the_volume_lock_within_its_grace(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """As the upgrade does: retried once a second, then `in_use`."""
+    data = _volume(tmp_path)
+    _build(data, "catalogue", "earlier")
+    holder = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    ticks = iter(range(100))
+    sleeps: list[float] = []
+    try:
+        assert (
+            set_aside_stores(
+                data,
+                grace_seconds=3,
+                clock=lambda: NOW,
+                monotonic=lambda: next(ticks),
+                sleep=sleeps.append,
+            )
+            is Waiting.IN_USE
+        )
+        assert sleeps == [1, 1]
+        assert _events(capsys) == [{"event": "upgrade_waiting", "reason": "in_use"}]
+
+        def released(_seconds: float) -> None:
+            os.close(holder)
+
+        assert (
+            set_aside_stores(data, grace_seconds=610, clock=lambda: NOW, sleep=released)
+            is None
+        )
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(holder)
+    assert os.listdir(data / "set-aside") == [f"catalogue-{STAMP}"]
+
+
+def test_a_check_copy_left_by_the_catalogue_open_is_removed(tmp_path: Path) -> None:
+    data = _volume(tmp_path)
+    left = data / ".catalogue.sqlite3-check-0123456789abcdef"
+    left.mkdir(mode=0o700)
+    (left / "catalogue.sqlite3").write_bytes(b"x")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    (elsewhere / "file").write_bytes(b"x")
+    (data / ".catalogue.sqlite3-check-fedcba9876543210").symlink_to(elsewhere)
+    wide = data / ".catalogue.sqlite3-check-aaaaaaaaaaaaaaaa"
+    wide.mkdir(mode=0o700)
+    wide.chmod(0o755)
+    (data / ".catalogue.sqlite3-check-short").mkdir(mode=0o700)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert sorted(os.listdir(data)) == [
+        ".catalogue.sqlite3-check-aaaaaaaaaaaaaaaa",
+        ".catalogue.sqlite3-check-fedcba9876543210",
+        ".catalogue.sqlite3-check-short",
+        "private",
+    ]
+    assert (elsewhere / "file").read_bytes() == b"x"
+
+
+def test_the_journal_applied_copy_decides_not_the_live_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An exact catalogue whose interrupted write had deleted its version
+    row: read without its journal the file is another schema and passes its
+    integrity check, so a probe of the live file would move it. The
+    journal-applied copy is exact, so it stays, journal and all."""
+    data = _volume(tmp_path)
+    path = _build(data, "catalogue", "exact")
+    connection = sqlite3.connect(path, isolation_level=None)
+    connection.execute("PRAGMA journal_mode=DELETE")
+    connection.close()
+    _hot(
+        path,
+        ("DELETE FROM catalogue_schema",),
+        "INSERT INTO catalogue_generations(fingerprint,current) "
+        "VALUES(hex(randomblob(32)),0)",
+    )
+    live = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    try:
+        assert catalogue_module.other_schema(live)
+        assert live.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    finally:
+        live.close()
+    before = _snapshot(data)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+    assert _events(capsys) == []
 
 
 class _Killed(BaseException):

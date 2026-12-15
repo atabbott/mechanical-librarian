@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import calendar
 import contextlib
+import errno
 import fcntl
 import os
 import re
@@ -79,31 +80,74 @@ _STORES: tuple[
 _NAMES = "|".join(name for name, *_ in _STORES)
 _FOLDER = re.compile(rf"({_NAMES})-(\d{{4}}-\d\d-\d\dT\d{{6}}Z)")
 _PARTIAL = re.compile(rf"\.({_NAMES})-(\d{{4}}-\d\d-\d\dT\d{{6}}Z)\.partial")
+# The private copy the catalogue's own open checks a hot journal on, left
+# behind only by a crash during that check.
+_CHECK = re.compile(r"\.catalogue\.sqlite3-check-[0-9a-f]{16}")
 
 
 def set_aside_stores(
-    data: Path, *, clock: Callable[[], float] = time.time
+    data: Path,
+    *,
+    grace_seconds: float = 0,
+    clock: Callable[[], float] = time.time,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> Waiting | None:
     """Move each store of another schema aside; None to go on to the server.
 
-    `in_use` while another process holds the volume, with nothing moved;
-    `stopped` when a move could not be made or finished, so no store opens
-    beside a half-moved one. Each reason is logged as `upgrade_waiting`.
+    Taking the volume's lock is retried once a second for `grace_seconds`,
+    as the upgrade does; `in_use` after that, with nothing moved. A failed
+    move is `no_space` on a full volume, `stopped` while a partial folder
+    holds a moved file, so no store opens beside a half-moved one, and
+    otherwise None, the store left for its opener. Each reason is logged as
+    `upgrade_waiting`.
     """
     reason: Waiting | None = None
+    deadline = monotonic() + grace_seconds
     volume = os.open(data, _DIRECTORY)
     try:
-        fcntl.flock(volume, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        while True:
+            try:
+                fcntl.flock(volume, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if monotonic() >= deadline:
+                    raise
+                sleep(1)
         _set_aside(data, clock())
     except BlockingIOError:
         reason = Waiting.IN_USE
-    except OSError:
-        reason = Waiting.STOPPED
+    except OSError as error:
+        reason = _after_failure(data / SET_ASIDE, error)
     finally:
         os.close(volume)
     if reason is not None:
         emit_upgrade_waiting(reason.value)
     return reason
+
+
+def _after_failure(folder: Path, error: OSError) -> Waiting | None:
+    """Remove each empty partial folder, so nothing is half-moved and each
+    store stays for its opener, unless one holds a moved file: the next
+    start moves the rest. A folder that cannot be read counts as holding one."""
+    held = False
+    try:
+        for entry in folder.iterdir():
+            if _PARTIAL.fullmatch(entry.name) and _private(entry.lstat()):
+                try:
+                    entry.rmdir()
+                except OSError:
+                    held = True
+    except FileNotFoundError:
+        pass
+    except OSError:
+        held = True
+    if not held:
+        with contextlib.suppress(OSError):
+            folder.rmdir()
+    if error.errno == errno.ENOSPC:
+        return Waiting.NO_SPACE
+    return Waiting.STOPPED if held else None
 
 
 def _private(information: os.stat_result) -> bool:
@@ -115,6 +159,10 @@ def _private(information: os.stat_result) -> bool:
 
 
 def _set_aside(data: Path, now: float) -> None:
+    for entry in os.listdir(data):
+        check = data / entry
+        if _CHECK.fullmatch(entry) and _private(check.lstat()):
+            shutil.rmtree(check)
     folder = data / SET_ASIDE
     try:
         information: os.stat_result | None = folder.lstat()

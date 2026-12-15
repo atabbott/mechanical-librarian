@@ -7,8 +7,6 @@ states the invariants the code must keep; exact shapes live in the
 [configuration reference](../reference/configuration.md) and
 [ADRs](decisions/README.md).
 
-In short:
-
 - Media is read-only. The only writes are guarded metadata and cover updates
   through Audiobookshelf's supported API, each with a pre-read and a read-back.
 - No report, proposal, model output or policy preview carries write authority.
@@ -184,7 +182,7 @@ session-checked cover previews addressed by digest (`private,
 max-age=31536000, immutable`). Logout keeps the browser cache, which
 can show a viewed cover for up to a year. The library cover route serves only
 the preview the current report binds to the item's cover, and the
-earlier-choice route only an asked, unwritten cover answer's (#2154),
+earlier-choice route only an asked, unwritten cover answer's,
 digest-verified and never decoded.
 
 The preparation panel's book names (at most five current and eight recent)
@@ -193,7 +191,7 @@ support bundles or reviewer input. `GET /api/v1/updates` streams
 invalidation, never state: each frame is a sequence, a topic and an optional
 case identity, and the session is re-checked throughout. Only an
 authenticated shell names its stream position, non-secret, granting
-nothing: `after` only picks exact replay or resync (#2117).
+nothing: `after` only picks exact replay or resync.
 
 ### Settings API
 
@@ -281,7 +279,7 @@ request whose headers take over 10 seconds or whose body takes 30 more.
 ## Credentials and egress
 
 Secrets are read only in infrastructure while building their named client.
-Every HTTP client ignores ambient proxy settings, follows no redirect itself,
+Every HTTP client ignores ambient proxy settings, follows no redirect,
 verifies certificate and host name on HTTPS, and uses an explicit timeout and
 one connection. No endpoint is arbitrary.
 
@@ -297,7 +295,8 @@ transport detail: the owner's CSRF-bound check, or a backoff for availability.
 ### Providers and recovery
 
 Metadata providers, provider cover admission and recovery are in
-[provider egress](provider-egress.md), part of this authority.
+[provider egress](provider-egress.md), part of this authority: a change
+there is reviewed exactly as one here.
 
 ## Parsers and hostile input
 
@@ -386,7 +385,7 @@ of two or more letters. Letter count and order count, no NFKC,
 confusable mapping or other dot character applies, a fold that would merge two
 listed creators is skipped, and the fold never removes an agreement the
 unfolded comparison makes. Sidecar belonging compares creators exactly until
-#1418 (#1780). The fold is read only on ADR-0096's level path (#1355).
+#1418. The fold is read only on ADR-0096's level path.
 Belonging never reads the level.
 
 Incumbent description HTML is rendered by the one provider renderer, which
@@ -421,7 +420,7 @@ Owner taste rules reach the builder and the
 capped at 8 KiB. A judge verdict is admitted only by a reference sent in that
 request and rule numbers of its version. A verdict marks and orders a
 suggestion, and the owner's answer is the ordinary cover decision, with its
-own checks. Once qualified, a verdict may also choose an automatic write inside the eligible set, under its own
+own checks. Once qualified, a verdict may choose an automatic write inside the eligible set, under its own
 identity and record; the owner's choice or hold refuses it when minted and
 again when written. It adds no egress or credential. Try again needs the
 owner session and its request token and must name the profile version in
@@ -537,8 +536,8 @@ provider request or support bundle, and never served. Only the owner can
 choose it. Put back is an owner cover decision
 ([ADR-0049](decisions/0049-owner-confirmed-cover-considerations.md)) under
 every effect guard; it is refused as stale before commit once the copy is
-released, and an original changed in Audiobookshelf first ends the write stale
-(#1363). An undecodable original is offered with no preview (#1362).
+released, and an original changed in Audiobookshelf first ends the write stale.
+An undecodable original is offered with no preview.
 
 An owner link names the provider record that is a work's book
 ([ADR-0104](decisions/0104-owner-identity-links.md)). It is written only by
@@ -588,11 +587,11 @@ conflicts go to the owner, never to a write. The explicit flag is set only by
 an exact positive. A level admission under Book matching
 (`review.work_identity`) reaches owner review and the stored would-admit
 note only, and decides nothing automatically (no qualified option, ADR-0093
-switch or fill, or ADR-0095 automatic mode) until #1418 (#1355). Evidence
+switch or fill, or ADR-0095 automatic mode) until #1418. Evidence
 only an owner link or its anchor admitted is shadow-first in the same way: it
 reaches owner review and the shadow decision's would-admit note, never an
 automatic decision, cover switch, description application or identifier
-proposal, until its own rules qualify (#1479).
+proposal, until its own rules qualify.
 
 ### Consent and guarded effects
 
@@ -666,9 +665,8 @@ does not admit. Each accepted gap below needs volume write access:
   upgrades it as [`regenerate-derived`](#operator-and-maintainer-tools)
   does; a newer build's ledger waits, and no record or other format needs a
   clean rebuild.
-- The entry point moves a healthy catalogue, recovery or session database
-  of another schema to `/data/set-aside/`; the server's open still refuses
-  one.
+- A start moves a healthy catalogue, recovery or session database
+  of another schema to `/data/set-aside/`; the server's open refuses one.
 - `regenerate-derived` checks an earlier ledger's rows only on a migrated
   scratch copy, so a value only the newer format admits is accepted.
 - A read-only open re-evaluates every CHECK constraint, because
@@ -717,8 +715,8 @@ Status and support routes need the session; export also needs CSRF and is
 re-redacted and size-bounded. Secrets, target values, paths, databases,
 environment, media and cover bytes never enter diagnostics. Process events on
 standard error carry only allow-listed keys with closed values, never a
-title, query, URL, body, exception message, credential, path or item id,
-and nothing is persisted
+title, query, URL, body, exception message, credential, path or item id;
+writing them never raises into the caller and nothing is persisted
 ([log lines](../operations/observability.md#log-lines)).
 
 ## Operator and maintainer tools

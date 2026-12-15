@@ -84,7 +84,7 @@ def _serve() -> None:
         SQLiteRegenerationStore(DATABASE, lambda: int(time.time())),
         configuration=lambda: load_configuration_file(CONFIG),
         grace_seconds=STOP_GRACE_SECONDS,
-    ) or set_aside_stores(DATA)
+    ) or set_aside_stores(DATA, grace_seconds=STOP_GRACE_SECONDS)
     if waiting is not None:
         serve_upgrade_waiting(CONFIG, HOST, PORT, waiting)
         return

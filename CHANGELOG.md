@@ -21,11 +21,12 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command (in progress)
 
-- An upgrade that changes the schema of the catalogue, the provider-recovery
-  database or the session database no longer stops the container. The start
-  moves the old file into `/data/set-aside/`, logs `store_set_aside` and
-  starts a fresh store; the folder is deleted 30 days later. Pending provider
-  retries are lost and every browser signs in again (#2202).
+- A schema change to the catalogue, provider-recovery or session database no
+  longer stops the container: the start moves the old file into
+  `/data/set-aside/` (deleted 30 days later), logs `store_set_aside` and
+  starts fresh, losing pending provider retries and every browser's sign-in.
+  A catalogue left mid-write by a crash now opens with the write undone,
+  instead of refusing every start (#2202).
 - **Ledger migration.** An unexpected answer from Audiobookshelf around a
   write no longer stops writes to that field for good. A `5xx`, `408` or `429`
   answer is waited out as Audiobookshelf being unavailable, like a lost
