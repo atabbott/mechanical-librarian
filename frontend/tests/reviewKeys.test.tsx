@@ -56,6 +56,11 @@ const subtitle: Field = {
   proposalId: 'proposal-subtitle',
   targetFingerprint: 'fingerprint-subtitle',
 }
+const digits = ['1', '2', '3', '4', '5', '6', '7', '8', '9']
+const withNewValues = (...values: string[]): Field => ({
+  ...subtitle,
+  proposedValues: values.map((value) => ({ kind: 'text', value })),
+})
 const enteredTitle: Field = {
   ...base,
   classification: 'human_recorded',
@@ -312,10 +317,15 @@ describe('reviewKey', () => {
     return keyboard
   }
   it('maps the review keys and ignores everything else', () => {
-    expect(
-      ['j', 'K', '1', '2', '3', 'e', 'U', '?'].map((key) => reviewKey(event({ key }))),
-    ).toEqual(['j', 'k', '1', '2', '3', 'e', 'u', '?'])
-    expect(['4', 'a', 'Enter', ' ', 'Escape'].map((key) => reviewKey(event({ key })))).toEqual([
+    expect(['j', 'K', ...digits, 'e', 'U', '?'].map((key) => reviewKey(event({ key })))).toEqual([
+      'j',
+      'k',
+      ...digits,
+      'e',
+      'u',
+      '?',
+    ])
+    expect(['0', 'a', 'Enter', ' ', 'Escape'].map((key) => reviewKey(event({ key })))).toEqual([
       null,
       null,
       null,
@@ -399,24 +409,27 @@ describe('review keys', () => {
     })
   })
 
-  it('numbers the first three cards with hidden badges and leaves radio names alone', async () => {
-    const fourCards = {
-      ...subtitle,
-      proposedValues: [...subtitle.proposedValues, { kind: 'text' as const, value: 'Third' }],
-    }
+  it('4 records the third new value on a field with four cards', async () => {
+    const http = store(() => [withNewValues('First', 'Second', 'Third')])
+    await openAt(http, 'subtitle')
+    await press('4')
+    await waitFor(() => expect(http.recordDecision).toHaveBeenCalledTimes(1))
+    expect(sent(http)[0]).toMatchObject({ selectedValue: { kind: 'text', value: 'Third' } })
+  })
+
+  it('numbers the first nine cards with hidden badges and leaves radio names alone', async () => {
+    const values = digits.map((digit) => `Subtitle ${digit}`)
     await openAt(
-      store(() => [fourCards]),
+      store(() => [withNewValues(...values)]),
       'subtitle',
     )
     const radios = screen.getAllByRole('radio')
     expect(
       radios.map((radio) => radio.querySelector('kbd[aria-hidden="true"]')?.textContent),
-    ).toEqual(['1', '2', '3', undefined])
+    ).toEqual([...digits, undefined])
     expect(radios.map((radio) => radio.getAttribute('aria-label'))).toEqual([
       'Choose current value: Old subtitle',
-      'Choose proposed value: First subtitle',
-      'Choose proposed value: Second subtitle',
-      'Choose proposed value: Third',
+      ...values.map((value) => `Choose proposed value: ${value}`),
     ])
     expect(document.documentElement.dataset.reviewKeys).toBe('on')
   })
@@ -703,6 +716,9 @@ describe('review keys', () => {
     expect(scrolled.mock.calls).toEqual([[0]])
     expect(within(dialog).getByRole('heading', { name: 'Keys' })).toBeInTheDocument()
     expect(dialog).toHaveAccessibleName('Keys')
+    expect(
+      within(dialog).getByText('Choose the value with that number').previousElementSibling,
+    ).toHaveTextContent(/^1 to 9$/u)
     // It opens at its top: focus is on the heading, and Tab goes on to the controls.
     const heading = within(dialog).getByRole('heading', { name: 'Keys' })
     expect(heading).toHaveFocus()

@@ -31,8 +31,7 @@ from mechanical_librarian.interfaces.web.app import (
 )
 
 # Every word the page shows, in one table. The newer-build line is the
-# server's own refusal, so the page and `docker logs` history agree; the
-# write line is `regenerate-derived`'s own (#2155).
+# server's own refusal, so the page and `docker logs` history agree.
 COPY: dict[str, str] = {
     "title": "Not started · Mechanical Librarian",
     "brand": "Mechanical Librarian",
@@ -53,11 +52,6 @@ COPY: dict[str, str] = {
         "Another container is using /data. When it stops, restart this one."
     ),
     Waiting.NEWER_BUILD: str(LedgerFromNewerBuild()),
-    Waiting.MAY_HAVE_RECEIVED: (
-        "Audiobookshelf may have received a write the previous build sent, so "
-        "nothing was changed. Start the previous build with the connection "
-        "reachable and let it finish. Upgrades has the steps."
-    ),
     Waiting.STOPPED: (
         "Mechanical Librarian could not check or upgrade the database, so "
         "nothing was changed. Restart the container to try again. If this page "

@@ -2798,7 +2798,7 @@ class _ActivityLapsedConsent(_ClosedModel):
 
     connection: str
     library: str
-    reason: Literal["destinations_changed", "library_unresolved", "policy_changed"]
+    reason: Literal["library_unresolved", "policy_changed"]
 
 
 class _ActivityPermissionReadiness(_ClosedModel):
@@ -2994,8 +2994,9 @@ class _SetAsideItem(_ClosedModel):
 
 
 class _UpgradeNotice(_ClosedModel):
-    """The answers a regeneration kept and asked again, and what it set
-    aside, until dismissed."""
+    """The answers a regeneration kept and asked again, what it set aside,
+    and the fields a build since the last dismissed notice writes for the
+    first time, until dismissed."""
 
     regeneration_id: StrictStr = Field(min_length=1, max_length=128)
     # The first new cases are still being checked; the counts are so far.
@@ -3011,6 +3012,16 @@ class _UpgradeNotice(_ClosedModel):
     policy_check_settled: bool
     # Questions preparation has sent the reviewer since, with no kept answer.
     reviewer_requests: int = Field(ge=0)
+    # Writes Audiobookshelf may have received before the upgrade, each read
+    # back when the server started (#2200).
+    writes_kept_for_readback: int = Field(ge=0)
+    # Fields a build since the last dismissed notice writes for the first
+    # time (#2184).
+    added_destinations: Annotated[
+        list[_TargetDestination],
+        Field(max_length=16, json_schema_extra={"uniqueItems": True}),
+        AfterValidator(_distinct),
+    ]
 
 
 class _UpgradeNoticeResponse(_ClosedModel):

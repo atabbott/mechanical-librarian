@@ -16,9 +16,13 @@ record (`owner_field_answers`, its question halves included) and Resume's
 history (`owner_field_events`) leave it exactly as they entered, over the
 columns they entered with, and no authority or consent appears, disappears or
 becomes current. Authority a migration invalidates becomes history through
-the revocation that follows it in the same transaction, and a rewritten
-resolution lapses that library's consents because each consent binds the
-resolution it was granted under.
+the revocation that follows it in the same transaction. Each consent binds
+the destination set, the envelope schema and the resolution it was granted
+under, so the run then carries every consent current under the earlier
+format's envelope (`CONSENT_ENVELOPES`) to this build's, a rewritten
+resolution included, and adds each destination this build adds. At an
+unbound generation 1, whose resolution is this build's code, every consent
+current for a resolved library carries (#2184).
 """
 
 from __future__ import annotations
@@ -246,6 +250,49 @@ def _create_field_effect_hold_steps(connection: sqlite3.Connection) -> None:
     connection.execute(V6_FIELD_EFFECT_HOLD_STEPS_SQL)
 
 
+# --- Format 6 -> 7: an upgrade run carries consent (#2184) -------------------
+# A consent's basis may name the run that carried or added it. No row and no
+# object changes: the run's own carry writes those bases after the chain.
+def _consent_bases_admit_upgrades(_connection: sqlite3.Connection) -> None:
+    """Change nothing; format 7 only admits the two upgrade bases."""
+
+
+# Each format's consent envelope inputs, frozen as that format's build had
+# them: (envelope schema, sorted destination set). A run reads the earlier
+# format's entry to know which consents were current before it, and which
+# destinations this build adds.
+_V1_CONSENT_ENVELOPE = (
+    "field-effect-consent-envelope-v1",
+    (
+        "asin",
+        "authors",
+        "cover",
+        "description",
+        "explicit",
+        "genres",
+        "isbn",
+        "language",
+        "narrators",
+        "publishedDate",
+        "publishedYear",
+        "publisher",
+        "series",
+        "subtitle",
+        "tags",
+        "title",
+    ),
+)
+CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
+    1: _V1_CONSENT_ENVELOPE,
+    2: _V1_CONSENT_ENVELOPE,
+    3: _V1_CONSENT_ENVELOPE,
+    4: _V1_CONSENT_ENVELOPE,
+    5: _V1_CONSENT_ENVELOPE,
+    6: _V1_CONSENT_ENVELOPE,
+    7: _V1_CONSENT_ENVELOPE,
+}
+
+
 # This build's chain, in order of `source`.
 LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
     LedgerMigration(
@@ -309,6 +356,7 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
         _create_field_effect_hold_steps,
         created=frozenset({("table", "field_effect_hold_steps")}),
     ),
+    LedgerMigration(6, _consent_bases_admit_upgrades),
 )
 
 
@@ -412,6 +460,7 @@ def migrate_ledger(connection: sqlite3.Connection, version: int, current: int) -
 
 
 __all__ = [
+    "CONSENT_ENVELOPES",
     "LEDGER_MIGRATIONS",
     "V2_REVIEWER_ACCESS_SECRETS_SQL",
     "V2_REVIEWER_ACCESS_SQL",

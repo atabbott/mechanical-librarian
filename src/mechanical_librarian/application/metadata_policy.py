@@ -57,6 +57,7 @@ from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_outcome import (
     CONFLICT_REASONS,
     ShadowOutcomeSet,
+    audiobook_effect_route,
 )
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 
@@ -729,6 +730,53 @@ def _kept_without_alternative(
     return replace(preview, fields=tuple(map(owner_reading, preview.fields)))
 
 
+def _owner_reading(
+    policy: ResolvedMetadataPolicy,
+    report: MetadataReport,
+    proposal: ProposalSet,
+) -> RichMetadataPreview:
+    """One work's rich preview as the owner reads it."""
+    preview = _kept_without_alternative(
+        compile_rich_metadata_preview(policy, report, proposal), proposal
+    )
+    if proposal.media_kind != "audiobook":
+        return preview
+    return replace(
+        preview,
+        fields=tuple(
+            _series_left_to_owner(field, policy, report) for field in preview.fields
+        ),
+    )
+
+
+def _series_left_to_owner(
+    field: RichFieldPreview, policy: ResolvedMetadataPolicy, report: MetadataReport
+) -> RichFieldPreview:
+    """Read a recording's series as left to the owner where its outcome is.
+
+    Automatic never writes some series changes, such as one that only reorders
+    the current list, so the preview does not show them as written (#2230).
+    """
+    setting = dict(policy.destinations)["series"]
+    if (
+        field.field != "series"
+        or field.outcome != "projected"
+        or setting != "automatic"
+        or audiobook_effect_route(
+            report,
+            "series",
+            "series",
+            field.option,
+            field.current_value,
+            field.desired_value,
+            setting,
+        )[0]
+        == "automatic"
+    ):
+        return field
+    return replace(field, outcome="suggested", reason="automatic_unqualified")
+
+
 def _library_impact(
     captured: PolicyPreviewLibraryCapture,
     active: ResolvedMetadataPolicy,
@@ -778,15 +826,11 @@ def _library_impact(
         for report, proposal in pairs
     )
     active_cases = tuple(
-        _kept_without_alternative(
-            compile_rich_metadata_preview(active, report, compiled[0]), compiled[0]
-        )
+        _owner_reading(active, report, compiled[0])
         for (report, _), compiled in zip(pairs, compiled_pairs, strict=True)
     )
     cases = tuple(
-        _kept_without_alternative(
-            compile_rich_metadata_preview(resolved, report, compiled[1]), compiled[1]
-        )
+        _owner_reading(resolved, report, compiled[1])
         for (report, _), compiled in zip(pairs, compiled_pairs, strict=True)
     )
     covers = captured.covers or (None,) * len(pairs)

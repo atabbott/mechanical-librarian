@@ -2434,6 +2434,8 @@ class ReviewApplication:
             notice.set_aside_total,
             notice.policy_check_settled,
             notice.reviewer_requests,
+            notice.writes_kept_for_readback,
+            notice.added_destinations,
         )
 
     def _preparation_running(self) -> bool:

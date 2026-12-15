@@ -25,7 +25,11 @@ from pydantic import (
     model_validator,
 )
 
-from mechanical_librarian.domain.reviewer_access import LabEngine, ModelFamily
+from mechanical_librarian.domain.reviewer_access import (
+    LabEngine,
+    ModelFamily,
+    ReviewerTaskSelection,
+)
 
 ReviewerModelFamiliesSchemaVersion = Literal["reviewer-model-families-v1"]
 REVIEWER_MODEL_FAMILIES_SCHEMA: Final[ReviewerModelFamiliesSchemaVersion] = (
@@ -148,6 +152,14 @@ def family_entry(family: ModelFamily) -> ModelFamilyEntry:
     return next(entry for entry in model_families().families if entry.family == family)
 
 
+def selection_model(selection: ReviewerTaskSelection) -> str:
+    """The model a saved choice runs: its own OpenRouter model, or the one
+    this release pins for its lab family."""
+    if selection.engine == "openrouter":
+        return selection.model
+    return family_entry(selection.family).model
+
+
 def model_entry(engine: LabEngine, model: str) -> ModelFamilyEntry | None:
     """The family whose current model on `engine` is exactly `model`."""
     return next(
@@ -168,4 +180,5 @@ __all__ = [
     "family_entry",
     "model_entry",
     "model_families",
+    "selection_model",
 ]

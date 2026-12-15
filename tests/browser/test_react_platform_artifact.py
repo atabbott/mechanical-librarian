@@ -5273,6 +5273,11 @@ def test_compact_and_enlarged_masthead_never_covers_content() -> None:
                     page.goto(f"https://react-platform.invalid{route}")
                     page.locator("main h1").first.wait_for()
                     page.locator(".masthead .preparation-activity > button").wait_for()
+                    # The heading is there before the page's reads land, and
+                    # until then it may hold nothing to tab to.
+                    page.locator(
+                        "main :is(a[href], button:enabled, input:enabled)"
+                    ).first.wait_for()
                     page.evaluate(_TWO_FRAMES)
                     cover = page.evaluate(_MASTHEAD_COVER)
                     assert cover["static"] == (cover["share"] > 1 / 6), (

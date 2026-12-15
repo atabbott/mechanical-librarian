@@ -8,7 +8,7 @@ build's, so nothing here reads a derived table. Canonical ledger content is
 proved on a private scratch copy that holds the ledger beside this build's
 empty derived partition, the state the next startup validates.
 
-The gate and the report read ledger rows only. The
+Admission's inspection and the report read ledger rows only. The
 retained backup is a verified `VACUUM INTO` copy renamed into
 `regeneration-backup`, then its list of the cover files that exist (#2187).
 On a short volume, a held copy of the same epoch whose ledger matches the
@@ -36,6 +36,7 @@ from typing import NamedTuple, NoReturn, TypeVar
 from urllib.parse import quote
 
 from mechanical_librarian._version import __version__
+from mechanical_librarian.adapters.persistence import ledger_migrations
 from mechanical_librarian.adapters.persistence.binding import (
     DatabaseInUse,
     _connect_bound,
@@ -48,6 +49,8 @@ from mechanical_librarian.adapters.persistence.crash_recovery import (
 )
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _OWNER_ACTION_FAILURES,
+    FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+    consent_envelope_identity,
 )
 from mechanical_librarian.adapters.persistence.field_effects import (
     SQLiteFieldEffectRepository,
@@ -108,7 +111,15 @@ from mechanical_librarian.application.regenerate_derived import (
     RegenerationRefusal,
     WorkField,
 )
-from mechanical_librarian.domain.field_effect import FieldEffectOperation
+from mechanical_librarian.domain.field_effect import (
+    SUPPORTED_DESTINATIONS,
+    FieldEffectOperation,
+)
+from mechanical_librarian.domain.metadata_policy import (
+    MetadataPolicyError,
+    MetadataPolicyProfile,
+    resolve_policy,
+)
 from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
 
 _INCOMPATIBLE = "database is unavailable or incompatible"
@@ -134,6 +145,11 @@ _COUNT_KEYS = (
     "answers_written",
     "authored_unwritten",
     "authorities_revoked",
+    # Consents the run carried to this build's envelope, and destinations it
+    # granted that this build adds (#2184). An audit row written before
+    # ledger format 7 has neither key.
+    "consents_added",
+    "consents_carried",
     # Pointers an earlier build's run deleted or repointed. Since #2154 the
     # run keeps every owner cover pointer, so both are always 0.
     "cover_pointers_deleted",
@@ -144,6 +160,9 @@ _COUNT_KEYS = (
     "derived_objects_dropped",
     "derived_objects_recreated",
     "stopped_for_owner",
+    # Writes that may have reached Audiobookshelf, kept for their read-back
+    # (#2200). An audit row written before it has no such key.
+    "writes_kept_for_readback",
     *_CLOSURE_KEYS,
     *_FLAG_KEYS,
 )
@@ -632,11 +651,11 @@ def _indexes_only(connection: sqlite3.Connection) -> bool:
     )
 
 
-# --- The gate and the report (ledger rows only) ------------------------------
+# --- The report (ledger rows only) ------------------------------------------
 
 # A plan that sent a write at some point. Retried after it, as `retryable`,
 # `claimed` again, or `stale` while its connection is down, the earlier
-# outcome is still unknown (the previous build settles it by read-back).
+# outcome is still unknown, so every run keeps it for its read-back (#2200).
 _SENT_ONCE = (
     "EXISTS (SELECT 1 FROM field_effect_events applying WHERE "
     "applying.plan_id=plan.plan_id AND applying.kind='applying')"
@@ -654,12 +673,21 @@ _RETIRABLE_SQL = (
     + _RETIRABLE_PLAN
     + " ORDER BY plan.rowid"
 )
-# A plan that may have reached Audiobookshelf: only the previous build can
-# settle it, so it blocks every run.
-_SENT_SQL = (
-    "SELECT plan.connection_name,plan.library_name,plan.work_id,plan.destination "
+# A retry or connection wait after a send, which every run moves to its
+# read-back before any authority is revoked (ADR-0108 step 4, #2200).
+_KEEP_SQL = (
+    "SELECT plan.document FROM field_effects plan WHERE "
+    + _RETRIED
+    + " AND "
+    + _SENT_ONCE
+    + " ORDER BY plan.rowid"
+)
+# A plan that may have reached Audiobookshelf: the server reads each back
+# from Audiobookshelf when it starts, and none stops a run (#2200).
+_READBACK_SQL = (
+    "SELECT plan.connection_name,plan.library_name "
     "FROM field_effects plan WHERE plan.state IN ('applying','reconciling') "
-    "OR (" + _RETRIED + " AND " + _SENT_ONCE + ") ORDER BY plan.rowid"
+    "OR (" + _RETRIED + " AND " + _SENT_ONCE + ")"
 )
 # An open Resume request is one with no completion or supersession whose
 # latest event is not its failure: a failed request is not open (ADR-0108).
@@ -868,19 +896,6 @@ class SQLiteRegenerationSession:
     def _inspect(self, configured: Libraries | None) -> Inspection:
         connection = self._connection
         causes = self._causes(configured)
-        blocking = [
-            BlockingItem(
-                Reason.MAY_HAVE_RECEIVED,
-                causes(name, library, destination),
-                name,
-                library,
-                item,
-                destination,
-            )
-            for name, library, item, destination in connection.execute(
-                _SENT_SQL
-            ).fetchall()
-        ]
         retirable: list[BlockingItem] = []
         for name, library, item, destination in connection.execute(
             _OPEN_RESUME_SQL
@@ -903,7 +918,6 @@ class SQLiteRegenerationSession:
             )
             retirable.append(BlockingItem(Reason.POLICY, policy_causes))
         return Inspection(
-            tuple(blocking),
             tuple(retirable),
             self._reports(),
             backup_held(self._binding.parent_descriptor),
@@ -918,6 +932,7 @@ class SQLiteRegenerationSession:
         covers: dict[tuple[str, str], list[WorkField]] = {}
         covers_asked: dict[tuple[str, str], list[WorkField]] = {}
         stopped: dict[tuple[str, str], list[WorkField]] = {}
+        readback: dict[tuple[str, str], int] = {}
         for (
             name,
             library,
@@ -950,6 +965,8 @@ class SQLiteRegenerationSession:
             _STOPPED_SQL
         ).fetchall():
             stopped.setdefault((name, library), []).append(WorkField(item, destination))
+        for name, library in connection.execute(_READBACK_SQL).fetchall():
+            readback[name, library] = readback.get((name, library), 0) + 1
         keys = sorted(
             {
                 *unwritten,
@@ -959,6 +976,7 @@ class SQLiteRegenerationSession:
                 *covers,
                 *covers_asked,
                 *stopped,
+                *readback,
             }
         )
         return tuple(
@@ -972,6 +990,7 @@ class SQLiteRegenerationSession:
                 covers=tuple(covers.get((name, library), ())),
                 covers_asked=tuple(covers_asked.get((name, library), ())),
                 stopped=tuple(stopped.get((name, library), ())),
+                readback=readback.get((name, library), 0),
             )
             for name, library in keys
         )
@@ -1012,12 +1031,11 @@ class SQLiteRegenerationSession:
         rename it to `regeneration-backup/epoch-<n>.sqlite3`, replacing any
         earlier copy (ADR-0108 step 5), then write its list beside it
         (#2187). With `keep_earlier` the copies of earlier epochs stay until
-        the run's transaction commits, so a run that then stops at the gate
-        or the report still holds them (#2149); a copy of the current epoch
-        is replaced as before. A full volume is the free-space refusal; any
-        other error before the rename stops the run with nothing changed,
-        and a list that cannot be written leaves a copy that keeps every
-        file."""
+        the run's transaction commits, so a run that then stops at the report
+        still holds them (#2149); a copy of the current epoch is replaced as
+        before. A full volume is the free-space refusal; any other error
+        before the rename stops the run with nothing changed, and a list that
+        cannot be written leaves a copy that keeps every file."""
         with self._named_failures():
             self._back_up(keep_earlier)
 
@@ -1213,13 +1231,19 @@ class SQLiteRegenerationSession:
            is in, so nothing a migration rewrites is dropped before it runs;
         2. ledger writes from ledger rows only. Each pending migration runs
            first (`migrate_ledger`, from the ledger's format to this
-           build's, as admission's dry run ran it); then every run's closure
+           build's, as admission's dry run ran it); then every run keeps
+           each retry or connection wait after a send for its read-back
+           (`_keep_for_readback`, #2200), before anything revokes its
+           authority; then every run's closure
            of the plans never sent (`_close_unsent`) and, with the flag, of
            open Resume requests and a processing policy change
            (`_close_flagged`); then every current authority is revoked
            through the existing revocation, which makes authority a
            migration invalidated history, every owner cover pointer kept
-           (#2154); then `ledger_meta` takes the next epoch and this build's derived
+           (#2154); then every consent current before the chain is carried
+           to this build's envelope, with each destination this build adds,
+           against each library's resolution read before the chain
+           (#2184); then `ledger_meta` takes the next epoch and this build's derived
            version and digest;
         3. recreate every derived object from this build and its seed rows;
            the empty scan table makes the next start ask every configured
@@ -1239,9 +1263,19 @@ class SQLiteRegenerationSession:
             connection,
             ledger_objects_at(before[0], LEDGER_FORMAT_VERSION, build.ledger_objects),
         )
+        libraries = tuple(
+            library
+            for (library,) in connection.execute(
+                "SELECT DISTINCT json_extract(document,'$.consent.library') "
+                "FROM field_effect_consents WHERE current=1 ORDER BY 1"
+            )
+        )
+        consenting = _resolved_policy_ids(connection, libraries)
+        unbound = _unbound_libraries(connection, libraries)
         migrate_ledger(connection, before[0], LEDGER_FORMAT_VERSION)
         at = self._clock()
         effects = _field_effects(connection, self._binding)
+        _keep_for_readback(connection, effects, at)
         counts.update(_close_unsent(connection, effects, at))
         closed: tuple[_Key, ...] = ()
         if retire_pending:
@@ -1249,6 +1283,14 @@ class SQLiteRegenerationSession:
             counts.update(flagged)
         _require_closed(connection)
         counts["authorities_revoked"] = _revoke_authorities(connection, effects, at)
+        counts["consents_carried"], counts["consents_added"] = (
+            effects._carry_consents_across_upgrade_in_transaction(
+                _consent_carries(connection, before[0], consenting, unbound),
+                _added_destinations(before[0]),
+                before[1] + 1,
+                at,
+            )
+        )
         connection.execute(
             "UPDATE ledger_meta SET derived_epoch=derived_epoch+1,derived_version=?,"
             "derived_schema_digest=? WHERE singleton=1",
@@ -1263,6 +1305,7 @@ class SQLiteRegenerationSession:
             )
             counts["covers_unwritten"] += len(report.covers) + len(report.covers_asked)
             counts["stopped_for_owner"] += len(report.stopped)
+            counts["writes_kept_for_readback"] += report.readback
         (hwm,) = connection.execute(
             "SELECT ordinal FROM owner_answer_ordinal WHERE singleton=1"
         ).fetchone()
@@ -1434,6 +1477,124 @@ def _recreate_derived(connection: sqlite3.Connection, build: BuildPartition) -> 
     return len(build.derived_objects)
 
 
+# Each library's resolution in the active generation, as
+# `current_resolved_policy_id` reads it.
+_RESOLUTION_SQL = (
+    "SELECT state.generation,resolution.resolved_policy_id,draft.document "
+    "FROM metadata_policy_state state JOIN metadata_policy_drafts draft "
+    "ON draft.policy_id=state.active_policy_id "
+    "LEFT JOIN metadata_policy_resolutions resolution "
+    "ON resolution.generation=state.generation AND resolution.library_name=? "
+    "WHERE state.singleton=1"
+)
+
+
+def _resolved_policy_ids(
+    connection: sqlite3.Connection, libraries: tuple[str, ...]
+) -> dict[str, str | None]:
+    """Each library's resolved policy id, or None when the active policy
+    resolves none for it. A first generation that stores no resolution
+    resolves from its profile; one that cannot be read refuses the run
+    rather than lapse a consent (#2184)."""
+    resolved: dict[str, str | None] = {}
+    for library in libraries:
+        row = connection.execute(_RESOLUTION_SQL, (library,)).fetchone()
+        if row is not None and row[1] is not None:
+            resolved[library] = row[1]
+        elif row is not None and row[0] == 1:
+            try:
+                profile = MetadataPolicyProfile.from_data(json.loads(row[2]))
+                resolved[library] = resolve_policy(profile, library).resolved_id
+            except (MetadataPolicyError, ValueError, TypeError) as error:
+                raise MetadataReportError(_INCOMPATIBLE) from error
+        else:
+            resolved[library] = None
+    return resolved
+
+
+def _unbound_libraries(
+    connection: sqlite3.Connection, libraries: tuple[str, ...]
+) -> frozenset[str]:
+    """The libraries whose resolution is an unbound first generation's: one
+    this build's code works out, since none is stored (#2184)."""
+    return frozenset(
+        library
+        for library in libraries
+        if (row := connection.execute(_RESOLUTION_SQL, (library,)).fetchone())
+        is not None
+        and row[0] == 1
+        and row[1] is None
+    )
+
+
+def _consent_carries(
+    connection: sqlite3.Connection,
+    version: int,
+    before: dict[str, str | None],
+    unbound: frozenset[str],
+) -> tuple[tuple[str, str | None, str], ...]:
+    """Each library with a consent current before the chain, under format
+    `version`'s envelope over its resolution then, with that envelope and
+    this build's over its resolution now. At an unbound first generation,
+    whose resolution is this build's code, every consent current for a
+    resolved library carries, so its envelope then is None. A library whose
+    consent was current and that resolves no policy after the chain refuses
+    the run rather than lapse it (#2184)."""
+    schema_version, destinations = ledger_migrations.CONSENT_ENVELOPES[version]
+    after = _resolved_policy_ids(connection, tuple(before))
+    carries: list[tuple[str, str | None, str]] = []
+    for library, resolved in before.items():
+        if resolved is None:
+            continue
+        outgoing = (
+            None
+            if library in unbound
+            else consent_envelope_identity(
+                library,
+                resolved,
+                destinations=destinations,
+                schema_version=schema_version,
+            )
+        )
+        if (
+            connection.execute(
+                "SELECT 1 FROM field_effect_consents WHERE current=1 "
+                "AND json_extract(document,'$.consent.library')=? "
+                "AND json_extract(document,'$.consent.envelope_identity')"
+                "=coalesce(?,json_extract(document,'$.consent.envelope_identity'))",
+                (library, outgoing),
+            ).fetchone()
+            is None
+        ):
+            continue
+        now = after[library]
+        if now is None:
+            raise MetadataReportError(_INCOMPATIBLE)
+        carries.append(
+            (
+                library,
+                outgoing,
+                consent_envelope_identity(
+                    library,
+                    now,
+                    destinations=SUPPORTED_DESTINATIONS,
+                    schema_version=FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+                ),
+            )
+        )
+    return tuple(carries)
+
+
+def _added_destinations(version: int) -> tuple[str, ...]:
+    """The destinations this build writes that format `version` did not."""
+    return tuple(
+        sorted(
+            set(SUPPORTED_DESTINATIONS)
+            - set(ledger_migrations.CONSENT_ENVELOPES[version][1])
+        )
+    )
+
+
 def _unreachable(*_arguments: object) -> NoReturn:
     raise MetadataReportError(_INCOMPATIBLE)
 
@@ -1456,6 +1617,25 @@ def _field_effects(
         current_cover_authority=_unreachable,
     )
     return effects
+
+
+def _keep_for_readback(
+    connection: sqlite3.Connection, effects: SQLiteFieldEffectRepository, at: int
+) -> None:
+    """Every run's keeping of the writes that may have reached Audiobookshelf
+    (ADR-0108 step 4, #2200): each retry, claim or connection wait after a
+    send moves to `reconciling` (`restart_readback`) with its targeted read
+    pending, keeping its attempt, claim token and history, as the server's
+    restart does for a plan found `applying`. It runs before any revocation,
+    which closes a retry or a connection wait but never a read-back, so the
+    write is never closed unread and never sent again. A plan already
+    `applying` or `reconciling` is left as it is."""
+    for (document,) in connection.execute(_KEEP_SQL).fetchall():
+        operation = FieldEffectOperation.from_json(document)
+        kept = operation.transition("reconciling", at=at, failure="restart_readback")
+        effects._update_field_effect(kept, operation.state)
+        effects._append_field_effect_event(kept, "reconciling", kept.updated_at)
+        effects._upsert_field_effect_action(kept, "targeted_read", "pending", 0, at)
 
 
 def _close_unsent(
@@ -1579,10 +1759,11 @@ def _revoke_authorities(
     connection: sqlite3.Connection, effects: SQLiteFieldEffectRepository, at: int
 ) -> int:
     """Revoke every current authority through the existing revocation, which
-    writes the column and the document together. The gate and every run's
+    writes the column and the document together. Every run's keeping and
     closures leave no plan waiting on one, so no derived reader is reached;
-    one that is fails. A plan stopped for the owner keeps its state and
-    event history: only its authority is revoked."""
+    one that is fails. A plan stopped for the owner, or kept for its
+    read-back, keeps its state and event history: only its authority is
+    revoked."""
     current = connection.execute(
         "SELECT decision_id FROM field_effect_authorities WHERE current=1 ORDER BY rowid"
     ).fetchall()
