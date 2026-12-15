@@ -222,18 +222,17 @@ To go back to the build before the regeneration:
 1. Stop the container.
 2. Move `/data/private/provider-recovery.sqlite` out of the volume. Keep
    `private/provider-responses.sqlite`, `private/reviewer-answers.sqlite`
-   and `private/cover-downloads.sqlite`. A `catalogue-<time>` or
-   `review_sessions-<time>` folder in `/data/set-aside/` whose time (UTC) is
-   at or after the new build's first start means a start of the new build
-   set that store aside: also move `/data/catalogue.sqlite3` or
-   `/data/private/review-sessions.sqlite` out, with any `-journal`, `-wal`
-   or `-shm` file beside it. The previous build creates it again; the next
-   scan fills the catalogue and every browser signs in again. A folder from
-   before the upgrade is no reason to move it. Folders are deleted once 30
-   days old. Whether or not a folder remains, if the previous build refuses
-   the catalogue or the session database when it starts
-   ([Rebuilding one store](#rebuilding-one-store)), stop it and move only
-   the refused file out the same way.
+   and `private/cover-downloads.sqlite`. The previous build refuses a
+   catalogue or session database whose schema it does not know, when it
+   starts or when it first uses the file. If it does, stop it, move only the
+   refused file (`/data/catalogue.sqlite3` or
+   `/data/private/review-sessions.sqlite`) out with any `-journal`, `-wal`
+   or `-shm` file beside it, and start it again. It creates the file again;
+   the next scan fills the catalogue and every browser signs in again. A
+   `catalogue-<time>` or `review_sessions-<time>` folder in
+   `/data/set-aside/` from a start of the new build shows which file is
+   likely to be refused; you can move that file now to save the second
+   stop.
 3. From the volume's directory on the host, put the copy in place of the
    database, owned by the container user:
 
