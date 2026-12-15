@@ -23,6 +23,7 @@ database rows, pointers or artifact files to force a store open.
 | Session database | `/data/private/review-sessions.sqlite` | Optional. Losing it costs one sign-in. Holds only token and client digests. |
 | Catalogue database | `/data/catalogue.sqlite3` | Optional; regenerable. |
 | Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated or migrated, until the next regeneration replaces it, you delete it in Settings, or 30 days after it was taken: a verified copy of the application database from before the run, secrets included in store mode. Beside each copy is a list of the cover files that existed then, which are kept while it is. See [the restore point](upgrades.md#the-restore-point). |
+| Set-aside stores | `/data/set-aside/` | Optional. Catalogue, provider-recovery and session databases the container moved aside after a schema change. Each is deleted 30 days after it was moved. |
 | Retired reviewer directory | `/data/reviewer/` | Left by builds that ran the contained Codex reviewer, and may hold its sign-in. No reviewer uses it now; delete it rather than back it up. |
 | Deploy-side files | outside `/data` | Store mode: `review-bootstrap.json` and its TLS files. File mode: `/data/config.json` and every secret, password-hash and TLS file it names. |
 
@@ -116,7 +117,9 @@ reports from the library but loses history and, in store mode, settings.
 ### Session database refused
 
 The session database opens only when absent or at its exact current schema.
-Anything else stops startup without changing the file. To recover:
+A container start moves a healthy file of another schema to
+`/data/set-aside/` and creates a fresh one. Anything else stops startup
+without changing the file. To recover:
 
 1. Stop the container.
 2. Move the file out of `/data/private/` (keep it if you need to diagnose it).

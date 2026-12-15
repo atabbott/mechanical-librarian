@@ -21,7 +21,8 @@
   (#2149, accepted 2026-12-09); [upgrade on start](#amendment-upgrade-on-start-2155)
   (#2155, accepted 2026-12-11); [the restore point is deleted after 30
   days](#amendment-the-restore-point-is-deleted-after-30-days-2187) (#2187,
-  accepted 2026-12-14)
+  accepted 2026-12-14); [three stores set aside on
+  start](#amendment-three-stores-set-aside-on-start-2202) (#2202, proposed)
 
 ## Owner answers this record rests on
 
@@ -1353,3 +1354,38 @@ a file added after the take is removed while the copy is held and every
 listed file stays; a restore point is not deleted one second before its
 day and is deleted at it, in both modes; an index update over an earlier
 copy leaves it byte-identical.
+
+## Amendment: three stores set aside on start (#2202)
+
+- Status: proposed, for the owner's choice of 2026-12-14 to build all eight
+  unattended-running fixes in 0.40.0.
+
+A build that changed the schema of the catalogue, the provider-recovery
+database or the session database stopped the container until the owner moved
+the file aside; in store mode a changed catalogue left Library unavailable
+instead.
+
+The server's own open of these stores keeps ADR-0013's rule and refuses any
+other schema.
+
+Before the server starts, the container entry point checks each store without
+changing it. When the file is the runtime user's own, opens, passes SQLite's
+integrity check, and its objects or catalogue version differ from this
+build's, the entry point moves it, with any `-journal`, `-wal` or `-shm` file
+beside it, into `/data/set-aside/<store>-<time>/`, and the server creates a
+fresh store. A file with a rollback journal is checked on a private copy with
+the journal applied. A later build's file is moved the same way. Anything else
+is left for the server's open, which refuses as today.
+
+The move holds the volume's lock; while another process holds it, the waiting
+page shows. A start interrupted during a move finishes it before any store
+opens.
+
+One `store_set_aside` log line names each store moved. A set-aside folder is
+deleted at the first start 30 days after it was made.
+
+**Effect on the product boundary.** These stores hold only what the product
+makes again: the next scan fills the catalogue, pending provider retries with
+their backoff and history are lost, and every browser signs in again. Nothing
+in the library or the ledger changes, so this is not destructive work in
+PRODUCT.md's sense.

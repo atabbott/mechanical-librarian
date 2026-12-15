@@ -42,13 +42,13 @@ tables stay separate is recorded in
   tables in place, regenerates derived state from another build, and
   migrates an earlier ledger format. When it cannot, the server shows the
   waiting page and leaves the database as it was, though an index update
-  may already have replaced the restore point; each reason says how to recover (free
-  space, restore the backup after a failed integrity check, start the
-  previous or newer build), as
-  [Upgrades](../operations/upgrades.md#the-waiting-page) lists. A database
-  with no ledger record, or a ledger format this build cannot convert,
-  instead exits with status 1 and needs a
-  [clean rebuild](../operations/upgrades.md#clean-rebuild).
+  may already have replaced the restore point; each reason says how to
+  recover, as [Upgrades](../operations/upgrades.md#the-waiting-page) lists.
+  A database with no ledger record, or a ledger format this build cannot
+  convert, instead exits with status 1 and needs a
+  [clean rebuild](../operations/upgrades.md#clean-rebuild). The entry point
+  also moves a catalogue, recovery or session database of another schema to
+  `/data/set-aside/`.
 - **Owner-only files.** The application, session, provider-response and
   catalogue databases are created `0600` and must be owned by the runtime
   user. The application and catalogue databases refuse a parent directory

@@ -227,7 +227,7 @@ matches the ASIN grammar. One runs at a time per session and 30 per source per
 sliding hour. A source with a current recovery deferral is refused, and one
 whose shared pacer cannot admit it within 10 seconds is refused as busy. The
 search sends one request in the source's existing shape
-([provider egress](provider-egress.md#owner-search)), on a worker thread.
+([provider egress](provider-egress.md#owner-search)).
 
 Search state is held only in process memory, keyed by a digest of the session
 token, under a 256-bit random search ID, for 15 minutes. A new search, logout, a
@@ -297,8 +297,7 @@ transport detail: the owner's CSRF-bound check, or a backoff for availability.
 ### Providers and recovery
 
 Metadata providers, provider cover admission and recovery are in
-[provider egress](provider-egress.md), part of this authority: a change
-there is reviewed exactly as one here.
+[provider egress](provider-egress.md), part of this authority.
 
 ## Parsers and hostile input
 
@@ -356,7 +355,7 @@ an XML or container parser.
 - A folder name or title tag over 255 characters, or holding a control,
   format, surrogate or bidirectional code point, is refused whole. It is only
   query text, never a claim.
-- Sidecars (#1481) are opened `O_NOFOLLOW` and `O_NONBLOCK`, regular files
+- Sidecars are opened `O_NOFOLLOW` and `O_NONBLOCK`, regular files
   only, at most 8 per item and 1 MiB each, track-bound documents first.
   Audiobookshelf's own `metadata.json` and `metadata.abs` are digested and
   never handed to a child. A folder-level document beside another item's audio
@@ -667,6 +666,9 @@ does not admit. Each accepted gap below needs volume write access:
   upgrades it as [`regenerate-derived`](#operator-and-maintainer-tools)
   does; a newer build's ledger waits, and no record or other format needs a
   clean rebuild.
+- The entry point moves a healthy catalogue, recovery or session database
+  of another schema to `/data/set-aside/`; the server's open still refuses
+  one.
 - `regenerate-derived` checks an earlier ledger's rows only on a migrated
   scratch copy, so a value only the newer format admits is accepted.
 - A read-only open re-evaluates every CHECK constraint, because
@@ -715,8 +717,8 @@ Status and support routes need the session; export also needs CSRF and is
 re-redacted and size-bounded. Secrets, target values, paths, databases,
 environment, media and cover bytes never enter diagnostics. Process events on
 standard error carry only allow-listed keys with closed values, never a
-title, query, URL, body, exception message, credential, path or item id;
-writing them never raises into the caller and nothing is persisted
+title, query, URL, body, exception message, credential, path or item id,
+and nothing is persisted
 ([log lines](../operations/observability.md#log-lines)).
 
 ## Operator and maintainer tools
@@ -735,8 +737,7 @@ None of these has target-write, media-write or startup authority.
   and never writes its source.
 - `regenerate-derived`
   ([ADR-0108](decisions/0108-ledger-and-derived-state.md)) alone writes the
-  canonical database outside the server: each container start runs it with
-  `--retire-pending` first, and owners can run it on the stopped volume. Under the binding's lock, contacting nothing, it
+  canonical database outside the server: each container start runs it first, and owners can run it on the stopped volume. Under the binding's lock, contacting nothing, it
   keeps a verified backup, then in one transaction updates only plain
   indexes, or replaces derived state, migrates an earlier ledger, revokes
   authority and closes unsent writes, Resume requests and policy checks. Its report names no

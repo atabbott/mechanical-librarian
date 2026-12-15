@@ -30,7 +30,9 @@ ledger change that cannot be converted is marked **Clean rebuild required**.
 Startup refuses a ledger this build cannot convert. It also refuses one a
 newer build upgraded, and its waiting page says to go back to that build or
 its restore point.
-The other stores and documents keep the rule above.
+The other stores and documents keep the rule above, except that the
+container moves a catalogue, provider-recovery or session database of another
+schema to `/data/set-aside/` when it starts and creates a fresh one.
 [Upgrades](../operations/upgrades.md) says how to do each.
 [ADR-0108](../architecture/decisions/0108-ledger-and-derived-state.md) records
 the two parts and the command, and
@@ -51,7 +53,8 @@ rule for everything else.
   validated when they are read. Scalars keep their exact JSON types: a boolean
   is never accepted as a count, sequence or timestamp.
 - **Nothing is silently deleted.** A refused file is left as it was. Keep it
-  offline if it has value.
+  offline if it has value. A store moved to `/data/set-aside/` is deleted 30
+  days later, with a log line.
 - **Restart and recovery are supported within the current schema.** Restart,
   replay and crash recovery work on exact-current state only. They never
   upgrade an older store.
