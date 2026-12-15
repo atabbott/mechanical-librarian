@@ -376,7 +376,7 @@ Automatic series fills empty fields only and keeps existing memberships. One
 metadata source can tie the series to the work. A missing number stays missing.
 Malformed chosen evidence, or a failed lookup it depends on, makes Automatic
 abstain. Unrelated sources cannot veto. When exactly one source's list contains
-each other proposal as a compatible subset, it may be chosen, in Ask me too,
+each other proposal as a compatible subset, it may be chosen, also in Ask me,
 with its exact order and values. Sources that list the same series with the
 same numbers in different orders give one list, in the order most of them give;
 on a tie, the same order is kept on every read. Other lists are never merged.

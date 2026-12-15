@@ -453,6 +453,27 @@ def _audiobook_destination(identity: str | None, policy_destination: str) -> str
     return "automatic" if identity is not None and identity in passing else "ask"
 
 
+def audiobook_effect_route(
+    report: MetadataReport,
+    destination: str,
+    category: str,
+    option: str,
+    current: object,
+    desired: object,
+    policy_destination: str,
+) -> tuple[str, str | None]:
+    """Where a recording's effect goes, and the identity it would go under.
+
+    The stored outcome and the policy preview both read this, so a preview
+    never shows Automatic writing what it leaves to the owner (#2230).
+    """
+    identity = _audiobook_policy_identity(
+        destination, category, option, current, desired
+    )
+    admitted = identity if admitted_audiobook_identity(report) else None
+    return _audiobook_destination(admitted, policy_destination), identity
+
+
 def _withdrawn_audiobook_identity(
     identity: str | None,
     carried_subtitle: object,
@@ -756,15 +777,13 @@ def _rich_routing(
         rich_destination = destinations[rich_category]
         rich_option: str | None = None
         if media_kind == "audiobook":
-            identity = _audiobook_policy_identity(
+            rich_destination, identity = audiobook_effect_route(
+                report,
                 rich_field,
                 rich_category,
                 options[rich_category],
                 current_values[rich_field],
                 rich[rich_category].desired_value,
-            )
-            rich_destination = _audiobook_destination(
-                identity if admitted_audiobook_identity(report) else None,
                 rich_destination,
             )
             rich_option = None if identity is None else identity.split(":", 1)[1]
@@ -1393,4 +1412,5 @@ __all__ = [
     "ShadowFieldOutcome",
     "ShadowOutcomeError",
     "ShadowOutcomeSet",
+    "audiobook_effect_route",
 ]
