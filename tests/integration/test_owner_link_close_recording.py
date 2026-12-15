@@ -1672,18 +1672,19 @@ def test_no_cover_is_elected_beside_a_close_link(tmp_path: Path) -> None:
 
 
 def test_no_description_is_admitted_beside_a_close_link(tmp_path: Path) -> None:
-    report = _report(tmp_path, CLOSE, _OWN_ASIN)
-    repository = _DescriptionRepository(report)
-    admit_staged_description(
-        cast(Any, repository),
-        cast(
-            Any,
-            SimpleNamespace(
-                review_case_id="review_case_" + "0" * 64, report_id=report.report_id
-            ),
-        ),
-    )
-    assert repository.store_reads == 0
+    def reads(report: MetadataReport) -> int:
+        repository = _DescriptionRepository(report)
+        action = SimpleNamespace(
+            review_case_id="review_case_" + "0" * 64, report_id=report.report_id
+        )
+        admit_staged_description(cast(Any, repository), cast(Any, action))
+        return repository.store_reads
+
+    assert reads(_report(tmp_path / "own-asin", CLOSE, _OWN_ASIN)) == 0
+    assert reads(_beside_another_listing(tmp_path / "beside")) == 0
+    # Control: with nothing linked, the files' own listing decides (ADR-0115).
+    unlinked = _beside_another_listing(tmp_path / "unlinked", link=None)
+    assert reads(unlinked) == 1
 
 
 # --- B8: the app's own matches keep the tight band --------------------------
