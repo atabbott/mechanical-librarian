@@ -311,6 +311,34 @@ def test_between_phone_and_desktop_the_list_shows_alone_until_a_book_opens(
         context.close()
 
 
+@pytest.mark.parametrize("width", [800, 1024])
+def test_between_phone_and_desktop_a_linked_book_that_fails_says_so_above_the_list(
+    browser: Browser, width: int
+) -> None:
+    """A linked book that cannot be read opens nothing, so the list shows;
+    its failure and Reload sit above the list, not in a hidden main area."""
+    context = _context(browser, width)
+    try:
+        page = context.new_page()
+        _serve_cohort(page)
+        page.route(
+            "**/api/v1/covers?*cover=*",
+            lambda route: route.fulfill(status=500, body=""),
+        )
+        page.goto(f"{_COVERS}&tab=kept&cover=case-missing")
+        failure = page.locator(".covers-frame .covers-failure")
+        expect(failure).to_be_visible()
+        expect(failure.get_by_role("button", name="Reload")).to_be_visible()
+        column = _column(page)
+        expect(column).to_be_visible()
+        failure_box = failure.bounding_box()
+        column_box = column.bounding_box()
+        assert failure_box is not None and column_box is not None
+        assert failure_box["y"] + failure_box["height"] <= column_box["y"] + 1
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_320_pixels_with_200_percent_text_reads_whole_on_every_tab(
     browser: Browser, scheme: str

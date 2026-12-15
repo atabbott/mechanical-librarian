@@ -1080,6 +1080,32 @@ describe('Covers view (#1633)', () => {
     expect(document.activeElement?.closest('[data-cover-index]')).toBeNull()
   })
 
+  it('keeps a book picked while the next page reads out of that page', async () => {
+    const user = userEvent.setup()
+    const http = coversHttp({})
+    let release: () => void = () => undefined
+    const kept = page('kept', [work('case-1', 'kept'), work('case-2', 'kept')], 'cursor-2')
+    http.getCovers.mockImplementation(async (view, at) => {
+      if (at?.cursor !== 'cursor-2') return view === 'kept' ? kept : page(view, [])
+      await new Promise<void>((resolve) => (release = resolve))
+      return { ...page('kept', [work('case-3', 'kept')]), page: 2, previous_cursor: 'cursor-1' }
+    })
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=kept', http)
+    await user.click(await screen.findByRole('button', { name: /Next/u }))
+    // The last page still shows while the next one reads; a book picked
+    // there belongs to the last page, not the one on its way.
+    await user.click(screen.getByRole('button', { name: /^Second Book/u }))
+    await act(async () => {
+      release()
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+    })
+    const side = document.querySelector<HTMLElement>('.covers-side')
+    if (!side) throw new Error('the Covers list is required')
+    await within(side).findByRole('button', { name: /^Third Book/u })
+    expect(router.state.location.search).toMatchObject({ cursor: 'cursor-2', cover: 'case-2' })
+    expect(within(side).queryByRole('button', { name: /^Second Book/u })).toBeNull()
+  })
+
   it('counts from the newest page after a page move', async () => {
     const user = userEvent.setup()
     const http = coversHttp({})
@@ -1612,6 +1638,43 @@ describe('Measured cover rules (#1363)', () => {
     await waitFor(() => expect(list()).toHaveLength(1))
     expect(list()[0]).toHaveTextContent(/^Third Book/u)
     expect(within(await shownSwitched()).getByRole('link', { name: 'Third Book' })).toBeVisible()
+  })
+
+  it('closes an open switch that Show leaves out, and moves on only among the rows shown', async () => {
+    const user = userEvent.setup()
+    const switched = page('switched', [
+      switchedFor('case-1', 'below_floor'),
+      switchedFor('case-2', 'sharper_copy'),
+      switchedFor('case-3', 'below_floor'),
+      switchedFor('case-4', 'sharper_copy'),
+    ])
+    const { router } = renderRoute(
+      '/library?lens=all&view=covers&tab=switched&cover=case-1',
+      coversHttp({ switched }),
+    )
+    await shownSwitched()
+    await user.click(screen.getByRole('combobox', { name: 'Show' }))
+    await user.click(screen.getByRole('option', { name: 'Sharper copy available' }))
+    await waitFor(() => expect(router.state.location.search.cover).toBeUndefined())
+    const row = await shownSwitched()
+    expect(within(row).getByRole('link', { name: 'Second Book' })).toBeVisible()
+    // Keep moves to the next row Show lists, past the one it leaves out.
+    await user.click(within(row).getByRole('button', { name: 'Keep' }))
+    await waitFor(() => expect(router.state.location.search.cover).toBe('case-4'))
+  })
+
+  it('moves focus to the next switch after a Keep on the row shown with nothing open', async () => {
+    wideScreen()
+    const user = userEvent.setup()
+    const switched = page('switched', [
+      switchedFor('case-1', 'below_floor'),
+      switchedFor('case-2', 'below_floor'),
+    ])
+    renderRoute('/library?lens=all&view=covers&tab=switched', coversHttp({ switched }))
+    const row = await shownSwitched()
+    expect(within(row).getByRole('link', { name: 'First Book' })).not.toHaveFocus()
+    await user.click(within(row).getByRole('button', { name: 'Keep' }))
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Second Book' })).toHaveFocus())
   })
 
   it('shows a suggestion To decide with its fault and no filter', async () => {

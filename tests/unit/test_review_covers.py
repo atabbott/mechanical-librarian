@@ -768,10 +768,6 @@ def test_a_search_keeps_the_works_whose_title_or_an_author_holds_it(
             == 3
         )
         assert _page(library.repository, "all", None, query="   ")["query"] is None
-        for query, cover in (("x" * 129, None), ("hal", library.cases["item-2"])):
-            with pytest.raises(ReviewWebError) as refused:
-                _page(library.repository, "all", None, cover, query=query)
-            assert refused.value.code == "request"
 
 
 def test_a_linked_book_is_read_on_its_own_wherever_it_falls(tmp_path: Path) -> None:
@@ -797,10 +793,25 @@ def test_a_linked_book_is_read_on_its_own_wherever_it_falls(tmp_path: Path) -> N
             _page(library.repository, "switched", None, last["review_case_id"])["items"]
             == []
         )
-        for cursor, cover in (("x", last["review_case_id"]), (None, "review_case_x")):
-            with pytest.raises(ReviewWebError) as refused:
-                _page(library.repository, "all", cursor, cover)
-            assert refused.value.code == "request"
+
+
+@pytest.mark.parametrize(
+    ("cursor", "cover", "query"),
+    [
+        pytest.param(None, None, "x" * 129, id="search-too-long"),
+        pytest.param(None, "item-2", "hal", id="linked-book-with-search"),
+        pytest.param("x", "item-1", None, id="linked-book-with-cursor"),
+        pytest.param(None, "review_case_x", None, id="book-not-held"),
+    ],
+)
+def test_a_covers_read_refuses_what_it_cannot_answer(
+    tmp_path: Path, cursor: str | None, cover: str | None, query: str | None
+) -> None:
+    with _library(tmp_path, ("item-1", "item-2")) as library:
+        linked = library.cases.get(cover, cover) if cover else None
+        with pytest.raises(ReviewWebError) as refused:
+            _page(library.repository, "all", cursor, linked, query=query)
+        assert refused.value.code == "request"
 
 
 @contextmanager

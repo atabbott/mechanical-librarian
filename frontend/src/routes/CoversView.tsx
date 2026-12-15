@@ -844,9 +844,11 @@ function useCoverQueue(
     retry: false,
   })
   const selected = listed ?? (linked.isSuccess ? linked.data.items[0] : undefined) ?? keep?.work
+  // A book picked while the next page reads is held once that page is on screen.
   if (
     selected !== undefined &&
     selected.review_case_id === selectedId &&
+    !pages.isPlaceholderData &&
     (held?.work !== selected || held.tab !== tab || held.page !== pageId)
   ) {
     const at = works.indexOf(selected)
@@ -910,12 +912,9 @@ function useCoverQueue(
   // An acknowledgement can arrive after the owner has opened another book
   // or tab: the outcome is still recorded, but only the book still open
   // moves on, so a slow answer never takes over the comparison in use.
-  const stillShown = (work: CoverWorkView) => {
-    const current = router.state.location.search as { tab?: CoversTab; cover?: string }
-    return (current.tab ?? 'decide') === tab && current.cover === work.review_case_id
-  }
   // After a choice or a skip the next book opens, so one tap moves on.
-  const advance = (work: CoverWorkView, outcome: Outcome) => {
+  // `among` is the rows a filter leaves; `open` says the address names the book.
+  const advance = (work: CoverWorkView, outcome: Outcome, among = ordered, open = true) => {
     setNotice(outcomeCopy(outcome, work.title))
     if (outcome !== 'skipped') {
       setDone((current) => ({ ...current, [work.review_case_id]: outcome }))
@@ -934,14 +933,17 @@ function useCoverQueue(
       void queryClient.invalidateQueries({ queryKey: ['library'] })
       recordCounts()
     }
-    if (!stillShown(work)) return
+    const current = router.state.location.search as { tab?: CoversTab; cover?: string }
+    const cover = open ? work.review_case_id : undefined
+    if ((current.tab ?? 'decide') !== tab || current.cover !== cover) return
     if (tab === 'all') {
       select(undefined)
       focusBook(work.review_case_id)
       return
     }
-    const index = ordered.indexOf(work)
-    const next = ordered.slice(index + 1).find((item) => marked[item.review_case_id] === undefined)
+    const index = among.indexOf(work)
+    const next = among.slice(index + 1).find((item) => marked[item.review_case_id] === undefined)
+    if (!next && !open) return
     // Switched keeps its last book open, with focus on Change, once none is left.
     select(next?.review_case_id ?? (tab === 'switched' ? work.review_case_id : undefined))
   }
@@ -1084,7 +1086,8 @@ function CoverQueue({
  * measured rule that switched them; fills only under All (#1363 Q14, #1372
  * PR 5 E1). Component state, not a URL parameter; it filters the page shown.
  */
-function useSwitchedShow(works: readonly CoverWorkView[]) {
+type Matcher = (work: CoverWorkView) => boolean
+function useSwitchedShow(works: readonly CoverWorkView[], onShow: (matches: Matcher) => void) {
   const [show, setShow] = useState('all')
   const versions = [
     ...new Set(
@@ -1105,11 +1108,12 @@ function useSwitchedShow(works: readonly CoverWorkView[]) {
   })
   const options = [...versions, ...faults]
   const shown = options.some((option) => option.value === show) ? show : 'all'
-  const matches = (work: CoverWorkView) =>
-    shown === 'all' ||
-    (shown.startsWith('taste-')
-      ? `taste-${String(work.switched?.taste?.version)}` === shown
-      : work.switched?.reason === shown)
+  const matcher = (value: string) => (work: CoverWorkView) =>
+    value === 'all' ||
+    (value.startsWith('taste-')
+      ? `taste-${String(work.switched?.taste?.version)}` === value
+      : work.switched?.reason === value)
+  const matches = matcher(shown)
   const control = options.length ? (
     <div className="covers-show">
       <span aria-hidden="true">Show</span>
@@ -1118,7 +1122,10 @@ function useSwitchedShow(works: readonly CoverWorkView[]) {
         compact
         value={shown}
         options={[{ value: 'all', label: 'All' }, ...options]}
-        onChange={setShow}
+        onChange={(value) => {
+          setShow(value)
+          onShow(matcher(value))
+        }}
       />
     </div>
   ) : null
@@ -1224,7 +1231,10 @@ export default function CoversView() {
       search: { lens: 'all', view: 'covers', tab: next, ...(search.q ? { q: search.q } : {}) },
     })
   }
-  const switched = useSwitchedShow(works)
+  // A Show that leaves out the open row closes it (#2194).
+  const switched = useSwitchedShow(works, (matches) => {
+    if (selected && works.includes(selected) && !matches(selected)) select(undefined)
+  })
   const endPicks = (end: CalibrationEnd) => {
     if (end.kind === 'done') {
       setFocusBuild(true)
@@ -1412,7 +1422,9 @@ export default function CoversView() {
                     now === switchedShown.review_case_id ? undefined : switchedShown.review_case_id,
                   )
                 }
-                onRecorded={(outcome) => queue.advance(switchedShown, outcome)}
+                onRecorded={(o) =>
+                  queue.advance(switchedShown, o, switched.rows, Boolean(selected))
+                }
                 onReplaced={queue.replaced}
               />
             </ul>
