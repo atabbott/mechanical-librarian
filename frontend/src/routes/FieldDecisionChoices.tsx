@@ -278,6 +278,10 @@ export function RecordedFieldObservations({
     </section>
   )
 }
+// Whether a press lands on the card itself, not on a control of its own or the
+// evidence it opened.
+const onCard = (target: EventTarget) =>
+  target instanceof Element && !target.closest('button, a, .choice-evidence')
 export function MetadataChoice({
   advice,
   automatic = false,
@@ -354,6 +358,10 @@ export function MetadataChoice({
         : ''
   const hasEvidence = Boolean(context && (context.evidence.length || context.limitations.length))
   const valueId = useId()
+  const choice = useRef<HTMLButtonElement>(null)
+  // Where a press on the card began. One begun on Evidence or the pin and let
+  // go on the card is a press taken back, not a choice.
+  const pressed = useRef<{ x: number; y: number } | null>(null)
   const kind = advice ? 'advised' : current ? 'current' : 'proposed'
   const choiceName = beforeChange
     ? `Choose the ${longDescription ? 'description before your change' : `value before your change: ${value}`}`
@@ -387,7 +395,23 @@ export function MetadataChoice({
       .join(' ') || undefined
   return (
     <article
-      className={`metadata-choice${current ? ' is-current' : ''}${context?.recommendation === 'recommended' ? ' is-recommended' : ''}${selected || pinned ? ' is-selected' : ''}${expanded ? ' is-evidence-open' : ''}`}
+      className={`metadata-choice${current ? ' is-current' : ''}${context?.recommendation === 'recommended' ? ' is-recommended' : ''}${selected || pinned ? ' is-selected' : ''}${expanded ? ' is-evidence-open' : ''}${disabled || pinned ? '' : ' is-choosable'}`}
+      // Hover anywhere on the card previews its choice, so a click anywhere on
+      // it presses that choice (#2217). A long description's text cannot sit
+      // inside the button, as it has one of its own. Dragging over the text
+      // only selects it; a click inside words already selected still reports
+      // them here, so the selection alone does not tell the two apart.
+      onMouseDown={(event) => {
+        pressed.current = onCard(event.target) ? { x: event.clientX, y: event.clientY } : null
+      }}
+      onClick={(event) => {
+        const from = pressed.current
+        if (!from || !onCard(event.target)) return
+        const moved = Math.hypot(event.clientX - from.x, event.clientY - from.y) > 5
+        if (moved && getSelection()?.type === 'Range') return
+        choice.current?.focus({ preventScroll: true })
+        choice.current?.click()
+      }}
     >
       {longDescription ? (
         <div className="description-choice-content">
@@ -400,6 +424,7 @@ export function MetadataChoice({
         </div>
       ) : null}
       <button
+        ref={choice}
         type="button"
         className="value-choice choice-select"
         aria-label={choiceName}

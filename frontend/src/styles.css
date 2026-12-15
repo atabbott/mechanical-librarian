@@ -1104,6 +1104,10 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .metadata-choice.is-evidence-open { padding-bottom:0; }
 .metadata-choice:hover, .metadata-choice:has(:focus-visible) { background:color-mix(in srgb, var(--accent-soft) 45%, var(--surface-strong)); }
 .metadata-choice:hover .choice-select, .metadata-choice:has(:focus-visible) .choice-select { background:transparent; }
+/* A click anywhere on the card chooses it, but not on the evidence it opened (#2217). */
+.metadata-choice.is-choosable { cursor:pointer; }
+.metadata-choice > .choice-evidence { cursor:auto; }
+.metadata-choice:not(.is-choosable) > .choice-select:enabled { cursor:default; }
 /* Each choice is a radio: a ring on the field line (3:1), whose dot hover
    previews on a lighter wash than chosen. Chosen fills the ring beside a 2px
    edge and the words "Your choice"; recommended keeps only its words (#1290). */

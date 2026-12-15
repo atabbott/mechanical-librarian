@@ -5266,6 +5266,98 @@ def test_library_description_controls_preserve_words_at_enlarged_text(
             browser.close()
 
 
+@pytest.mark.parametrize("touch", [None, (390, 844)], ids=["desktop", "phone"])
+def test_a_long_description_is_chosen_from_anywhere_on_its_card(touch) -> None:
+    """The text and empty space of a choice's card choose it, as its button
+    does; its other controls, its evidence and a text selection do not (#2217)."""
+    with _owner_page(
+        touch=touch, description_fixture="ready", long_descriptions=True
+    ) as (page, origin, case_id):
+        outcomes: list[str] = []
+        page.on(
+            "request",
+            lambda request: (
+                outcomes.append(json.loads(request.post_data or "{}")["outcome"])
+                if request.method == "POST" and request.url.endswith("/decisions")
+                else None
+            ),
+        )
+
+        def card_of(name: str) -> tuple[Locator, Locator]:
+            page.goto(f"{origin}/library?lens=all&preview={case_id}&field=description")
+            radio = page.get_by_role("radio", name=name)
+            expect(radio).to_be_enabled()
+            return radio, radio.locator("xpath=ancestor::article[1]")
+
+        def press(target: Locator, x: int | None = None, y: int = 0) -> None:
+            act = target.click if touch is None else target.tap
+            act() if x is None else act(position={"x": x, "y": y})
+
+        radio, card = card_of("Choose proposed description")
+        text = card.locator(".description-value p")
+        evidence = card.get_by_role(
+            "button", name="Evidence for proposed description 1", exact=True
+        )
+        press(card.get_by_role("button", name="Read full description"))
+        press(card.get_by_role("button", name="Show less description"))
+        press(evidence)
+        opened = card.locator(".choice-evidence li p").first
+        press(opened)
+        cursor = "node => getComputedStyle(node).cursor"
+        assert text.evaluate(cursor) == "pointer"
+        assert card.locator(".choice-foot").evaluate(cursor) == "pointer"
+        assert opened.evaluate(cursor) == "auto"
+        press(evidence)
+        expect(opened).to_have_count(0)
+        if touch is None:
+            text.scroll_into_view_if_needed()
+            words = text.bounding_box()
+            control = evidence.bounding_box()
+            assert words and control
+            # A press on Evidence let go on the text is taken back.
+            page.mouse.move(
+                control["x"] + control["width"] / 2,
+                control["y"] + control["height"] / 2,
+            )
+            page.mouse.down()
+            page.mouse.move(words["x"] + 40, words["y"] + 12, steps=4)
+            page.mouse.up()
+            assert page.evaluate("getSelection().type") != "Range"
+            # Dragging over the text selects it.
+            page.mouse.move(words["x"] + 4, words["y"] + 12)
+            page.mouse.down()
+            page.mouse.move(words["x"] + 160, words["y"] + 12, steps=4)
+            page.mouse.up()
+            assert page.evaluate("String(getSelection())")
+        expect(radio).to_have_attribute("aria-checked", "false")
+        assert outcomes == []
+
+        with page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.endswith("/decisions")
+            )
+        ) as recorded:
+            # Inside the words just selected, which a plain click lets go.
+            press(text, 40, 12)
+        assert recorded.value.ok, recorded.value.text()
+        assert outcomes == ["accept"]
+        radio, card = card_of("Choose proposed description")
+        expect(radio).to_have_attribute("aria-checked", "true")
+
+        # The empty strip above the current description's text.
+        radio, card = card_of("Choose current description")
+        with page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.endswith("/decisions")
+            )
+        ) as recorded:
+            press(card.locator(".description-choice-content"), 6, 6)
+        assert recorded.value.ok, recorded.value.text()
+        assert outcomes == ["accept", "keep_current"]
+
+
 def test_configured_cover_reviewer_keeps_failed_advice_retryable() -> None:
     """Real reviewer configuration and dispatch reach the Library retry control."""
     with tempfile.TemporaryDirectory() as directory:
