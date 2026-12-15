@@ -6233,6 +6233,10 @@ def test_switched_row_puts_back_the_replaced_original(refused: bool) -> None:
                     # The row reflows at 390 and 320 px, and at 320 px with
                     # 200% text: nothing scrolls sideways or is cut off, the
                     # text keeps a readable width and no image runs into it.
+                    # A narrow screen shows the row once it is picked from
+                    # the list, as Works shows a work (#2194).
+                    page.locator(".covers-side [data-cover-case]").first.click()
+                    expect(page).to_have_url(re.compile(r"[?&]cover="))
                     for width, text in ((390, ""), (320, ""), (320, "200%")):
                         page.set_viewport_size({"width": width, "height": 900})
                         set_root_text(page, text)
