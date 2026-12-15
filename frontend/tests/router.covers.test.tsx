@@ -1106,6 +1106,25 @@ describe('Covers view (#1633)', () => {
     expect(within(side).queryByRole('button', { name: /^Second Book/u })).toBeNull()
   })
 
+  it('does not page on with the last result while a new search reads', async () => {
+    const user = userEvent.setup()
+    const http = coversHttp({})
+    const kept = page('kept', [work('case-1', 'kept'), work('case-2', 'kept')], 'cursor-2')
+    http.getCovers.mockImplementation(async (view, at) => {
+      if (at?.q === 'second') await new Promise<never>(() => undefined)
+      return view === 'kept' ? kept : page(view, [])
+    })
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=kept', http)
+    const box = await screen.findByRole('searchbox', { name: 'Search title or author' })
+    await user.type(box, 'second{Enter}')
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'second' }))
+    const next = screen.getByRole('button', { name: /Next/u })
+    expect(next).toHaveAttribute('aria-disabled', 'true')
+    // The cursor on screen is the last search's, so Next waits for the new one.
+    await user.click(next)
+    expect(router.state.location.search.cursor).toBeUndefined()
+  })
+
   it('counts from the newest page after a page move', async () => {
     const user = userEvent.setup()
     const http = coversHttp({})
