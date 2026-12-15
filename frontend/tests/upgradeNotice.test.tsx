@@ -1,11 +1,12 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, CsrfRenewedError } from '../src/api/http'
 import type { ReviewHttp, UpgradeNotice as Notice, UpgradeNoticeView } from '../src/api/http'
 import { SHOW_ALL_KEPT_NOTICE, UpgradeNotice } from '../src/components/UpgradeNotice'
+import { formatDate } from '../src/dates'
 import { activity, consentOf, createHttp, loadRouteModules, renderRoute } from './fixtures'
 
 beforeAll(loadRouteModules)
@@ -379,7 +380,7 @@ describe('what the upgrade set aside (#2155)', () => {
   )
   const fullHttp = () => {
     const http = httpWith(everything)
-    http.getRestorePoint = vi.fn(async () => ({ revision: REVISION }))
+    http.getRestorePoint = vi.fn(async () => ({ revision: REVISION, deletes_at: null }))
     http.getActivityConsent = vi.fn(async () =>
       consentOf(
         activity({
@@ -546,7 +547,7 @@ describe('what the upgrade set aside (#2155)', () => {
 
   it('says the restore point while one is kept, and reads it only while a notice shows', async () => {
     const kept = httpWith(notice(0, 0))
-    kept.getRestorePoint = vi.fn(async () => ({ revision: REVISION }))
+    kept.getRestorePoint = vi.fn(async () => ({ revision: REVISION, deletes_at: null }))
     renderRoute('/activity', kept)
     expect(
       await screen.findByText('A copy of the database from before the upgrade is kept.', {
@@ -554,7 +555,7 @@ describe('what the upgrade set aside (#2155)', () => {
       }),
     ).toBeVisible()
     const none = httpWith(null)
-    none.getRestorePoint = vi.fn(async () => ({ revision: REVISION }))
+    none.getRestorePoint = vi.fn(async () => ({ revision: REVISION, deletes_at: null }))
     none.getActivityConsent = vi.fn(none.getActivityConsent)
     const { queryClient } = renderNotice(none)
     await waitFor(() =>
@@ -563,6 +564,86 @@ describe('what the upgrade set aside (#2155)', () => {
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
     expect(none.getRestorePoint).not.toHaveBeenCalled()
     expect(none.getActivityConsent).not.toHaveBeenCalled()
+  })
+
+  describe('the day the restore point is deleted (#2187)', () => {
+    // 1 March 2026 at noon UTC; only Date is faked, so reads still settle.
+    const now = new Date(Date.UTC(2026, 2, 1, 12))
+    const at = (year: number, month: number, day: number) =>
+      Date.UTC(year, month - 1, day, 12) / 1000
+    const keeping = (deletesAt: number | null) => {
+      const http = httpWith(notice(0, 0))
+      http.getRestorePoint = vi.fn(async () => ({ revision: REVISION, deletes_at: deletesAt }))
+      return http
+    }
+    // Settings' day, from the same formatter. Its spaces are no-break; Testing
+    // Library's text match reads them as spaces, so only `noBreak` keeps them.
+    const kept = (deletesAt: number, noBreak = true) => {
+      const day = formatDate(deletesAt, new Date())
+      return `A copy of the database from before the upgrade is kept until ${noBreak ? day.replaceAll(' ', '\u00a0') : day}.`
+    }
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'], now })
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it.each([
+      ['this year', at(2026, 6, 15), false],
+      ['next year', at(2027, 1, 12), true],
+    ])('says the day on Activity, %s, on one line', async (_, deletesAt, withYear) => {
+      expect(formatDate(deletesAt, new Date()).includes(String(withYear ? 2027 : 2026))).toBe(
+        withYear,
+      )
+      renderRoute('/activity', keeping(deletesAt))
+      const line = await screen.findByText(kept(deletesAt, false), { exact: false })
+      expect(line.textContent).toBe(
+        `${kept(deletesAt)} Delete it in Settings once you are satisfied.`,
+      )
+      expect(within(line).getByRole('link', { name: 'Delete it in Settings' })).toHaveAttribute(
+        'href',
+        '/settings?group=access',
+      )
+    })
+
+    it('says the day as the first sentence in the Attention rail', async () => {
+      const http = keeping(at(2026, 6, 15))
+      const { container } = renderNotice(http, false, true)
+      await waitFor(() =>
+        expect(container.querySelector('.cm-upgrade-notice p')?.textContent).toBe(
+          kept(at(2026, 6, 15)),
+        ),
+      )
+    })
+
+    it.each([
+      ['no day is known', null],
+      ['the day has passed', at(2026, 2, 1)],
+      ['the day has come', now.getTime() / 1000],
+    ])('says it is kept, with no day, when %s', async (_, deletesAt) => {
+      renderRoute('/activity', keeping(deletesAt))
+      const line = await screen.findByText(
+        'A copy of the database from before the upgrade is kept.',
+        { exact: false },
+      )
+      expect(line.textContent).toBe(
+        'A copy of the database from before the upgrade is kept. Delete it in Settings once you are satisfied.',
+      )
+    })
+
+    it('drops the day once it passes while the notice stays open', async () => {
+      const http = keeping(now.getTime() / 1000 + 1)
+      const { container } = renderNotice(http, false, true)
+      const first = () => container.querySelector('.cm-upgrade-notice p')?.textContent
+      await waitFor(() => expect(first()).toMatch(/kept until/u))
+      vi.setSystemTime(now.getTime() + 2000)
+      await waitFor(
+        () => expect(first()).toBe('A copy of the database from before the upgrade is kept.'),
+        { timeout: 5000 },
+      )
+      expect(http.getRestorePoint).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('counts one thing set aside in the singular', async () => {

@@ -5068,10 +5068,11 @@ def _provider_comparison_notices(report: MetadataReport) -> list[str]:
     return []
 
 
-# A code Library has no more specific step for says to scan again: the next
-# scan queues a failed book again from the step that failed (#1765). That
-# retry rereads what the earlier steps saved, so a code that fails the same way
-# on that saved data says Library has no step that fixes it instead.
+# A code Library has no more specific step for says to scan again: the owner's
+# scan queues a failed book again at once from the step that failed (#1765,
+# #2198). That retry rereads what the earlier steps saved, so a code that fails
+# the same way on that saved data says Library has no step that fixes it
+# instead.
 _SCAN_AGAIN = "Scan this library again to retry it."
 _NO_LIBRARY_STEP = "Library has no step that fixes this."
 _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
@@ -5088,10 +5089,7 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "The book changed while it was being prepared.",
         "Mechanical Librarian will prepare its current version automatically.",
     ),
-    "transient": (
-        "The automatic retries are used up.",
-        "When this library finishes, open Background activity and choose Retry.",
-    ),
+    "transient": ("Preparation stopped after three tries.", _SCAN_AGAIN),
     "projection": ("The review could not be put together.", _SCAN_AGAIN),
     "failed": (
         "Preparation stopped, and no more detail can be shown.",

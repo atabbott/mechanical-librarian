@@ -138,19 +138,19 @@ GO_AHEAD = "Nothing was changed. To go ahead, run regenerate-derived --retire-pe
 REGENERATED = (
     "Regenerated. Your answers, settings and write history are kept. Start the "
     "server to read every library again. Delete the restore point in Settings "
-    "once you are satisfied. While it is there, unused cover files are kept."
+    "once you are satisfied. Otherwise it is deleted after 30 days."
 )
 REGENERATED_AS_LISTED = (
     "Regenerated. Your settings and write history are kept, and your answers as "
     "listed above. Start the server to read every library again. Delete the "
-    "restore point in Settings once you are satisfied. While it is there, "
-    "unused cover files are kept."
+    "restore point in Settings once you are satisfied. Otherwise it is deleted "
+    "after 30 days."
 )
-# Only plain indexes differed, so they were updated in place (#2149).
+# Only plain indexes differed, so they were updated in place (#2149); the
+# update deleted its own copy and kept any earlier restore point (#2187).
 INDEXES_UPDATED = (
     "Updated in place. Your answers, settings, write history and prepared work "
-    "are kept, and no library will be read again. Start the server. Delete the "
-    "restore point in Settings once you are satisfied."
+    "are kept, and no library will be read again. Start the server."
 )
 
 
@@ -280,7 +280,7 @@ def render(outcome: Outcome, write: Callable[[str], object]) -> int:
         )
         lines = [*waiting, *_reports(outcome, done=False), GO_AHEAD]
     elif outcome.kind == "indexes_updated":
-        lines = [*([REPLACED] if outcome.backup_held else []), INDEXES_UPDATED]
+        lines = [INDEXES_UPDATED]
     else:
         lines = _regenerated(outcome)
     for line in lines:

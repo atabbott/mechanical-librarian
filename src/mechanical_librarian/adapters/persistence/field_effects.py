@@ -68,6 +68,7 @@ from mechanical_librarian.adapters.persistence.retained_covers import (
     schedule_retained_cover_removal,
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
+    make_failed_preparation_work_due,
     mark_preparation_work_fresh,
     requeue_case_projection,
 )
@@ -905,10 +906,11 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 "WHERE scan.scan_id=?",
                 (review_case_id, scan_id),
             ).fetchone()
+            item = self._case_item(review_case_id)
             if scan is None or (
                 request_resume(
                     self._connection,
-                    self._case_item(review_case_id),
+                    item,
                     destination,
                     scan_id,
                     requested_at,
@@ -917,18 +919,50 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             ):
                 transaction.rollback()
                 return False
-            if scan[0] == "completed_with_failures":
+            # The Resume follows its own book (ADR-0108, #2198): a failed
+            # work waiting out its backoff is tried by the requested scan.
+            make_failed_preparation_work_due(self._connection, *item)
+            # A scan that already completed with the book still failed, as
+            # when its discovery ran before this mark, runs again so the
+            # Resume is tried or fails on it (#2198).
+            if scan[0] == "completed_with_failures" or (
+                scan[0] == "completed"
+                and self._connection.execute(
+                    "SELECT 1 FROM review_preparation_work WHERE connection_name=? "
+                    "AND library_name=? AND item_id=? AND state='failed'",
+                    item,
+                ).fetchone()
+                is not None
+            ):
                 requeued = self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',discovery_failure=NULL,"
                     "requested_at=?,updated_at=MAX(?,?),"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
                     "qualification_epoch=NULL,refresh_count=0,rescan_requested=0 WHERE scan_id=? "
-                    "AND state='completed_with_failures'",
-                    (requested_at, requested_at, changed_at, scan_id),
+                    "AND state=?",
+                    (requested_at, requested_at, changed_at, scan_id, scan[0]),
                 ).rowcount
                 if requeued != 1:
                     transaction.rollback()
                     return False
+            elif (
+                scan[0] == "processing"
+                and self._connection.execute(
+                    "SELECT 1 FROM review_preparation_work WHERE connection_name=? "
+                    "AND library_name=? AND item_id=? AND state='failed' "
+                    "AND failed_retry_at=0",
+                    item,
+                ).fetchone()
+                is not None
+            ):
+                # Discovery already carried the book's failure forward, so the
+                # running scan rediscovers once it settles and tries the book
+                # for this Resume (#2198).
+                self._connection.execute(
+                    "UPDATE review_preparation_scans SET rescan_requested=1 "
+                    "WHERE scan_id=? AND state='processing'",
+                    (scan_id,),
+                )
             requeue_case_projection(self._connection, review_case_id, changed_at)
             transaction.commit()
             return True
@@ -969,8 +1003,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         """Complete the field's open Resume once its scan succeeded, in one
         transaction (ADR-0108, "Completion").
 
-        It waits, completing nothing, while a write of an owner answer the
-        request covers is claimed, applying or reconciling. Otherwise it
+        It waits, completing nothing, while the book's own work could not
+        finish (#2198), or while a write of an owner answer the request
+        covers is claimed, applying or reconciling. Otherwise it
         revokes those answers' authority, closing a planned or retryable
         plan of one as superseded, takes the record's answer back where the
         request covers it, re-arms the active generation's automatic
@@ -983,7 +1018,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         try:
             transaction.begin()
             over = self._connection.execute(
-                "SELECT over_ordinal FROM owner_field_events WHERE event_id=? "
+                "SELECT over_ordinal,scan_id FROM owner_field_events WHERE event_id=? "
                 "AND kind='resume_requested' AND connection_name=? "
                 "AND library_name=? AND item_id=? AND destination=? AND NOT EXISTS ("
                 "SELECT 1 FROM owner_field_events closing WHERE "
@@ -991,7 +1026,23 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 "AND closing.kind IN ('resume_completed','resume_superseded'))",
                 (request_id, *key),
             ).fetchone()
-            if over is None:
+            if (
+                over is None
+                # The scan the caller saw completed may have been asked for
+                # again since, queueing a failed book anew (#2198).
+                or self._connection.execute(
+                    "SELECT 1 FROM review_preparation_scans WHERE scan_id=? "
+                    "AND state='completed' AND rescan_requested=0",
+                    (over[1],),
+                ).fetchone()
+                is None
+                or self._connection.execute(
+                    "SELECT 1 FROM review_preparation_work WHERE connection_name=? "
+                    "AND library_name=? AND item_id=? AND state IN ('failed','stale')",
+                    key[:3],
+                ).fetchone()
+                is not None
+            ):
                 transaction.rollback()
                 return False
             covered = [

@@ -1157,7 +1157,8 @@ export type PreparationView = ResponseSchema<'_PreparationResponse'>
 export type UpgradeNoticeView = ResponseSchema<'_UpgradeNoticeResponse'>
 export type UpgradeNotice = NonNullable<UpgradeNoticeView['notice']>
 // The restore point an upgrade keeps (#2164): an opaque revision, or null
-// when none is kept.
+// when none is kept, and the second the server deletes it, or null when it
+// has no day (#2187).
 export type RestorePointView = ResponseSchema<'_RestorePointResponse'>
 // The preparation controls `preparationAction` sends, under
 // `/api/v1/review-preparation/`; each segment hole is one encoded name.

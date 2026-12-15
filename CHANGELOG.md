@@ -57,7 +57,13 @@ brackets are GitHub issues.
   `/data/regeneration-backup`, under Access and diagnostics, only while one is
   kept. Unused cover files are then removed as usual: released originals
   within seconds, other unused files at the next start or, in store mode,
-  settings save. Nothing deletes it on a timer (#2164).
+  settings save (#2164).
+- The running server deletes the restore point in `/data/regeneration-backup`
+  30 days after its newest copy was taken; Settings and the upgrade notice show
+  the day, and the waiting page and setup delete nothing. While it is kept,
+  cover cleanup removes unused files added since and keeps the ones it names.
+  An index update keeps the earlier restore point and deletes its own copy. One
+  already 30 days old is deleted when this build first serves (#2187).
 - **Ledger migration.** A cover you chose that is not yet written is kept
   across an upgrade when the work's new covers include the same picture, and
   is written once you allow it. Otherwise the cover is asked again and says
@@ -95,6 +101,18 @@ brackets are GitHub issues.
   hour, and starts again after a restart. The notice says when the next check is due; Check
   connection again still checks at once. A refused key, access or
   certificate still waits for you (#2186).
+- **Derived regeneration required.** A book that cannot be prepared no longer
+  stops its library's automatic scans. It stays listed as could not finish and
+  is tried again after an hour, then less often, or at once when its file
+  changes or you choose Scan now. A library whose scan still ends with
+  failures is scanned again by itself on the same schedule, and Background
+  activity says when (#2198).
+- A source that keeps failing for a temporary reason is now retried once a
+  day for as long as the failure lasts, instead of being given up after five
+  tries, and once it answers, the lookups set aside meanwhile are tried again
+  at once. A lookup that keeps failing while its source answers others is
+  still given up. Sources given up after a long failure start again a day
+  after the upgrade (#2206).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -947,6 +965,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Focus stays on Save after description, matching or current-cover
+  preferences are saved, and Show more covers moves it to the first book it
+  adds while you stay on that tab (#2199).
 - Starting an earlier build over a database a newer build upgraded now says
   so: "This database was upgraded by a newer build. Start that build again, or
   put back the restore point." It no longer asks for a clean rebuild (#2152).

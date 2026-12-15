@@ -2,7 +2,9 @@
 
 The double's repository reads and deletes a real private folder through the
 real `regeneration_backup` functions, so every refusal is proved to leave the
-copies as they were, and the delete to remove them.
+copies as they were, and the delete to remove them. The read carries the day
+the server deletes it, and a served generation deletes it on that day
+(#2187).
 """
 
 from __future__ import annotations
@@ -18,6 +20,9 @@ import httpx2
 import pytest
 
 from mechanical_librarian.adapters.persistence import regeneration_backup
+from mechanical_librarian.adapters.persistence.regeneration_backup import (
+    RESTORE_POINT_DAYS,
+)
 from tests.support.review_web_doubles import (
     FakeReviewRepository,
     ReviewWebContext,
@@ -26,19 +31,36 @@ from tests.support.review_web_doubles import (
 from tests.unit.review_app_fixture import TEST_REACT_BUILD_IDENTITY
 
 _PATH = "/api/v1/restore-point"
+# Every seeded copy's file time, so its day is fixed.
+_TAKEN = 1_700_000_000
+_DAY = _TAKEN + RESTORE_POINT_DAYS * 86_400
 
 Web = ReviewWebContext[FakeReviewRepository]
 
 
-@pytest.fixture(params=["file", "store"], ids=["file", "store"])
-def web(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Web]:
+def _context(
+    request: pytest.FixtureRequest, tmp_path: Path, lapse: bool
+) -> Iterator[Web]:
     for context in review_web_context(
-        FakeReviewRepository, store_mode=request.param == "store"
+        FakeReviewRepository,
+        store_mode=request.param == "store",
+        restore_point_lapse=lapse,
     ):
         root = tmp_path / "data"
         root.mkdir(mode=0o700)
         context.repository.restore_point_parent = root
         yield context
+
+
+@pytest.fixture(params=["file", "store"], ids=["file", "store"])
+def web(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Web]:
+    yield from _context(request, tmp_path, lapse=False)
+
+
+@pytest.fixture(params=["file", "store"], ids=["file", "store"])
+def served(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Web]:
+    """A generation composed as the server composes it, with its lapse."""
+    yield from _context(request, tmp_path, lapse=True)
 
 
 def _folder(web: Web) -> Path:
@@ -54,6 +76,7 @@ def _keep(web: Web, *epochs: int) -> Path:
         copy = folder / f"epoch-{epoch}.sqlite3"
         copy.write_bytes(f"copy {epoch}".encode())
         copy.chmod(0o600)
+        os.utime(copy, (_TAKEN, _TAKEN))
     return folder
 
 
@@ -64,11 +87,19 @@ def _kept(web: Web) -> dict[str, bytes] | None:
     return {name: (folder / name).read_bytes() for name in sorted(os.listdir(folder))}
 
 
-def _read(web: Web) -> str | None:
+def _body(web: Web) -> dict[str, object]:
     response = web.client.get(_PATH)
     assert response.status_code == 200, response.text
-    assert set(response.json()) == {"revision"}
-    revision = response.json()["revision"]
+    body = response.json()
+    assert set(body) == {"revision", "deletes_at"}
+    assert body["revision"] is None or isinstance(body["revision"], str)
+    # No restore point has no day.
+    assert body["revision"] is not None or body["deletes_at"] is None
+    return dict(body)
+
+
+def _read(web: Web) -> str | None:
+    revision = _body(web)["revision"]
     assert revision is None or isinstance(revision, str)
     return revision
 
@@ -106,13 +137,22 @@ def test_the_read_needs_a_session_and_says_none_is_kept(web: Web) -> None:
     assert refused.status_code == 401
     assert _code(refused) == "unauthorized"
     web.login()
-    assert _read(web) is None
+    assert _body(web) == {"revision": None, "deletes_at": None}
     _keep(web)
     # An empty folder keeps nothing.
-    assert _read(web) is None
-    (_folder(web) / "epoch-0.sqlite3").write_bytes(b"copy")
-    revision = _read(web)
-    assert revision is not None and len(revision) == 64
+    assert _body(web) == {"revision": None, "deletes_at": None}
+    copy = _folder(web) / "epoch-0.sqlite3"
+    copy.write_bytes(b"copy")
+    copy.chmod(0o600)
+    os.utime(copy, (_TAKEN, _TAKEN))
+    body = _body(web)
+    revision = body["revision"]
+    assert isinstance(revision, str) and len(revision) == 64
+    assert body["deletes_at"] == _DAY
+    # A folder the delete refuses is kept, with no day.
+    (_folder(web) / "notes.txt").write_bytes(b"not ours")
+    body = _body(web)
+    assert body["revision"] is not None and body["deletes_at"] is None
 
 
 def test_deleting_removes_the_copies_and_a_second_press_is_the_same(
@@ -307,3 +347,70 @@ def test_a_failed_read_is_unavailable(
     refused = web.client.get(_PATH)
     assert refused.status_code == 503
     assert _code(refused) == "unavailable"
+
+
+def _lapses(stderr: str) -> list[dict[str, object]]:
+    return [
+        json.loads(line)
+        for line in stderr.splitlines()
+        if '"restore_point_lapse"' in line
+    ]
+
+
+def test_a_served_generation_deletes_the_restore_point_on_its_day(
+    served: Web, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _keep(served, 0, 1)
+    served.now = _DAY
+    capsys.readouterr()
+
+    # The lifespan starts the generation, whose first check deletes it, and
+    # its stop waits for that check.
+    with served.client:
+        pass
+
+    assert _kept(served) is None
+    served.login()
+    assert _body(served) == {"revision": None, "deletes_at": None}
+    assert _lapses(capsys.readouterr().err) == [
+        {"event": "restore_point_lapse", "outcome": "deleted"}
+    ]
+
+
+def test_a_served_generation_keeps_the_restore_point_before_its_day(
+    served: Web, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _keep(served, 0)
+    before = _kept(served)
+    served.now = _DAY - 1
+    capsys.readouterr()
+
+    with served.client:
+        pass
+
+    assert _kept(served) == before
+    served.login()
+    assert _body(served)["deletes_at"] == _DAY
+    assert _lapses(capsys.readouterr().err) == []
+
+
+def test_an_admitted_generation_deletes_the_restore_point_on_its_day(
+    served: Web, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Store mode starts a generation dormant and then admits it: the admit
+    is when it starts serving, so its first check runs then."""
+    _keep(served, 0)
+    served.now = _DAY
+    application = served.client.app.state.review_application
+    capsys.readouterr()
+
+    application.start_dormant()
+    assert _kept(served) is not None
+    application.admit()
+    application.begin_drain()
+    application.stop()
+
+    assert _kept(served) is None
+    assert _lapses(capsys.readouterr().err) == [
+        {"event": "restore_point_lapse", "outcome": "deleted"}
+    ]

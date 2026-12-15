@@ -96,10 +96,11 @@ or its temporary space fills while it builds the indexes, it undoes the
 change and goes on as a regeneration with the same restore point.
 `regenerate-derived` does the same update when you run it, printing
 `Updated in place.`, with no report and no `--retire-pending`. Any
-other index difference is a regeneration or a refusal, as before. The restore
-point from the last regeneration is kept until the update or the regeneration
-is saved. A plain index on a derived table added or removed by hand is put
-right the same way.
+other index difference is a regeneration or a refusal, as before. The update
+keeps the restore point from the last regeneration and deletes its own copy
+once it is saved. If it goes on as a regeneration, that run's copy replaces
+the earlier one once it is saved. A plain index on a derived table added or
+removed by hand is put right the same way.
 
 ### Writes still under way
 
@@ -181,12 +182,13 @@ or decided again by Automatic where Automatic chose it.
 
 Before it changes anything, the start or the command copies the application
 database, checks the copy against it, and keeps it as
-`/data/regeneration-backup/epoch-<n>.sqlite3`, replacing any earlier copy. The
-folder is private (`0700`) and the file owner-only (`0600`). A
-`regeneration-backup` that is not such a folder, or that holds anything else,
-refuses the run. The copy is the whole application database, with the owner
-settings and their secrets in store mode, so protect it as you protect your
-backups.
+`/data/regeneration-backup/epoch-<n>.sqlite3`, replacing any earlier copy.
+Beside it, `epoch-<n>.files` lists the cover files in `/data/artifacts` and
+the originals kept for Put back at that moment. The folder is private
+(`0700`) and the files owner-only (`0600`). A `regeneration-backup` that is
+not such a folder, or that holds anything but these files, refuses the run.
+The copy is the whole application database, with the owner settings and
+their secrets in store mode, so protect it as you protect your backups.
 
 The volume needs free space for four times the application database: the
 copy, the rollback journal, and crash recovery's copies of the file and
@@ -197,17 +199,20 @@ free space, since the next run replaces it: it removes it just before taking
 the new copy. Any other earlier copy takes space;
 deleting `/data/regeneration-backup` frees it.
 
-While the folder holds anything, unused cover files in `/data/artifacts` are
-kept and released cover originals are not removed, so the copy and the
-artifact store stay a pair. An empty folder holds nothing back.
+While a copy is kept, every file its list names stays, so the copy and the
+artifact store stay a pair. Cover files and released originals added since
+are removed as usual once nothing uses them. A copy without a readable list,
+such as one an earlier build took, keeps every file, and so does an artifact
+store configured anywhere but beside the database. An empty folder holds
+nothing back.
 
 After a **Ledger migration**, the build before it refuses the database until
 you put back the copy that run took. It says "This database was upgraded by a
 newer build. Start that build again, or put back the restore point. Upgrades
 has the steps." A build from before that message asks for a clean rebuild
-instead; putting the copy back is still all it needs. If a later update or
-regeneration has replaced that copy, put back your own backup from before the
-upgrade instead.
+instead; putting the copy back is still all it needs. If that copy was
+deleted, or a later regeneration replaced it, put back your own backup from
+before the upgrade instead.
 
 To go back to the build before the regeneration:
 
@@ -222,20 +227,32 @@ To go back to the build before the regeneration:
    sudo install -m 0600 -o 65532 -g 65532 regeneration-backup/epoch-<n>.sqlite3 application.sqlite3
    ```
 
-4. Start the previous build.
+4. Remove the copies' lists of cover files, expanding the name as root since
+   the folder is the container user's. An earlier build refuses them, and
+   without them a copy keeps every cover file:
+
+   ```text
+   sudo sh -c 'rm -f regeneration-backup/epoch-*.files'
+   ```
+
+5. Start the previous build.
 
 Anything you did in Mechanical Librarian since the regeneration is lost.
 Values already written to Audiobookshelf stay written.
 
-The restore point stays until the next run replaces it or you delete it;
-nothing deletes it on a timer. Once you are satisfied with the new build,
-delete it in Settings, under Access and diagnostics: Delete restore point is
-there only while one is kept, and asks once more. It deletes the copies and
-their folder and changes nothing else. A delete that is interrupted leaves the
-newest copy whole, which Settings offers again, or nothing. Unused cover files are then
-removed as usual: released cover originals within seconds while writes run,
-and other unused files in `/data/artifacts` the next time the server prepares
-a library after a start or, in store mode, after a settings save.
+Mechanical Librarian deletes the restore point 30 days after its newest copy
+was taken, when the server starts or while it runs. Settings shows the day,
+under Access and diagnostics. Once you are satisfied with the new build, you
+can delete it sooner there: Delete restore point is there only while one is
+kept, and asks once more. Either delete removes the copies, their lists and
+their folder and changes nothing else. A copy counts from the later of the
+time its list records and its file time, so copying the folder with a tool
+that resets file times only moves the day later. A delete that is
+interrupted leaves the newest copy whole, which Settings offers again, or
+nothing. Unused cover files are then removed as usual: released cover
+originals within seconds while writes run, and other unused files in
+`/data/artifacts` the next time the server prepares a library after a start
+or, in store mode, after a settings save.
 
 While the container is stopped, delete it by hand. The container user (UID
 65532) owns it, so from the volume's directory on the host run:
@@ -265,11 +282,11 @@ with failures; and each description chosen before 0.40.0 and each Put back or
 larger cover copy it asks again. It also says how many writes Audiobookshelf
 may have received just before the upgrade, each checked there as
 [Writes still under way](#writes-still-under-way) describes, how many
-questions the reviewer was asked that it had not answered before, which write permissions lapsed,
-and that the restore point is kept, with a link to delete it in Settings. A
-listed work that has been read again links to the field it asks again in
-Library, as Attention does. The Attention rail shows its first sentence,
-never the writes checked in Audiobookshelf.
+questions the reviewer was asked that it had not answered before, which write
+permissions lapsed, and the day the restore point is deleted, with a link to
+delete it in Settings. A listed work that has been read again links to the
+field it asks again in Library, as Attention does. The Attention rail shows
+its first sentence, never the writes checked in Audiobookshelf.
 
 ## Clean rebuild
 

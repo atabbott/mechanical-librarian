@@ -764,13 +764,22 @@ _FAILING_REQUESTS_SQL = (
 
 
 def fail_open_resumes_for_scan(
-    connection: sqlite3.Connection, scan_id: str, at: int
+    connection: sqlite3.Connection,
+    scan_id: str,
+    at: int,
+    item_ids: frozenset[str] | None = None,
 ) -> int:
     """The scan ended with failures: each open request on it, not already
     failed since, writes `resume_failed`, inside the caller's transaction.
-    The record and the request stay; a later successful run still completes
-    it. Returns how many were written."""
-    failing = connection.execute(_FAILING_REQUESTS_SQL, (scan_id,)).fetchall()
+    With `item_ids`, only the requests on those books: a scan that completed
+    fails the Resume of a book whose own work failed (#2198). The record and
+    the request stay; a later successful run still completes it. Returns how
+    many were written."""
+    failing = [
+        row
+        for row in connection.execute(_FAILING_REQUESTS_SQL, (scan_id,))
+        if item_ids is None or row[3] in item_ids
+    ]
     for request_id, *key in failing:
         _append_event(
             connection,

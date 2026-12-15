@@ -560,7 +560,10 @@ def test_a_step_that_changes_what_the_chain_keeps_rolls_the_run_back(
     assert lines == [cli.REFUSALS[regeneration.Refusal.ROLLED_BACK]]
     assert (done, refused) == ([2], [_INCOMPATIBLE])
     assert _sha(path) == before
-    assert os.listdir(path.parent / "regeneration-backup") == ["epoch-1.sqlite3"]
+    assert sorted(os.listdir(path.parent / "regeneration-backup")) == [
+        "epoch-1.files",
+        "epoch-1.sqlite3",
+    ]
 
 
 def test_invalidated_authority_stays_as_history_and_is_not_current(

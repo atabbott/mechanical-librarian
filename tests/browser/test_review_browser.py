@@ -603,6 +603,9 @@ def _server(
     on_app: Callable[[Any], None] | None = None,
     owner_password: Literal["file", "store"] | None = None,
     write_consent: Callable[[Any], tuple[str, ...]] | None = None,
+    # The generation's clock, with the served lapse of the restore point
+    # composed (#2187); by default the clock reads 1,000 and no lapse runs.
+    restore_point_lapse_at: int | None = None,
 ):
     repository = open_repository(database, create=True, cross_thread=True)
     if (
@@ -1904,7 +1907,8 @@ def _server(
         repository,
         review_configuration,
         session_store=session_store,
-        clock=lambda: 1_000,
+        clock=lambda: restore_point_lapse_at or 1_000,
+        restore_point_lapse=restore_point_lapse_at is not None,
         close_repository=True,
         owner_search=_owner_search(repository),
         policy_libraries=(
@@ -12640,6 +12644,8 @@ def test_preparation_stop_preserves_browse_and_requires_service_restart(
                         "not_matched": 0,
                         "rescan_requested": False,
                         "discovery_failure": None,
+                        # Said only while preparation can run (#2198).
+                        "next_scan_at": 1_900_000_000,
                         "stages": [{"stage": "extracting", "count": 2}],
                     }
                 ]
@@ -12682,6 +12688,7 @@ def test_preparation_stop_preserves_browse_and_requires_service_restart(
                 expect(popover).to_contain_text(
                     "Last saved progress7 of 9 works checked"
                 )
+                expect(popover).not_to_contain_text("automatic scan")
                 for label in ("Scan now", "Retry", "Pause"):
                     expect(
                         popover.get_by_role("button", name=label, exact=True)

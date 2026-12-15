@@ -471,11 +471,7 @@ def test_an_answer_whose_work_ends_without_a_case_stops_counting(
 
         assert library.root._connection.execute(
             "SELECT state,discovery_failure FROM review_preparation_scans"
-        ).fetchall() == [
-            ("completed", None)
-            if ending != "failed_for_good"
-            else ("completed_with_failures", None)
-        ]
+        ).fetchall() == [("completed", None)]
         assert _work(library) == (
             ("complete", "no_case", None)
             if ending != "failed_for_good"

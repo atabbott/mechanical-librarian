@@ -656,11 +656,7 @@ _NO_LIBRARY_STEP = "Library has no step that fixes this."
             "The book changed while it was being prepared.",
             "Mechanical Librarian will prepare its current version automatically.",
         ),
-        (
-            "transient",
-            "The automatic retries are used up.",
-            "When this library finishes, open Background activity and choose Retry.",
-        ),
+        ("transient", "Preparation stopped after three tries.", _SCAN_AGAIN),
         ("projection", "The review could not be put together.", _SCAN_AGAIN),
         (
             "failed",

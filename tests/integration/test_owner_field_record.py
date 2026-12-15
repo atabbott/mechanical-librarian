@@ -359,6 +359,165 @@ def test_completion_waits_on_a_claimed_owner_write_and_revokes_a_planned_one(
     assert_record_recomputes(root._connection)
 
 
+def _copy_work_as(root: Any, item_id: str, work_id: str) -> None:
+    """Another book's work on the same scan, copied from this book's row."""
+    columns = [
+        row[1]
+        for row in root._connection.execute(
+            "PRAGMA table_info(review_preparation_work)"
+        )
+    ]
+    chosen = ",".join(
+        "?" if column in {"work_id", "item_id"} else column for column in columns
+    )
+    with root._connection:
+        root._connection.execute(
+            f"INSERT INTO review_preparation_work({','.join(columns)}) "
+            f"SELECT {chosen} FROM review_preparation_work LIMIT 1",
+            tuple(
+                work_id if column == "work_id" else item_id
+                for column in columns
+                if column in {"work_id", "item_id"}
+            ),
+        )
+
+
+@pytest.mark.parametrize("state", ("failed", "stale"))
+def test_completion_waits_while_the_books_own_work_could_not_finish(
+    library: Library, state: str
+) -> None:
+    """A Resume follows its own book (#2198, ADR-0108): it waits while that
+    book's work could not finish, and another book's failure does not hold
+    it."""
+    root = library.root
+    owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+    root.record_human_decision(owner)
+    request = request_resume(root, library.case_id(), "authors", 12)
+    assert request is not None
+    (own_state,) = root._connection.execute(
+        "SELECT state FROM review_preparation_work"
+    ).fetchone()
+    _copy_work_as(root, "another-book", "review_work_" + "e" * 64)
+    with root._connection:
+        root._connection.execute(
+            "UPDATE review_preparation_work SET state='failed',"
+            "failure_code='failed',outcome=NULL WHERE item_id='another-book'"
+        )
+        root._connection.execute(
+            "UPDATE review_preparation_work SET state=?,failure_code=?,"
+            "outcome=NULL WHERE item_id<>'another-book'",
+            (state, state),
+        )
+
+    assert not complete_resume(root, request, 13)
+    assert _record_row(root, "authors") == (owner.decision_id, request)
+
+    with root._connection:
+        root._connection.execute(
+            "UPDATE review_preparation_work SET state=?,failure_code=NULL,"
+            "outcome=? WHERE item_id<>'another-book'",
+            (own_state, "case" if own_state == "complete" else None),
+        )
+    assert complete_resume(root, request, 14)
+    assert _record_row(root, "authors") is None
+    assert_record_recomputes(root._connection)
+
+
+def test_a_resume_waits_when_its_scan_was_asked_for_again(library: Library) -> None:
+    """A scan asked for again after the caller saw it complete may have
+    queued the book anew (#2198): the Resume waits for that run."""
+    root = library.root
+    owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+    root.record_human_decision(owner)
+    request = request_resume(root, library.case_id(), "authors", 12)
+    assert request is not None
+    row = root._connection.execute(
+        "SELECT connection_name,library_name,item_id,destination,scan_id "
+        "FROM owner_field_events WHERE event_id=?",
+        (request,),
+    ).fetchone()
+    with root._connection:
+        root._connection.execute(
+            "UPDATE review_preparation_scans SET state='queued' WHERE scan_id=?",
+            (row[4],),
+        )
+    connection_name, library_name, item_id, destination, _scan = row
+    assert not root.complete_owner_field_resume(
+        connection_name, library_name, item_id, destination, request, 13
+    )
+    assert _record_row(root, "authors") == (owner.decision_id, request)
+    assert complete_resume(root, request, 14)
+
+
+@pytest.mark.parametrize(
+    ("failure_code", "retry_at", "after"),
+    (("failed", 3620, 0), ("authentication", None, None)),
+    ids=("waiting", "refused-key"),
+)
+def test_resume_makes_only_its_own_books_failed_work_due(
+    library: Library, failure_code: str, retry_at: int | None, after: int | None
+) -> None:
+    """A Resume on a book waiting out its backoff has the requested scan try
+    that book (#2198, ADR-0108); another book keeps its own wait, and a
+    refused key or setting waits for Scan now, Retry or a changed producer
+    (ADR-0031)."""
+    root = library.root
+    owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+    root.record_human_decision(owner)
+    _copy_work_as(root, "another-book", "review_work_" + "e" * 64)
+    with root._connection:
+        root._connection.execute(
+            "UPDATE review_preparation_work SET state='failed',failure_code=?,"
+            "outcome=NULL,failure_count=1,failed_retry_at=?",
+            (failure_code, retry_at),
+        )
+
+    (scan_state,) = root._connection.execute(
+        "SELECT state FROM review_preparation_scans"
+    ).fetchone()
+    assert scan_state == "completed"
+    assert request_resume(root, library.case_id(), "authors", 12) is not None
+    assert dict(
+        root._connection.execute(
+            "SELECT item_id='another-book',failed_retry_at FROM review_preparation_work"
+        ).fetchall()
+    ) == {0: after, 1: retry_at}
+    # Its scan had completed with the book failed, so it runs again.
+    assert root._connection.execute(
+        "SELECT state FROM review_preparation_scans"
+    ).fetchone() == ("queued",)
+
+
+@pytest.mark.parametrize(
+    ("failure_code", "retry_at", "asked_again"),
+    (("failed", 3620, 1), ("authentication", None, 0)),
+    ids=("waiting", "refused-key"),
+)
+def test_a_resume_asks_a_running_scan_to_rediscover_its_failed_book(
+    library: Library, failure_code: str, retry_at: int | None, asked_again: int
+) -> None:
+    """A Resume asked while its scan is processing, after discovery carried
+    the book's failure forward, has that scan rediscover once it settles so
+    the book is tried (#2198); a refused key or setting is not retried."""
+    root = library.root
+    owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+    root.record_human_decision(owner)
+    with root._connection:
+        root._connection.execute(
+            "UPDATE review_preparation_work SET state='failed',failure_code=?,"
+            "outcome=NULL,failure_count=1,failed_retry_at=?",
+            (failure_code, retry_at),
+        )
+        root._connection.execute(
+            "UPDATE review_preparation_scans SET state='processing',rescan_requested=0"
+        )
+
+    assert request_resume(root, library.case_id(), "authors", 12) is not None
+    assert root._connection.execute(
+        "SELECT state,rescan_requested FROM review_preparation_scans"
+    ).fetchone() == ("processing", asked_again)
+
+
 @pytest.mark.parametrize("plan", (False, True), ids=("unplanned", "planned"))
 def test_resume_with_nothing_to_rearm_settles_nothing(
     preview_library: Library, tmp_path: Path, plan: bool

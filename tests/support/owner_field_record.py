@@ -171,14 +171,21 @@ def request_resume(
 
 
 def complete_resume(repository: Any, request_id: str, at: int) -> bool:
-    """Complete an open request as its scan's success does."""
+    """Complete an open request as its scan's success does: the scan it
+    follows ends completed first."""
     row = repository._connection.execute(
-        "SELECT connection_name,library_name,item_id,destination "
+        "SELECT connection_name,library_name,item_id,destination,scan_id "
         "FROM owner_field_events WHERE event_id=?",
         (request_id,),
     ).fetchone()
     assert row is not None
-    return bool(repository.complete_owner_field_resume(*row, request_id, at))
+    with repository._connection:
+        repository._connection.execute(
+            "UPDATE review_preparation_scans SET state='completed',rescan_requested=0 "
+            "WHERE scan_id=?",
+            (row[4],),
+        )
+    return bool(repository.complete_owner_field_resume(*row[:4], request_id, at))
 
 
 def resume(repository: Any, review_case_id: str, destination: str, at: int) -> bool:

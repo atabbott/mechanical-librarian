@@ -5,7 +5,8 @@ in `interfaces/cli/regenerate.py`. This module holds the order of the steps
 and the decision rule: admission, nothing to do, the free-space reserve, the
 index update, the report, the retained backup and the one transaction. When
 only plain indexes on derived tables differ, the run takes the retained
-backup and updates them in place, with no report, as it retires nothing; a
+backup and updates them in place, with no report, as it retires nothing, and
+once saved deletes that backup and keeps the earlier restore point (#2187); a
 full volume or temporary area rolls that back and the run goes on as a
 regeneration, with the backup it already took (#2149). A write that may have
 reached Audiobookshelf stops nothing: every run keeps it for the server to
@@ -203,12 +204,14 @@ class RegenerationSession(Protocol):
 
     def back_up(self, *, keep_earlier: bool = False) -> None:
         """Take the verified restore point; with `keep_earlier`, copies of
-        earlier epochs stay until the run's transaction commits."""
+        earlier epochs stay until a regeneration's transaction commits, and
+        an index update keeps them."""
         ...
 
     def update_indexes(self) -> int | None:
-        """Update the plain indexes in place after the backup; the number of
-        tables updated, or None when a full volume rolled it back."""
+        """Update the plain indexes in place after the backup, then delete
+        the update's own copy; the number of tables updated, or None when a
+        full volume rolled it back and the copy is the regeneration's."""
         ...
 
     def regenerate(self, *, retire_pending: bool, inspection: Inspection) -> None: ...
@@ -316,7 +319,7 @@ def _run(
         )
     indexes_only = session.indexes_only()
     if indexes_only and _update_in_place(session):
-        return Outcome("indexes_updated", backup_held=inspection.backup_held)
+        return Outcome("indexes_updated")
     if inspection.retirable and not retire_pending:
         return Outcome(
             "report",
@@ -342,8 +345,9 @@ def _update_in_place(session: RegenerationSession) -> bool:
     """Take the restore point and update the plain indexes in place; False
     when a full volume or temporary area rolled the update back.
 
-    The last regeneration's restore point stays until something is saved, as
-    the command's fallback may still stop at the report (#2149).
+    The last regeneration's restore point stays: a saved update deletes only
+    its own copy (#2187), and the command's fallback may still stop at the
+    report before its regeneration replaces it (#2149).
     """
     session.back_up(keep_earlier=True)
     tables = session.update_indexes()

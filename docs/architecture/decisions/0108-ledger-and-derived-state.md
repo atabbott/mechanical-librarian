@@ -19,7 +19,9 @@
 - Superseded by: none
 - Amended by: [plain indexes updated in place](#amendment-plain-indexes-updated-in-place-2149)
   (#2149, accepted 2026-12-09); [upgrade on start](#amendment-upgrade-on-start-2155)
-  (#2155, accepted 2026-12-11); [a write of unknown outcome is read back after the run](#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)
+  (#2155, accepted 2026-12-11); [the restore point is deleted after 30
+  days](#amendment-the-restore-point-is-deleted-after-30-days-2187) (#2187,
+  accepted 2026-12-14); [a write of unknown outcome is read back after the run](#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)
   (#2200, accepted 2026-12-14)
 
 ## Owner answers this record rests on
@@ -1313,6 +1315,63 @@ without a request and without counting against the daily cap
 ([ADR-0112](0112-keep-the-reviewers-answers.md)). Cover review and description
 advice likewise send no request for a question already answered; only new
 questions are paid for.
+
+## Amendment: the restore point is deleted after 30 days (#2187)
+
+- Status: accepted (2026-12-14, the owner's own answer), as drafted.
+
+It replaces decision 6 of the upgrade-on-start amendment and its answer "Keep
+until I delete", step 5's sentence on the artifact sweep, the plain-index
+amendment's sentence on copies of earlier epochs, decision 11's sentence on
+its restore point, and the consequence that the backup stops artifact
+cleanup.
+
+| Question | Answer |
+| --- | --- |
+| Keep the restore point until replaced or deleted, or delete it after a set time? | Delete it 30 days after it was taken |
+| Should cover cleanup wait while a restore point is kept? | No: keep the files that existed when it was taken |
+| Should an index update keep its own copy or the earlier one? | The earlier one |
+
+1. **Lapse.** The server deletes the restore point 30 days after its newest
+   copy was taken, with Settings' delete and its checks, when a server
+   generation starts and while it runs, in file and store mode. A copy's
+   time is the later of the time its list records and its file's
+   modification time, on the container's clock. A folder with no copy, or
+   one Settings would refuse, has no day and is not deleted on a timer.
+   The waiting page and setup delete nothing. Settings shows the day, and
+   so does the upgrade notice.
+2. **Cleanup beside the copy.** Each copy has `epoch-<n>.files`, the names
+   in the artifact store and the retained-cover store when it was taken,
+   written after the copy's rename and deleted before the copy. While a
+   restore point is held, the sweep keeps what any held copy's list names
+   and retained-cover removals skip those originals; anything else follows
+   the usual rules. A held copy without a readable list keeps every file.
+3. **Index update.** Once saved, an index update deletes its own copy and
+   keeps earlier copies. A fallback regeneration replaces them as before.
+
+**Effect on the product boundary.** The owner's decision is the separate
+authorization this needs: the day is shown in Settings beforehand, and only
+the restore point's own copy of the database is removed; nothing in the
+library or the ledger changes.
+
+**Validation.** A kill between the copy's rename and its list, and between
+the newest list and the newest copy, leaves a copy that keeps every file;
+a file added after the take is removed while the copy is held and every
+listed file stays; a restore point is not deleted one second before its
+day and is deleted at it, in both modes; an index update over an earlier
+copy leaves it byte-identical.
+
+## Amendment: a Resume follows its own book's work (#2198)
+
+Status: accepted (accepted by the owner on 2026-12-14) (#2198)
+
+A requested scan that ends with failures used to write `resume_failed` for
+every open Resume on it. Since ADR-0031's #2198 amendment a scan with failed
+works completes, so a Resume now follows its own book: it writes
+`resume_failed` when that book's work on the scan fails, and completes only
+once that work completes. A scan that still ends `completed_with_failures` (a
+discovery failure, or works still changing after three rediscoveries) fails
+every open Resume on it, as before.
 
 ## Amendment: a write of unknown outcome is read back after the run (#2200)
 

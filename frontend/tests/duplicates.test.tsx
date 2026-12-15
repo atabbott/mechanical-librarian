@@ -31,6 +31,7 @@ const library0 = {
   ready: 0,
   rescan_requested: false,
   discovery_failure: null,
+  next_scan_at: null,
   scan_id: null,
   state: 'idle' as const,
   total: 0,

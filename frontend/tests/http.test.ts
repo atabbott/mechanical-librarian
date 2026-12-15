@@ -2948,6 +2948,21 @@ describe('ReviewApiClient', () => {
       await expect(readPreparation(invalid)).rejects.toMatchObject(refused(failure))
   })
 
+  it('reads when a library is scanned again by itself (#2198)', async () => {
+    const base = preparation()
+    const library = scanProgress({ state: 'completed_with_failures', next_scan_at: 3_661 })
+    const view = await readPreparation({ ...base, libraries: [library] })
+    expect(view.libraries[0]?.next_scan_at).toBe(3_661)
+    for (const [invalid, failure] of [
+      [
+        { ...base, libraries: [{ ...library, next_scan_at: undefined }] },
+        'required@/libraries/0/next_scan_at',
+      ],
+      [{ ...base, libraries: [{ ...library, next_scan_at: -1 }] }, 'min@/libraries/0/next_scan_at'],
+    ] as const)
+      await expect(readPreparation(invalid)).rejects.toMatchObject(refused(failure))
+  })
+
   it('reads only closed, bounded provider throttling (#1282)', async () => {
     const base: Record<string, unknown> = preparation()
     const entry = {
@@ -7457,13 +7472,15 @@ describe('the restore point (#2164)', () => {
     }
   }
 
-  it('reads the revision, or null when none is kept', async () => {
+  it('reads the revision and its day, or null when none is kept', async () => {
     const fetchMock = vi.fn<typeof fetch>()
-    fetchMock.mockResolvedValueOnce(Response.json({ revision }))
-    fetchMock.mockResolvedValueOnce(Response.json({ revision: null }))
+    fetchMock.mockResolvedValueOnce(Response.json({ revision, deletes_at: 1_900_000_000 }))
+    fetchMock.mockResolvedValueOnce(Response.json({ revision, deletes_at: null }))
+    fetchMock.mockResolvedValueOnce(Response.json({ revision: null, deletes_at: null }))
     const { client: http } = client(fetchMock)
-    await expect(http.getRestorePoint()).resolves.toEqual({ revision })
-    await expect(http.getRestorePoint()).resolves.toEqual({ revision: null })
+    await expect(http.getRestorePoint()).resolves.toEqual({ revision, deletes_at: 1_900_000_000 })
+    await expect(http.getRestorePoint()).resolves.toEqual({ revision, deletes_at: null })
+    await expect(http.getRestorePoint()).resolves.toEqual({ revision: null, deletes_at: null })
     const [path, init] = fetchMock.mock.calls[0] ?? []
     expect(path).toBe(route)
     expect(init?.method).toBeUndefined()
@@ -7471,8 +7488,18 @@ describe('the restore point (#2164)', () => {
 
   it('refuses a revision that is not a digest', async () => {
     const { client: http } = client(
-      vi.fn<typeof fetch>(async () => Response.json({ revision: 'epoch-0' })),
+      vi.fn<typeof fetch>(async () => Response.json({ revision: 'epoch-0', deletes_at: null })),
     )
+    await expect(http.getRestorePoint()).rejects.toBeInstanceOf(ApiError)
+  })
+
+  it.each([
+    ['missing', { revision }],
+    ['negative', { revision, deletes_at: -1 }],
+    ['fractional', { revision, deletes_at: 1.5 }],
+    ['a string', { revision, deletes_at: '1900000000' }],
+  ])('refuses a day that is %s', async (_name, body) => {
+    const { client: http } = client(vi.fn<typeof fetch>(async () => Response.json(body)))
     await expect(http.getRestorePoint()).rejects.toBeInstanceOf(ApiError)
   })
 

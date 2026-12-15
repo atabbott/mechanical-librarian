@@ -216,6 +216,7 @@ const connectedPreparation: PreparationView = {
       ready: 0,
       rescan_requested: false,
       discovery_failure: null,
+      next_scan_at: null,
       scan_id: null,
       state: 'idle' as const,
       total: 0,
@@ -2509,6 +2510,7 @@ describe('Library route', () => {
             ready: 0,
             rescan_requested: false,
             discovery_failure: null,
+            next_scan_at: null,
             scan_id: null,
             state: 'completed' as const,
             total: 1,
@@ -5639,6 +5641,16 @@ describe('Library route', () => {
       (selector) => selector === ':focus-visible' || matches(selector),
     )
   }
+  // jsdom 31 matches :focus-visible on every focus, so pointer focus is stubbed
+  // the same way keyboard focus is.
+  const pointerFocus = (card: HTMLElement) => {
+    const matches = card.matches.bind(card)
+    const spy = vi
+      .spyOn(card, 'matches')
+      .mockImplementation((selector) => selector !== ':focus-visible' && matches(selector))
+    card.focus()
+    spy.mockRestore()
+  }
   // Six retained covers with complete visual checks, shared by the cover
   // check and one-tap tests.
   const coverChecks = () => {
@@ -6096,7 +6108,7 @@ describe('Library route', () => {
     } as DOMRect)
     // Focus from a pointer arrives on mousedown and must not move the card
     // from under the press; only keyboard focus reveals it (#1290).
-    forwardCard.focus()
+    pointerFocus(forwardCard)
     expect(pinnedTrack.scrollLeft).toBe(0)
     forwardCard.blur()
     keyboardFocus(forwardCard)
@@ -14293,6 +14305,7 @@ describe('Library route', () => {
             not_matched: 0,
             rescan_requested: false,
             discovery_failure: null,
+            next_scan_at: null,
             stages: [],
           },
         ],
@@ -14455,9 +14468,8 @@ describe('Provider evidence rail', () => {
         diagnosticReference: 'prep-transient',
         mediaHealth: [],
         provider: null,
-        reason: 'The automatic retries are used up.',
-        recovery:
-          'When this library finishes with failures, open Background activity and choose Retry.',
+        reason: 'Preparation stopped after three tries.',
+        recovery: 'Scan this library again to retry it.',
         recoveryAttempt: 0,
         stage: 'provider' as const,
         status: 'transient' as const,
@@ -14470,7 +14482,7 @@ describe('Provider evidence rail', () => {
     expect(await screen.findByRole('heading', { name: 'Could not finish' })).toBeVisible()
     expect(screen.queryByRole('heading', { name: 'No attention needed' })).toBeNull()
     expect(screen.getByRole('article', { name: 'Could not finish' })).toHaveTextContent(
-      'open Background activity and choose Retry',
+      'Scan this library again to retry it.',
     )
   })
 
@@ -16901,6 +16913,7 @@ describe('library provider throttling notice (#1282)', () => {
             not_matched: 0,
             rescan_requested: false,
             discovery_failure: null,
+            next_scan_at: null,
             stages: [],
           },
         ],
@@ -19348,12 +19361,13 @@ describe('New since the last visit (#1351)', () => {
       width: 92 + under,
     } as DOMRect)
     const computed = window.getComputedStyle.bind(window)
+    // A computed declaration is read-only, so the row and lens get stand-ins
+    // holding only what the reveal reads.
     vi.spyOn(window, 'getComputedStyle').mockImplementation((node, pseudo) => {
-      const style = computed(node, pseudo)
-      if (node === row) return Object.assign(style, { scrollPaddingInlineStart: '32px' })
+      if (node === row) return { scrollPaddingInlineStart: '32px' } as CSSStyleDeclaration
       if (node === looksWrong)
-        return Object.assign(style, { paddingInlineStart: '8.8px', paddingInlineEnd: '8.8px' })
-      return style
+        return { paddingInlineStart: '8.8px', paddingInlineEnd: '8.8px' } as CSSStyleDeclaration
+      return computed(node, pseudo)
     })
     onTestFinished(() => void vi.restoreAllMocks())
     act(() => looksWrong.focus())

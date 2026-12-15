@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   AmbiguousMutationError,
@@ -12,20 +12,34 @@ import {
   SessionExpiredError,
 } from '../src/api/http'
 import type { ReviewHttp } from '../src/api/http'
+import { formatDate } from '../src/dates'
 import { RestorePointSettings } from '../src/components/RestorePointSettings'
 import type { RestorePointState } from '../src/components/RestorePointSettings'
 import { createHttp } from './fixtures'
 
-// Settings' restore point row (#2164): shown only while one is kept, one
-// question before the delete, one request at a time, and a line for each
-// outcome. An outcome the browser cannot know is settled by reading again.
+// Settings' restore point row (#2164): shown only while one is kept, with
+// the day the server deletes it (#2187), one question before the delete, one
+// request at a time, and a line for each outcome. An outcome the browser
+// cannot know is settled by reading again.
 
 const revision = 'a'.repeat(64)
-// The words as shipped (option A, #2164).
+// Each test runs on 1 March 2026 at noon UTC; only Date is faked. Days are
+// at noon UTC, so each is the same in every time zone the tests run in.
+const year = 2026
+const now = Date.UTC(year, 2, 1, 12)
+const thisYear = Date.UTC(year, 5, 15, 12) / 1000
+const nextYear = Date.UTC(year + 1, 0, 12, 12) / 1000
+const lastMonth = Date.UTC(year, 1, 1, 12) / 1000
+// The words as shipped (option A, #2164; the day, #2187).
 const restorePointCopy = {
   title: 'Restore point',
-  description:
-    'A copy of the database from before an upgrade. While it is kept, unused cover files are kept too.',
+  // The day's spaces are no-break; Testing Library's text match reads them
+  // as spaces, so only `noBreak` keeps them.
+  description: (deletesAt: number, noBreak = false) => {
+    const day = formatDate(deletesAt, new Date())
+    return `A copy of the database from before an upgrade, kept until ${noBreak ? day.replaceAll(' ', '\u00a0') : day}.`
+  },
+  undated: 'A copy of the database from before an upgrade.',
   trigger: 'Delete restore point',
   question: 'Delete the restore point? It cannot be undone.',
   confirmGroup: 'Confirm delete restore point',
@@ -46,13 +60,19 @@ const Row = ({ http }: { http: ReviewHttp }) => {
   return <RestorePointSettings http={http} state={state} />
 }
 
-// `kept` is what each read answers, in order; the last answer repeats.
-const httpWith = (kept: (string | null)[], remove?: ReviewHttp['deleteRestorePoint']) => {
+// `kept` is what each read answers, in order; the last answer repeats. A
+// kept restore point is deleted on `deletesAt`.
+const httpWith = (
+  kept: (string | null)[],
+  remove?: ReviewHttp['deleteRestorePoint'],
+  deletesAt: number | null = thisYear,
+) => {
   const http = createHttp()
   let read = 0
-  http.getRestorePoint = vi.fn(async () => ({
-    revision: kept[Math.min(read++, kept.length - 1)] ?? null,
-  }))
+  http.getRestorePoint = vi.fn(async () => {
+    const answer = kept[Math.min(read++, kept.length - 1)] ?? null
+    return { revision: answer, deletes_at: answer === null ? null : deletesAt }
+  })
   if (remove) http.deleteRestorePoint = vi.fn(remove)
   return http
 }
@@ -84,6 +104,13 @@ const asked = async (http: ReviewHttp) => {
 }
 
 describe('Restore point', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it('shows nothing while none is kept', async () => {
     const { client, container } = setup(httpWith([null]))
     await settled(client)
@@ -112,12 +139,71 @@ describe('Restore point', () => {
     setup(httpWith([revision]))
     const button = await screen.findByRole('button', { name: restorePointCopy.trigger })
     expect(screen.getByText(restorePointCopy.title)).toBeVisible()
-    expect(screen.getByText(restorePointCopy.description)).toBeVisible()
+    const description = restorePointCopy.description(thisYear)
+    expect(screen.getByText(description)).toBeVisible()
     expect(screen.getAllByRole('button')).toHaveLength(1)
     expect(button).toHaveClass('button-danger')
-    expect(button).toHaveAccessibleDescription(restorePointCopy.description)
+    expect(button).toHaveAccessibleDescription(restorePointCopy.description(thisYear, true))
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['this year', thisYear, false],
+    ['next year', nextYear, true],
+  ])('says the day it is deleted, %s', async (_name, deletesAt, withYear) => {
+    setup(httpWith([revision], undefined, deletesAt))
+    await screen.findByRole('button', { name: restorePointCopy.trigger })
+    const description = screen.getByText(restorePointCopy.description(deletesAt))
+    expect(description).toBeVisible()
+    expect(description.textContent.includes(String(year + 1))).toBe(withYear)
+    expect(description.textContent.includes(String(year))).toBe(false)
+  })
+
+  it('keeps the day on one line', async () => {
+    setup(httpWith([revision], undefined, thisYear))
+    await screen.findByRole('button', { name: restorePointCopy.trigger })
+    const description = screen.getByText(restorePointCopy.description(thisYear))
+    expect(formatDate(thisYear, new Date())).toContain(' ')
+    expect(description.textContent).toBe(restorePointCopy.description(thisYear, true))
+  })
+
+  it.each([
+    ['passed', lastMonth],
+    ['come', now / 1000],
+  ])('says no day once the day has %s', async (_name, deletesAt) => {
+    setup(httpWith([revision], undefined, deletesAt))
+    const button = await screen.findByRole('button', { name: restorePointCopy.trigger })
+    expect(screen.getByText(restorePointCopy.undated)).toBeVisible()
+    expect(button).toHaveAccessibleDescription(restorePointCopy.undated)
+  })
+
+  it('drops the day once it passes while the row stays open', async () => {
+    // A second ahead: the row's own timer, not a remount or a read, drops it.
+    const soon = now / 1000 + 1
+    const http = httpWith([revision], undefined, soon)
+    setup(http)
+    await screen.findByRole('button', { name: restorePointCopy.trigger })
+    expect(screen.getByText(restorePointCopy.description(soon))).toBeVisible()
+    vi.setSystemTime(now + 2000)
+    await waitFor(() => expect(screen.getByText(restorePointCopy.undated)).toBeVisible(), {
+      timeout: 5000,
+    })
+    expect(http.getRestorePoint).toHaveBeenCalledTimes(1)
+  })
+
+  it('says no day when the restore point has none', async () => {
+    setup(httpWith([revision], undefined, null))
+    const button = await screen.findByRole('button', { name: restorePointCopy.trigger })
+    expect(screen.getByText(restorePointCopy.undated)).toBeVisible()
+    expect(button).toHaveAccessibleDescription(restorePointCopy.undated)
+  })
+
+  it('keeps no day in the cached read once deleted', async () => {
+    const { user, client } = await asked(httpWith([revision, null], async () => undefined))
+    await user.click(confirm())
+    await screen.findByRole('status')
+    expect(client.getQueryData(['restore-point'])).toEqual({ revision: null, deletes_at: null })
   })
 
   it('asks once more and focuses the question; Keep returns to the button', async () => {
@@ -214,8 +300,8 @@ describe('Restore point', () => {
     const http = refusing(error)
     http.getRestorePoint = vi
       .fn()
-      .mockResolvedValueOnce({ revision })
-      .mockResolvedValue({ revision: null })
+      .mockResolvedValueOnce({ revision, deletes_at: thisYear })
+      .mockResolvedValue({ revision: null, deletes_at: null })
     const { user } = await asked(http)
     await user.click(confirm())
     const status = await screen.findByRole('status')
@@ -231,11 +317,11 @@ describe('Restore point', () => {
     const http = refusing(new AmbiguousMutationError())
     http.getRestorePoint = vi
       .fn()
-      .mockResolvedValueOnce({ revision })
+      .mockResolvedValueOnce({ revision, deletes_at: thisYear })
       .mockImplementation(
         () =>
           new Promise((resolve) => {
-            settle = (kept) => resolve({ revision: kept })
+            settle = (kept) => resolve({ revision: kept, deletes_at: kept && thisYear })
           }),
       )
     return { http, settle: (kept: string | null) => settle(kept) }
@@ -300,7 +386,7 @@ describe('Restore point', () => {
     const http = refusing(new AmbiguousMutationError())
     http.getRestorePoint = vi
       .fn()
-      .mockResolvedValueOnce({ revision })
+      .mockResolvedValueOnce({ revision, deletes_at: thisYear })
       .mockRejectedValue(new ApiError(503, 'unavailable'))
     const { user } = await asked(http)
     await user.click(confirm())
@@ -316,8 +402,8 @@ describe('Restore point', () => {
     const http = refusing(new ApiError(503, 'unavailable'))
     http.getRestorePoint = vi
       .fn()
-      .mockResolvedValueOnce({ revision })
-      .mockResolvedValue({ revision: changed })
+      .mockResolvedValueOnce({ revision, deletes_at: thisYear })
+      .mockResolvedValue({ revision: changed, deletes_at: thisYear })
     const { user } = await asked(http)
     await user.click(confirm())
     expect(await screen.findByRole('alert')).toHaveTextContent(restorePointCopy.noAnswer)

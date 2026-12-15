@@ -184,8 +184,8 @@ What the main aggregates mean, where the table names alone do not say:
   library for one generation; `metadata_policy_transitions` and their items
   run one generation cutover and its per-item settlement.
 - **Preparation.** `review_preparation_work` holds a restartable row per item.
-  `review_preparation_absences` stages missing items so only a fully
-  successful scan can tombstone a lineage.
+  `review_preparation_absences` stages missing items; only a scan without
+  discovery failure or stale work tombstones lineages.
   `review_preparation_connection_conditions` pauses only the work of a failed
   connection.
 - **Guarded field effects.** `field_effects` holds each write plan and its
@@ -698,7 +698,8 @@ cannot see update-only changes or rolled-back work.
   entry point runs `regenerate-derived --retire-pending` before it.
 - `regenerate-derived` opens the file through the server's binding, so it
   refuses while a server holds it, and validates the ledger alone. It keeps a
-  verified copy in `regeneration-backup/`, then in one `BEGIN EXCLUSIVE`
+  verified copy in `regeneration-backup/`, deleted after 30 days, then in one
+  `BEGIN EXCLUSIVE`
   transaction drops every object outside the ledger, revokes every current
   authority, advances the epoch, recreates the
   derived objects and their seed rows, appends its audit row and runs the

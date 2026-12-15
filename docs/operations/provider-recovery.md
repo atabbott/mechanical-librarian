@@ -21,14 +21,21 @@ The same rule applies to the first report and to every retry:
 | --- | --- |
 | Burst throttling, identified from the provider's own response | After the provider's burst window |
 | Daily quota exhausted | After the provider's daily reset |
-| Other rate limiting, or rate-limit evidence that is missing, malformed or unknown | After a valid `Retry-After` (1 second to 24 hours), otherwise 2, 4, 8, 16, then 24 hours |
-| Temporary failure | 2, 4, 8, 16, then 24 hours |
+| Other rate limiting, or rate-limit evidence that is missing, malformed or unknown | After a valid `Retry-After` (1 second to 24 hours), otherwise 2, 4, 8, 16 and 24 hours, then once a day |
+| Temporary failure | 2, 4, 8, 16 and 24 hours, then once a day |
 | Authentication, authorisation or configuration | Dormant until **Retry now** |
 
-A scope shows as exhausted when its jobs have used all five execution
-attempts, or when the canary fails in a way that cannot be retried. Burst,
-daily-quota and pacing waits do not use up an attempt. A later throttle can
-lengthen a scheduled retry but never bring it forward.
+Each item has five tries. An item that has used them steps aside so the next
+one is tried. While the source keeps failing, once none has a try left every
+item that stepped aside gets five new tries and the source is retried once a
+day, for as long as the failure lasts. Once the source answers, items that
+stepped aside get one more try at once; an item that keeps failing while the
+source answers others is given up. A source whose only item never succeeds
+looks the same as an outage and is retried once a day. A scope shows as
+exhausted when a lookup gets an answer that cannot be retried, when an item is
+given up, or when it has no lookups left to retry. Burst, daily-quota and
+pacing waits do not use up an attempt. A later throttle can lengthen a
+scheduled retry but never bring it forward.
 
 Provider specifics:
 
@@ -87,9 +94,10 @@ Nothing else wakes dormant recovery: no environment variable, file watcher or
 configuration hash. A dormant authentication or authorisation scope wakes only
 through Retry now, and counts as recovered only once a job proves the fix.
 
-The same popover offers **Scan now**, and **Retry** after a run with
-failures. Both start a new preparation cycle for a
-library. They do not change the recovery schedule.
+The same popover offers **Scan now**, and **Retry** after a scan that ended
+with failures. Both start a new preparation cycle for a library, which tries
+its works that could not finish at once. They do not change the recovery
+schedule.
 
 ## What recovery does
 
@@ -140,8 +148,10 @@ other provider closes as `stale` without a request.
 
 ## What is not retried
 
-- A structural failure before a report is published is recorded as `unknown`
-  and is not retried. Fix the cause, then use **Scan now** or **Retry**.
+- A structural failure before a report is published is recorded as `unknown`.
+  Recovery does not retry it; preparation tries the book again on its own
+  schedule ([review case](review-case.md#preparation)). Fix the cause, then
+  use **Scan now** to try it at once.
 - Missing ISBNs, malformed evidence, too many candidates and insufficient input
   are final for that report.
 - A lookup the adapter itself failed is recorded as `adapter_fault` and is not

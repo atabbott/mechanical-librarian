@@ -72,11 +72,12 @@ def test_inventaire_failure_then_authenticated_reprepare_starts_new_run(
                         break
                     assert time.monotonic() < deadline, status
                     time.sleep(0.05)
+                # A failed book no longer ends its scan with failures (#2198).
                 assert (
                     next(item for item in libraries if item["library"] == "fiction")[
                         "state"
                     ]
-                    == "completed_with_failures"
+                    == "completed"
                 )
                 with sqlite3.connect(environment.database) as connection:
                     assert connection.execute(

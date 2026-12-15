@@ -10,6 +10,7 @@ import type {
   ProviderThrottlingView,
   ReviewHttp,
 } from '../api/http'
+import { formatWhen } from '../dates'
 import { scanStateLabels } from '../labels'
 import { useLibraryName } from '../libraryNames'
 import {
@@ -49,6 +50,13 @@ const discoveryFailureLines = {
   persistence: notRecorded,
   unknown: notRecorded,
 } satisfies Record<DiscoveryFailure, string>
+
+// When preparation scans a library that ended with failures again by itself
+// (#2198). Said only while a time is set.
+const scanWhen = (next: number, now: Date) =>
+  next * 1000 <= now.getTime()
+    ? 'Automatic scan due now.'
+    : `Next automatic scan ${formatWhen(next, now)}.`
 
 /**
  * The "Source lookups" part of the popover: every waiting library and source,
@@ -152,7 +160,10 @@ const SourceLookups = ({
   )
 }
 
-/** One library's line in the popover: its state or why it stopped, works checked, Scan now and Retry. */
+/**
+ * One library's line in the popover: its state or why it stopped, when it is
+ * scanned again by itself, works checked, Scan now and Retry.
+ */
 const LibraryProgress = ({
   item,
   data,
@@ -161,6 +172,7 @@ const LibraryProgress = ({
   pending,
   command,
   onNavigate,
+  now,
 }: {
   item: PreparationView['libraries'][number]
   data: PreparationView
@@ -169,6 +181,7 @@ const LibraryProgress = ({
   pending: boolean
   command: (path: PreparationActionPath, refused: boolean) => () => void
   onNavigate: () => void
+  now: number
 }) => {
   const connection = encodeURIComponent(item.connection)
   const library = encodeURIComponent(item.library)
@@ -186,8 +199,8 @@ const LibraryProgress = ({
             onNavigate={onNavigate}
           />
         ) : item.state === 'completed' && item.blocked > 0 ? (
-          // Books with no file in Audiobookshelf end the scan complete so it
-          // keeps polling, and they still could not finish (#2013).
+          // A book that could not finish ends the scan complete so it keeps
+          // polling, and it is still listed (#2198).
           scanStateLabels.completed_with_failures
         ) : (
           scanStateLabels[item.state]
@@ -198,6 +211,9 @@ const LibraryProgress = ({
          */}
         {outsideRun ? ' · not in this run' : ''}
       </span>
+      {item.next_scan_at !== null && !data.recovery_required && !data.paused ? (
+        <span>{scanWhen(item.next_scan_at, new Date(now))}</span>
+      ) : null}
       {/* A library that stopped before listing its books has none to count. */}
       {item.discovery_failure && !data.recovery_required ? null : (
         <span>{`${item.checked.toLocaleString()} of ${item.total.toLocaleString()} works checked`}</span>
@@ -279,8 +295,16 @@ export const BackgroundActivity = ({
       retry.clear()
     }
   })
-  // One timer to the earliest day-long wait still ahead re-renders it as needing the owner.
-  const noticeDue = nextNoticeAt(throttling?.entries ?? [], now)
+  // One timer to the earliest day-long wait or automatic scan still ahead
+  // re-renders it: as needing the owner, or as due now.
+  const noticeDue = Math.min(
+    nextNoticeAt(throttling?.entries ?? [], now),
+    ...(data?.libraries ?? []).flatMap((item) =>
+      item.next_scan_at === null || item.next_scan_at * 1000 <= now
+        ? []
+        : [item.next_scan_at * 1000],
+    ),
+  )
   useEffect(() => {
     if (!Number.isFinite(noticeDue)) return
     const timer = setTimeout(
@@ -380,17 +404,20 @@ export const BackgroundActivity = ({
               pending={action.isPending}
               command={command}
               onNavigate={closeForRoute}
+              now={now}
             />
           ))}
           {/*
-           * Scan now and Retry call the same operation, a new library cycle; the
-           * recovery schedule they do not control is documented in
+           * Scan now and Retry call the same operation, a new library cycle,
+           * which tries the works that could not finish at once; the recovery
+           * schedule they do not control is documented in
            * `docs/operations/provider-recovery.md`. Said once, below the list,
            * because Retry shows only on a library whose run had failures.
            */}
           {!data.recovery_required ? (
             <small className="activity-backup-note">
-              Scan now prepares a library again, including the books that could not finish.
+              Works that could not finish are tried again after an hour, then less often. Scan now
+              tries them at once.
             </small>
           ) : null}
           <SourceLookups
