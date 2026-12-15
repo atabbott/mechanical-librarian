@@ -919,7 +919,7 @@ describe('when the link is written while the work is open', () => {
       prefill: { title: 'A Book', authors: [], isbn: null, asin: null },
       sources: [source],
     }
-    http.getOwnerLinkView = vi.fn<ReviewHttp['getOwnerLinkView']>(async () => view)
+    http.getOwnerLinkView = vi.fn<ReviewHttp['getOwnerLinkView']>(async () => ({ ...view }))
     http.searchOwnerLink = vi.fn<ReviewHttp['searchOwnerLink']>(async () => ({
       schema_version: 'owner-search-v1',
       search_id: 'search-1',
@@ -1120,5 +1120,186 @@ describe('when the link is written while the work is open', () => {
     await announce({ topic: 'case', subject: 'case-1' })
     await screen.findByText(finding)
     expect(document.querySelector('.review-complete')).toBeNull()
+  })
+})
+
+describe('when a work opened with no case is linked', () => {
+  const address = { connection: 'primary', library: 'ebooks', item: 'item-9' }
+  const caseless = {
+    ...row,
+    reviewCaseId: undefined,
+    id: 'library_work_9',
+    workId: 'library_work_9',
+    detailKind: 'report',
+    detailUrl: '/api/v1/library/report?connection=primary&library=ebooks&item=item-9',
+    link: { state: 'preparing', source: 'search', provider: 'hardcover' },
+    summary: {
+      state: 'no_decision_recorded',
+      reason: 'Nothing to decide for this work.',
+      fields: [],
+    },
+  } as unknown as LibraryWorkView
+  const other = { ...row, id: 'case-3', reviewCaseId: 'case-3', workId: 'work-3', title: 'Other' }
+  const used = { state: 'linked', source: 'search', provider: 'hardcover' } as const
+  const nothing = 'Nothing to decide for this work.'
+
+  const openWork = async (updates = createLiveStream()) => {
+    const served = serve(waiting())
+    const { http, server } = served
+    server.works = [caseless, other]
+    server.cases = { 'case-3': { ...detail, id: 'case-3', title: 'Other' } }
+    // The lens the page shows; a search in every lens finds any of its works.
+    const lens = { works: undefined as readonly LibraryWorkView[] | undefined }
+    http.getLibrary = vi.fn<ReviewHttp['getLibrary']>(async (search) => ({
+      ...library,
+      works: search.q === address.item ? server.works : (lens.works ?? server.works),
+    }))
+    http.getReportDetail = vi.fn(
+      async () =>
+        ({
+          ...address,
+          chapters: [],
+          evidence: [],
+          mediaHealth: [],
+          coverPresent: false,
+        }) as unknown as Awaited<ReturnType<ReviewHttp['getReportDetail']>>,
+    )
+    const { router } = renderRoute('/library?lens=all&work=library_work_9', http, updates)
+    const pill = await screen.findByRole('button', { name: 'Linked, preparing' })
+    await waitFor(() => expect(document.querySelector('[data-restored-path]')).not.toBeNull())
+    pill.focus()
+    const given = (link: LibraryWorkView['link'] = used) => {
+      server.cases['case-2'] = ready()
+      server.works = [
+        { ...row, id: 'case-2', reviewCaseId: 'case-2', workId: 'library_work_9', link },
+        other,
+      ]
+    }
+    const announce = (subject: string | null) =>
+      act(() => {
+        for (const [index, frame] of published(subject).entries())
+          updates.announce({ ...frame, sequence: index + 1 })
+      })
+    return { http, server, lens, router, given, announce }
+  }
+
+  it.each([
+    ['', false],
+    [', though the owner is idle', true],
+  ])('brings its first case in place%s', async (_, idle) => {
+    const { router, given, announce } = await openWork()
+    const scrolled = vi.mocked(window.scrollTo).mockClear()
+    if (idle) leaveIdle()
+    given()
+    const seen = await shownDuring(async () => {
+      announce('case-2')
+      await screen.findByRole('navigation', { name: 'Review fields' }, { timeout: 3_000 })
+      // The pill of the new page, which is another element, has the focus.
+      expect(document.activeElement).toHaveTextContent(/^Linked/u)
+      await screen.findByRole('button', { name: 'Linked on Hardcover' })
+    })
+    expect(screen.getByRole('button', { name: 'Linked on Hardcover' })).toHaveFocus()
+    expect(router.state.location.search).toMatchObject({ lens: 'all', preview: 'case-2' })
+    expect(router.state.location.search.work).toBeUndefined()
+    expect(screen.queryByText(nothing)).toBeNull()
+    expect(seen).not.toContain('Loading selected work')
+    expect(scrolled).not.toHaveBeenCalled()
+  })
+
+  it('brings its first case though the lens it was opened in no longer lists it', async () => {
+    const { router, lens, given, announce } = await openWork()
+    given()
+    lens.works = [other]
+    announce('case-2')
+    await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'), {
+      timeout: 3_000,
+    })
+    expect(await screen.findByRole('navigation', { name: 'Review fields' })).toBeVisible()
+    expect(document.activeElement).not.toBe(document.body)
+  })
+
+  it.each([
+    ['stays listed', false],
+    ['leaves the lens', true],
+  ])('keeps focus off the page body when its focused row %s', async (_, leaves) => {
+    const { router, lens, given, announce } = await openWork()
+    screen.getByRole('button', { name: /^A Book\./u }).focus()
+    given()
+    if (leaves) lens.works = [other]
+    announce('case-2')
+    await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'), {
+      timeout: 3_000,
+    })
+    if (leaves)
+      await waitFor(() => expect(screen.queryByRole('button', { name: /^A Book\./u })).toBeNull())
+    await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+    if (leaves) expect(document.activeElement).not.toBe(document.body)
+    else expect(screen.getByRole('button', { name: /^A Book\./u })).toHaveFocus()
+  })
+
+  it('waits for an open dialog before it replaces the page under it', async () => {
+    const { http, router, given, announce } = await openWork()
+    http.getOwnerLinkView = vi.fn<ReviewHttp['getOwnerLinkView']>(async () => ({
+      schema_version: 'owner-link-view-v3',
+      offered: true,
+      link: linked({ state: 'preparing' }),
+      prefill: { title: 'A Book', authors: [], isbn: null, asin: null },
+      sources: [],
+    }))
+    await userEvent.click(screen.getByRole('button', { name: 'Linked, preparing' }))
+    const dialog = await screen.findByRole('dialog')
+    given()
+    announce('case-2')
+    await act(() => new Promise((resolve) => setTimeout(resolve, 2_000)))
+    expect(dialog).toBeInTheDocument()
+    expect(router.state.location.search.preview).toBeUndefined()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'), {
+      timeout: 4_000,
+    })
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Linked/u))
+  }, 10_000)
+
+  it('moves nothing once the owner is on another work', async () => {
+    const { http, router, given, announce } = await openWork()
+    given()
+    // Its case is held until the owner has moved on.
+    let answer: () => void = () => undefined
+    const read = vi.mocked(http.getCaseDetail).getMockImplementation()
+    if (!read) throw new Error('the case read is required')
+    vi.mocked(http.getCaseDetail).mockImplementation(async (id, ...rest) => {
+      if (id === 'case-2') await new Promise<void>((resolve) => (answer = resolve))
+      return read(id, ...rest)
+    })
+    announce('case-2')
+    await waitFor(
+      () =>
+        expect(http.getCaseDetail).toHaveBeenCalledWith(
+          'case-2',
+          expect.anything(),
+          expect.anything(),
+        ),
+      { timeout: 3_000 },
+    )
+    await userEvent.click(screen.getByRole('button', { name: /^Other\./u }))
+    await screen.findByRole('heading', { level: 2, name: 'Other' })
+    const focused = document.activeElement
+    await act(async () => {
+      answer()
+      await new Promise((resolve) => setTimeout(resolve, coalesceMilliseconds * 2))
+    })
+    expect(router.state.location.search.preview).toBe('case-3')
+    expect(document.activeElement).toBe(focused)
+  })
+
+  it('keeps the page and its words when preparation gives it no case', async () => {
+    const { http, server, router, announce } = await openWork()
+    server.works = [{ ...caseless, link: used }, other]
+    announce(null)
+    const pill = await screen.findByRole('button', { name: 'Linked on Hardcover' })
+    expect(pill).toHaveFocus()
+    expect(screen.getByText(nothing)).toBeVisible()
+    expect(router.state.location.search.work).toBe('library_work_9')
+    expect(http.getCaseDetail).not.toHaveBeenCalled()
   })
 })

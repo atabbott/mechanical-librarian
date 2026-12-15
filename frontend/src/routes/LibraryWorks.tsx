@@ -415,7 +415,7 @@ const LibraryWorkRow = ({
       ) : null}
       {terminalFailure ? (
         <article
-          key={work.id}
+          key={work.workId}
           className="library-work-row is-terminal"
           aria-label="Could not finish"
         >
@@ -427,7 +427,7 @@ const LibraryWorkRow = ({
       ) : (
         <>
           <button
-            key={work.id}
+            key={work.workId}
             type="button"
             className={`library-work-row${selectedWorkRow ? ' active' : ''}`}
             aria-current={selectedWorkRow ? 'true' : undefined}
@@ -708,7 +708,7 @@ export const LibraryWorks = ({
         ) : (
           works.map((work, index) => (
             <LibraryWorkRow
-              key={work.id}
+              key={work.workId}
               work={work}
               previousWork={works[index - 1]}
               lens={data.lens}

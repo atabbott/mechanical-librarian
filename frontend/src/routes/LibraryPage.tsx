@@ -50,6 +50,7 @@ import { useBookMatchingRetry } from '../bookMatchingRetry'
 import { unusedLinkLine } from '../findThisBook'
 import { linkPendingLine, linkPendingState, linkPendingStatus } from '../linkPending'
 import { useLinkPendingArrival } from '../linkPendingArrival'
+import { useOpenedWork } from '../openedWork'
 import { emptyUnproposed, primaryField, railOffers } from '../reviewChoiceCounts'
 import { advancePresentationSettled } from '../reviewAdvancePresentation'
 
@@ -218,7 +219,6 @@ export default function LibraryPage({
   const attentionToggle = useRef<HTMLButtonElement>(null)
   const revealWorkspace = useRef(false)
   const revealQueueChoice = useRef(false)
-  const workSelectionGeneration = useRef(0)
   const selectedIdentityRef = useRef<{
     id: string
     title: string
@@ -263,7 +263,6 @@ export default function LibraryPage({
     headingFocus.current = caseId
   }, [])
   const ownerField = useRef<string | null>(null)
-  const [openedWork, setOpenedWork] = useState<LibraryWorkView | null>(null)
   const [expandedChoiceState, setExpandedChoiceState] = useState<{
     work: string
     keys: ReadonlySet<string>
@@ -294,13 +293,7 @@ export default function LibraryPage({
     expectAutomaticSelection,
   } = useLibrarySearchNavigation({ urlQuery, searchIdentity, navigate, revealWorkspace })
   const selectedReviewCaseId = search.preview ?? ''
-  // A search or lens may temporarily hide the open work's card. The row the
-  // owner opened is kept so the summary does not vanish mid-inspection and
-  // send them back to the list; clearing the selection releases it.
-  const selectedWork = search.work
-    ? (currentWorks.find((work) => work.workId === search.work) ??
-      (openedWork?.workId === search.work ? openedWork : undefined))
-    : undefined
+  const selectedWork = useOpenedWork(search.work, currentWorks)
   const unresolvableWork =
     data !== undefined && !retained && Boolean(search.work) && selectedWork === undefined
   // URL-owned selection has to stay truthful. A ?work= that resolves to nothing
@@ -350,6 +343,7 @@ export default function LibraryPage({
     row: selectedRow,
   } = useLinkPendingArrival({
     preview: search.preview,
+    caseless: selectedWork,
     read: detailRead,
     works: currentWorks,
     openField,
@@ -654,7 +648,7 @@ export default function LibraryPage({
     detailFailed: detail.isError,
   })
   const staleCoverNotice = staleCover.notice
-  const routeIdentity = `${search.lens}:${search.q ?? ''}:${search.cursor ?? ''}:${search.attentionCursor ?? ''}:${openedAs}:${search.work ?? ''}:${search.attention ?? ''}:${search.preparation ?? ''}`
+  const routeIdentity = `${search.lens}:${search.q ?? ''}:${search.cursor ?? ''}:${search.attentionCursor ?? ''}:${openedAs}:${search.attention ?? ''}:${search.preparation ?? ''}`
   useRouteReadyFocus(routeIdentity, true)
   // Where focus was when the address chose a run: the page itself on arrival,
   // or the control that chose it.
@@ -931,14 +925,12 @@ export default function LibraryPage({
     field?: string,
     attentionOrigin?: { cursor: string | undefined },
   ) => {
-    workSelectionGeneration.current += 1
     if (reviewCaseId !== selectedReviewCaseId)
       setExpandedChoiceState({ work: reviewCaseId, keys: new Set() })
     if (complete?.id !== reviewCaseId) {
       setComplete(null)
       setCompletionInspection(null)
     }
-    setOpenedWork(null)
     void navigate({
       resetScroll: !revealWorkspace.current && !(field && reviewCaseId === selectedReviewCaseId),
       search: (current) => {
@@ -965,7 +957,6 @@ export default function LibraryPage({
     }
     setComplete(null)
     setCompletionInspection(null)
-    const generation = ++workSelectionGeneration.current
     await navigate({
       resetScroll: !revealWorkspace.current,
       search: (current) => {
@@ -976,8 +967,6 @@ export default function LibraryPage({
         return next
       },
     })
-    if (generation !== workSelectionGeneration.current) return
-    setOpenedWork(work)
   }
   const prefetchTimer = useRef<number | null>(null)
   useEffect(
@@ -1070,11 +1059,9 @@ export default function LibraryPage({
     return idempotencyKey
   }
   const clearSelection = () => {
-    workSelectionGeneration.current += 1
     revealWorkspace.current = false
     setComplete(null)
     setCompletionInspection(null)
-    setOpenedWork(null)
     void navigate({
       search: (current) => {
         const next = { ...current }
@@ -1095,12 +1082,10 @@ export default function LibraryPage({
     if (attention.isPlaceholderData) return
     revealWorkspace.current = compactWidth()
     revealQueueChoice.current = true
-    workSelectionGeneration.current += 1
     if (reviewCaseId !== selectedReviewCaseId)
       setExpandedChoiceState({ work: reviewCaseId, keys: new Set() })
     setComplete(null)
     setCompletionInspection(null)
-    setOpenedWork(null)
     void navigate({
       resetScroll: !revealWorkspace.current,
       search: (current) => {
