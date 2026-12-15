@@ -57,6 +57,11 @@ COPY: dict[str, str] = {
         "nothing was changed. Restart the container to try again. If this page "
         "comes back, restore your backup of /data."
     ),
+    Waiting.SET_ASIDE_UNFINISHED: (
+        "A database was partly moved to /data/set-aside/. Do not restore a "
+        "backup. Free space on /data or fix its ownership, then restart the "
+        "container to finish the move."
+    ),
     "guide": "Upgrades",
 }
 # The refusals end by naming the upgrades guide; on the page that name links

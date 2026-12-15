@@ -9,7 +9,7 @@ beforeAll(loadRouteModules)
 afterEach(cleanup)
 
 describe('Library → Duplicates route (#1342)', () => {
-  it('keeps the open group and a level other than the default, and nothing of Works', () => {
+  it('keeps the open group, a level other than the default, the search and page, and nothing of Works', () => {
     expect(
       normalizeLibrarySearch({
         lens: 'all',
@@ -20,7 +20,26 @@ describe('Library → Duplicates route (#1342)', () => {
         preview: 'case-1',
         tab: 'kept',
       }),
-    ).toEqual({ lens: 'all', view: 'duplicates', group: 'g1', match: 'title_and_creator_exact' })
+    ).toEqual({
+      lens: 'all',
+      view: 'duplicates',
+      group: 'g1',
+      match: 'title_and_creator_exact',
+      q: 'title',
+    })
+    // A page after the first is kept, from the address's text or a number;
+    // the first, a fraction, a negative or a word is not written.
+    expect(normalizeLibrarySearch({ lens: 'all', view: 'duplicates', page: '3' })).toEqual({
+      lens: 'all',
+      view: 'duplicates',
+      page: 3,
+    })
+    for (const page of [1, '1', 2.5, -2, 'next', 2_000_000]) {
+      expect(normalizeLibrarySearch({ lens: 'all', view: 'duplicates', page })).toEqual({
+        lens: 'all',
+        view: 'duplicates',
+      })
+    }
     // The default level is not written; any other value is dropped.
     expect(
       normalizeLibrarySearch({ lens: 'all', view: 'duplicates', match: 'title_and_creator' }),

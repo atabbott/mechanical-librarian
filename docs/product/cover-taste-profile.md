@@ -11,7 +11,7 @@ boundary](../architecture/ai-boundary.md#taste-profile-builder).
 
 Before the first profile, it reads "No taste profile yet" and says what is
 missing: "Set up the taste profile model in Settings.", linking to Settings →
-Reviewer (no model is chosen, or its OpenRouter key is not ready), or "{n} of 25 picks saved." once any count, then Start 25 picks, which
+Reviewer (no model is chosen, or its service's key is not ready), or "{n} of 25 picks saved." once any count, then Start 25 picks, which
 opens Covers' [picks](#picks). A
 first profile needs 25 recorded choices and a later one 10 more; at most 4
 are scheduled a day. After an upgrade a profile can be built only from choices
@@ -165,10 +165,10 @@ another rule or word, no rebuild is scheduled; Try again still asks for one.
 ## Settings
 
 Settings → Reviewer › Taste profile, inside the reviewer panel below the
-description adviser, picks the OpenRouter vision model that writes the taste
-profile. It says what the model receives, which model is
-selected, and the daily limit, "Mechanical Librarian asks for at most 8 taste
-profiles a day.", which the configuration sets
+description adviser, picks the model that writes the taste profile: a Claude
+or GPT family, or an OpenRouter vision model. It says what the model receives,
+which model is selected, and the daily limit, "Mechanical Librarian asks for
+at most 8 taste profiles a day.", which the configuration sets
 ([configuration](../reference/configuration.md#taste-profile)). Continue
 without a taste profile stops taste profiles and keeps cover review and
 description advice.

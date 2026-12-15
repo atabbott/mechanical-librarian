@@ -72,8 +72,11 @@ production deployment
 `mechanical-librarian-container` checks the `/data` volume and admits the
 application database as `regenerate-derived --retire-pending` does: it
 updates plain derived indexes in place, regenerates derived state or
-migrates the ledger, or, when an upgrade cannot go ahead, serves only the
-waiting page on port 8443 and goes no further
+migrates the ledger. It then moves a catalogue, provider-recovery or session
+database of another schema to `/data/set-aside/`
+([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-three-stores-set-aside-on-start-2202)).
+When an upgrade or a move cannot go ahead, it serves only the waiting page on
+port 8443 and goes no further
 ([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-upgrade-on-start-2155)).
 Otherwise it selects the first-boot mode (guided setup, resumed setup, store
 mode or file mode;

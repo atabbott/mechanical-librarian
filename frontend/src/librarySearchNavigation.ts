@@ -1,7 +1,7 @@
-// The Library search box and the Attention toggle's URL moves: the typed text
-// kept locally so each keystroke paints, and the bounded, generation-guarded
-// navigations that commit it. Moved out of the Library route under the
-// route-size rule (#1903).
+// The Library search box, in Works and Duplicates, and the Attention toggle's
+// URL moves: the typed text kept locally so each keystroke paints, and the
+// bounded, generation-guarded navigations that commit it. Moved out of the
+// Library route under the route-size rule (#1903).
 import type { UseNavigateResult } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RefObject, SyntheticEvent } from 'react'
@@ -90,6 +90,7 @@ export const useLibrarySearchNavigation = ({
                 if (pending.q !== null) {
                   delete next.cursor
                   delete next.attentionCursor
+                  delete next.page
                   if (pending.q) next.q = pending.q
                   else delete next.q
                 }

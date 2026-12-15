@@ -36,6 +36,7 @@ from mechanical_librarian.application.configuration import (
     TargetConnectionConfiguration,
 )
 from mechanical_librarian.bootstrap.composition import run_catalogue
+from tests.support.store_set_aside import BUILDERS, _damaged, _hot
 
 
 def _entry(
@@ -1007,3 +1008,73 @@ def test_a_catalogue_v4_main_without_sizes_is_refused_unchanged(
     with pytest.raises(CatalogueError):
         open_catalogue(path)
     assert path.read_bytes() == before
+
+
+def _hot_catalogue(tmp_path: Path, build: str) -> Path:
+    """A catalogue in rollback-journal mode with a hot journal beside it, as a
+    crash mid-write leaves one."""
+    directory = tmp_path / "data"
+    directory.mkdir(mode=0o700)
+    path = directory / "catalogue.sqlite3"
+    BUILDERS["catalogue"]["earlier" if build == "earlier" else "exact"](path)
+    path.chmod(0o600)
+    connection = sqlite3.connect(path, isolation_level=None)
+    connection.execute("PRAGMA journal_mode=DELETE")
+    connection.close()
+    if build == "damaged":
+        _damaged(path)
+    _hot(path)
+    return path
+
+
+@pytest.mark.parametrize(
+    "admission",
+    [None, CatalogueSchemaAdmission()],
+    ids=["file_mode", "store_mode"],
+)
+@pytest.mark.parametrize("create", [True, False])
+def test_an_exact_catalogue_with_a_hot_journal_opens_rolled_back(
+    tmp_path: Path, admission: CatalogueSchemaAdmission | None, create: bool
+) -> None:
+    """The read-only check cannot roll a hot journal back, so it once
+    refused every start (#2202). The check now runs on a copy with the
+    journal applied, and only then is the original rolled back."""
+    path = _hot_catalogue(tmp_path, "exact")
+    journal = Path(f"{path}-journal")
+    assert journal.exists()
+    repository = open_catalogue(path, create=create, admission=admission)
+    try:
+        tables = {
+            name
+            for (name,) in repository._connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+    finally:
+        repository.close()
+    # The uncommitted write is gone, with its journal and the private copy.
+    assert "filler" not in tables
+    assert not journal.exists()
+    assert not [name for name in os.listdir(path.parent) if "-check-" in name]
+    open_catalogue(path, admission=admission).close()
+
+
+@pytest.mark.parametrize(
+    "admission",
+    [None, CatalogueSchemaAdmission()],
+    ids=["file_mode", "store_mode"],
+)
+@pytest.mark.parametrize("build", ["earlier", "damaged"])
+def test_another_catalogue_with_a_hot_journal_is_refused_unchanged(
+    tmp_path: Path, build: str, admission: CatalogueSchemaAdmission | None
+) -> None:
+    path = _hot_catalogue(tmp_path, build)
+    before = {
+        name: (path.parent / name).read_bytes() for name in os.listdir(path.parent)
+    }
+    assert sorted(before) == ["catalogue.sqlite3", "catalogue.sqlite3-journal"]
+    with pytest.raises(CatalogueError):
+        open_catalogue(path, create=True, admission=admission)
+    assert {
+        name: (path.parent / name).read_bytes() for name in os.listdir(path.parent)
+    } == before

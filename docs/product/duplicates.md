@@ -77,6 +77,16 @@ not listed, and the page says so. An item whose folder Mechanical Librarian
 can't see, in a library with no mount or with no folder stated by
 Audiobookshelf, is not compared; the page counts these items.
 
+## Search, pages and selection
+
+The view uses the Works layout: a list column with the Match level, a search
+and 25 works a page, beside the open work's comparison. The search keeps the
+works whose title or authors hold every word typed; it and the page are held in
+the page address. "Select this page" selects the works on the page shown.
+"Select all" selects every work in the result that has a copy to keep, on
+every page, and the line above Copy paths says how many of the selected works
+are on other pages. With a search, both act only on the works that match it.
+
 ## Keep choices and Resolved
 
 Keep choices and the selection live only on the open page. They are not stored

@@ -18,7 +18,14 @@ from mechanical_librarian.adapters.operational_evidence import (
     SupportBundle,
 )
 from mechanical_librarian.adapters.persistence import schema
+from mechanical_librarian.adapters.persistence.catalogue import open_catalogue
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.provider_recovery import (
+    SQLiteProviderRecoveryStore,
+)
+from mechanical_librarian.adapters.persistence.review_sessions import (
+    SQLiteReviewSessionRepository,
+)
 from mechanical_librarian.adapters.private_recovery import PrivateCoverRecoveryStore
 from mechanical_librarian.application import operations
 from mechanical_librarian.application.metadata_report import (
@@ -58,6 +65,8 @@ from mechanical_librarian.domain.setup_state import claim_token_digest
 from mechanical_librarian.infrastructure.first_boot import FirstBootError, FirstBootMode
 from mechanical_librarian.interfaces.web.upgrade_waiting import Waiting
 from tests.support.ledger_partition import rewrite
+from tests.support.store_set_aside import BUILDERS as SET_ASIDE_BUILDERS
+from tests.support.store_set_aside import PATHS as SET_ASIDE_PATHS
 from tests.unit.test_identity_refused_retention import (
     PROVIDER,
     _candidate,
@@ -363,6 +372,97 @@ def test_the_start_matrix(
         if regenerated
         else []
     )
+
+
+@pytest.mark.parametrize("mode", ["file", "store"], ids=["file", "store"])
+def test_a_start_sets_stores_of_another_schema_aside_before_serving(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    """Each store of an earlier schema is moved aside, logged once, and the
+    server's real openers then create fresh ones (#2202). In store mode the
+    catalogue never refused a start; Library was unavailable instead."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    (root / "private").mkdir(mode=0o700)
+    database = root / "application.sqlite3"
+    if mode == "file":
+        (root / "config.json").write_text("{}", encoding="utf-8")
+    open_repository(database).close()
+    for store, path in SET_ASIDE_PATHS.items():
+        SET_ASIDE_BUILDERS[store]["earlier"](root / path)
+        (root / path).chmod(0o600)
+
+    def server(*_arguments: object, **_keywords: object) -> None:
+        open_repository(database, create=True, recover_stale_bindings=True).close()
+        open_catalogue(root / "catalogue.sqlite3", create=True).close()
+        SQLiteProviderRecoveryStore.open(
+            root / "private" / "provider-recovery.sqlite"
+        ).close()
+        SQLiteReviewSessionRepository.open(
+            root / "private" / "review-sessions.sqlite"
+        ).close()
+
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "run_review_server", side_effect=server) as serve,
+        patch.object(container, "serve_upgrade_waiting") as page,
+    ):
+        container.main([])
+    page.assert_not_called()
+    assert serve.call_args.kwargs == {
+        "first_boot_mode": FirstBootMode.FILE if mode == "file" else _SETUP
+    }
+    folders = sorted(os.listdir(root / "set-aside"))
+    assert [folder.rsplit("-", 3)[0] for folder in folders] == sorted(SET_ASIDE_PATHS)
+    assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
+        {"event": "store_set_aside", "store": store} for store in SET_ASIDE_PATHS
+    ]
+
+
+def test_the_set_aside_runs_after_the_upgrade_and_only_when_it_goes_ahead(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    calls = Mock()
+    calls.upgrade_on_start.return_value = None
+    calls.set_aside_stores.return_value = None
+    calls.select_first_boot_mode.return_value = FirstBootMode.FILE
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "upgrade_on_start", calls.upgrade_on_start),
+        patch.object(container, "set_aside_stores", calls.set_aside_stores),
+        patch.object(container, "select_first_boot_mode", calls.select_first_boot_mode),
+        patch.object(container, "run_review_server"),
+        patch.object(container, "serve_upgrade_waiting") as page,
+    ):
+        container.main([])
+        assert [name for name, *_ in calls.mock_calls] == [
+            "upgrade_on_start",
+            "set_aside_stores",
+            "select_first_boot_mode",
+        ]
+        calls.set_aside_stores.assert_called_once_with(
+            root, grace_seconds=container.STOP_GRACE_SECONDS
+        )
+        calls.reset_mock()
+        calls.upgrade_on_start.return_value = Waiting.NEWER_BUILD
+        container.main([])
+        assert [name for name, *_ in calls.mock_calls] == ["upgrade_on_start"]
+        page.assert_called_once_with(
+            root / "config.json", "0.0.0.0", 8443, Waiting.NEWER_BUILD
+        )
+        page.reset_mock()
+        calls.reset_mock()
+        calls.upgrade_on_start.return_value = None
+        calls.set_aside_stores.return_value = Waiting.IN_USE
+        container.main([])
+        page.assert_called_once_with(
+            root / "config.json", "0.0.0.0", 8443, Waiting.IN_USE
+        )
+        calls.select_first_boot_mode.assert_not_called()
 
 
 @pytest.mark.parametrize(
