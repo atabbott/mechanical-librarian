@@ -11,11 +11,12 @@ import ast
 import copy
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 import mechanical_librarian
+from mechanical_librarian.domain import proposal_set
 from mechanical_librarian.domain.decision_question import (
     decision_question,
     offer_members,
@@ -24,22 +25,36 @@ from mechanical_librarian.domain.decision_question import (
 )
 from mechanical_librarian.domain.human_decision import offer_digest
 from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    ClaimScope,
     MetadataReport,
     TargetDestination,
     TargetFacts,
     TargetField,
     TargetFieldState,
+    TargetSeries,
 )
-from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.proposal_set import (
+    ProposalValue,
+    canonical_json,
+    evaluate_report,
+)
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.genre_reports import genre_report
 from tests.support.proposal_evidence import (
+    _claim,
     _fields,
     _report,
     consensus_local_title,
     consensus_provider_title,
 )
+from tests.support.provider_recovery_rail import (
+    _automatic_series_report,
+    _series_provider,
+)
+
+_OBSERVATION_KEY = proposal_set._observation_key
 
 
 def _case(report: MetadataReport) -> ReviewCase:
@@ -230,6 +245,67 @@ def test_title_subtitle_and_series_are_one_offer_part() -> None:
     asked = decision_question(changed, _target_field(case, "title"), "title")
     assert asked is not None
     assert asked.offer_part != title.offer_part
+
+
+def _ordered_series_key(destination: TargetDestination, value: ProposalValue) -> str:
+    """The series key before #2216, which told two orders of one list apart."""
+    if destination is not TargetDestination.SERIES:
+        return _OBSERVATION_KEY(destination, value)
+    return canonical_json(
+        {
+            "kind": value.kind.value,
+            "value": [
+                (proposal_set.series_name_equivalence_key(item.name), item.sequence)
+                for item in cast("tuple[TargetSeries, ...]", value.value)
+            ],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("second", "carried"),
+    (
+        ((("Elder Realm", "9"), ("Tawny Order", "3")), False),
+        ((("Tawny Order", "3"), ("Elder Realm", "9")), True),
+    ),
+    ids=["reordered", "same_order"],
+)
+def test_only_a_book_whose_series_options_merged_is_asked_again(
+    second: tuple[tuple[str, str], ...], carried: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Merging two orders of one list changes the question that series shares
+    with title and subtitle (#2216); a book whose sources agree on the order
+    keeps the question it had, and so its answers."""
+
+    def provider(name: str, memberships: tuple[tuple[str, str], ...]) -> Any:
+        claims = tuple(
+            _claim(name, f"{name}-1", kind, value, scope=ClaimScope.WORK, order=order)
+            for order, (kind, value) in enumerate(
+                pair
+                for series, sequence in memberships
+                for pair in (
+                    (ClaimKind.SERIES, series),
+                    (ClaimKind.SERIES_SEQUENCE, sequence),
+                )
+            )
+        )
+        return _series_provider(name, f"{name}-1", name, claims)
+
+    report = _automatic_series_report(
+        provider("hardcover", (("Tawny Order", "3"), ("Elder Realm", "9"))),
+        provider("open_library", second),
+    )
+    now = _case(report)
+    with monkeypatch.context() as before:
+        before.setattr(proposal_set, "_observation_key", _ordered_series_key)
+        earlier = _case(report)
+
+    for destination in ("series", "title", "subtitle", "genres"):
+        asked, answered = _question(now, destination), _question(earlier, destination)
+        assert (asked.offer_part == answered.offer_part) is (
+            carried or destination == "genres"
+        )
+        assert asked.target_part == answered.target_part
 
 
 def test_field_the_offer_does_not_have_has_no_question() -> None:

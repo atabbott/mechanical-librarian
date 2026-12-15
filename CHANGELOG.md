@@ -112,6 +112,14 @@ brackets are GitHub issues.
   at once. A lookup that keeps failing while its source answers others is
   still given up. Sources given up after a long failure start again a day
   after the upgrade (#2206).
+- **Derived regeneration required.** Sources that list the same series in
+  different orders now give one option, in the order most of them give. Where
+  only the order held it back, Automatic can now fill an empty series, and add
+  to or replace an audiobook's series if your policy says so. A field whose
+  options merged is asked again, with that book's title and subtitle, and your
+  earlier answers are kept on record (#2216).
+- Review keys 1 to 9 choose the value with that number; they stopped at 3
+  (#2216).
 
 ## 0.39.0 — Owner trust (in progress)
 

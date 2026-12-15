@@ -226,7 +226,13 @@ names stay creator evidence as stated.
 ### Series
 
 Series alternatives keep every admitted membership; the automatic rules are in
-the [automation policy](../product/automation-policy.md). Provider
+the [automation policy](../product/automation-policy.md). Lists with the same
+memberships in different orders are one alternative (#2216). It carries every
+source's evidence and keeps the order given by the most distinct sources, where
+several records from one source count once; a tie takes the list whose canonical
+document sorts first. Numbers are compared as written, so `1` and `1.0` stay
+apart, and a list that names a series twice differs from one that names it once.
+A list that orders the current series differently is still a change. Provider
 series output with no name is not evidence. A named incomplete or unpositioned
 membership, a real competing alternative, or a failed ISBN, WORK or ASIN
 lookup that could have contributed keeps the field abstained, and the reason

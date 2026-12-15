@@ -1,6 +1,7 @@
 // Which review key a keydown asks for (#1337). The filter is kept apart from
 // the component so it can be tested directly.
-export type ReviewKey = 'j' | 'k' | '1' | '2' | '3' | 'e' | 'u' | '?'
+export type ReviewKey =
+  'j' | 'k' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | 'e' | 'u' | '?'
 
 const keys: Partial<Record<string, ReviewKey>> = {
   j: 'j',
@@ -10,6 +11,12 @@ const keys: Partial<Record<string, ReviewKey>> = {
   '1': '1',
   '2': '2',
   '3': '3',
+  '4': '4',
+  '5': '5',
+  '6': '6',
+  '7': '7',
+  '8': '8',
+  '9': '9',
   '?': '?',
 }
 
