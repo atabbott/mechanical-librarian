@@ -1,17 +1,20 @@
 """Library's Duplicates view, in the exact built shell (#1342).
 
-The view switch reaches Duplicates and focus lands on the heading. The
-summary and the per-tier counts are the cohort's groups counted; a group
-opens beside the list with its copies compared row by row and the rows that
-differ say so in their text. Keep radios choose the copy to keep, a work
-with none recommended cannot be selected until one is chosen, and Select all
-then Copy puts the copies not kept on the clipboard, one path per line. The
-list's checkboxes and buttons and a group's Keep radios answer the keyboard.
-Below the list come the pairs, the line on files not listed yet, the count of
-items not compared and the works resolved. On a phone the list and one group
-take turns, the Match control waits below the list, and an open group shows
-only itself; at 320 pixels with 200% text the page never scrolls sideways in
-either theme and the first copy of a group reads whole inside its box.
+The view switch reaches Duplicates and focus lands on the heading. The view
+sits in Works' frame, as wide as Works' with a list column as wide, and the
+list scrolls on its own (#2194). The summary and the per-tier counts are the
+cohort's groups counted; a group opens beside the list with its copies
+compared row by row and the rows that differ say so in their text. Keep
+radios choose the copy to keep, a work with none recommended cannot be
+selected until one is chosen, and Select all then Copy puts the copies not
+kept on the clipboard, one path per line. The list's checkboxes and buttons
+and a group's Keep radios answer the keyboard. Under the comparison come the
+summary, the pairs, the line on files not listed yet, the count of items not
+compared and the works resolved. On a phone the list and one group take
+turns, the Match control stays in the list column, the notes follow the
+list, and an open group shows only itself; at 320 pixels with 200% text the
+page never scrolls sideways in either theme and the first copy of a group
+reads whole inside its box.
 
 The served shell and cohort are `_serve_cohort`'s, under the production CSP;
 the duplicates read is the cohort's (`fidelity_cohort._duplicates`).
@@ -37,7 +40,8 @@ _NO_SIDEWAYS_SCROLL = "() => document.documentElement.scrollWidth <= window.inne
 # box, so their cells are checked by `_FIRST_COPY` instead.
 _CUT_OFF = """() => Array.from(
   document.querySelectorAll(
-    '.dup-summary p, .dup-tier-counts li, .dup-batch button, .dup-list button,'
+    '.dup-summary-text p, .dup-tier-counts li, .dup-batch button, .dup-batch p,'
+      + ' .dup-select button, .dup-select label, .dup-list button,'
       + ' .dup-back, .dup-group-head, .dup-reason, .dup-others p, .dup-others li,'
       + ' .dup-grid tbody th',
   ),
@@ -46,6 +50,13 @@ _CUT_OFF = """() => Array.from(
   return box.width > 0
     && (node.scrollWidth > node.clientWidth + 1 || box.right > window.innerWidth + 0.5)
 }).map((node) => node.textContent.slice(0, 40))"""
+
+# The Library frame's width and its list column's width, as whole pixels.
+_FRAME = """() => {
+  const frame = document.querySelector('.library-workspace').getBoundingClientRect()
+  const list = document.querySelector('.library-works').getBoundingClientRect()
+  return [Math.round(frame.width), Math.round(list.width)]
+}"""
 
 # The cohort's copies that are not kept once The Cartographer's Daughter keeps
 # its second copy, in list order: each other work selected keeps its
@@ -136,11 +147,34 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
     context = _context(browser, 1440)
     try:
         page = _open(context, f"{_ORIGIN}/library?lens=all")
+        works = page.evaluate(_FRAME)
         page.get_by_role("group", name="Library views").get_by_role(
             "button", name="Duplicates"
         ).click()
         expect(page).to_have_url(_VIEW_URL)
         expect(page.get_by_role("heading", name="Library", level=1)).to_be_focused()
+        # The same frame as Works: as wide, with a list column as wide (#2194).
+        expect(_list(page)).to_be_visible()
+        assert page.evaluate(_FRAME) == works
+        # The list column scrolls on its own, held in view like Works' list.
+        assert page.evaluate(
+            "() => { const style = getComputedStyle(document.querySelector('.library-works'));"
+            " return [style.position, style.overflowY] }"
+        ) == ["sticky", "auto"]
+        # The list column has its heading, count, Match and search.
+        column = page.get_by_role("region", name="Duplicates")
+        expect(
+            column.get_by_role("heading", name="Duplicates", level=2)
+        ).to_be_visible()
+        expect(column.locator(".library-works-heading span")).to_have_text(
+            "5 works · 6 extra copies"
+        )
+        expect(column.get_by_role("combobox", name="Match")).to_have_text(
+            "Same title and any author"
+        )
+        expect(
+            column.get_by_role("searchbox", name="Search title or author")
+        ).to_be_visible()
 
         # The summary and each tier's counts are the cohort's five groups.
         expect(page.locator(".dup-summary-text > p").first).to_have_text(
@@ -236,7 +270,7 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
 
         # The keyboard reaches each row's checkbox and button, in list order,
         # passing over the checkbox that cannot be selected yet.
-        page.get_by_role("button", name="Select all 2 with a copy to keep").focus()
+        page.get_by_role("button", name="Select all 2").focus()
         reached = []
         for _ in range(7):
             page.keyboard.press("Tab")
@@ -269,19 +303,18 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
         cartographer.focus()
         page.keyboard.press("Space")
         expect(cartographer).to_be_checked()
-        batch = page.get_by_role("group", name="Several works at once")
-        expect(batch).to_contain_text("1 work, 1 copy to remove")
+        expect(column.locator(".dup-batch-count")).to_have_text("1 work selected.")
 
-        batch.get_by_role("button", name="Select all 3 with a copy to keep").click()
-        expect(batch).to_contain_text("3 works, 3 copies to remove")
-        batch.get_by_role("button", name="Copy 3 paths").click()
-        expect(batch.get_by_role("status")).to_have_text(
+        column.get_by_role("button", name="Select all 3").click()
+        expect(column.locator(".dup-batch-count")).to_have_text("3 works selected.")
+        column.get_by_role("button", name="Copy 3 paths").click()
+        expect(column.locator(".dup-batch-note")).to_have_text(
             "Copied 3 paths, one per line. The copies to keep are not in the list."
         )
         assert page.evaluate("() => navigator.clipboard.readText()") == "\n".join(
             _NOT_KEPT
         )
-        batch.get_by_role("button", name="Clear selection").click()
+        column.get_by_role("button", name="Clear selection").click()
         expect(page.get_by_role("checkbox", checked=True)).to_have_count(0)
     finally:
         context.close()
@@ -296,30 +329,27 @@ def test_a_phone_shows_the_list_then_one_group_and_all_duplicates_returns(
         expect(_list(page)).to_be_visible()
         expect(page.locator(".dup-detail")).to_be_hidden()
         assert page.evaluate(_NO_SIDEWAYS_SCROLL), "list"
-        # The Match control waits below the list, beside the notes.
-        match = page.get_by_role("group", name="Match")
-        expect(
-            page.locator(".dup-others").get_by_role("group", name="Match")
-        ).to_be_visible()
+        # The Match control stays in the list column, above the list, and the
+        # summary and notes follow the list.
+        match = page.get_by_role("region", name="Duplicates").get_by_role(
+            "combobox", name="Match"
+        )
+        expect(match).to_be_visible()
         assert page.evaluate(
-            "() => document.querySelector('.dup-others .dup-match')"
+            "() => document.querySelector('.dup-match')"
+            ".getBoundingClientRect().bottom < document.querySelector('.dup-list')"
+            ".getBoundingClientRect().top && document.querySelector('.dup-others')"
             ".getBoundingClientRect().top > document.querySelector('.dup-list')"
             ".getBoundingClientRect().bottom"
         )
-        # ...but not inside the pairs' region.
-        expect(
-            page.get_by_role("region", name="Ebook and audiobook pairs").get_by_role(
-                "group", name="Match"
-            )
-        ).to_have_count(0)
 
         _row(page, "Night Ferry").click()
         heading = _detail_heading(page, "Night Ferry by Hal Okafor")
         expect(heading).to_be_focused()
         expect(_list(page)).to_be_hidden()
         # An open group shows only itself and the way back.
-        expect(page.locator(".dup-summary")).to_have_count(0)
-        expect(match).to_have_count(0)
+        expect(page.locator(".dup-summary-text")).to_have_count(0)
+        expect(match).to_be_hidden()
         expect(page.locator(".dup-others")).to_have_count(0)
         expect(page.locator(".dup-detail tr.differs th")).to_have_text(
             [

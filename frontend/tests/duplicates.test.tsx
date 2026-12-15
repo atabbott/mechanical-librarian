@@ -58,6 +58,20 @@ const cellsOf = (region: HTMLElement, header: string) =>
       [],
   ).map((cell) => cell.textContent)
 const list = () => screen.findByRole('list', { name: 'Works held more than once' })
+/** The list column: heading, Match, search, selection, list and pager. */
+const side = () => screen.findByRole('region', { name: 'Duplicates' })
+/** The line that says what was copied, or that the browser refused. */
+const copyNote = () => {
+  const note = document.querySelector<HTMLElement>('.dup-batch-note')
+  if (!note) throw new Error('the copy note')
+  expect(note).toHaveAttribute('role', 'status')
+  return note
+}
+/** Picks a Match level from its dropdown. */
+const pickMatch = async (user: ReturnType<typeof userEvent.setup>, level: string) => {
+  await user.click(screen.getByRole('combobox', { name: 'Match' }))
+  await user.click(screen.getByRole('option', { name: level }))
+}
 const detail = (title: string) => screen.findByRole('region', { name: new RegExp(title, 'u') })
 const clipboard = (writeText: (text: string) => Promise<void>) => {
   const spy = vi.fn(writeText)
@@ -293,11 +307,9 @@ describe('Library → Duplicates (#1342)', () => {
     const user = userEvent.setup()
     const write = clipboard(async () => undefined)
     open(duplicatesHttp(duplicatesRead()))
-    const batch = await screen.findByRole('group', { name: 'Several works at once' })
-    await user.click(
-      within(batch).getByRole('button', { name: 'Select all 5 with a copy to keep' }),
-    )
-    expect(within(batch).getByText('5 works, 6 copies to remove')).toBeVisible()
+    const batch = await side()
+    await user.click(within(batch).getByRole('button', { name: 'Select all 5' }))
+    expect(within(batch).getByText('5 works selected.')).toBeVisible()
     expect(within(batch).getByRole('button', { name: 'Clear selection' })).toBeVisible()
     await user.click(within(batch).getByRole('button', { name: 'Copy 6 paths' }))
     // Every copy of the chosen works except the one to keep, in list order.
@@ -307,7 +319,7 @@ describe('Library → Duplicates (#1342)', () => {
     expect(write).toHaveBeenCalledWith(paths.join('\n'))
     expect(paths).toHaveLength(6)
     expect(paths).not.toContain(lanterns.members[0]?.path)
-    expect(within(batch).getByRole('status')).toHaveTextContent(
+    expect(copyNote()).toHaveTextContent(
       'Copied 6 paths, one per line. The copies to keep are not in the list.',
     )
     // A different keep changes the list; the copied line no longer claims it.
@@ -316,7 +328,7 @@ describe('Library → Duplicates (#1342)', () => {
     await user.click(
       within(await detail('A Field Guide')).getByRole('radio', { name: 'Copy 3 Keep' }),
     )
-    expect(within(batch).getByRole('status')).toBeEmptyDOMElement()
+    expect(copyNote()).toBeEmptyDOMElement()
     await user.click(within(batch).getByRole('button', { name: 'Clear selection' }))
     expect(
       within(works)
@@ -325,12 +337,10 @@ describe('Library → Duplicates (#1342)', () => {
     ).toEqual([])
     // One work: the singular line.
     await user.click(within(works).getByRole('checkbox', { name: 'Select Harbour of Glass' }))
-    expect(within(batch).getByText('1 work, 1 copy to remove')).toBeVisible()
+    expect(within(batch).getByText('1 work selected.')).toBeVisible()
     await user.click(within(batch).getByRole('button', { name: 'Copy 1 path' }))
     expect(write).toHaveBeenLastCalledWith('/audiobooks/_incoming/Harbour of Glass (1)')
-    expect(within(batch).getByRole('status')).toHaveTextContent(
-      'Copied 1 path. The copy to keep is not in the list.',
-    )
+    expect(copyNote()).toHaveTextContent('Copied 1 path. The copy to keep is not in the list.')
   })
 
   it('never claims a copy the browser refused, and lists the paths to copy by hand', async () => {
@@ -339,12 +349,12 @@ describe('Library → Duplicates (#1342)', () => {
       throw new DOMException('denied', 'NotAllowedError')
     })
     open(duplicatesHttp(duplicatesRead({ groups: [harbour] })))
-    const batch = await screen.findByRole('group', { name: 'Several works at once' })
+    const batch = await side()
     await user.click(
       within(await list()).getByRole('checkbox', { name: 'Select Harbour of Glass' }),
     )
     await user.click(within(batch).getByRole('button', { name: 'Copy 1 path' }))
-    const status = within(batch).getByRole('status')
+    const status = copyNote()
     expect(status).toHaveTextContent(
       'The browser did not allow copying. Select the paths below and copy them.',
     )
@@ -433,7 +443,13 @@ describe('Library → Duplicates (#1342)', () => {
       '1,287 Audiobookshelf items are not compared because Mechanical Librarian can’t see their folders.',
       'Resolved since the last scan: Paper Moons, Quiet Tides and Lamplight now have one copy each.',
     ])
-    expect(document.querySelector('.dup-summary')?.textContent).not.toMatch(/not compared/u)
+    // The summary sits under the comparison, above the notes.
+    const summary = document.querySelector('.dup-summary-text')
+    expect(summary?.textContent).toMatch(/^6 works are held more than once/u)
+    expect(summary?.textContent).not.toMatch(/not compared/u)
+    expect(
+      summary && others.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_PRECEDING,
+    ).toBeTruthy()
     cleanup()
     open(duplicatesHttp(duplicatesRead({ pairs: [], left_out: 1 })))
     expect(
@@ -468,7 +484,7 @@ describe('Library → Duplicates (#1342)', () => {
     // is not there.
     expect(screen.getByRole('heading', { name: 'Library', level: 1 })).toBeVisible()
     expect(screen.getByRole('group', { name: 'Library views' })).toBeVisible()
-    expect(screen.queryByRole('group', { name: 'Match' })).toBeNull()
+    expect(screen.queryByRole('combobox', { name: 'Match' })).toBeNull()
     expect(screen.queryByText(/not listed yet/u)).toBeNull()
     expect(document.querySelector('.dup-others')).toBeNull()
   })
@@ -491,12 +507,10 @@ describe('Library → Duplicates (#1342)', () => {
     const user = userEvent.setup()
     const http = duplicatesHttp(duplicatesRead())
     const { router } = open(http)
-    const match = await screen.findByRole('group', { name: 'Match' })
-    expect(
-      within(match).getByRole('button', { name: 'Same title and any author' }),
-    ).toHaveAttribute('aria-pressed', 'true')
+    const match = await screen.findByRole('combobox', { name: 'Match' })
+    expect(match).toHaveTextContent('Same title and any author')
     expect(http.getDuplicates.mock.calls[0]?.[0]).toBe('title_and_creator')
-    await user.click(within(match).getByRole('button', { name: 'Same title and every author' }))
+    await pickMatch(user, 'Same title and every author')
     await waitFor(() =>
       expect(router.state.location.search).toEqual({
         lens: 'all',
@@ -525,26 +539,21 @@ describe('Library → Duplicates (#1342)', () => {
       within(await detail('A Field Guide')).getByRole('radio', { name: 'Copy 3 Keep' }),
     )
     await user.click(screen.getByRole('checkbox', { name: 'Select Night Ferry' }))
-    const match = screen.getByRole('group', { name: 'Match' })
-    await user.click(within(match).getByRole('button', { name: 'Same title and every author' }))
+    await pickMatch(user, 'Same title and every author')
     // While the other level reads, the comparison stays as it was.
     await waitFor(() => expect(http.getDuplicates).toHaveBeenCalledTimes(2))
     // Only the Match control says the other level is loading, quietly.
-    const control = match.closest('.dup-match')
+    const control = screen.getByRole('combobox', { name: 'Match' }).closest('.dup-match')
     if (!(control instanceof HTMLElement)) throw new Error('the Match control')
-    // Only the segments are busy, so the status line is still announced.
-    expect(match).toHaveAttribute('aria-busy', 'true')
-    expect(control).not.toHaveAttribute('aria-busy')
     expect(within(control).getByRole('status')).toHaveTextContent('Loading duplicates…')
     expect(screen.getAllByText('Loading duplicates…')).toHaveLength(1)
     expect(screen.getByRole('checkbox', { name: 'Select Night Ferry' })).toBeChecked()
     act(() => release())
-    await waitFor(() => expect(match).not.toHaveAttribute('aria-busy'))
-    expect(within(control).getByRole('status')).toHaveTextContent('')
+    await waitFor(() => expect(within(control).getByRole('status')).toHaveTextContent(''))
     await waitFor(() =>
       expect(http.getDuplicates.mock.calls.at(-1)?.[0]).toBe('title_and_creator_exact'),
     )
-    await user.click(within(match).getByRole('button', { name: 'Same title and any author' }))
+    await pickMatch(user, 'Same title and any author')
     act(() => release())
     await waitFor(() => expect(http.getDuplicates.mock.calls.at(-1)?.[0]).toBe('title_and_creator'))
     // The same copies make the same groups, so both choices hold.
@@ -553,30 +562,23 @@ describe('Library → Duplicates (#1342)', () => {
       within(await detail('A Field Guide')).getByRole('radio', { name: 'Copy 3 Keep' }),
     ).toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'Select Night Ferry' })).toBeChecked()
-    expect(
-      within(screen.getByRole('group', { name: 'Several works at once' })).getByText(
-        '1 work, 1 copy to remove',
-      ),
-    ).toBeVisible()
+    expect(within(await side()).getByText('1 work selected.')).toBeVisible()
   })
 
-  it('on a phone puts Match below the list and shows an open group alone', async () => {
+  it('on a phone keeps Match in the list column, the notes after it, and an open group alone', async () => {
     phone(true)
     const user = userEvent.setup()
     open(duplicatesHttp(duplicatesRead({ left_out: 2 })))
     const works = await list()
-    const notes = document.querySelector<HTMLElement>('.dup-others')
+    expect(within(await side()).getByRole('combobox', { name: 'Match' })).toBeVisible()
+    // The summary and notes follow the list column, outside the comparison.
+    const notes = document.querySelector<HTMLElement>('.dup-page > .dup-below .dup-others')
     if (!notes) throw new Error('the notes')
-    expect(within(notes).getByRole('group', { name: 'Match' })).toBeVisible()
-    // Match sits below the list, but not inside the pairs' region.
-    const pairs = screen.getByRole('region', { name: 'Ebook and audiobook pairs' })
-    expect(within(pairs).queryByRole('group', { name: 'Match' })).toBeNull()
-    expect(document.querySelector('.dup-summary .dup-match')).toBeNull()
+    expect(document.querySelector('.workspace-detail .dup-below')).toBeNull()
     await user.click(within(works).getByRole('button', { name: /^Winter Orchard/u }))
     await detail('Winter Orchard')
-    expect(document.querySelector('.dup-summary')).toBeNull()
+    expect(document.querySelector('.dup-summary-text')).toBeNull()
     expect(document.querySelector('.dup-others')).toBeNull()
-    expect(screen.queryByRole('group', { name: 'Match' })).toBeNull()
   })
 
   it('on a phone opens a group in the address, focuses it, and returns to its row', async () => {
@@ -630,5 +632,131 @@ describe('Library → Duplicates (#1342)', () => {
     open(duplicatesHttp(duplicatesRead()), '/library?lens=all&view=duplicates&group=gone')
     expect(await detail('Harbour of Glass')).toBeVisible()
     expect(document.querySelector('.dup-compare')).not.toHaveClass('has-selection')
+  })
+})
+
+// Thirty synthetic works, two copies each: page 1 holds 25, page 2 holds 5.
+const many = Array.from({ length: 30 }, (_, i) => {
+  const n = String(i + 1).padStart(2, '0')
+  return group(`m${n}`, `Volume ${n}`, {
+    authors: [i % 2 ? 'Odd Writer' : 'Even Writer'],
+    members: [member(`m${n}a`), member(`m${n}b`, { path: `/books/extra/${n}` })],
+  })
+})
+
+describe('Library → Duplicates search, pages and selection (#2194)', () => {
+  it('lists 25 works a page, keeps the page in the address, and opens a named group on its page', async () => {
+    const user = userEvent.setup()
+    const { router } = open(duplicatesHttp(duplicatesRead({ groups: many })))
+    const titles = async () =>
+      within(await list())
+        .getAllByRole('button')
+        .map((button) => button.querySelector('.dup-list-title')?.textContent)
+    expect(await titles()).toHaveLength(25)
+    expect(within(await side()).getByText('30 works · 30 extra copies')).toBeVisible()
+    expect(within(await side()).getByText('Page 1')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Previous/u })).toBeNull()
+    await user.click(screen.getByRole('button', { name: /Next/u }))
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ lens: 'all', view: 'duplicates', page: 2 }),
+    )
+    expect(await titles()).toEqual([
+      'Volume 26',
+      'Volume 27',
+      'Volume 28',
+      'Volume 29',
+      'Volume 30',
+    ])
+    expect(screen.queryByRole('button', { name: /Next/u })).toBeNull()
+    await user.click(screen.getByRole('button', { name: /Previous/u }))
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ lens: 'all', view: 'duplicates' }),
+    )
+    cleanup()
+    open(
+      duplicatesHttp(duplicatesRead({ groups: many })),
+      '/library?lens=all&view=duplicates&group=m28',
+    )
+    expect(await detail('Volume 28')).toBeVisible()
+    expect(within(await side()).getByText('Page 2')).toBeVisible()
+    cleanup()
+    // A page past the last shows the last.
+    open(
+      duplicatesHttp(duplicatesRead({ groups: many })),
+      '/library?lens=all&view=duplicates&page=9',
+    )
+    expect(within(await side()).getByText('Page 2')).toBeVisible()
+  })
+
+  it('selects this page, or every work on every page, and says how many are on other pages', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    open(duplicatesHttp(duplicatesRead({ groups: many })))
+    const column = await side()
+    const selection = within(column).getByRole('group', { name: 'Several works at once' })
+    await user.click(within(selection).getByRole('checkbox', { name: 'Select this page' }))
+    expect(within(column).getByText('25 works selected.')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: /Next/u }))
+    // Seen from page 2, the 25 are all elsewhere; this page is not selected.
+    await waitFor(() =>
+      expect(
+        within(column).getByText('25 works selected, 25 of them on other pages.'),
+      ).toBeVisible(),
+    )
+    expect(within(selection).getByRole('checkbox', { name: 'Select this page' })).not.toBeChecked()
+    await user.click(within(selection).getByRole('button', { name: 'Select all 30' }))
+    expect(within(column).getByText('30 works selected, 25 of them on other pages.')).toBeVisible()
+    expect(within(selection).getByRole('checkbox', { name: 'Select this page' })).toBeChecked()
+    // Every copy not kept, on every page, one per line.
+    await user.click(within(column).getByRole('button', { name: 'Copy 30 paths' }))
+    expect(write).toHaveBeenCalledWith(many.map((g) => g.members[1]?.path).join('\n'))
+    // Clearing this page leaves the other page's selection.
+    await user.click(within(selection).getByRole('checkbox', { name: 'Select this page' }))
+    expect(within(column).getByText('25 works selected, 25 of them on other pages.')).toBeVisible()
+    await user.click(within(column).getByRole('button', { name: 'Clear selection' }))
+    expect(within(column).queryByText(/selected/u)).toBeNull()
+  })
+
+  it('searches title and author, puts the search in the address, and selects only what matches', async () => {
+    const user = userEvent.setup()
+    const write = clipboard(async () => undefined)
+    const { router } = open(duplicatesHttp(duplicatesRead({ groups: many })))
+    const column = await side()
+    await user.type(
+      within(column).getByRole('searchbox', { name: 'Search title or author' }),
+      'odd 1',
+    )
+    await waitFor(() =>
+      expect(
+        within(column)
+          .getAllByRole('checkbox', { name: /^Select Volume/u })
+          .map((box) => box.getAttribute('aria-label')),
+      ).toEqual([
+        'Select Volume 10',
+        'Select Volume 12',
+        'Select Volume 14',
+        'Select Volume 16',
+        'Select Volume 18',
+      ]),
+    )
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'odd 1' }))
+    expect(screen.queryByRole('button', { name: /Next/u })).toBeNull()
+    await user.click(within(column).getByRole('button', { name: 'Select all 5' }))
+    await user.click(within(column).getByRole('button', { name: 'Copy 5 paths' }))
+    expect(write).toHaveBeenCalledWith(
+      ['10', '12', '14', '16', '18'].map((n) => `/books/extra/${n}`).join('\n'),
+    )
+    // A search that names nothing says so, and Clear search brings the list back.
+    const box = within(column).getByRole('searchbox', { name: 'Search title or author' })
+    await user.clear(box)
+    await user.type(box, 'nobody')
+    expect(await within(column).findByText('No works match this search.')).toBeVisible()
+    await user.click(within(column).getByRole('button', { name: 'Clear search' }))
+    expect(box).toHaveValue('')
+    expect(box).toHaveFocus()
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ lens: 'all', view: 'duplicates' }),
+    )
+    expect(within(await list()).getAllByRole('checkbox')).toHaveLength(25)
   })
 })

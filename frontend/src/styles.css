@@ -2435,21 +2435,17 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .taste-confirmed { margin:-.5rem 0 0; color:var(--soft); font-size:.85rem; }
 
 /* Library → Duplicates (#1342), the compare layout. */
-.dup-page { width:100%; max-width:1180px; margin-inline:auto; }
-.dup-summary { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:.6rem 1.5rem; margin-bottom:1.5rem; }
-.dup-summary-text { display:grid; flex:1 1 30rem; gap:.6rem; min-width:0; }
-.dup-summary-text:empty { display:none; }
-.dup-summary p { max-width:70ch; margin:0; color:var(--soft); font-size:.9rem; line-height:1.55; }
+.dup-below { margin-top:2rem; }
+.dup-summary-text { display:grid; gap:.5rem; min-width:0; }
+.dup-summary-text p { max-width:70ch; margin:0; color:var(--soft); font-size:.85rem; line-height:1.55; }
 .dup-tier-counts { display:flex; flex-wrap:wrap; gap:.5rem 1.5rem; margin:0; padding:0; list-style:none; font-size:.85rem; }
 .dup-tier { display:inline-flex; align-items:center; padding:.15rem .5rem; border-radius:999px; font-size:.75rem; font-weight:650; white-space:nowrap; color:var(--soft); background:color-mix(in srgb,var(--line) 55%,transparent); }
 .dup-tier[data-tier="same_file"] { color:var(--accent-strong); background:var(--accent-soft); }
 .dup-tier[data-tier="same_edition"] { color:var(--ink); background:color-mix(in srgb,var(--accent-soft) 45%,var(--line)); }
 .dup-tier[data-tier="same_work"] { color:var(--notice); background:var(--notice-soft); }
-.dup-match { display:flex; flex-direction:column; align-items:flex-start; gap:.2rem; max-width:100%; font-size:.85rem; line-height:1.2; color:var(--soft); }
-.dup-match .cm-segmented { display:inline-flex; flex-wrap:wrap; max-width:100%; }
-.dup-match .cm-segmented button { flex:1 1 auto; padding-inline:.75rem; }
-.dup-match-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:.2rem .6rem; }
-.dup-match-status { color:var(--soft); font-size:.78rem; }
+.dup-match { display:flex; align-items:center; gap:.5rem; margin:.65rem 0 .2rem; color:var(--soft); font-size:.75rem; }
+.dup-match .cm-dropdown { flex:0 1 auto; }
+.dup-match-status { font-size:.75rem; }
 .dup-match-status:empty { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); }
 .dup-group-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:.4rem .75rem; }
 .dup-group-head h2 { min-width:0; margin:0; overflow-wrap:anywhere; font-family:Georgia,"Times New Roman",serif; font-size:1.2rem; line-height:1.25; }
@@ -2464,24 +2460,27 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .dup-others p { margin:.2rem 0; color:var(--soft); }
 .dup-others ul { margin:.5rem 0; padding-left:1.1rem; }
 .dup-resolved { margin-top:.75rem !important; }
-.dup-compare { display:grid; grid-template-columns:minmax(15rem,20rem) minmax(0,1fr); gap:1.5rem; align-items:start; }
-.dup-side { display:grid; gap:.75rem; min-width:0; }
-.dup-batch { display:grid; gap:.5rem; padding:.65rem .75rem; border:1px solid var(--line); border-radius:.75rem; background:var(--surface); font-size:.85rem; }
-.dup-batch-line { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5rem; }
-.dup-select-all { min-height:2.25rem; padding:.3rem .65rem; font-size:.8rem; }
-.dup-batch-note { margin:0; color:var(--soft); font-size:.8rem; }
+/* The list column's selection: this page, every work in the result, and what is selected. */
+.dup-select { display:flex; align-items:center; justify-content:space-between; gap:.4rem; margin:.5rem 0; padding:.35rem 0 .35rem .3rem; border-block:1px solid var(--line); font-size:.78rem; }
+.dup-select-page { display:inline-flex; flex:0 1 auto; align-items:center; gap:.4rem; min-width:0; min-height:44px; }
+.dup-select-page input { flex:none; width:1.1rem; height:1.1rem; accent-color:var(--accent-strong); }
+.dup-select-all, .dup-clear { flex:none; min-height:44px; padding:.3rem .5rem; font-size:.78rem; white-space:nowrap; }
+.dup-batch { display:grid; gap:.5rem; margin:0 0 .6rem; padding:.65rem .75rem; border:1px solid var(--line); border-radius:.75rem; background:var(--surface); font-size:.78rem; }
+.dup-batch-count { margin:0; }
+.dup-batch-line { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
+.dup-batch-note { margin:0 0 .6rem; color:var(--soft); font-size:.8rem; }
 .dup-batch-note:empty { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); }
-.dup-paths { width:100%; min-width:0; padding:.4rem .5rem; font-family:ui-monospace,monospace; font-size:.76rem; color:var(--ink); background:var(--surface-strong); border:1px solid var(--line-strong); border-radius:.4rem; resize:vertical; }
+.dup-paths { width:100%; min-width:0; margin-bottom:.6rem; padding:.4rem .5rem; font-family:ui-monospace,monospace; font-size:.76rem; color:var(--ink); background:var(--surface-strong); border:1px solid var(--line-strong); border-radius:.4rem; resize:vertical; }
 .dup-list { margin:0; padding:0; list-style:none; border:1px solid var(--line); border-radius:.75rem; overflow:hidden; background:var(--surface-strong); }
 .dup-list li { display:grid; grid-template-columns:2.5rem minmax(0,1fr); align-items:stretch; }
 .dup-list li + li { border-top:1px solid var(--line); }
 .dup-list li.is-current { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
-.dup-list button { display:grid; gap:.15rem; width:100%; min-height:3.25rem; padding:.6rem .8rem; text-align:left; border:0; border-radius:0; background:transparent; overflow-wrap:anywhere; }
+.dup-list button { display:grid; gap:.15rem; width:100%; min-height:2.9rem; padding:.5rem .6rem; font-size:.85rem; text-align:left; border:0; border-radius:0; background:transparent; overflow-wrap:anywhere; }
 .dup-list input[type="checkbox"] { width:1.1rem; height:1.1rem; margin:auto; accent-color:var(--accent-strong); }
 .dup-list-title { font-weight:650; }
 .dup-list-meta { color:var(--soft); font-size:.78rem; }
 .dup-list-why { color:var(--soft); font-size:.75rem; font-style:italic; }
-.dup-detail { min-width:0; padding:1rem 1.1rem; background:var(--surface-strong); border:1px solid var(--line); border-radius:.75rem; }
+.dup-detail { min-width:0; }
 .dup-back { display:none; margin-bottom:.75rem; }
 .dup-keep-set { min-width:0; margin:0; padding:0; border:0; }
 .dup-grid-scroll { overflow-x:auto; }
@@ -2497,15 +2496,17 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .dup-keep-choice input { accent-color:var(--accent-strong); }
 .dup-recommended { display:inline-flex; margin-top:.25rem; padding:.05rem .4rem; border-radius:999px; color:var(--accent-strong); background:var(--accent-soft); font-size:.75rem; font-weight:650; }
 .dup-differs-key { margin:.6rem 0 0; color:var(--soft); font-size:.78rem; }
+/* Between phone and desktop the list stays beside the comparison, which has
+   no way back of its own there; Works' compact single column starts at 760. */
+@media (min-width:761px) and (max-width:1024px) {
+  .variant-m-workspace .library-workspace.dup-compare { grid-template-columns:minmax(250px,.78fr) minmax(0,1.55fr); }
+  .variant-m-workspace .library-workspace.dup-compare.has-selection .library-works { display:block; }
+}
 @media (max-width:760px) {
-  .dup-compare { grid-template-columns:minmax(0,1fr); }
-  .dup-compare.has-selection .dup-side { display:none; }
-  .dup-compare:not(.has-selection) .dup-detail { display:none; }
+  .dup-select { flex-wrap:wrap; }
   .dup-list li.is-current { background:transparent; box-shadow:none; }
   .dup-back { display:inline-flex; }
-  /* Below the list, the Match control takes one row when it fits. */
-  .dup-others .dup-match { flex-direction:row; flex-wrap:wrap; align-items:center; gap:.4rem .75rem; margin-bottom:1rem; }
-  .dup-others .dup-match .cm-segmented button { flex:0 1 auto; }
+  .dup-page > .dup-below { padding:0 16px; }
   /* The row labels take at most a third of the box, so a whole copy shows
      beside them and the next one starts at the box's edge. */
   .dup-grid-scroll { container-type:inline-size; }

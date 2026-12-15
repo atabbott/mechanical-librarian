@@ -236,6 +236,8 @@ export interface LibrarySearch {
   /** Duplicates: the open group's key, and the match level when not the default. */
   group?: string
   match?: DuplicatesMatch
+  /** Duplicates: the list page after the first; Works pages by `cursor`. */
+  page?: number
   /** The Covers tab, and the book whose covers are open in it. */
   tab?: CoversTab
   cover?: string
