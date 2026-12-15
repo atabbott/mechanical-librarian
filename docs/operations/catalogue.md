@@ -28,8 +28,11 @@ it with `catalogue-list` and `catalogue-get`, from the
   refresh`; it never adapts a current generation silently.
 
 The database accepts only its exact current schema
-([current versions](../reference/compatibility.md#current-versions)). A
-different or tampered schema fails closed; create a clean database
+([current versions](../reference/compatibility.md#current-versions)). When a
+build changes it, the container moves the old file to `/data/set-aside/` as it
+starts and the next scan fills a fresh one
+([Rebuilding one store](upgrades.md#rebuilding-one-store)). A damaged or
+tampered file fails closed; create a clean database
 ([clean-state rule](../reference/compatibility.md#the-clean-state-rule)).
 
 ## Entries

@@ -19,8 +19,14 @@ for those.
 Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
 
-## 0.40.0 — Upgrades without a command (in progress)
+## 0.40.0 — Upgrades without a command
 
+- A schema change to the catalogue, provider-recovery or session database no
+  longer stops the container: the start moves that file into `/data/set-aside/`
+  (deleted at a later start once 30 days old), logs `store_set_aside` and starts
+  it fresh. A fresh recovery database loses pending provider retries, and a
+  fresh session database every browser's sign-in. A catalogue left mid-write by
+  a crash opens with the write undone, instead of refusing every start (#2202).
 - An upgrade no longer waits on a page when Audiobookshelf may have received a
   write the previous build sent. The new build reads that field back first:
   the change is recorded as written or not, as not confirmed if Audiobookshelf
@@ -408,7 +414,7 @@ brackets are GitHub issues.
   (#1064).
 - A clean rebuild can keep those answers, so a rebuilt library does not ask
   every source again for every book.
-  [Upgrades](docs/operations/upgrades.md#keeping-provider-answers) says how
+  [Upgrades](docs/operations/upgrades.md#keeping-earlier-answers) says how
   (#1064).
 - Every finished book is searched again every 90 days, spread evenly across
   the library. Its review case changes only when the new answers would propose

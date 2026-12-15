@@ -364,6 +364,7 @@ class Waiting(StrEnum):
     IN_USE = "in_use"
     NEWER_BUILD = "newer_build"
     STOPPED = "stopped"
+    SET_ASIDE_UNFINISHED = "set_aside_unfinished"
 
 
 # Admission refusals by what the start does with them. A missing database is

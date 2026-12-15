@@ -16,13 +16,16 @@ back to confirm it.
 ## Status
 
 Mechanical Librarian is pre-release. It has no published image yet. You can
-build and run it from source. When a new build changes what preparation makes
-or how your answers are stored, the container updates the database when it
-starts. It keeps your settings, consents, write history and answers, keeps a
-restore point, and lists in Activity anything it set aside. A build that
-cannot convert the stored format needs a clean rebuild, which empties
-Mechanical Librarian's database and leaves Audiobookshelf as it is. The
-[changelog](CHANGELOG.md) marks each change that needs either.
+build and run it from source. After the
+[steps before every upgrade](docs/operations/upgrades.md#before-every-upgrade),
+building a new release and starting it is the whole upgrade. When a new build
+changes what preparation makes or how your answers are stored, the container
+updates the database when it starts. It keeps your settings, consents, write
+history and answers, keeps a restore point, and lists in Activity anything it
+set aside. A build that cannot convert the stored format needs a clean
+rebuild, which empties Mechanical Librarian's database and leaves
+Audiobookshelf as it is. The [changelog](CHANGELOG.md) marks each change that
+needs either.
 
 What works today:
 
@@ -43,17 +46,16 @@ What works today:
 - Writes to Audiobookshelf. Before each write, Mechanical Librarian checks that
   its own database is consistent and that the planned change still matches the
   library.
-- An optional AI cover reviewer (an OpenRouter model) and optional
-  description advice. Reviewers are advisory only and never receive library
-  credentials.
+- An optional AI cover reviewer and optional description advice, from an
+  Anthropic, OpenAI or OpenRouter model. Reviewers are advisory only and never
+  receive library credentials.
 - Plain words in the workspace, which is built to WCAG 2.2 AA. It works by
   keyboard and stays usable on phones and at 200% text.
 
 [GitHub milestones](https://github.com/atabbott/mechanical-librarian/milestones)
 hold what comes next, and the [roadmap](docs/product/roadmap.md) summarises
-them. The next milestones make an upgrade need no command, improve audiobook
-matching, cover choice and series handling, and lead to the 1.0.0 first public
-release.
+them. The next milestones improve audiobook matching, cover choice and series
+handling, and lead to the 1.0.0 first public release.
 
 ## Running it
 

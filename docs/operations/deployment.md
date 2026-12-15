@@ -154,7 +154,8 @@ that says to open the published address and which forwarding headers the proxy
 must send.
 
 Allow the container outbound access only to your Audiobookshelf server, the
-metadata providers you enable and, if used, OpenRouter.
+metadata providers you enable and, if used, the reviewer services whose keys
+you saved: Anthropic, OpenAI or OpenRouter.
 Open Library covers also need `archive.org` and `*.us.archive.org`, which
 serve its older covers. What each client contacts is in
 [security](../architecture/security.md#credentials-and-egress).
@@ -249,9 +250,11 @@ empty volume (kept answers and covers aside), a resumable setup, or
 exact-current stores with complete settings. It stops without changing anything if it finds a
 schema mismatch, missing or incomplete settings, a volume owned by another
 user, an invalid configuration or bootstrap file, or a permission failure. It
-never falls back, imports or repairs. The one exception is an upgrade that
-needs an index update, a regeneration or a ledger migration: the container
-runs it before the server starts, as `regenerate-derived` does. When an
+never falls back, imports or repairs. The exceptions are an upgrade that
+needs an index update, a regeneration or a ledger migration, which the
+container runs before the server starts, and a catalogue, provider-recovery
+or session database of another schema, which it moves to `/data/set-aside/`
+and replaces with a fresh one. When an
 upgrade cannot go ahead, it stays up and shows the
 [waiting page](upgrades.md#the-waiting-page) instead of exiting; a database
 that needs a clean rebuild, or whose ledger was altered, still stops it with
@@ -386,7 +389,7 @@ but keeps its history.
 
 **Upgrading from a build with Codex.** Earlier builds could also run a
 contained Codex reviewer. A task you had given to Codex is off until you choose
-an OpenRouter model for it in Settings → Reviewer; advice and history Codex
+a model for it in Settings → Reviewer; advice and history Codex
 wrote stay readable. The image no longer creates or uses `/data/reviewer`, so
 you may delete it, and a bootstrap's `cover_reviewer_profile_file` is accepted
 but has no effect.
