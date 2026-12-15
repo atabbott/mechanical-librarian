@@ -289,6 +289,7 @@ const library = (
   not_matched: 0,
   rescan_requested: false,
   discovery_failure: null,
+  next_scan_at: null,
   stages: [],
   ...overrides,
 })

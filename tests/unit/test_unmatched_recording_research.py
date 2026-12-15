@@ -253,9 +253,22 @@ def test_an_unchanged_research_keeps_the_open_case(application_path: Path) -> No
     # new report is kept only as history: the case and its report stay
     # current, and the next search waits another interval.
     later = 20 + _WEEK
+    # A count left from failures before it finished goes with a kept search
+    # too (#2198).
+    repository = open_repository(application_path)
+    with repository._connection:
+        repository._connection.execute(
+            "UPDATE review_preparation_work SET failure_count=2"
+        )
+    repository.close()
     assert 2 == _drain(
         _pipeline(application_path, new, later, unmatched=True, researched=researched)
     )
+    repository = open_repository(application_path)
+    assert repository._connection.execute(
+        "SELECT failure_count FROM review_preparation_work"
+    ).fetchone() == (0,)
+    repository.close()
     # Only the re-search is claimed as one, so only it asks providers live
     # instead of reusing a held answer (#1064).
     assert researched == [False, True]

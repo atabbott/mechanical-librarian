@@ -478,7 +478,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 lambda scan_id: self.has_open_resume_for_scan(scan_id)
             ),
             fail_open_resumes_for_scan=(
-                lambda scan_id, at: self._fail_open_resumes_for_scan(scan_id, at)
+                lambda scan_id, at, items: self._fail_open_resumes_for_scan(
+                    scan_id, at, items
+                )
             ),
             require_staged_shadow_projection_current=(
                 lambda review_case_id, action: (
@@ -1156,8 +1158,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def has_open_resume_for_scan(self, scan_id: str) -> bool:
         return self._field_effects.has_open_resume_for_scan(scan_id)
 
-    def _fail_open_resumes_for_scan(self, scan_id: str, at: int) -> int:
-        return fail_open_resumes_for_scan(self._connection, scan_id, at)
+    def _fail_open_resumes_for_scan(
+        self, scan_id: str, at: int, item_ids: frozenset[str] | None = None
+    ) -> int:
+        return fail_open_resumes_for_scan(self._connection, scan_id, at, item_ids)
 
     def complete_owner_field_resume(
         self,
@@ -1738,9 +1742,6 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         publication_guard: Callable[[], AbstractContextManager[bool]] | None = None,
     ) -> None:
         self._review_preparation.bind_review_pipeline_owner(owner, publication_guard)
-
-    def bind_review_pipeline_cover_policy(self, reference: str | None) -> None:
-        self._review_preparation.bind_review_pipeline_cover_policy(reference)
 
     def rollback_review_pipeline_output(self) -> None:
         self._review_preparation.rollback_review_pipeline_output()

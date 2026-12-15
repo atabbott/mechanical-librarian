@@ -1457,6 +1457,7 @@ def test_review_preparation_is_authenticated_csrf_bound_and_bounded(
         "discovery_failure": None,
         "library": "fiction",
         "library_id": "lib-1",
+        "next_scan_at": None,
         "not_matched": 0,
         "ready": 1,
         "recorded": 0,

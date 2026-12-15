@@ -33,6 +33,7 @@ from mechanical_librarian.application.configuration import ReviewWebConfiguratio
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_pipeline import (
     ReviewPreparationPipeline,
+    ReviewPreparationSupervisor,
 )
 from mechanical_librarian.application.review_web import (
     InspectCurrentReviewCase,
@@ -1187,7 +1188,7 @@ def test_authenticated_preparation_status_survives_writer_journal_churn() -> Non
                     owner_password_hash_file=str(hash_path),
                 ),
                 session_store=session_store,
-                review_preparation=preparation,
+                review_preparation=ReviewPreparationSupervisor(preparation),
             ),
             base_url="https://review.test",
         )
