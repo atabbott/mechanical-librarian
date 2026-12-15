@@ -121,7 +121,7 @@ _EARLIER_BUILD_INDEX = (
 
 
 def _representative_database(
-    path: Path, works: int = _WORKS, *, updated_in_place: bool = False
+    path: Path, works: int, *, updated_in_place: bool = False
 ) -> sqlite3.Connection:
     """A store of `works` works. `updated_in_place` builds it under an
     earlier build's plain indexes, then updates them to this build's in place
@@ -1936,7 +1936,11 @@ def test_the_publish_time_cover_gate_reads_only_keyed_rows() -> None:
     never scans a table (`human_decisions` and the other ledger tables
     included), so an ordinary projection pays only keyed reads."""
     with tempfile.TemporaryDirectory() as directory:
-        connection = _representative_database(Path(directory) / "application.sqlite3")
+        # The plans do not depend on the number of works, and 2,000 took minutes
+        # to build on a hosted runner (#2196).
+        connection = _representative_database(
+            Path(directory) / "application.sqlite3", works=300
+        )
         try:
             (case_id,) = connection.execute(
                 "SELECT review_case_id FROM current_review_case_lineages "
