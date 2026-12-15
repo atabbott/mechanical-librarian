@@ -1,0 +1,157 @@
+# ADR-0114: Tell an outside monitor when work waits on the owner
+
+- Status: proposed
+- Date: 2026-12-15
+- Owners: project maintainers
+- Issues: #2208
+- Amends: none
+- Supersedes: none
+- Superseded by: none
+
+## Context
+
+Mechanical Librarian is meant to run unattended after setup. When some of
+that work stops until the owner acts, nothing outside the app shows it.
+`/health/ready` answers `ready` whenever the server has started and is not
+draining, so Docker, Portainer and an uptime monitor report the container
+healthy while, for example, Audiobookshelf has refused the key and no
+library is being scanned. Owner stops appear only in the signed-in status
+and screens.
+
+Since #2190, #2197, #2203 and #2207 most stops recover by themselves: an
+Audiobookshelf outage is checked again on a backoff, a server error around a
+write holds the field for a while and lifts, a book that failed is tried
+again, and a source that keeps failing is retried daily. What still waits
+for the owner is a short list, and every item on it is something only the
+owner can fix: a refused key or certificate, a setting, a missing
+permission, or the upgrade waiting page.
+
+The signed-in status (`operational-status-v2`) does not say this either. It
+shows every failed book as needing the owner, although most are now tried
+again; it leaves out a refused Audiobookshelf connection, a source whose key
+was refused, and a write permission Audiobookshelf took away; and it labels
+the owner's own Automatic suspension as automatic.
+
+The observability page says the product "raises no external alerts", and
+notifications sent from the product are planned after the first release
+(scope.md). A health endpoint that a monitor reads is not a notification:
+the product sends nothing.
+
+## Decision
+
+1. **One rule for "waits on the owner".** A condition counts when it stops
+   some unattended work and nothing in the product will clear it without
+   the owner. Today that is:
+   - Audiobookshelf refused the connection's key, permission or certificate;
+   - a book failed on a refused key or setting and waits for Scan now or
+     Retry;
+   - a metadata source whose key, permission or setting was refused, or
+     whose lookups ended with books still waiting, waits for Retry now;
+   - Audiobookshelf no longer lets a consented field be written (missing
+     permission or field);
+   - Automatic suspended itself because it could not record a decision,
+     and waits for Recover in Policy;
+   - preparation stopped and needs a restart;
+   - the upgrade waiting page, whatever its reason.
+
+   Not counted: anything that retries by itself (outages, throttling,
+   server errors, books and sources on a backoff); the owner's own choices
+   (preparation, writes or Automatic paused, Automatic suspended by the
+   owner, consent not given, fields held by the owner); and review work (books and fields waiting for
+   the owner's decision, including a field asked again because its value
+   changed). The signed-in status and the endpoint below use the same rule.
+
+2. **`GET /health/owner`.** Credential-free, exempt from the origin check
+   like `/health/live` and `/health/ready`, not in the API schema. It
+   answers fixed words only:
+   - `200 ok` when nothing waits on the owner;
+   - `503 needs_owner` when something does;
+   - while not ready, exactly what `/health/ready` answers (`503 draining`);
+   - on the upgrade waiting page, `503 needs_owner`.
+
+   It names no connection, library, book, field, count or reason. Setup
+   mode does not serve it.
+
+3. **Bounded cost.** The answer is computed in the background at most once
+   a minute and the route returns the last answer, so requests never read
+   the database. If a refresh fails, the last answer stands for five
+   minutes and then becomes `needs_owner`.
+
+4. **Container health unchanged.** The image's `HEALTHCHECK` and the Compose
+   `healthcheck` keep reading `/health/ready`. A container that only needs
+   the owner stays healthy, so a tool that restarts unhealthy containers
+   does not restart it.
+
+5. **Signed-in status.** `operational-status-v3`: incidents use the same
+   rule; a failed book that will be tried again is `automatic_recovery`; a
+   refused connection, a refused or ended source and a lost write
+   permission are listed; the owner's suspension is `owner_suspension` and
+   Automatic's own pause is `automatic_pause`; and
+   `summary.needs_owner` is computed before the 64-incident limit, so a long
+   list cannot hide an owner stop.
+
+## Consequences
+
+### Positive
+
+- An uptime monitor (Uptime Kuma, a NAS alert, a dashboard) can alert the
+  owner the moment unattended work stops for them, without a sign-in.
+- The signed-in status stops calling retrying books owner work and lists
+  the stops it missed.
+- Requests to the endpoint cost no database read, however many arrive.
+
+### Negative
+
+- One more anonymous bit: anyone who can reach the port can learn that the
+  service is waiting on its owner. Readiness already discloses whether it
+  is serving or on the waiting page. No detail leaves.
+- The answer can be up to a minute old, and a failed refresh can delay a
+  change by five minutes.
+- Docker and Portainer still show the container as healthy. The owner has
+  to point a monitor at `/health/owner` to be told.
+
+### Neutral or deferred
+
+- A write that stopped for good for another reason (for example after its
+  retries ran out) is not counted until what clears it is decided.
+- Notifications the product sends itself stay after the first release.
+- Setup mode, before the owner has claimed the volume.
+
+## Alternatives considered
+
+### Mark the container unhealthy while work waits on the owner
+
+Portainer and `docker ps` would show it with no monitor to set up. But
+autoheal tools common beside media servers restart unhealthy containers,
+which fixes none of these stops and restarts the service every few minutes;
+`depends_on: service_healthy` would hold other services back; and
+"unhealthy" would no longer mean the service is not serving.
+
+### Reuse `/health/ready` with a different word
+
+A monitor that checks readiness would start alerting on owner stops without
+being asked to, and the container check would have to tell the words apart.
+
+### A signed-in or token-protected endpoint
+
+Most monitors can send a header, but the token would be another secret to
+create, store and rotate, to protect one bit that readiness already sits
+beside.
+
+### Count review work too
+
+Books waiting for review are the normal state of a library, so the answer
+would be `needs_owner` almost always and a monitor would be ignored.
+
+## Validation
+
+- `tests/unit/test_operations.py`: every counted cause answers
+  `needs_owner`, every retrying, owner-chosen and review cause answers
+  `ok`; an owner stop after 64 other incidents still counts; the refresh
+  bound and the five-minute stale rule.
+- `tests/unit/test_review_web_transport.py` and
+  `tests/unit/test_upgrade_waiting_page.py`: the route's words and codes,
+  origin exemption, security headers, and every waiting reason.
+- An integration test on real stores: a book failed on a refused setting
+  answers `needs_owner`, Scan now answers `ok`, and a book failed for a
+  temporary reason answers `ok`.
