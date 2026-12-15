@@ -1,4 +1,4 @@
-import type { DuplicateTier } from './api/http'
+import type { DuplicateGroup, DuplicateTier } from './api/http'
 
 // Words both Library → Duplicates route files say (#1342).
 
@@ -11,3 +11,14 @@ export const tierLabel: Record<DuplicateTier, string> = {
   same_edition: 'Same edition',
   same_work: 'Same work',
 }
+
+/** Works a page of the Duplicates list shows, as a page of Works does (#2194). */
+export const DUPLICATES_PAGE_SIZE = 25
+/** The page that lists a group, counted from 1. */
+export const pageOf = (groups: readonly DuplicateGroup[], key: string) =>
+  Math.floor(
+    Math.max(
+      0,
+      groups.findIndex((g) => g.key === key),
+    ) / DUPLICATES_PAGE_SIZE,
+  ) + 1
