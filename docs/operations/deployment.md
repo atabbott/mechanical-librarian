@@ -283,8 +283,12 @@ A worker still running at the deadline resumes from its checkpoint on restart.
 **Health.** The image's `HEALTHCHECK` and the Compose `healthcheck` both run
 `mechanical-librarian-container-health`, which reads `/health/ready` over the
 container's loopback without a credential. With direct TLS it verifies the
-configured certificate against the canonical host name. The endpoints are
-described in [observability](observability.md).
+configured certificate against the canonical host name. It stays on
+`/health/ready`, so Docker never restarts a container that only waits for
+you. To hear when work waits on you, point a monitor such as Uptime Kuma at
+`/health/owner`: it answers `503 needs_owner` until you act. Setup mode
+answers `404` there. The endpoints are described in
+[observability](observability.md#health-endpoints).
 
 ## Owner sessions
 

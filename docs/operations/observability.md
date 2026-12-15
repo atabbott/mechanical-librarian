@@ -1,6 +1,6 @@
 # Observability
 
-Mechanical Librarian reports its state through two anonymous health endpoints,
+Mechanical Librarian reports its state through three anonymous health endpoints,
 authenticated status and Activity pages, short value-free JSON lines on
 stderr, optional stage timings and an owner-reviewed support bundle. It sends
 no telemetry and raises no external alerts.
@@ -14,18 +14,38 @@ database; see [SQLite topology](../architecture/sqlite-topology.md).
 | --- | --- | --- |
 | `GET /health/live` | None | The process responds. |
 | `GET /health/ready` | None | `200 ready` once the stores are open and Activity's history is loaded; `503 draining` before that and from the start of shutdown; `503 upgrade_waiting` while a start waits on the [waiting page](upgrades.md#the-waiting-page). |
+| `GET /health/owner` | None | `200 ok` when nothing waits on you; `503 needs_owner` when unattended work has stopped until you act, checked once a minute; the same word as `/health/ready` while not ready. The waiting page answers `503 needs_owner`. |
 
 The container's own health check reads `/health/ready`; see
 [deployment](deployment.md#starting-stopping-and-restarting).
 
+Work waits on you when Audiobookshelf refused a connection's certificate, key
+or access; a book failed on a refused key or setting and waits for Scan now or
+Retry; a source's lookups wait for Retry now; Audiobookshelf refused a field
+you allowed writes to; or preparation stopped. A book or connection that is
+tried again by itself, your own pause or suspension, and fields to review do
+not count. A server whose word could not be checked for five minutes answers
+`503 needs_owner`. The word says nothing else
+([ADR-0114](../architecture/decisions/0114-tell-a-monitor-when-work-waits-on-the-owner.md)).
+
 ## Operational status
 
-`GET /api/v1/operations/status` (signed in) returns `operational-status-v2`:
-readiness, aggregate counts, bounded stage timing and typed incidents. An
+`GET /api/v1/operations/status` (signed in) returns `operational-status-v3`:
+readiness, aggregate counts, bounded stage timing and typed incidents. The
+counts cover every incident, including any past the 64 listed, and
+`summary.needs_owner` follows the same rule as `/health/owner`. An
 incident is one of healthy activity, owner action needed, automatic recovery,
 field or category suspension, authentication failure, backup failure or service
 incompatibility. Common causes are grouped by connection, library or category;
 a currentness conflict stays with its work item and field.
+
+A failed book that is tried again by itself is automatic recovery. A refused
+or unavailable connection is `target_connection`; a write suspension is
+`write_permission`, `write_field_unavailable`, `write_connection` or
+`write_hold`; a source waiting for Retry now is `provider_recovery`. Your
+Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and your
+suspension `owner_suspension`; a suspension set because an automatic decision
+could not be recorded is `automatic_suspension`.
 
 ## Activity
 

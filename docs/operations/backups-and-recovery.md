@@ -187,6 +187,7 @@ and excluded destination, and the server refuses the consent if a fresh probe
 no longer matches what you saw.
 
 Problems that block the runtime itself (permissions, disk space, a read-only
-filesystem, failed cleanup) show as degraded status in
-[observability](observability.md). Fix the cause and restart; do not edit the
+filesystem) show as degraded status in [observability](observability.md). A
+cleanup that has failed three times does not: only the `cleanup` counts of
+`GET /api/v1/activity` show it. Fix the cause and restart; do not edit the
 database or recovery files to get past them.

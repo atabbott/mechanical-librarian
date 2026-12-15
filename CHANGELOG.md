@@ -21,6 +21,11 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command (in progress)
 
+- `/health/owner` tells an outside monitor, without a sign-in, when work has
+  stopped until you act: a refused key, connection or write, a book or source
+  that will not be tried again, or the upgrade waiting page. The container's
+  own health check is unchanged. Status no longer shows a failed book that is
+  tried again by itself as needing you (#2208).
 - **Ledger migration.** An unexpected answer from Audiobookshelf around a
   write no longer stops writes to that field for good. A `5xx`, `408` or `429`
   answer is waited out as Audiobookshelf being unavailable, like a lost
