@@ -32,6 +32,9 @@ import {
   targetIdentity,
 } from './wireFixtures'
 import activationCapture from './wire/post-metadata-policy-activate.200.json'
+import closeLinkCoversCapture from './wire/get-covers-close-link.200.json'
+import closeLinkKeptCapture from './wire/get-review-cases-close-link-healthy-kept.200.json'
+import closeLinkSwitchCapture from './wire/get-review-cases-close-link-suggested-switch.200.json'
 import libraryProgressCapture from './wire/get-library-progress.200.json'
 import upgradeNoticeCapture from './wire/get-upgrade-notice.200.json'
 import upgradeNoticeSetAsideCapture from './wire/get-upgrade-notice-set-aside.200.json'
@@ -8397,5 +8400,39 @@ describe('the upgrade notice wire (#2039)', () => {
       status: 409,
       code: 'stale',
     })
+  })
+})
+
+describe('covers beside a recording only the link keeps (#2220)', () => {
+  it.each([
+    [
+      'a suggested switch',
+      closeLinkSwitchCapture,
+      'replace',
+      ['excluded', 'recommended', 'excluded'],
+    ],
+    ['a healthy kept cover', closeLinkKeptCapture, 'keep', ['excluded', 'acceptable', 'excluded']],
+  ] as const)('opens the book with %s left to the owner', async (_name, wire, outcome, states) => {
+    const detail = await new ReviewApiClient({
+      csrf: new PageCsrfTokenStore(),
+      fetch: vi.fn(async () => Response.json(wire.body)),
+    }).getCaseDetail(wire.body.review_case_id)
+    const cover = detail.fields.find((field) => field.destination === 'cover')
+    expect(cover?.automaticDecision).toBeNull()
+    expect(cover?.decisionActions).toEqual(['keep_current', 'accept'])
+    expect(cover?.coverConsideration?.stage?.outcome).toBe(outcome)
+    expect(cover?.coverConsideration?.candidates.map(({ state }) => state)).toEqual(states)
+    expect(
+      cover?.coverConsideration?.candidates.filter(({ manualEligible }) => manualEligible),
+    ).toHaveLength(2)
+  })
+
+  it('lists the suggested switch under Covers', async () => {
+    const covers = await new ReviewApiClient({
+      csrf: new PageCsrfTokenStore(),
+      fetch: vi.fn(async () => Response.json(closeLinkCoversCapture.body)),
+    }).getCovers('decide')
+    expect(covers.items).toHaveLength(1)
+    expect(covers.items[0]?.suggestion?.reason).toBe('below_floor')
   })
 })

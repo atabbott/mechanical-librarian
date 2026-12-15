@@ -122,7 +122,8 @@ if TYPE_CHECKING:
 
 # v87: a Hardcover January 1 date states its year alone and keeps its supplied
 # text, where v86 read it as a full date, so a v86 report cannot be read as
-# current (#2218).
+# current (#2218). v88: an owner link says whether the owner saw both running
+# times when they chose it (`runtime_confirmed`, #2220).
 REPORT_SCHEMA = "metadata-report-v88"
 COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v6"
 # The physical SQLite schema separately fingerprints this exact report shape,

@@ -12,8 +12,8 @@ import hashlib
 import inspect
 import json
 import sqlite3
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +26,9 @@ import pytest
 from mechanical_librarian.adapters.persistence import field_effect_validation
 from mechanical_librarian.adapters.persistence.cover_considerations import (
     SQLiteCoverConsiderationRepository,
+)
+from mechanical_librarian.adapters.persistence.cover_taste_judge import (
+    taste_preview_walk,
 )
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     FieldEffectError,
@@ -45,14 +48,18 @@ from mechanical_librarian.adapters.persistence.owner_links import (
 from mechanical_librarian.adapters.providers.audiosilo_metadata import (
     AudioSiloMetadataProvider,
 )
-from mechanical_librarian.application import cover_identity
 from mechanical_librarian.application.configuration import (
     MediaMountConfiguration,
     ReportLimits,
 )
+from mechanical_librarian.application.cover_consideration import (
+    CoverConsiderationService,
+)
 from mechanical_librarian.application.cover_policy import (
     SCHEMA_VERSION as POLICY_REPORT_SCHEMA_VERSION,
 )
+from mechanical_librarian.application.cover_policy import CoverPolicy
+from mechanical_librarian.application.cover_taste_switching import CoverTasteSwitching
 from mechanical_librarian.application.description_advice import (
     admit_staged_description,
 )
@@ -73,10 +80,12 @@ from mechanical_librarian.application.provider_retry_successor import (
 )
 from mechanical_librarian.application.review_web import (
     InspectCurrentReviewCase,
+    RecordHumanDecision,
     _review_unselectable_evidence,
 )
 from mechanical_librarian.domain import (
     audiobook_decision_qualification,
+    cover_qualification_policy,
     shadow_outcome,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
@@ -89,7 +98,9 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
     CoverSource,
+    CoverSourceKind,
     CoverSourceState,
+    cover_source_id,
 )
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
@@ -104,6 +115,7 @@ from mechanical_librarian.domain.metadata_report import (
     OwnerLinkFacts,
     ProviderStatus,
     TargetDestination,
+    TargetFieldState,
     owner_link_lanes,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -124,8 +136,9 @@ from mechanical_librarian.domain.proposal_set import evaluate_report, owner_link
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.integration import test_owner_link_preparation as prep
 from tests.integration import test_owner_link_shadow_first as shadow
+from tests.integration.test_cover_taste_automatic import NOW, _stored_choose
 from tests.support.audiobook_providers import payload
-from tests.support.cover_producers import _preview
+from tests.support.cover_producers import _preview, adapter_cover_value
 from tests.support.metadata_report_doubles import (
     FakeAudioInspector,
     FakeInspector,
@@ -133,6 +146,7 @@ from tests.support.metadata_report_doubles import (
     audio_result,
 )
 from tests.unit.test_cover_consideration import _audiobook_case
+from tests.unit.test_cover_taste_judge import _Library, _version
 from tests.unit.test_owner_link_recovery import _Repository
 from tests.unit.test_owner_link_report import _DescriptionRepository
 from tests.unit.test_policy_draft_fields import _Capture
@@ -628,17 +642,19 @@ def test_a_medium_change_keeps_whose_band_the_link_has() -> None:
     assert not facts.reads(replace(link, provider=None).lookup)
 
 
-def _unconfirmed(report: MetadataReport) -> MetadataReport:
-    """The same report, its link read as an identifiers file's would be."""
-    facts = cast(OwnerLinkFacts, report.owner_link)
+def _recreated(report: MetadataReport, **changes: Any) -> MetadataReport:
     values = {
         name: getattr(report, name)
         for name in inspect.signature(MetadataReport.create).parameters
         if hasattr(report, name)
     }
-    return MetadataReport.create(
-        **values | {"owner_link": replace(facts, runtime_confirmed=False)}
-    )
+    return MetadataReport.create(**values | changes)
+
+
+def _unconfirmed(report: MetadataReport) -> MetadataReport:
+    """The same report, its link read as an identifiers file's would be."""
+    facts = cast(OwnerLinkFacts, report.owner_link)
+    return _recreated(report, owner_link=replace(facts, runtime_confirmed=False))
 
 
 def _replace_link(
@@ -1055,7 +1071,9 @@ def test_a_record_another_lane_also_holds_counts_as_the_links(tmp_path: Path) ->
                 assert not linked & set(value.evidence_references)
 
 
-def _beside_another_listing(path: Path, **changes: Any) -> MetadataReport:
+def _beside_another_listing(
+    path: Path, *facts: tuple[ClaimKind, str, str, str | None], **changes: Any
+) -> MetadataReport:
     """The files' own ASIN names another listing, inside their tight band.
 
     That listing admits a recording by itself.
@@ -1072,7 +1090,8 @@ def _beside_another_listing(path: Path, **changes: Any) -> MetadataReport:
         linked = request.url.path.endswith(ASIN)
         return prep._json({"product": product if linked else other})
 
-    return _report(path, CLOSE, own, audible=handle, current=_NAMED, **changes)
+    options: dict[str, Any] = {"audible": handle, "current": _NAMED} | changes
+    return _report(path, CLOSE, own, *facts, **options)
 
 
 def test_another_record_decides_nothing_beside_a_close_link(tmp_path: Path) -> None:
@@ -1170,18 +1189,23 @@ def test_a_value_more_than_the_link_supports_names_the_running_time(
         for destination, field in fields.items()
         if field["automatic_withheld_reason"] == _RUNNING_TIME
     }
-    assert said == {
-        *("title", "authors", "narrators", "genres", "tags", "description"),
-        *("asin", "language", "explicit"),
-    }
+    assert said == {"narrators", "genres", "tags", "description", "asin", "language"}
     assert not decided
+    # With nothing to choose, nothing is left to the owner: a kept field reads
+    # as it does beside a link inside the tight band.
+    kept = {"title", "authors", "explicit"}
+    tight = _case(tmp_path / "t", _report(tmp_path / "q", STATED, current=_NAMED))[2]
+    for destination in kept:
+        assert not fields[destination]["decision_actions"]
+        assert fields[destination]["automatic_withheld_reason"] == _FALLBACK
+    for key in ("classification_reason", "automatic_withheld_reason"):
+        assert fields["title"][key] == tight["title"][key]
     for destination in ("publisher", "subtitle"):
         assert fields[destination]["automatic_withheld_reason"] == _LINK_ALONE
     assert fields["series"]["automatic_withheld_reason"] == (
         "No source offered a value that can be used here."
     )
     for field in fields.values():
-        assert field["automatic_withheld_reason"] != _FALLBACK
         if "left to you" in str(field["automatic_withheld_reason"]):
             assert "No review is needed" not in field["classification_reason"]
     # Nothing else held them: the same outcome decides them all where the
@@ -1193,7 +1217,36 @@ def test_a_value_more_than_the_link_supports_names_the_running_time(
             field_effect_validation, "recording_identity_decides", lambda _: True
         ),
     ):
-        assert _case(tmp_path / "b", report)[0] == said
+        assert _case(tmp_path / "b", report)[0] == said | kept
+
+
+@pytest.mark.parametrize("seconds", [CLOSE, STATED], ids=["close", "tight"])
+def test_an_optional_field_left_for_the_link_does_not_say_no_review_is_needed(
+    tmp_path: Path, seconds: int
+) -> None:
+    current = _NAMED | {_D.PUBLISHER: "Old Press"}
+    publisher = _case(
+        tmp_path / "a", _report(tmp_path / "r", seconds, current=current)
+    )[2]["publisher"]
+    assert publisher["classification"] == "owner_choosable"
+    assert publisher["automatic_withheld_reason"] == _LINK_ALONE
+    assert publisher["classification_reason"] == (
+        "You can keep the current value or choose a proposed one."
+    )
+
+
+def test_an_unmatched_recording_with_no_link_keeps_the_kind_of_change(
+    tmp_path: Path,
+) -> None:
+    report = _report(tmp_path / "r", FAR, link=None, current=_NAMED)
+    assert not admitted_audiobook_identity(report) and report.owner_link is None
+    outcomes = _case(tmp_path / "a", report)[1]
+    settled = {
+        destination
+        for destination, (disposition, reason) in outcomes.items()
+        if disposition == "manual" and reason == "automatic_unqualified"
+    }
+    assert settled, outcomes
 
 
 def test_a_change_automatic_is_not_offered_for_keeps_that_reason(
@@ -1337,24 +1390,198 @@ def test_a_cover_beside_a_close_link_is_the_owners_choice_alone(
         assert candidates
         assert all(value["manual_eligible"] is True for value in candidates)
         assert not any(value["selectable"] for value in candidates)
-    # Nor is one whose own identity would let Automatic choose it.
-    verified: tuple[str, list[str], list[str]] = (
-        "verified_work_match",
-        ["accepted_or_associated_work_identifier"],
-        [],
+
+
+def _own_cover_beside(path: Path, size: tuple[int, int]) -> MetadataReport:
+    """The other listing's cover is confirmed, the linked one's is not, and the
+    book's current cover has this size."""
+    orchard, own = shadow._audnexus, _audnexus(CLOSE // 60)
+
+    def audnexus(request: httpx.Request) -> httpx.Response:
+        return (own if "B0SYNE7P2K" in request.url.path else orchard)(request)
+
+    with mock.patch.object(shadow, "_audnexus", audnexus):
+        report = _beside_another_listing(path, cover_observer=_Covers())
+    current = CoverSource(
+        cover_source_id(CoverSourceKind.ABS, "current"),
+        CoverSourceKind.ABS,
+        CoverSourceState.RETRIEVED,
+        CoverArtifact.create(b"current", _preview(54), "image/png", *size),
     )
-    with mock.patch.object(cover_identity, "_classify_sources", lambda *_: verified):
-        for report in close:
-            assert not any(value["selectable"] for value in gallery(report))
-        matched = _report(
-            tmp_path / "matched",
-            STATED,
-            _OWN_ASIN,
-            link=None,
-            current=_NAMED,
-            cover_observer=_Covers(),
+    fields = tuple(
+        replace(field, state=TargetFieldState.VALUE, value=adapter_cover_value())
+        if field.destination is _D.COVER
+        else field
+        for field in report.target.fields
+    )
+    return _recreated(
+        report,
+        target=replace(report.target, fields=fields),
+        cover_sources=tuple(
+            sorted((*report.cover_sources, current), key=lambda value: value.source_id)
+        ),
+    )
+
+
+@contextmanager
+def cover_library(root: Path, report: MetadataReport) -> Iterator[Any]:
+    """The work's real cover comparison, stored with cover order on Automatic."""
+    root.mkdir(mode=0o700)
+    path = prep._store(root)
+    prep._link(path, "audio", "audiobook", LINK)
+    payloads = {
+        hashlib.sha256(value).hexdigest(): value
+        for value in map(_preview, range(51, 55))
+    }
+    digests = {
+        source.artifact.artifact_id: source.artifact.preview_digest
+        for source in report.cover_sources
+        if source.artifact is not None
+    }
+    resolved = resolve_policy(_profile("automatic"), report.target.library)
+    with closing(open_repository(path, cross_thread=True)) as store:
+        service = CoverConsiderationService(
+            store,
+            read_preview=lambda artifact, _variant: payloads[digests[artifact]],
+            read_preview_digest=payloads.__getitem__,
+            require_artifact=lambda *_: None,
+            clock=lambda: 10,
+            policy=CoverPolicy(current_protection="unprotected"),
+            bind_policy=store.bind_current_cover_authority,
+            provider_fetching=lambda _report: False,
         )
-        assert any(value["selectable"] for value in gallery(matched))
+        store.bind_cover_consideration_currentness(lambda *_: False)
+        store.bind_owner_cover_validation(service.require_owner_cover)
+        store.enter_shadow_preview(1, ())
+        store.create_metadata_policy_draft(_profile("automatic").canonical_json)
+        store.activate_metadata_policy(
+            _profile("automatic").policy_id,
+            MetadataPolicyProfile.builtin().policy_id,
+            ((report.target.library, resolved.resolved_id, resolved.canonical_json),),
+            2,
+            expected_active_generation=1,
+        )
+        store.activate_qualified_automatic(3)
+        proposals = evaluate_report(
+            report, resolved.resolved_id, human_review_destinations(resolved)
+        )
+        store.publish(report, lambda: True)
+        store.publish_proposal(proposals)
+        case_id = json.loads(store.admit_review_case(proposals))["review_case_id"]
+        case = ReviewCase.create_from_data(
+            json.loads(store.get_review_case(case_id))["case"]
+        )
+        proposal = next(row for row in case.proposals if row["destination"] == "cover")
+        comparison = service.ensure(case_id, report.to_json(), proposal)
+        service.refresh_authority()
+        yield SimpleNamespace(
+            repository=store,
+            service=service,
+            case=case,
+            proposal_id=proposal["proposal_id"],
+            comparison=comparison,
+        )
+
+
+@pytest.fixture
+def cover_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every cover identity's record, so nothing but the link withholds one."""
+    for name in ("MEASURED", "UNCONFIRMED", "TASTE"):
+        monkeypatch.setattr(
+            cover_qualification_policy,
+            f"{name}_REPLACEMENT_QUALIFICATION_SHA256",
+            "5" * 64,
+        )
+
+
+def _selections(library: Any, kind: str) -> int:
+    (count,) = library.repository._connection.execute(
+        f"SELECT count(*) FROM {kind}_cover_selections"
+    ).fetchone()
+    return cast(int, count)
+
+
+@pytest.mark.parametrize(
+    ("size", "stage"),
+    [
+        pytest.param((100, 100), "replace", id="a-suggested-switch"),
+        pytest.param((1000, 1000), "keep", id="a-healthy-kept-cover"),
+    ],
+)
+def test_the_covers_beside_a_close_link_read_as_without_it_and_only_the_owner_acts(
+    tmp_path: Path, cover_records: None, size: tuple[int, int], stage: str
+) -> None:
+    def offered(library: Any) -> tuple[object, dict[object, object]]:
+        policy = library.comparison["policy"]
+        return (policy["status"], policy["owner_ready"], policy["stage"]["outcome"]), {
+            row["artifact_id"]: (
+                *(row[key] for key in ("selectable", "state", "deterministic_rank")),
+                row["identity"]["outcome"],
+            )
+            for row in library.comparison["candidates"]
+        }
+
+    close = _own_cover_beside(tmp_path / "r", size)
+    assert not recording_identity_decides(close)
+    with cover_library(tmp_path / "without", _unconfirmed(close)) as library:
+        without = offered(library)
+        assert _selections(library, "automatic") == (stage == "replace")
+    with cover_library(tmp_path / "close", close) as library:
+        assert offered(library) == without
+        assert without[0] == (
+            "recommended" if stage == "replace" else "abstained",
+            True,
+            stage,
+        )
+        assert _selections(library, "automatic") == 0
+        chosen = next(
+            row for row in library.comparison["candidates"] if row["selectable"]
+        )
+        RecordHumanDecision(library.repository, lambda: 20).run(
+            library.case.review_case_id,
+            proposal_id=library.proposal_id,
+            target_fingerprint=library.case.target_fingerprint,
+            destination="cover",
+            actor="owner",
+            outcome="accept",
+            selected_value={"kind": "cover", "value": chosen["artifact_id"]},
+            idempotency_key="synthetic-close-cover",
+            consideration_id=library.comparison["consideration_id"],
+            cover_confirmation={
+                "expected_selection_id": None,
+                "confirm_unverified_match": False,
+            },
+        )
+        assert _selections(library, "owner") == 1
+        assert _selections(library, "automatic") == 0
+
+
+def test_no_taste_switch_is_made_or_counted_beside_a_close_link(
+    tmp_path: Path, cover_records: None
+) -> None:
+    def switched(name: str, report: MetadataReport) -> tuple[int, int, int]:
+        with cover_library(tmp_path / name, report) as library:
+            repository = library.repository
+            considered = _Library(repository, cast(Any, None), library.service, {})
+            considered.considerations["item"] = library.comparison
+            _version(repository)
+            repository._connection.commit()
+            _stored_choose(considered, "item")
+            repository.bind_cover_taste_switching("automatic")
+            judge = repository.cover_taste_judge_store()
+            CoverTasteSwitching(lambda: judge).wake(NOW + 6)
+            walk = taste_preview_walk(
+                repository._connection,
+                repository._current_cover_authority,
+                "unprotected",
+                100,
+                5,
+            )
+            return _selections(library, "automatic"), walk.checked, len(walk.switches)
+
+    report = _own_cover_beside(tmp_path / "r", (1000, 1000))
+    assert switched("without", _unconfirmed(report)) == (1, 1, 1)
+    assert switched("close", report) == (0, 1, 0)
 
 
 @pytest.mark.parametrize(

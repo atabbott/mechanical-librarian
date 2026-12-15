@@ -68,7 +68,6 @@ from mechanical_librarian.application.reviewer_contracts import (
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
-    recording_identity_decides,
 )
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
@@ -2009,9 +2008,10 @@ class CoverConsiderationService:
             and source.artifact is not None
         }
         # Without an admitted recording no cover is selectable, whatever its
-        # identity: selection is what automatic authority reads (#1642), and a
-        # recording only the owner's band keeps grants none (#2220).
-        unadmitted = report.audio is not None and not recording_identity_decides(report)
+        # identity: selection is what automatic authority reads (#1642).
+        unadmitted = report.audio is not None and not admitted_audiobook_identity(
+            report
+        )
         result: list[dict[str, object]] = []
         for ordinal, candidate in enumerate(packet["candidates"]):
             reference = candidate["reference"]

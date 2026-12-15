@@ -471,12 +471,13 @@ def audiobook_effect_route(
     desired: object,
     policy_destination: str,
     *,
-    link_withheld: bool = False,
+    change_alone: bool = False,
 ) -> tuple[str, str | None]:
     """Where a recording's effect goes, and the identity it would go under.
 
-    Beside a recording only the owner's band keeps, an effect is asked, except
-    one the caller withholds as the link's alone: that keeps its route (#2220).
+    Beside a recording only the owner's band keeps, an effect is asked. With
+    `change_alone` the kind of change answers by itself, for a caller that
+    withholds the link's values its own way (#2220).
 
     The stored outcome and the policy preview both read this, so a preview
     never shows Automatic writing what it leaves to the owner (#2230).
@@ -484,7 +485,7 @@ def audiobook_effect_route(
     identity = _audiobook_policy_identity(
         destination, category, option, current, desired
     )
-    decides = link_withheld or recording_identity_decides(report)
+    decides = change_alone or recording_identity_decides(report)
     return (
         _audiobook_destination(identity if decides else None, policy_destination),
         identity,
@@ -825,7 +826,7 @@ def _rich_routing(
                 current_values[rich_field],
                 rich[rich_category].desired_value,
                 rich_destination,
-                link_withheld=owner_band and rich_category in link_only,
+                change_alone=owner_band and rich_category in link_only,
             )
             rich_option = None if identity is None else identity.split(":", 1)[1]
         rich_routes[rich_category] = (rich_destination, rich_option)

@@ -177,7 +177,10 @@ about the work, and it should steer what preparation reads.
      (`recording_identity_decides`). A value only the link supports asks the
      owner with `owner_link_unqualified`, as inside the tight band; one
      Automatic would otherwise have settled keeps its own reason, and the page
-     names the running time. The policy preview shows no write. Everything
+     names the running time where the field offers a choice. Covers are
+     compared, ranked and suggested for the owner as usual; only Automatic's
+     use of them is refused, a taste switch and its preview included. The
+     policy preview shows no write. Everything
      that replays a report's admission reads the same function, so the report
      alone settles it.
 

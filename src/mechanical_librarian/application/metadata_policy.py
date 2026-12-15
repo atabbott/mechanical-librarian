@@ -761,16 +761,15 @@ def _left_to_owner(
 
     No value is written for an audiobook with no admitted recording, or one
     only the owner's link keeps (#2220). Automatic never writes some series
-    changes either, such as one that only reorders the current list (#2230).
+    changes either, such as one that only reorders the current list (#2230),
+    and that stays their reason whoever keeps the recording.
     """
     setting = dict(policy.destinations)[field.field]
     if field.outcome != "projected" or setting != "automatic":
         return field
-    if not recording_identity_decides(report):
-        return replace(field, outcome="suggested", reason=None)
     if (
-        field.field != "series"
-        or audiobook_effect_route(
+        field.field == "series"
+        and audiobook_effect_route(
             report,
             "series",
             "series",
@@ -778,11 +777,14 @@ def _left_to_owner(
             field.current_value,
             field.desired_value,
             setting,
+            change_alone=True,
         )[0]
-        == "automatic"
+        != "automatic"
     ):
-        return field
-    return replace(field, outcome="suggested", reason="automatic_unqualified")
+        return replace(field, outcome="suggested", reason="automatic_unqualified")
+    if not recording_identity_decides(report):
+        return replace(field, outcome="suggested", reason=None)
+    return field
 
 
 def _library_impact(

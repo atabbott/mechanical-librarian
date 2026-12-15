@@ -69,6 +69,10 @@ from mechanical_librarian.domain.metadata_report import (
     default_target_fields,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.integration.test_owner_link_close_recording import (
+    _own_cover_beside,
+    cover_library,
+)
 from tests.support.cover_taste import record_owner_cover_decisions
 from tests.support.description_advice import _prepared, _preserved_description_report
 from tests.support.duplicate_library import MOUNTS, Copy, DuplicateLibrary
@@ -971,3 +975,31 @@ def test_restore_point(tmp_path: Path) -> None:
     finally:
         repository.close()
     _expect_wire("get-restore-point", capture, {"f" * 64: revision})
+
+
+def test_covers_beside_a_close_link(tmp_path: Path) -> None:
+    """#2220: a recording only the owner's link keeps, beside one the files'
+    own ASIN names: a suggested switch, and a healthy cover kept."""
+    for slug, size in (
+        ("suggested-switch", (100, 100)),
+        ("healthy-kept", (1000, 1000)),
+    ):
+        report = _own_cover_beside(tmp_path / f"{slug}-report", size)
+        with (
+            cover_library(tmp_path / slug, report) as library,
+            _signed_in(
+                tmp_path / slug,
+                library.repository,
+                cover_considerations=library.service,
+            ) as live,
+        ):
+            case = library.case.review_case_id
+            _expect_wire(
+                f"get-review-cases-close-link-{slug}",
+                live.call("GET", f"/api/v1/review-cases/{case}"),
+                {},
+            )
+            if slug == "suggested-switch":
+                _expect_wire(
+                    "get-covers-close-link", live.call("GET", "/api/v1/covers"), {}
+                )
