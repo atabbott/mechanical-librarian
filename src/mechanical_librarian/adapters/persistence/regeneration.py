@@ -36,6 +36,7 @@ from typing import NamedTuple, NoReturn, TypeVar
 from urllib.parse import quote
 
 from mechanical_librarian._version import __version__
+from mechanical_librarian.adapters.persistence import ledger_migrations
 from mechanical_librarian.adapters.persistence.binding import (
     DatabaseInUse,
     _connect_bound,
@@ -48,6 +49,8 @@ from mechanical_librarian.adapters.persistence.crash_recovery import (
 )
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _OWNER_ACTION_FAILURES,
+    FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+    consent_envelope_identity,
 )
 from mechanical_librarian.adapters.persistence.field_effects import (
     SQLiteFieldEffectRepository,
@@ -108,7 +111,15 @@ from mechanical_librarian.application.regenerate_derived import (
     RegenerationRefusal,
     WorkField,
 )
-from mechanical_librarian.domain.field_effect import FieldEffectOperation
+from mechanical_librarian.domain.field_effect import (
+    SUPPORTED_DESTINATIONS,
+    FieldEffectOperation,
+)
+from mechanical_librarian.domain.metadata_policy import (
+    MetadataPolicyError,
+    MetadataPolicyProfile,
+    resolve_policy,
+)
 from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
 
 _INCOMPATIBLE = "database is unavailable or incompatible"
@@ -134,6 +145,11 @@ _COUNT_KEYS = (
     "answers_written",
     "authored_unwritten",
     "authorities_revoked",
+    # Consents the run carried to this build's envelope, and destinations it
+    # granted that this build adds (#2184). An audit row written before
+    # ledger format 7 has neither key.
+    "consents_added",
+    "consents_carried",
     # Pointers an earlier build's run deleted or repointed. Since #2154 the
     # run keeps every owner cover pointer, so both are always 0.
     "cover_pointers_deleted",
@@ -1224,7 +1240,10 @@ class SQLiteRegenerationSession:
            (`_close_flagged`); then every current authority is revoked
            through the existing revocation, which makes authority a
            migration invalidated history, every owner cover pointer kept
-           (#2154); then `ledger_meta` takes the next epoch and this build's derived
+           (#2154); then every consent current before the chain is carried
+           to this build's envelope, with each destination this build adds,
+           against each library's resolution read before the chain
+           (#2184); then `ledger_meta` takes the next epoch and this build's derived
            version and digest;
         3. recreate every derived object from this build and its seed rows;
            the empty scan table makes the next start ask every configured
@@ -1244,6 +1263,15 @@ class SQLiteRegenerationSession:
             connection,
             ledger_objects_at(before[0], LEDGER_FORMAT_VERSION, build.ledger_objects),
         )
+        libraries = tuple(
+            library
+            for (library,) in connection.execute(
+                "SELECT DISTINCT json_extract(document,'$.consent.library') "
+                "FROM field_effect_consents WHERE current=1 ORDER BY 1"
+            )
+        )
+        consenting = _resolved_policy_ids(connection, libraries)
+        unbound = _unbound_libraries(connection, libraries)
         migrate_ledger(connection, before[0], LEDGER_FORMAT_VERSION)
         at = self._clock()
         effects = _field_effects(connection, self._binding)
@@ -1255,6 +1283,14 @@ class SQLiteRegenerationSession:
             counts.update(flagged)
         _require_closed(connection)
         counts["authorities_revoked"] = _revoke_authorities(connection, effects, at)
+        counts["consents_carried"], counts["consents_added"] = (
+            effects._carry_consents_across_upgrade_in_transaction(
+                _consent_carries(connection, before[0], consenting, unbound),
+                _added_destinations(before[0]),
+                before[1] + 1,
+                at,
+            )
+        )
         connection.execute(
             "UPDATE ledger_meta SET derived_epoch=derived_epoch+1,derived_version=?,"
             "derived_schema_digest=? WHERE singleton=1",
@@ -1439,6 +1475,124 @@ def _recreate_derived(connection: sqlite3.Connection, build: BuildPartition) -> 
                 f"INSERT INTO {_quoted(name)} VALUES({','.join('?' * len(row))})", row
             )
     return len(build.derived_objects)
+
+
+# Each library's resolution in the active generation, as
+# `current_resolved_policy_id` reads it.
+_RESOLUTION_SQL = (
+    "SELECT state.generation,resolution.resolved_policy_id,draft.document "
+    "FROM metadata_policy_state state JOIN metadata_policy_drafts draft "
+    "ON draft.policy_id=state.active_policy_id "
+    "LEFT JOIN metadata_policy_resolutions resolution "
+    "ON resolution.generation=state.generation AND resolution.library_name=? "
+    "WHERE state.singleton=1"
+)
+
+
+def _resolved_policy_ids(
+    connection: sqlite3.Connection, libraries: tuple[str, ...]
+) -> dict[str, str | None]:
+    """Each library's resolved policy id, or None when the active policy
+    resolves none for it. A first generation that stores no resolution
+    resolves from its profile; one that cannot be read refuses the run
+    rather than lapse a consent (#2184)."""
+    resolved: dict[str, str | None] = {}
+    for library in libraries:
+        row = connection.execute(_RESOLUTION_SQL, (library,)).fetchone()
+        if row is not None and row[1] is not None:
+            resolved[library] = row[1]
+        elif row is not None and row[0] == 1:
+            try:
+                profile = MetadataPolicyProfile.from_data(json.loads(row[2]))
+                resolved[library] = resolve_policy(profile, library).resolved_id
+            except (MetadataPolicyError, ValueError, TypeError) as error:
+                raise MetadataReportError(_INCOMPATIBLE) from error
+        else:
+            resolved[library] = None
+    return resolved
+
+
+def _unbound_libraries(
+    connection: sqlite3.Connection, libraries: tuple[str, ...]
+) -> frozenset[str]:
+    """The libraries whose resolution is an unbound first generation's: one
+    this build's code works out, since none is stored (#2184)."""
+    return frozenset(
+        library
+        for library in libraries
+        if (row := connection.execute(_RESOLUTION_SQL, (library,)).fetchone())
+        is not None
+        and row[0] == 1
+        and row[1] is None
+    )
+
+
+def _consent_carries(
+    connection: sqlite3.Connection,
+    version: int,
+    before: dict[str, str | None],
+    unbound: frozenset[str],
+) -> tuple[tuple[str, str | None, str], ...]:
+    """Each library with a consent current before the chain, under format
+    `version`'s envelope over its resolution then, with that envelope and
+    this build's over its resolution now. At an unbound first generation,
+    whose resolution is this build's code, every consent current for a
+    resolved library carries, so its envelope then is None. A library whose
+    consent was current and that resolves no policy after the chain refuses
+    the run rather than lapse it (#2184)."""
+    schema_version, destinations = ledger_migrations.CONSENT_ENVELOPES[version]
+    after = _resolved_policy_ids(connection, tuple(before))
+    carries: list[tuple[str, str | None, str]] = []
+    for library, resolved in before.items():
+        if resolved is None:
+            continue
+        outgoing = (
+            None
+            if library in unbound
+            else consent_envelope_identity(
+                library,
+                resolved,
+                destinations=destinations,
+                schema_version=schema_version,
+            )
+        )
+        if (
+            connection.execute(
+                "SELECT 1 FROM field_effect_consents WHERE current=1 "
+                "AND json_extract(document,'$.consent.library')=? "
+                "AND json_extract(document,'$.consent.envelope_identity')"
+                "=coalesce(?,json_extract(document,'$.consent.envelope_identity'))",
+                (library, outgoing),
+            ).fetchone()
+            is None
+        ):
+            continue
+        now = after[library]
+        if now is None:
+            raise MetadataReportError(_INCOMPATIBLE)
+        carries.append(
+            (
+                library,
+                outgoing,
+                consent_envelope_identity(
+                    library,
+                    now,
+                    destinations=SUPPORTED_DESTINATIONS,
+                    schema_version=FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+                ),
+            )
+        )
+    return tuple(carries)
+
+
+def _added_destinations(version: int) -> tuple[str, ...]:
+    """The destinations this build writes that format `version` did not."""
+    return tuple(
+        sorted(
+            set(SUPPORTED_DESTINATIONS)
+            - set(ledger_migrations.CONSENT_ENVELOPES[version][1])
+        )
+    )
 
 
 def _unreachable(*_arguments: object) -> NoReturn:

@@ -22,7 +22,14 @@ from typing import Any
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import regeneration, schema
+from mechanical_librarian.adapters.persistence import (
+    ledger_migrations,
+    regeneration,
+    schema,
+)
+from mechanical_librarian.adapters.persistence.field_effect_activity import (
+    FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
@@ -47,7 +54,9 @@ from mechanical_librarian.application.regenerate_derived import (
     upgrade_on_start,
 )
 from mechanical_librarian.domain.field_effect import FieldEffectOperation
+from tests.support import consent_upgrade
 from tests.support.genre_reports import genre_report
+from tests.support.ledger_chain import chain
 from tests.support.ledger_partition import opens, rewrite
 from tests.support.owner_values import OwnerStore
 from tests.unit.test_regenerate_derived import (
@@ -1022,3 +1031,69 @@ def test_the_start_contacts_no_network(
         assert json.loads(counts)["resume_requests_closed"] == 1
     for session in (_Session(), _Session(plain_only=False), _Session(updated=None)):
         _upgrade(_Store(session), grace_seconds=0)
+
+
+def _current_consents(path: Path, library: str) -> list[tuple[str, str]]:
+    return sorted(
+        (document["consent"]["destination"], document["basis"]["kind"])
+        for (text,) in _rows(
+            path, "SELECT document FROM field_effect_consents WHERE current=1"
+        )
+        for document in (json.loads(text),)
+        if document["consent"]["library"] == library
+    )
+
+
+def test_a_start_that_regenerates_carries_write_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A start runs the command's own carry: consents move to this build
+    and the field it adds is granted and named in the notice (#2184)."""
+    path = _fresh(tmp_path / "data")
+    consent_upgrade.earlier_consents(path, monkeypatch)
+    consent_upgrade.from_the_earlier_format(monkeypatch)
+    assert _start(path) is None
+    assert _current_consents(path, "audiobooks") == [
+        ("explicit", "upgrade_added"),
+        ("narrators", "upgrade"),
+        ("title", "upgrade"),
+    ]
+    assert consent_upgrade.consent_counts(path)[-1] == (2, 1)
+    repository = open_repository(path, create=False)
+    try:
+        notice = repository.regeneration_notice_store().read_regeneration_notice(
+            frozenset()
+        )
+    finally:
+        repository.close()
+    assert notice is not None and notice.added_destinations == ("explicit",)
+
+
+def test_a_start_that_cannot_carry_a_consent_waits_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that would leave a consenting library unresolved rolls back,
+    and the start waits with the store as it was (#2184)."""
+    path = _fresh(tmp_path / "data")
+    consent_upgrade.earlier_consents(path, monkeypatch)
+    earlier = schema.LEDGER_FORMAT_VERSION
+
+    def unresolve(connection: sqlite3.Connection) -> None:
+        connection.execute("DELETE FROM metadata_policy_resolutions")
+
+    chain(
+        monkeypatch,
+        ledger_migrations.LedgerMigration(earlier, unresolve),
+        current=earlier + 1,
+    )
+    monkeypatch.setitem(
+        ledger_migrations.CONSENT_ENVELOPES,
+        earlier,
+        (
+            FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+            tuple(sorted(consent_upgrade.EARLIER)),
+        ),
+    )
+    before = path.read_bytes()
+    assert _start(path) == Waiting.STOPPED
+    assert path.read_bytes() == before

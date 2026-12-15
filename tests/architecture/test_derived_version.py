@@ -135,6 +135,7 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
             _APPLICATION + "continuous_field_effects",
             "CONTINUOUS_FIELD_ACTIVITY_SCHEMA",
         ),
+        (_DOMAIN + "upgrade_notice", "UPGRADE_NOTICE_SCHEMA"),
         (_APPLICATION + "batch", "BATCH_MANIFEST_SCHEMA"),
         ("mechanical_librarian.adapters.persistence.catalogue", "CATALOGUE_SCHEMA"),
         (_APPLICATION + "operations", "OPERATIONAL_STATUS_SCHEMA"),

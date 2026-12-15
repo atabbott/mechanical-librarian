@@ -12,12 +12,10 @@ import type {
   UpgradeNoticeView,
 } from '../api/http'
 import { bookSearch } from '../coverDecision'
-import { destinationLabel } from '../labels'
+import { destinationLabel, destinationPhrase, listPhrase } from '../labels'
 import { useLibraryName } from '../libraryNames'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useKeptUntil } from '../restorePointDay'
-import { handoffConsentQuery } from '../router'
-import { lapsedSentence } from '../writeConsent'
 import { Button } from './Button'
 
 /**
@@ -27,9 +25,11 @@ import { Button } from './Button'
  * what the upgrade set aside, each linking to the field asked again, and says
  * how many writes Audiobookshelf may have received just before it (#2200),
  * whether a policy check was stopped, how many questions the reviewer was
- * asked, which write permissions lapsed and that a restore point is kept; the
- * Attention rail says the first sentence only, never the writes (#2155). Both places read one query, so a
- * dismissal in either hides it in both.
+ * asked, which fields the new version writes for the first time and that a
+ * restore point is kept. The Attention rail says one sentence only, never the
+ * writes: the new fields' when there are any, or else the first (#2155,
+ * #2184). Both places read one query, so a dismissal in either hides it in
+ * both.
  */
 const upgradeNoticeKey = ['upgrade-notice'] as const
 
@@ -101,6 +101,9 @@ const upgradeNoticeCopy = {
     day === null
       ? 'A copy of the database from before the upgrade is kept.'
       : `A copy of the database from before the upgrade is kept until ${day}.`,
+  // Fields an upgrade allowed where the owner had given write permission (#2184).
+  alsoWrites: (fields: string) =>
+    `Mechanical Librarian now also writes the ${fields} in each library with write permission.`,
   restorePointDelete: 'Delete it in Settings',
   restorePointWhen: ' once you are satisfied.',
   dismiss: 'Dismiss',
@@ -133,6 +136,12 @@ const noticeSentences = (notice: UpgradeNoticeData, showAllKept: boolean): strin
   if (kept >= 1 && showAllKept) return [kept === 1 ? copy.keptOnlyOne() : copy.keptAll(kept)]
   return null
 }
+
+// The sentence naming the fields the new version also writes, or null.
+const alsoWrites = (notice: UpgradeNoticeData): string | null =>
+  notice.added_destinations.length
+    ? upgradeNoticeCopy.alsoWrites(listPhrase(notice.added_destinations.map(destinationPhrase)))
+    : null
 
 type SetAsideItem = UpgradeNoticeData['set_aside'][number]
 type SetAsideKind = SetAsideItem['kind']
@@ -237,7 +246,7 @@ export const UpgradeNotice = ({
   showAllKept = SHOW_ALL_KEPT_NOTICE,
 }: {
   http: ReviewHttp
-  /** Only the first sentence, so the notice takes one line where width allows (the Attention rail). */
+  /** One sentence, so the notice takes one line where width allows (the Attention rail): the added fields when an upgrade added any, else the first. */
   brief?: boolean
   /** The surface's heading, which takes focus when a dismissal removes the notice. */
   focusAfterDismiss?: RefObject<HTMLElement | null>
@@ -270,9 +279,8 @@ export const UpgradeNotice = ({
     onError: () => queryClient.invalidateQueries({ queryKey: upgradeNoticeKey }),
   })
   const notice = query.data?.notice
-  // The restore point and lapsed permissions are read only while a notice is
-  // shown, from the queries Settings and Activity already keep current, so a
-  // delete or a regrant there changes the notice too.
+  // The restore point is read only while a notice is shown, from the query
+  // Settings already keeps current, so a delete there changes the notice too.
   const restorePoint = useQuery({
     queryKey: ['restore-point'],
     queryFn: (context) => http.getRestorePoint(context.signal, queryWorkClass(context)),
@@ -280,10 +288,8 @@ export const UpgradeNotice = ({
     enabled: !!notice,
   })
   const keptDay = useKeptUntil(restorePoint.data?.deletes_at ?? null)
-  const consent = useQuery({ ...handoffConsentQuery(http), enabled: !!notice })
-  const lapses = consent.data?.lapsed_consents ?? []
   const untitled = notice?.set_aside.some((item) => item.title === null) ?? false
-  const names = useLibraryName(http, !!notice && (lapses.length > 0 || untitled))
+  const names = useLibraryName(http, !!notice && untitled)
   if (!notice) return null
   const copy = upgradeNoticeCopy
   const counted = noticeSentences(notice, showAllKept) ?? []
@@ -292,7 +298,7 @@ export const UpgradeNotice = ({
     ...(things >= 1 ? [brief ? copy.setAsideBrief(things) : copy.setAside(things)] : []),
     ...counted,
   ]
-  const lapsed = lapsedSentence(lapses, names.name)
+  const added = alsoWrites(notice)
   const kept = !!restorePoint.data?.revision
   // The Attention rail leaves out the writes read back after the upgrade:
   // only Activity says them, first in its tail (#2200).
@@ -302,7 +308,7 @@ export const UpgradeNotice = ({
       : []),
     ...(notice.policy_check_settled ? [copy.policySettled] : []),
     ...(notice.reviewer_requests >= 1 ? [copy.reviewerRequests(notice.reviewer_requests)] : []),
-    ...(lapsed ? [lapsed] : []),
+    ...(added ? [added] : []),
   ]
   if (lead.length === 0 && tail.length === 0 && !kept) return null
   const groups = setAsideGroups
@@ -331,8 +337,10 @@ export const UpgradeNotice = ({
     >
       <div>
         {brief ? (
-          // The first sentence only, so the rail keeps its height.
-          <p>{lead[0] ?? tail[0] ?? copy.restorePointKept(keptDay)}</p>
+          // One sentence only, so the rail keeps its height: the fields the
+          // new version also writes when there are any, so a field newly
+          // written in the owner's libraries is never left unsaid there.
+          <p>{added ?? lead[0] ?? tail[0] ?? copy.restorePointKept(keptDay)}</p>
         ) : (
           <>
             {lead.length ? <p>{lead.join(' ')}</p> : null}

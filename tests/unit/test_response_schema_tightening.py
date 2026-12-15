@@ -537,6 +537,14 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         "minimum",
         0,
     ),
+    # The fields an upgrade's build writes for the first time (#2184).
+    (
+        "S104",
+        "_UpgradeNotice",
+        "/properties/added_destinations/items",
+        "enum",
+        TARGETS,
+    ),
 )
 
 

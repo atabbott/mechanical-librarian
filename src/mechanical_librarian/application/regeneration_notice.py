@@ -58,7 +58,10 @@ class RegenerationNotice:
     checked only if it is a choice not yet written, at its work's first
     complete comparison (#2154), so it stops counting as not yet checked
     once its library has completed a scan and its work is no longer
-    preparing.
+    preparing. `added_destinations` are the destinations a build writes for
+    the first time, which a regeneration since the last dismissed one, up to
+    this one, granted to each library whose consent it carried (#2184),
+    sorted.
     """
 
     regeneration_id: int
@@ -68,6 +71,7 @@ class RegenerationNotice:
     asked_again: int
     not_yet_checked: int
     dismissed: bool
+    added_destinations: tuple[str, ...] = ()
     # What the regeneration set aside, in its order, every one;
     # `set_aside_total` counts them, and
     # `policy_check_settled` says it settled a policy check (#2155).

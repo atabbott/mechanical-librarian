@@ -22,7 +22,8 @@
   (#2155, accepted 2026-12-11); [the restore point is deleted after 30
   days](#amendment-the-restore-point-is-deleted-after-30-days-2187) (#2187,
   accepted 2026-12-14); [a write of unknown outcome is read back after the run](#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)
-  (#2200, accepted 2026-12-14)
+  (#2200, accepted 2026-12-14); [consent kept across upgrades](#amendment-consent-kept-across-upgrades-2184)
+  (#2184, accepted 2026-12-14)
 
 ## Owner answers this record rests on
 
@@ -731,10 +732,11 @@ history shows earlier decisions from ledger copies, and provider-recovery jobs
 from before fail closed. Activity and Attention show one notice per
 regeneration, until dismissed, that counts the answers kept and the answers
 asked again from the regeneration's first new cases, covers included. Since
-#2155 it also lists what the run set aside, says the restore point is kept
-and which write permissions lapsed, and counts the questions the reviewer
-was asked that it had not answered before. Since #2200 it also says how many
-writes Audiobookshelf may have received just before the run.
+#2155 it also lists what the run set aside, says the restore point is kept,
+names the fields the new build writes for the first time (#2184), and counts
+the questions the reviewer was asked that it had not answered before. Since
+#2200 it also says how many writes Audiobookshelf may have received just
+before the run.
 
 **Activity's automatic rows of earlier cases are lost at a regeneration** until
 a later change keeps them (owner, 2026-11-24, "Later, as its own change"), as
@@ -769,7 +771,8 @@ switches no cover by taste.
   reasons, `decision-question-v1`).
 - Authority a migration makes invalid is kept as history with its authority
   row set to not current; a migration never mints authority. A resolution a
-  migration rewrites lapses that library's consents, as an activation does.
+  migration rewrites carries that library's consents, as an activation does
+  (#2184).
 - A change whose meaning cannot be preserved is not migrated: it declares
   **Clean rebuild required** with its own decision record. There is no
   downgrade, generic SQL, configuration-supplied operation or import.
@@ -1177,9 +1180,10 @@ smallest upgrade also needs it run by hand.
    and Attention lists what was set aside until dismissed, each with its
    work: an authored description or a cover choice that could not be kept
    (decisions 7 and 10), a Resume request closed and a policy check
-   settled. It also says that a restore point exists, which libraries'
-   consents lapsed, and that reviewer work is being done again, only when
-   some is and only for questions not already answered.
+   settled. It also says that a restore point exists, which fields the new
+   build writes for the first time (#2184), and that reviewer work is being
+   done again, only when some is and only for questions not already
+   answered.
 6. **The restore point** is kept until the next run replaces it or the
    owner deletes it from Settings. Nothing deletes it on a timer. Cover-
    file cleanup and retained-cover removals wait while it exists, as
@@ -1285,8 +1289,8 @@ upgrade takes seconds and asks nothing of the owner.
 
 Negative: the container entry point can write the canonical database; an
 open Resume and a running policy check, and an authored description
-recorded before #2153, are set aside before the owner sees it; an upgrade can lapse consent and repeat
-reviewer work unattended; every upgrade but an index-only one still reads
+recorded before #2153, are set aside before the owner sees it; an upgrade
+can repeat reviewer work unattended; every upgrade but an index-only one still reads
 every library again, which on a 960-work throwaway copy took 79% of the
 first preparation's time; a plain index put on a derived table by hand is
 removed at the next start, where startup used to refuse.
@@ -1420,3 +1424,43 @@ again, and none is recorded as written or not written until it is read
 back". The negative consequence "the gate can stay shut while … a write's
 outcome is unknown" no longer holds for a write; in its place, a field whose
 write is unconfirmed waits while Audiobookshelf cannot be reached.
+
+## Amendment: consent kept across upgrades (#2184)
+
+Accepted 2026-12-14 by the owner's own answer, from the owner's decision that
+no upgrade lapses write consent.
+
+**Context.** A consent binds the destination set, the envelope schema and the
+library's resolution. A build that changed any of them, or a migration that
+rewrote a resolution, lapsed that library's consents, and nothing was written
+until the owner granted again. Most owners upgrade on a schedule and do not
+open the application afterwards.
+
+**The carry.** In step 6, ledger writes, the run reads each library's
+resolution before the chain. After the revocation it carries every consent
+current under the previous format's envelope to this build's, as an
+activation does
+([ADR-0039, Consent across upgrades](0039-continuous-guarded-application.md#consent-across-upgrades)).
+At an unbound generation 1, whose resolution is this build's code, every
+consent current for a resolved library carries.
+A destination this build adds is granted to each library whose consent was
+carried. A lapsed consent stays lapsed. A library with consent before the
+chain that resolves no policy after it, or whose resolution cannot be read,
+rolls the run back. The audit row counts consents carried and added.
+
+**The guard.** `ledger_migrations` freezes each format's destination set and
+envelope schema. The ledger pin covers them, a probe of the envelope and the
+consent basis kinds, so a change to any of them takes a new format.
+
+**Effect on this record.** "A resolution a migration rewrites lapses that
+library's consents" becomes "is carried by the run". Decision 5 of the
+upgrade-on-start amendment lists the fields each build since the notice was
+last dismissed writes for the first time, in place of the libraries whose
+consents lapsed. Its negative consequence "an upgrade can lapse consent" no
+longer holds.
+
+**Validation.** A run over a ledger whose envelope moved carries every current
+consent and adds each new destination. It carries no lapsed or revoked consent
+and leaves an unresolved library lapsed. A derived-only run writes no consent
+row. Moving the destination set or the envelope schema without a new format
+fails the pin.
