@@ -916,6 +916,24 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 if requeued != 1:
                     transaction.rollback()
                     return False
+            elif (
+                scan[0] == "processing"
+                and self._connection.execute(
+                    "SELECT 1 FROM review_preparation_work WHERE connection_name=? "
+                    "AND library_name=? AND item_id=? AND state='failed' "
+                    "AND failed_retry_at=0",
+                    item,
+                ).fetchone()
+                is not None
+            ):
+                # Discovery already carried the book's failure forward, so the
+                # running scan rediscovers once it settles and tries the book
+                # for this Resume (#2198).
+                self._connection.execute(
+                    "UPDATE review_preparation_scans SET rescan_requested=1 "
+                    "WHERE scan_id=? AND state='processing'",
+                    (scan_id,),
+                )
             requeue_case_projection(self._connection, review_case_id, changed_at)
             transaction.commit()
             return True

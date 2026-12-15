@@ -488,6 +488,36 @@ def test_resume_makes_only_its_own_books_failed_work_due(
     ).fetchone() == ("queued",)
 
 
+@pytest.mark.parametrize(
+    ("failure_code", "retry_at", "asked_again"),
+    (("failed", 3620, 1), ("authentication", None, 0)),
+    ids=("waiting", "refused-key"),
+)
+def test_a_resume_asks_a_running_scan_to_rediscover_its_failed_book(
+    library: Library, failure_code: str, retry_at: int | None, asked_again: int
+) -> None:
+    """A Resume asked while its scan is processing, after discovery carried
+    the book's failure forward, has that scan rediscover once it settles so
+    the book is tried (#2198); a refused key or setting is not retried."""
+    root = library.root
+    owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+    root.record_human_decision(owner)
+    with root._connection:
+        root._connection.execute(
+            "UPDATE review_preparation_work SET state='failed',failure_code=?,"
+            "outcome=NULL,failure_count=1,failed_retry_at=?",
+            (failure_code, retry_at),
+        )
+        root._connection.execute(
+            "UPDATE review_preparation_scans SET state='processing',rescan_requested=0"
+        )
+
+    assert request_resume(root, library.case_id(), "authors", 12) is not None
+    assert root._connection.execute(
+        "SELECT state,rescan_requested FROM review_preparation_scans"
+    ).fetchone() == ("processing", asked_again)
+
+
 @pytest.mark.parametrize("plan", (False, True), ids=("unplanned", "planned"))
 def test_resume_with_nothing_to_rearm_settles_nothing(
     preview_library: Library, tmp_path: Path, plan: bool
