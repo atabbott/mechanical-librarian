@@ -1,14 +1,20 @@
 """Canonical, independently corroborated publication facts."""
 
 from dataclasses import replace
+from typing import Any, cast
 
+import httpx
 import pytest
 
+from mechanical_librarian.adapters.providers.hardcover_metadata import (
+    HardcoverMetadataProvider,
+)
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
     LocalClaim,
+    MetadataReport,
     ProviderEvidence,
     ProviderEvidenceKind,
     ProviderStatus,
@@ -17,6 +23,13 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import ProposalOutcome, evaluate_report
+from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
+from tests.support.hardcover_evidence import (
+    hardcover_envelope,
+    isbn_claim,
+    isbn_lookup,
+)
 from tests.support.proposal_evidence import (
     _claim,
     _contradictory_publication_provider,
@@ -184,6 +197,111 @@ def test_strongest_shared_year_month_and_day_are_one_canonical_date_fact() -> No
         assert ProposalOutcome.INELIGIBLE is year.outcome
         assert () == year.alternatives
         assert ("redundant_publication_context",) == year.reasons
+
+
+def _hardcover_edition(release_date: str):
+    """One ISBN answer read by the Hardcover adapter, as production states it."""
+    payload = hardcover_envelope(
+        [
+            {
+                "id": 1,
+                "book_id": 1,
+                "isbn_13": "9780306406157",
+                "release_date": release_date,
+            }
+        ],
+        [{"id": 1}],
+    )
+    return replace(
+        HardcoverMetadataProvider(
+            "gamma",
+            httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda _: httpx.Response(200, json=payload)
+                )
+            ),
+            65_536,
+        )
+        .observe(isbn_lookup((isbn_claim(),)))
+        .observation,
+        authority="hardcover",
+    )
+
+
+@pytest.mark.parametrize(
+    ("others", "expected", "precision"),
+    (
+        # Two other sources agree on the day, and Hardcover's year allows it.
+        (("2001-06-09", "2001-06-09"), "2001-06-09", DatePrecision.DAY),
+        (("2001-06-09", "2001-06-20"), "2001-06", DatePrecision.MONTH),
+        # With one other source only the year has two authorities.
+        (("2001-06-09",), "2001", DatePrecision.YEAR),
+    ),
+)
+def test_hardcovers_january_first_resolves_an_ebook_date_as_a_year(
+    others: tuple[str, ...], expected: str, precision: DatePrecision
+) -> None:
+    """The date rule is unchanged; Hardcover's January 1 is a year in it (#2218)."""
+    report = _report(
+        fields=_fields(
+            published_date=TargetField(
+                TargetDestination.PUBLISHED_DATE, TargetFieldState.MISSING
+            )
+        ),
+        local_claims=(isbn_claim(), _local_date("2001-06-09", DatePrecision.DAY)),
+        providers=(
+            *(
+                _publication_provider(
+                    name, f"{name}-edition", (value,), authority=authority
+                )
+                for name, authority, value in zip(
+                    ("alpha", "beta"),
+                    ("google_books", "open_library"),
+                    others,
+                    strict=False,
+                )
+            ),
+            _hardcover_edition("2001-01-01"),
+        ),
+    )
+    date = _result(evaluate_report(report), TargetDestination.PUBLISHED_DATE)
+    (alternative,) = date.alternatives
+    assert (expected, precision) == (
+        alternative.value.value,
+        alternative.date_precision,
+    )
+
+
+def test_another_sources_january_first_stays_a_full_date() -> None:
+    date = _result(
+        _publication(("2001-01-01", "2001-01-01")), TargetDestination.PUBLISHED_DATE
+    )
+    assert ("2001-01-01", DatePrecision.DAY) == (
+        date.alternatives[0].value.value,
+        date.alternatives[0].date_precision,
+    )
+
+
+def test_a_january_first_report_replays_with_its_supplied_date() -> None:
+    """The report and the reviewer's packet keep the text beside the year (#2218)."""
+    report = _hardcover_work_date_report(recording=False, release_date="1999-01-01")
+    assert MetadataReport.from_json(report.to_json()) == report
+    proposal = evaluate_report(report)
+    packet = ShadowReviewPacket.create(
+        ReviewCase.create(proposal, report), proposal, report
+    )
+    assert ShadowReviewPacket.from_json(packet.to_json(), report) == packet
+    (alternative,) = _result(proposal, TargetDestination.PUBLISHED_DATE).alternatives
+    (fact,) = (
+        cast("dict[str, Any]", citation["fact"])["fact"]
+        for citation in packet.citations
+        if citation["citation_id"] in alternative.evidence_references
+    )
+    assert ("1999", "year", "1999-01-01") == (
+        fact["value"],
+        fact["date_precision"],
+        fact["date_lexical"],
+    )
 
 
 def test_local_and_fewer_than_two_distinct_provider_authorities_abstain() -> None:
@@ -408,17 +526,27 @@ def _hardcover_work_date_report(*, recording: bool, release_date: str | None):
     return hardcover_work_report(release_date=release_date, providers=providers)
 
 
-def test_a_work_route_audiobook_takes_its_books_first_publication() -> None:
+@pytest.mark.parametrize(
+    ("release_date", "offered", "precision"),
+    (
+        ("1999-05-01", "1999-05-01", DatePrecision.DAY),
+        # January 1 states the year alone (#2218).
+        ("1999-01-01", "1999", DatePrecision.YEAR),
+    ),
+)
+def test_a_work_route_audiobook_takes_its_books_first_publication(
+    release_date: str, offered: str, precision: DatePrecision
+) -> None:
     from mechanical_librarian.domain.proposal_set import audiobook_review_scope
 
-    report = _hardcover_work_date_report(recording=False, release_date="1999-05-01")
+    report = _hardcover_work_date_report(recording=False, release_date=release_date)
     assert audiobook_review_scope(report) == "work"
     date = _result(evaluate_report(report), TargetDestination.PUBLISHED_DATE)
     assert date.outcome is ProposalOutcome.PROPOSE_CHANGE
     (alternative,) = date.alternatives
-    assert alternative.value.value == "1999-05-01"
+    assert alternative.value.value == offered
     assert alternative.date_event is DateEvent.WORK_FIRST_PUBLICATION
-    assert alternative.date_precision is DatePrecision.DAY
+    assert alternative.date_precision is precision
 
 
 def test_hardcovers_work_date_never_votes_beside_an_admitted_recording() -> None:

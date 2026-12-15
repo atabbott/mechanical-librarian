@@ -64,7 +64,8 @@ occurrence ordinal, so repeated and conflicting occurrences stay distinct and
 in source order. Position never adds authority.
 
 - Dates keep their exact lexical value, stated precision (`year`, `month`,
-  `day` or `timestamp`) and event. Only an explicit statement about the
+  `day` or `timestamp`) and event. Hardcover's January 1 states only its
+  year. Only an explicit statement about the
   selected edition is a `publication_date`; copyright, first publication,
   modification and other events stay `date_event` evidence.
 - Contributor roles come from a closed role vocabulary. Production credits
