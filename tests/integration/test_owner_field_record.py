@@ -423,6 +423,32 @@ def test_completion_waits_while_the_books_own_work_could_not_finish(
     assert_record_recomputes(root._connection)
 
 
+def test_a_resume_waits_when_its_scan_was_asked_for_again(library: Library) -> None:
+    """A scan asked for again after the caller saw it complete may have
+    queued the book anew (#2198): the Resume waits for that run."""
+    root = library.root
+    owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+    root.record_human_decision(owner)
+    request = request_resume(root, library.case_id(), "authors", 12)
+    assert request is not None
+    row = root._connection.execute(
+        "SELECT connection_name,library_name,item_id,destination,scan_id "
+        "FROM owner_field_events WHERE event_id=?",
+        (request,),
+    ).fetchone()
+    with root._connection:
+        root._connection.execute(
+            "UPDATE review_preparation_scans SET state='queued' WHERE scan_id=?",
+            (row[4],),
+        )
+    connection_name, library_name, item_id, destination, _scan = row
+    assert not root.complete_owner_field_resume(
+        connection_name, library_name, item_id, destination, request, 13
+    )
+    assert _record_row(root, "authors") == (owner.decision_id, request)
+    assert complete_resume(root, request, 14)
+
+
 @pytest.mark.parametrize(
     ("failure_code", "retry_at", "after"),
     (("failed", 3620, 0), ("authentication", None, None)),
@@ -446,12 +472,20 @@ def test_resume_makes_only_its_own_books_failed_work_due(
             (failure_code, retry_at),
         )
 
+    (scan_state,) = root._connection.execute(
+        "SELECT state FROM review_preparation_scans"
+    ).fetchone()
+    assert scan_state == "completed"
     assert request_resume(root, library.case_id(), "authors", 12) is not None
     assert dict(
         root._connection.execute(
             "SELECT item_id='another-book',failed_retry_at FROM review_preparation_work"
         ).fetchall()
     ) == {0: after, 1: retry_at}
+    # Its scan had completed with the book failed, so it runs again.
+    assert root._connection.execute(
+        "SELECT state FROM review_preparation_scans"
+    ).fetchone() == ("queued",)
 
 
 @pytest.mark.parametrize("plan", (False, True), ids=("unplanned", "planned"))

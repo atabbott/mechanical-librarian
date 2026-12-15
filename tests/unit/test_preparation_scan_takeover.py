@@ -915,12 +915,14 @@ def test_a_description_request_during_the_first_preparation_starts_the_library_s
     # work asked for it starts B now (#1816).
     library = _closed_first_boot_library(tmp_path / "state.sqlite3")
     connection = library.repository._connection
-    if first_scan_state == "completed":
-        connection.execute(
-            "UPDATE review_preparation_scans SET state='completed' WHERE scan_id=?",
-            (SCAN_A,),
-        )
-        connection.commit()
+    # The helper's A completes (#2198); a discovery failure or stale work
+    # still ends a first scan with failures, so both endings are set here.
+    connection.execute(
+        "UPDATE review_preparation_scans SET state=? WHERE scan_id=?",
+        (first_scan_state, SCAN_A),
+    )
+    connection.commit()
+    assert _scan_states(library)[SCAN_A] == first_scan_state
     library.repository.request_review_scan(
         "primary", "fiction", "lib-2", PRODUCER, 25, first_boot=True
     )

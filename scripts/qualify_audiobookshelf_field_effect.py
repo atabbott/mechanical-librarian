@@ -2189,20 +2189,44 @@ def _installed_continuous_qualification(
                         f"installed_scan_request_failed:{requested.status_code}"
                     )
             initial = _wait_for_preparation(client, len(libraries), allow_failures=True)
+
+            def unfinished_libraries() -> set[str]:
+                # A book that could not finish no longer ends its scan with
+                # failures (#2198): read the failed works themselves, as a
+                # failed scan counted them (a book with no file aside).
+                return {
+                    str(row[0])
+                    for row in continuous._serialize(
+                        lambda: repository._connection.execute(
+                            "SELECT DISTINCT library_name FROM review_preparation_work "
+                            "WHERE state='failed' AND failure_code IS NOT 'item_no_media'"
+                        ).fetchall()
+                    )
+                }
+
+            unfinished = unfinished_libraries()
             failed_libraries = [
                 value
                 for value in initial.get("libraries", [])
                 if value.get("state") != "completed"
+                or value.get("library") in unfinished
             ]
             if failed_libraries:
                 for value in failed_libraries:
                     name = _string(
                         value.get("library"), "installed_preparation_invalid"
                     )
+                    # Retry answers a scan that ended with failures; Scan now
+                    # tries a completed library's failed books at once.
+                    action = (
+                        "retry"
+                        if value.get("state") == "completed_with_failures"
+                        else "scan"
+                    )
                     retry_deadline = time.monotonic() + 30
                     while True:
                         retried = client.post(
-                            f"/api/v1/review-preparation/canary/{name}/retry",
+                            f"/api/v1/review-preparation/canary/{name}/{action}",
                             headers=mutation_headers,
                         )
                         if (
@@ -2219,7 +2243,7 @@ def _installed_continuous_qualification(
                 retried_state = _wait_for_preparation(
                     client, len(libraries), allow_failures=True
                 )
-                if any(
+                if unfinished_libraries() or any(
                     value.get("state") != "completed"
                     for value in retried_state.get("libraries", [])
                     if type(value) is dict

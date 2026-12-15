@@ -11333,6 +11333,27 @@ def test_a_completed_scan_drops_the_library_scan_count() -> None:
     assert _next_scan(pipeline, restarted) == 30_000 + 3600
 
 
+def test_a_completed_scan_replaced_before_the_schedule_reads_it_drops_the_count() -> (
+    None
+):
+    pipeline, supervisor, clock = _retrying_supervisor()
+    for due in (3700, 3760 + 7200):
+        clock[0] = due
+        supervisor._schedule_due()
+        pipeline.progresses[("primary", "fiction")] = _ended_with_failures(
+            "primary", "fiction", due + 60
+        )
+    assert _next_scan(pipeline, supervisor) == 11020 + 14400
+    pipeline.progresses[("primary", "fiction")] = replace(
+        pipeline.progresses[("primary", "fiction")], state="completed"
+    )
+    supervisor.request("primary", "fiction", trigger=PreparationTrigger.MANUAL_SCAN)
+    pipeline.progresses[("primary", "fiction")] = _ended_with_failures(
+        "primary", "fiction", 30_000
+    )
+    assert _next_scan(pipeline, supervisor) == 30_000 + 3600
+
+
 def test_a_library_scan_that_scanned_nothing_keeps_its_count() -> None:
     """The first-boot no-op answers with the progress it kept (#2198)."""
     pipeline, supervisor, clock = _retrying_supervisor()

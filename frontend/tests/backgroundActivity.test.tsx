@@ -7,7 +7,7 @@ import {
   createRoute,
   createRouter,
 } from '@tanstack/react-router'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -780,31 +780,37 @@ describe('BackgroundActivity library reason (#2013)', () => {
 
 describe('BackgroundActivity next automatic scan (#2198)', () => {
   const start = new Date('2026-11-15T12:00:00Z')
+  // The clock moves only when a test advances it (testing strategy).
   const fakeClock = () => {
     const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }
-    vi.useFakeTimers({
-      toFake: ['Date', 'setTimeout', 'clearTimeout'],
-      now: start,
-      shouldAdvanceTime: true,
-    })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: start })
     onTestFinished(() => {
       vi.useRealTimers()
       Object.assign(globalThis, real)
     })
-    return userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) })
+  }
+  const openUnderFakeTimers = async () => {
+    const button = await vi.waitFor(() => screen.getByRole('button', { expanded: false }), {
+      interval: 0,
+    })
+    fireEvent.click(button)
+    return vi.waitFor(() => screen.getByRole('region', { name: 'Background activity' }), {
+      interval: 0,
+    })
   }
   const retrying = (next: number | null) =>
     library({ state: 'completed_with_failures', next_scan_at: next })
 
   it('says when a library that ended with failures is scanned again, as text only', async () => {
-    const user = fakeClock()
+    fakeClock()
     const next = start.getTime() / 1000 + 7_200
     const http = {
       ...createHttp(),
       getPreparation: vi.fn(async () => preparation(null, { libraries: [retrying(next)] })),
     }
     renderActivity(http)
-    const article = within(await openPopover(user)).getByRole('article')
+    const popover = await openUnderFakeTimers()
+    const article = await vi.waitFor(() => within(popover).getByRole('article'), { interval: 0 })
     const line = within(article).getByText(`Next automatic scan ${formatWhen(next, start)}.`)
     expect(line.tagName).toBe('SPAN')
     expect(line.querySelector('a,button,[tabindex]')).toBeNull()
@@ -812,18 +818,20 @@ describe('BackgroundActivity next automatic scan (#2198)', () => {
   })
 
   it('turns to due now on one timer, without another preparation read', async () => {
-    const user = fakeClock()
+    fakeClock()
     const next = start.getTime() / 1000 + 90
     const http = {
       ...createHttp(),
       getPreparation: vi.fn(async () => preparation(null, { libraries: [retrying(next)] })),
     }
     renderActivity(http)
-    const article = within(await openPopover(user)).getByRole('article')
+    const popover = await openUnderFakeTimers()
+    const article = await vi.waitFor(() => within(popover).getByRole('article'), { interval: 0 })
     const reads = http.getPreparation.mock.calls.length
-    await act(() => vi.advanceTimersByTimeAsync(80_000))
+    // Absent one millisecond early, present on time.
+    await act(() => vi.advanceTimersByTimeAsync(next * 1000 - Date.now() - 1))
     expect(article).toHaveTextContent('Next automatic scan')
-    await act(() => vi.advanceTimersByTimeAsync(11_000))
+    await act(() => vi.advanceTimersByTimeAsync(1))
     expect(article).toHaveTextContent('Automatic scan due now.')
     expect(article).not.toHaveTextContent('Next automatic scan')
     expect(http.getPreparation.mock.calls.length).toBe(reads)

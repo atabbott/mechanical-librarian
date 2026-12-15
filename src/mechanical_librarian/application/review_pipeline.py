@@ -1985,6 +1985,12 @@ class ReviewPreparationSupervisor:
         *,
         trigger: PreparationTrigger | None = None,
     ) -> PipelineProgress:
+        previous = self._pipeline.progress(connection, library)
+        if previous is not None and previous.state == "completed":
+            # A completed scan ends its library's backoff even when another
+            # scan replaces it before the schedule reads it (#2198).
+            with self._scan_retry_lock:
+                self._scan_retries.pop((connection, library), None)
         progress = self._pipeline.request(connection, library, trigger=trigger)
         with self._schedule_lock:
             self._next_schedule_at = None
