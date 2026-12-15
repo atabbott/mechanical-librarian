@@ -157,7 +157,9 @@ of your files, or up to 59 seconds more where the source states whole minutes.
 A recording you linked outside that is kept because you saw both
 times. The time you saw is Audible's, so such a link may wait until Audible
 answers. Its values are offered for review, and while it is linked nothing on
-that work is decided automatically.
+that work is decided automatically. A field that Automatic would otherwise have
+settled says "The recording you linked has a different running time from your
+files, so this is left to you."
 
 ## Linking from a file
 

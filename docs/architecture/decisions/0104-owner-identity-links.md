@@ -83,23 +83,21 @@ about the work, and it should steer what preparation reads.
    link is re-checked at every preparation against the format the record
    states. A recording link is re-checked with ADR-0088's variant, runtime band
    and narrator gates, without exact work admission. The band depends on who
-   compared the running times. A recording chosen from a search is kept up to
-   `RUNTIME_BAND_LOOSE_SECONDS` (600 s) from the file, because the
-   confirmation showed the owner both times; the report records this as
-   `owner_link.runtime_confirmed`. The time the owner saw is Audible's, the
-   one source these links are made from, so the wide band follows Audible's own
-   product. Another source's copy of the ASIN past the tight band is kept only
-   beside an Audible product that was itself kept past it. Beside an Audible
-   product inside the tight band, or when Audible has no record or is off, the
-   copy is refused as before. While Audible has not answered, the refused copy is
-   no contradiction: the link reads `unavailable` and waits. A recovery
-   successor reads a retried copy beside what Audible already answered. A
-   recording from an identifiers file stays on the tight band, because nobody
-   saw its running time. The flag is not part of the link digest, which names the record alone, so a report reads the
-   current link only when both agree: after the owner chooses a file link's ASIN
-   from a search, the earlier report has not read the link. Every match the
-   product makes itself stays on the tight band. The runtime must be stated on
-   both sides: a product that states no runtime, or a file that states none,
+   compared the running times:
+   - A link from a search is kept up to `RUNTIME_BAND_LOOSE_SECONDS` (600 s)
+     from the file, because the confirmation showed the owner both times
+     (`owner_link.runtime_confirmed`). That time was Audible's, so another
+     source's copy of the ASIN past the tight band is kept only beside an
+     Audible product itself kept past it, and refused otherwise. Until Audible
+     answers, a refused copy is no contradiction: the link reads
+     `unavailable` and waits. A recovery successor reads a retried copy beside
+     what Audible already answered.
+   - A link from an identifiers file stays on the tight band, because nobody
+     compared the times, as does every match the product makes itself.
+
+   The flag is not in the link digest, which names the record alone, so a
+   report has read the current link only when its flag agrees too. The runtime
+   must be stated on both sides: a product or a file that states none
    does not confirm the link, and it reads `contradicted` with reason
    `runtime`. That keeps the closed outcome set; "not confirmed" and
    "disagrees" both leave the owner to look again. A record that fails is
@@ -177,9 +175,11 @@ about the work, and it should steer what preparation reads.
      the report is automatic: no decision, rich field, cover or description,
      whichever record or local value supports it
      (`recording_identity_decides`). A value only the link supports asks the
-     owner with `owner_link_unqualified`, as inside the tight band, and the
-     policy preview shows no write. Everything that replays a report's
-     admission reads the same function, so the report alone settles it.
+     owner with `owner_link_unqualified`, as inside the tight band; one
+     Automatic would otherwise have settled keeps its own reason, and the page
+     names the running time. The policy preview shows no write. Everything
+     that replays a report's admission reads the same function, so the report
+     alone settles it.
 
    A record counts as kept through the link or its anchor
    (`owner_link_reached`) when every lane holding it is the link lane, the

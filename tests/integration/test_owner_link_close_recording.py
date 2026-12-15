@@ -23,6 +23,7 @@ from unittest import mock
 import httpx
 import pytest
 
+from mechanical_librarian.adapters.persistence import field_effect_validation
 from mechanical_librarian.adapters.persistence.cover_considerations import (
     SQLiteCoverConsiderationRepository,
 )
@@ -74,7 +75,10 @@ from mechanical_librarian.application.review_web import (
     InspectCurrentReviewCase,
     _review_unselectable_evidence,
 )
-from mechanical_librarian.domain import shadow_outcome
+from mechanical_librarian.domain import (
+    audiobook_decision_qualification,
+    shadow_outcome,
+)
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
     admitted_recording_asin,
@@ -252,7 +256,7 @@ def _automatic(
 
 
 def _case(
-    path: Path, report: MetadataReport
+    path: Path, report: MetadataReport, covers: Any = None
 ) -> tuple[set[str], dict[str, tuple[str, str]], dict[str, dict[str, Any]]]:
     """The same, and each field as its case's page reads it."""
     path.mkdir(mode=0o700)
@@ -282,7 +286,7 @@ def _case(
             json.loads(raw)["destination"]
             for raw in repository.get_review_case_decisions(case)
         }
-        fields = InspectCurrentReviewCase(repository).run(case)["fields"]
+        fields = InspectCurrentReviewCase(repository, covers).run(case)["fields"]
     return (
         decided,
         {
@@ -924,6 +928,24 @@ def test_a_waiting_link_is_kept_once_audible_answers(tmp_path: Path) -> None:
     assert afresh
 
 
+def test_a_waiting_link_reads_missing_once_audible_has_no_record(
+    tmp_path: Path,
+) -> None:
+    # Audnexus holds a copy past the tight band, which only Audible's own
+    # product could have kept.
+    waiting = _report(tmp_path / "r", CLOSE, audible=_fails)
+    assert _outcome(waiting) == ("unavailable", None)
+    # An ordinary recording link, which Audnexus has no record of either.
+    with mock.patch.object(shadow, "_audnexus", _answers_none):
+        ordinary = _report(tmp_path / "o", CLOSE, audible=_fails, link=FILED)
+    for source in (waiting, ordinary):
+        successor, _ = _retried(source, "audible_catalog", _answers_none, CLOSE)
+        assert _outcome(successor) == ("missing", None)
+        assert all(not lane.candidates for _, lane in owner_link_lanes(successor))
+        assert not owner_band_recordings(successor)
+        assert not admitted_audiobook_identity(successor)
+
+
 # --- B6: the recording's values reach the owner -----------------------------
 
 
@@ -1043,6 +1065,7 @@ def _beside_another_listing(path: Path, **changes: Any) -> MetadataReport:
     def handle(request: httpx.Request) -> httpx.Response:
         body = payload("audible_search")
         product = body["products"][0]
+        product["subtitle"] = SUBTITLE
         other = product | {"asin": "B0SYNE7P2K", "runtime_length_min": CLOSE // 60}
         if request.url.path.endswith("/products"):
             return prep._json(body | {"products": [other], "total_results": 1})
@@ -1130,18 +1153,88 @@ def test_a_value_only_the_link_supports_asks_as_it_does_inside_the_tight_band(
         )
 
 
-def test_a_value_more_than_the_link_supports_is_not_called_the_links_or_unoffered(
+_FALLBACK = "No value was chosen for you, and no more specific reason is known."
+_RUNNING_TIME = (
+    "The recording you linked has a different running time from your files, "
+    "so this is left to you."
+)
+
+
+def test_a_value_more_than_the_link_supports_names_the_running_time(
     tmp_path: Path,
 ) -> None:
     report = _beside_another_listing(tmp_path / "r")
-    _, outcomes, fields = _case(tmp_path / "a", report)
-    # Automatic is offered for these changes, and decides them without the
-    # close link, so neither sentence would be true.
-    for destination in ("genres", "tags", "description"):
-        assert outcomes[destination] == ("manual", "no_eligible_action")
-        assert fields[destination]["automatic_withheld_reason"] == (
-            "No value was chosen for you, and no more specific reason is known."
-        )
+    decided, _, fields = _case(tmp_path / "a", report)
+    said = {
+        destination
+        for destination, field in fields.items()
+        if field["automatic_withheld_reason"] == _RUNNING_TIME
+    }
+    assert said == {
+        *("title", "authors", "narrators", "genres", "tags", "description"),
+        *("asin", "language", "explicit"),
+    }
+    assert not decided
+    for destination in ("publisher", "subtitle"):
+        assert fields[destination]["automatic_withheld_reason"] == _LINK_ALONE
+    assert fields["series"]["automatic_withheld_reason"] == (
+        "No source offered a value that can be used here."
+    )
+    for field in fields.values():
+        assert field["automatic_withheld_reason"] != _FALLBACK
+        if "left to you" in str(field["automatic_withheld_reason"]):
+            assert "No review is needed" not in field["classification_reason"]
+    # Nothing else held them: the same outcome decides them all where the
+    # recording may.
+    with (
+        mock.patch.object(shadow_outcome, "owner_band_recordings", lambda _: set()),
+        mock.patch.object(shadow_outcome, "recording_identity_decides", lambda _: True),
+        mock.patch.object(
+            field_effect_validation, "recording_identity_decides", lambda _: True
+        ),
+    ):
+        assert _case(tmp_path / "b", report)[0] == said
+
+
+def test_a_change_automatic_is_not_offered_for_keeps_that_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passing = audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
+    monkeypatch.setattr(
+        audiobook_decision_qualification,
+        "F46_PASSING_AUTOMATIC_OPTIONS",
+        passing
+        - {
+            "genres:fill_empty:audiobook_genres_fill",
+            "contributor_names:canonical:audiobook_narrators_fill",
+        },
+    )
+    fields = _case(tmp_path / "a", _beside_another_listing(tmp_path / "r"))[2]
+    assert fields["tags"]["automatic_withheld_reason"] == _RUNNING_TIME
+    assert fields["genres"]["automatic_withheld_reason"] == (
+        "Automatic is not offered for this kind of change, so it is left to you."
+    )
+    # What such a field says without a link too.
+    assert fields["narrators"]["automatic_withheld_reason"] == _FALLBACK
+
+
+@pytest.mark.parametrize("facts", [_SAME_VALUES, _OWN_VALUES], ids=["same", "own"])
+def test_a_reason_the_tight_band_gives_too_is_not_the_running_time(
+    tmp_path: Path, facts: tuple[tuple[ClaimKind, str, str, str | None], ...]
+) -> None:
+    tight, close = (
+        _case(
+            tmp_path / f"{name}-case",
+            _report(tmp_path / name, seconds, *facts),
+        )[2]
+        for name, seconds in (("tight", STATED), ("close", CLOSE))
+    )
+    for destination, field in tight.items():
+        reason = field["automatic_withheld_reason"]
+        assert reason != _RUNNING_TIME, destination
+        if reason is not None:
+            assert close[destination]["automatic_withheld_reason"] == reason
+    assert tight["title"]["automatic_withheld_reason"] == _FALLBACK
 
 
 def test_the_policy_preview_writes_nothing_beside_a_close_link(tmp_path: Path) -> None:
@@ -1193,42 +1286,47 @@ class _Covers(shadow._DescriptorObserver):
         )
 
 
+def _comparison(report: MetadataReport) -> dict[str, Any]:
+    """The work's cover comparison, whose every cover the owner may accept."""
+    service, _document, _dispatches, proposal = _audiobook_case()
+    case = "review_case_" + "e" * 64
+    previews = {
+        source.artifact.preview_digest: _preview(51 + index)
+        for index in range(4)
+        for source in report.cover_sources
+        if source.artifact is not None
+        and source.artifact.preview_digest
+        == hashlib.sha256(_preview(51 + index)).hexdigest()
+    }
+    with (
+        mock.patch.object(service, "_read_preview_digest", previews.__getitem__),
+        mock.patch.object(
+            service,
+            "_read_preview",
+            lambda artifact, _variant: next(
+                previews[source.artifact.preview_digest]
+                for source in report.cover_sources
+                if source.artifact is not None
+                and source.artifact.artifact_id == artifact
+            ),
+        ),
+    ):
+        projected = service.ensure(case, report.to_json(), proposal)
+        candidates = cast("list[dict[str, object]]", projected["candidates"])
+        service.validate_decision(
+            case,
+            cast(str, projected["consideration_id"]),
+            "accept",
+            {"kind": "cover", "value": candidates[0]["artifact_id"]},
+        )
+    return projected
+
+
 def test_a_cover_beside_a_close_link_is_the_owners_choice_alone(
     tmp_path: Path,
 ) -> None:
     def gallery(report: MetadataReport) -> list[dict[str, object]]:
-        service, _document, _dispatches, proposal = _audiobook_case()
-        case = "review_case_" + "e" * 64
-        previews = {
-            source.artifact.preview_digest: _preview(51 + index)
-            for index in range(4)
-            for source in report.cover_sources
-            if source.artifact is not None
-            and source.artifact.preview_digest
-            == hashlib.sha256(_preview(51 + index)).hexdigest()
-        }
-        with (
-            mock.patch.object(service, "_read_preview_digest", previews.__getitem__),
-            mock.patch.object(
-                service,
-                "_read_preview",
-                lambda artifact, _variant: next(
-                    previews[source.artifact.preview_digest]
-                    for source in report.cover_sources
-                    if source.artifact is not None
-                    and source.artifact.artifact_id == artifact
-                ),
-            ),
-        ):
-            projected = service.ensure(case, report.to_json(), proposal)
-            candidates = cast("list[dict[str, object]]", projected["candidates"])
-            service.validate_decision(
-                case,
-                cast(str, projected["consideration_id"]),
-                "accept",
-                {"kind": "cover", "value": candidates[0]["artifact_id"]},
-            )
-        return candidates
+        return cast("list[dict[str, object]]", _comparison(report)["candidates"])
 
     close = (
         _report(tmp_path / "close", cover_observer=_Covers()),
@@ -1257,6 +1355,29 @@ def test_a_cover_beside_a_close_link_is_the_owners_choice_alone(
             cover_observer=_Covers(),
         )
         assert any(value["selectable"] for value in gallery(matched))
+
+
+@pytest.mark.parametrize(
+    ("seconds", "stage", "reason"),
+    [
+        pytest.param(CLOSE, "replace", _RUNNING_TIME, id="close-better"),
+        pytest.param(CLOSE, "keep", _FALLBACK, id="close-kept"),
+        pytest.param(STATED, "replace", _FALLBACK, id="tight-better"),
+    ],
+)
+def test_only_a_better_cover_beside_a_close_link_names_the_running_time(
+    tmp_path: Path, seconds: int, stage: str, reason: str
+) -> None:
+    report = _report(tmp_path / "r", seconds, cover_observer=_Covers())
+    comparison = _comparison(report)
+    comparison["policy"] |= {"stage": {"outcome": stage, "issues": []}}
+    covers = mock.Mock(project_for_review=lambda *_: (comparison, "current"))
+    cover = _case(tmp_path / "case", report, covers)[2]["cover"]
+    assert cover["classification"] == "owner_choosable"
+    assert cover["automatic_withheld_reason"] == reason
+    assert ("No review is needed" in cover["classification_reason"]) is (
+        reason == _FALLBACK
+    )
 
 
 class _Read(Exception):

@@ -33,6 +33,7 @@ from mechanical_librarian.application.operations import StageTimer
 from mechanical_librarian.application.review_pipeline import (
     preparation_failure_reference,
 )
+from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.audio_health import (
     derive_audio_health,
     hours_minutes,
@@ -43,6 +44,7 @@ from mechanical_librarian.domain.audio_inspection import (
     AudioInspectionField,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
+    owner_band_recordings,
     recording_runtime_refused,
 )
 from mechanical_librarian.domain.automatic_refusal import AUTOMATIC_REFUSAL_TEXT
@@ -223,6 +225,16 @@ _AUDIOBOOK_LANGUAGE_REGION_TEXT = (
     "region is never done for you on audiobooks; choose the plain language "
     "yourself if you want it."
 )
+
+# Only the owner's link keeps the recording, so nothing it reaches is decided
+# for them (#2220). Beside this, a field left to choose is not said to need no
+# review.
+_OWNER_BAND_TEXT = (
+    "The recording you linked has a different running time from your files, "
+    "so this is left to you."
+)
+_OWNER_BAND_CHOICE_TEXT = "You can keep the current value or choose a proposed one."
+_OWNER_BAND_COVER_TEXT = "You can keep the current cover or choose another one."
 
 CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str]]]
 
@@ -2508,6 +2520,7 @@ class InspectCurrentReviewCase:
                 if outcome_set is None
                 else {value.destination: value for value in outcome_set.outcomes}
             )
+            owner_band = bool(owner_band_recordings(report))
             fields = detail["fields"]
             assert type(fields) is list
             for field in fields:
@@ -2550,6 +2563,15 @@ class InspectCurrentReviewCase:
                     and field["decision_actions"]
                 ):
                     continue
+                withheld_by_band = owner_band and _withheld_by_owner_band(
+                    field, outcome, destination
+                )
+                if withheld_by_band and field["classification"] == "owner_choosable":
+                    field["classification_reason"] = (
+                        _OWNER_BAND_COVER_TEXT
+                        if destination == "cover"
+                        else _OWNER_BAND_CHOICE_TEXT
+                    )
                 (
                     field["automatic_withheld_reason"],
                     field["automatic_withheld_condition"],
@@ -2559,6 +2581,7 @@ class InspectCurrentReviewCase:
                     destination,
                     destination in snapshot.automatic_safety_suspended_destinations
                     or destination in snapshot.suspended_destinations,
+                    withheld_by_band,
                 )
         except Exception as error:
             raise ReviewWebError("unavailable") from error
@@ -3776,11 +3799,36 @@ AutomaticWithheldCondition = Literal[
 ]
 
 
+def _withheld_by_owner_band(
+    field: Mapping[str, Any], outcome: ShadowFieldOutcome | None, destination: str
+) -> bool:
+    """Whether Automatic would decide the field but for the owner's band (#2220).
+
+    Its value is settled and the change is one Automatic is offered for; a
+    cover's is the replacement its comparison reached. Asked only of a report
+    whose recording the owner's link alone keeps.
+    """
+    if destination == "cover":
+        return (
+            _cover_stage_outcome(destination, field.get("cover_consideration"))
+            == "replace"
+        )
+    return (
+        outcome is not None
+        and outcome.disposition == "manual"
+        and outcome.reason_code
+        in {"unique_supported_candidate", "unique_supported_preservation"}
+        and f"{outcome.policy_category}:{outcome.policy_option}"
+        in audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
+    )
+
+
 def _automatic_withheld(
     field: Mapping[str, Any],
     outcome: ShadowFieldOutcome | None,
     destination: str,
     paused: bool,
+    owner_band: bool = False,
 ) -> tuple[str | None, AutomaticWithheldCondition | None]:
     """Say why a field was not changed for you, and which condition that states.
 
@@ -3790,7 +3838,9 @@ def _automatic_withheld(
     """
     condition: AutomaticWithheldCondition | None = None
     message: str | None
-    if outcome is None:
+    if owner_band:
+        message = _OWNER_BAND_TEXT
+    elif outcome is None:
         message = "No recorded automatic evaluation is available for this field."
     elif (
         destination == "language"

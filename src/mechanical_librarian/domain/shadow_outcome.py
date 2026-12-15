@@ -249,6 +249,10 @@ _REASON_CODES = _RICH_REASON_CODES | frozenset(
         "unsupported_destination",
     }
 )
+_SETTLED_REASONS = {
+    "projected": "unique_supported_candidate",
+    "no_op": "unique_supported_preservation",
+}
 # The rule a would-admit note names when the owner-link gate abstained (#1477).
 OWNER_LINK_WOULD_ADMIT_RULE: Final = "owner_link"
 
@@ -566,13 +570,17 @@ def _rich_field_outcome(
         and preview.reason in _RICH_REFUSAL_REASONS[destination]
     ):
         reason_code = preview.reason
-    elif (
-        requested_destination == "automatic"
-        and policy_destination == "ask"
-        # Automatic is offered for the change; the owner's link stops it (#2220).
-        and not owner_band
-    ):
-        reason_code = "automatic_unqualified"
+    elif requested_destination == "automatic" and policy_destination == "ask":
+        # Where Automatic is offered for the change and only the owner's link
+        # stops it, the settled value keeps its reason, as a decision's does
+        # (#2220).
+        reason_code = (
+            _SETTLED_REASONS.get(preview.outcome, reason_code)
+            if owner_band
+            and f"{category}:{option}"
+            in audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
+            else "automatic_unqualified"
+        )
     action_id = "action_" + _digest(
         {
             "candidate_id": candidate_id,
@@ -711,6 +719,7 @@ class _RichRouting:
     rich_routes: dict[str, tuple[str, str | None]]
     series_preserved: bool
     subtitle_identity: str | None
+    subtitle_destination: str
     carried_subtitle: object
     # Rich categories whose projected value cites only records the owner's
     # link or its anchor reached (#1477, S26).
@@ -816,15 +825,20 @@ def _rich_routing(
             current_values["subtitle"],
             split_subtitle,
         )
-        if media_kind == "audiobook" and (not owner_band or "subtitle" in link_only)
+        if media_kind == "audiobook"
         else None
     )
+    subtitle_destination = destinations["subtitle"]
+    if media_kind == "audiobook":
+        subtitle_destination = _audiobook_destination(
+            subtitle_identity if not owner_band or "subtitle" in link_only else None,
+            subtitle_destination,
+        )
     carried_subtitle = (
         split_subtitle
         if options["subtitle"] == "corroborated_split"
         and rich["subtitle"].outcome == "projected"
-        and _audiobook_destination(subtitle_identity, destinations["subtitle"])
-        == "automatic"
+        and subtitle_destination == "automatic"
         else None
     )
     return _RichRouting(
@@ -834,6 +848,7 @@ def _rich_routing(
         rich_routes=rich_routes,
         series_preserved=series_preserved,
         subtitle_identity=subtitle_identity,
+        subtitle_destination=subtitle_destination,
         carried_subtitle=carried_subtitle,
         link_only=link_only,
         owner_band=owner_band,
@@ -1096,11 +1111,7 @@ def _rich_and_subtitle_outcomes(
                 category="subtitle",
                 destination="subtitle",
                 requested_destination=destinations["subtitle"],
-                policy_destination=_audiobook_destination(
-                    subtitle_identity, destinations["subtitle"]
-                )
-                if media_kind == "audiobook"
-                else destinations["subtitle"],
+                policy_destination=routing.subtitle_destination,
                 proposal_id=proposals["subtitle"],
                 catalogue_sha256=catalogue_sha256,
                 policy_option=(
