@@ -121,7 +121,7 @@ _EARLIER_BUILD_INDEX = (
 
 
 def _representative_database(
-    path: Path, works: int, *, updated_in_place: bool = False
+    path: Path, works: int = _WORKS, *, updated_in_place: bool = False
 ) -> sqlite3.Connection:
     """A store of `works` works. `updated_in_place` builds it under an
     earlier build's plain indexes, then updates them to this build's in place
