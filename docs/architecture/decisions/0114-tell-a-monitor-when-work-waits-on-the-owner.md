@@ -1,6 +1,6 @@
 # ADR-0114: Tell an outside monitor when work waits on the owner
 
-- Status: proposed
+- Status: accepted (2026-12-15, the owner's own answer)
 - Date: 2026-12-15
 - Owners: project maintainers
 - Issues: #2208
